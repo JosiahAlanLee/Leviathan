@@ -7,6 +7,7 @@ use leviathan_core::{
 };
 
 use crate::export_ui::ExportUi;
+use crate::heavy_ui::HeavyExportUi;
 use crate::project::PATTERN_BANK_CAPACITY;
 
 pub enum ProjectAction {
@@ -51,10 +52,17 @@ impl ProjectUi {
     }
 
     #[cfg_attr(target_os = "android", allow(dead_code))]
-    pub fn toolbar(&mut self, ui: &mut egui::Ui, export: &mut ExportUi) -> Option<ProjectAction> {
+    pub fn toolbar(
+        &mut self,
+        ui: &mut egui::Ui,
+        export: &mut ExportUi,
+        heavy: &mut HeavyExportUi,
+    ) -> Option<ProjectAction> {
         let mut action = None;
         ui.horizontal_wrapped(|ui| {
-            let (open, save_as, save) = if self.dialog.is_none() && !export.dialog_open() {
+            let modals_clear =
+                self.dialog.is_none() && !export.dialog_open() && !heavy.dialog_open();
+            let (open, save_as, save) = if modals_clear {
                 ui.input_mut(|input| {
                     (
                         input.consume_key(Modifiers::COMMAND, Key::O),
@@ -82,7 +90,9 @@ impl ProjectUi {
                     self.choose(FileOperation::Save);
                 }
             }
-            export.toolbar(ui, self.dialog.is_none());
+            let available = self.dialog.is_none() && !export.dialog_open() && !heavy.dialog_open();
+            export.toolbar(ui, available);
+            heavy.toolbar(ui, available);
             if !self.status.is_empty() {
                 if self.failed {
                     ui.colored_label(ui.visuals().error_fg_color, &self.status);

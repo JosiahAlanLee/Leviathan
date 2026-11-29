@@ -7,6 +7,8 @@ mod audition;
 mod capture;
 mod export;
 mod export_ui;
+mod heavy;
+mod heavy_ui;
 mod gen_ui;
 mod gpu_view;
 mod inspector_ui;
@@ -41,6 +43,7 @@ use std::sync::Arc;
 
 use eframe::egui;
 use export_ui::ExportUi;
+use heavy_ui::HeavyExportUi;
 use gen_ui::{GenUi, MidiDestination, MidiFileAction};
 use gpu_view::FeedbackViewport;
 use lane_mix::LaneMix;
@@ -202,6 +205,7 @@ struct LeviathanApp {
     chain: PatternChain,
     project_ui: ProjectUi,
     export_ui: ExportUi,
+    heavy_ui: HeavyExportUi,
     gen_ui: GenUi,
     project_generation: u64,
     voice_calibration: bool,
@@ -333,6 +337,7 @@ impl LeviathanApp {
             chain: PatternChain::default(),
             project_ui: ProjectUi::default(),
             export_ui: ExportUi::default(),
+            heavy_ui: HeavyExportUi::default(),
             gen_ui: GenUi::default(),
             project_generation: 0,
             // New sessions use calibrated voicing; saved projects keep theirs.
@@ -1692,6 +1697,7 @@ impl eframe::App for LeviathanApp {
         self.poll_android_files(ctx);
         self.audio.flush();
         self.export_ui.poll(ctx);
+        self.heavy_ui.poll(ctx);
         #[cfg(target_os = "android")]
         if self.android_files.as_ref().is_some_and(|files| !files.pending() && !files.recovering()) {
             if let Some(stage) = self.export_ui.take_rendered() {
@@ -1787,7 +1793,7 @@ impl eframe::App for LeviathanApp {
         let (file, arrangement) = egui::TopBottomPanel::top("project_and_patterns")
             .show(ctx, |ui| {
                 #[cfg(not(target_os = "android"))]
-                let file = self.project_ui.toolbar(ui, &mut self.export_ui);
+                let file = self.project_ui.toolbar(ui, &mut self.export_ui, &mut self.heavy_ui);
                 #[cfg(target_os = "android")]
                 let file = {
                     ui.horizontal_wrapped(|ui| {
@@ -1822,7 +1828,9 @@ impl eframe::App for LeviathanApp {
                 (file, arrangement)
             })
             .inner;
-        let modal_open = self.project_ui.dialog_open() || self.export_ui.dialog_open();
+        let modal_open = self.project_ui.dialog_open()
+            || self.export_ui.dialog_open()
+            || self.heavy_ui.dialog_open();
         if let Some(action) = file.or_else(|| self.project_ui.show_dialog(ctx)) {
             self.apply_project_action(action);
         } else if !modal_open {
@@ -1844,6 +1852,14 @@ impl eframe::App for LeviathanApp {
                 ctx, snapshot, self.fill_active, request,
                 self.android_files.as_ref().and_then(android_files::Files::export_root),
             );
+        }
+        if let Some(request) = self.heavy_ui.show_dialog(
+            ctx,
+            self.selected_pattern,
+            !self.chain.as_slice().is_empty(),
+        ) {
+            let snapshot = self.project_snapshot();
+            self.heavy_ui.start(ctx, snapshot, self.fill_active, request);
         }
 
         let pattern_changed = self.cursor.moved_this_frame;
@@ -2511,6 +2527,169 @@ impl eframe::App for LeviathanApp {
             }
         }
     }
+}
+
+#[cfg(not(target_os = "android"))]
+const CLI_USAGE: &str = "\
+Usage:
+  leviathan-app
+  leviathan-app --export-heavy <project.leviathan.json | --starter> <out_dir> [options]
+
+Options:
+  --chain               Export the project's song chain instead of a single pattern
+  --pattern <index>     Select pattern index (decimal or 0x hex) for pattern export
+  --name <score_name>   Score identifier (default: derived from output folder or project)
+  --compile-c           Invoke hvcc (-g c) to emit C/C++ sources under <out_dir>/heavy/c
+  --hvcc <path>         Explicit path to the hvcc executable (implies --compile-c)
+  --fill                Evaluate baseline transport with FILL active
+  -h, --help            Print this usage summary";
+
+#[cfg(not(target_os = "android"))]
+pub fn try_run_cli<I: IntoIterator<Item = String>>(args: I) -> Result<bool, String> {
+    let args: Vec<String> = args.into_iter().collect();
+    if args.is_empty() {
+        return Ok(false);
+    }
+    if args.len() == 1 && matches!(args[0].as_str(), "-h" | "--help") {
+        println!("{CLI_USAGE}");
+        return Ok(true);
+    }
+    if args[0] != "--export-heavy" {
+        return Err(format!("Unknown argument {:?}\n\n{CLI_USAGE}", args[0]));
+    }
+    if args.iter().any(|a| matches!(a.as_str(), "-h" | "--help")) {
+        println!("{CLI_USAGE}");
+        return Ok(true);
+    }
+    if args.len() < 3 {
+        return Err(format!(
+            "--export-heavy requires <project.leviathan.json | --starter> and <out_dir>\n\n{CLI_USAGE}"
+        ));
+    }
+
+    let project_arg = &args[1];
+    let destination = std::path::PathBuf::from(&args[2]);
+    let mut source = export::ExportSource::Pattern;
+    let mut pattern_override: Option<usize> = None;
+    let mut score_name: Option<String> = None;
+    let mut compile_c = false;
+    let mut hvcc_path: Option<std::path::PathBuf> = None;
+    let mut fill = false;
+
+    let mut idx = 3;
+    while idx < args.len() {
+        match args[idx].as_str() {
+            "--chain" => {
+                source = export::ExportSource::Chain;
+                idx += 1;
+            }
+            "--pattern" => {
+                let raw = args
+                    .get(idx + 1)
+                    .ok_or_else(|| "--pattern requires a pattern index".to_string())?;
+                let parsed = if let Some(hex) = raw.strip_prefix("0x").or_else(|| raw.strip_prefix("0X")) {
+                    usize::from_str_radix(hex, 16)
+                } else {
+                    raw.parse::<usize>()
+                }
+                .map_err(|_| format!("Invalid pattern index {raw:?}"))?;
+                pattern_override = Some(parsed);
+                source = export::ExportSource::Pattern;
+                idx += 2;
+            }
+            "--name" => {
+                let raw = args
+                    .get(idx + 1)
+                    .ok_or_else(|| "--name requires a score name".to_string())?;
+                score_name = Some(raw.clone());
+                idx += 2;
+            }
+            "--compile-c" => {
+                compile_c = true;
+                idx += 1;
+            }
+            "--hvcc" => {
+                let raw = args
+                    .get(idx + 1)
+                    .ok_or_else(|| "--hvcc requires an executable path".to_string())?;
+                hvcc_path = Some(std::path::PathBuf::from(raw));
+                compile_c = true;
+                idx += 2;
+            }
+            "--fill" => {
+                fill = true;
+                idx += 1;
+            }
+            other => {
+                return Err(format!("Unknown --export-heavy flag {other:?}\n\n{CLI_USAGE}"));
+            }
+        }
+    }
+
+    let mut loaded = if project_arg == "--starter" {
+        project::Project {
+            bpm: 132.0,
+            master_send: 0.25,
+            delay_mode: DelayMode::default(),
+            bender_params: BenderParams::default(),
+            lane_mix: LaneMix::default(),
+            lane_patches: calibrated_lane_patches(),
+            patterns: vec![starter_electro_pattern()],
+            selected_pattern: 0,
+            chain: PatternChain::default(),
+            samples: core::array::from_fn(|_| None),
+            sample_regions: Default::default(),
+            custom_shader: None,
+            voice_calibration: true,
+            instruments: Default::default(),
+        }
+    } else {
+        project::load(std::path::Path::new(project_arg))?
+    };
+
+    if let Some(pat) = pattern_override {
+        if pat >= loaded.patterns.len() {
+            return Err(format!(
+                "Pattern index {pat} out of range (project has {} patterns)",
+                loaded.patterns.len()
+            ));
+        }
+        loaded.selected_pattern = pat;
+    }
+
+    let derived_name = score_name.unwrap_or_else(|| {
+        destination
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .filter(|s| !heavy::sanitize_score_name(s).is_empty())
+            .unwrap_or_else(|| "leviathan".to_string())
+    });
+
+    let report = heavy::export_heavy_bundle(
+        &loaded,
+        fill,
+        &heavy::HeavyRequest {
+            settings: heavy::HeavySettings {
+                source,
+                score_name: derived_name,
+                compile_c,
+                hvcc_path,
+            },
+            destination: destination.clone(),
+        },
+    )
+    .map_err(|err| err.to_string())?;
+
+    println!(
+        "Exported Heavy score {} -> {} (CMake: {}, factory: {}, {:.2} BPM, gain {:.2}x)",
+        report.namespace,
+        destination.display(),
+        report.cmake_score_entry,
+        report.factory_symbol,
+        report.bpm,
+        report.recommended_gain
+    );
+    Ok(true)
 }
 
 #[cfg(not(target_os = "android"))]
