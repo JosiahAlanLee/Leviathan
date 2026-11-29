@@ -53,6 +53,21 @@ For the experimental ARM64 tablet build, see the [Android preview build and smok
 - In **Voice / Trig** (F2), **Use note gates** gives KICK, FM4, SUB, AIR, ACID and CHRD a short release at gate-off. Consecutive 100% gate steps get separate attacks. Select **Lane … one-shot** for the full decay on that lane. New projects enable note gates. Existing projects open with their saved behavior and can enable the control in F2.
 - **Export WAV...** bounces the selected pattern or full chain with the same timing and mixer as live playback. Optional aligned stereo stems include each lane's delay contribution and a shared `bend.wav` return when a lane has a BEND send. These taps precede master DC blocking and limiting. Export starts with an empty tank. With Freeze enabled, the first BEND send starts a 25 ms capture ramp and the tank then holds that sound.
 
+## Heavy Score Export (UZDoom)
+
+- Click **Export Heavy…** in the top session bar (beside **Export WAV…**) to export the selected pattern or song chain into a clean-room Pure Data 0.57 / Heavy (`hvcc 0.17.3`) score folder ready for UZDoom's `NRHeavyDSP` runtime.
+- Every exported folder writes `nr_score.pd`, six topological lane abstractions (`nr_lane0_<slug>.pd` through `nr_lane5_<slug>.pd`), and `uzdoom_manifest.json` with calibrated host loudness trim, BPM, loop geometry, and the five `@hv_param` game receivers (`nr_section`, `nr_intensity`, `nr_menace`, `nr_room`, `nr_seed`) matching UZDoom's `hv_stringToHash` IDs (`0x98F7B925`, `0x53D4722D`, `0xF0309589`, `0xF1CF7D4C`, `0xBB04757C`), `< 110 Hz` mono sub crossover, `22 Hz` DC high-pass, Padé `tanh` soft limiter, and stereo `dac~ 1 2` output (`0` `noise~` / `random` / `expr~` objects).
+- Enable **Compile C/C++ sources with hvcc (`-g c`)** when `hvcc` is installed on `PATH` (or pointed to by `LEVIATHAN_HVCC`) to emit `heavy/c/Heavy_<namespace>.{h,hpp,cpp}` and `HvHeavy.h` directly alongside the `.pd` score suite for `-DHV_SIMD_NONE=1` `48 kHz` / `64`-frame engine builds.
+- Headless builds can export directly from the command line without opening a window:
+
+```bash
+# Export Pure Data + Heavy C/C++ sources for a saved project's song chain
+cargo run --release -p leviathan-app -- \
+  --export-heavy session.leviathan.json nr_cistern --chain --name cistern --compile-c
+```
+
+Copy the exported folder into `src/nr_score_pd/<score_name>/` in UZDoom (adding `"nr_<score_name>:<score_name>"` to `NR_SCORES` in `src/nr_score_pd/CMakeLists.txt` and the `nr_heavy_dsp_entry` row from `uzdoom_manifest.json` to `Scores[]` in `src/nr_heavy_dsp.cpp`), or link `heavy/c/Heavy_nr_<score_name>.cpp` directly into `nr_heavy_dsp`.
+
 ## Capture, Sample Processing & ByteBus
 
 - In **Samples** (F5), open **Capture sample** to record a lane after mute, level and pan, or the BEND return before the master limiter. Choose a duration and click **Arm capture**. Recording starts on a transport beat and fills one stereo project slot of up to 192,000 frames (four seconds at 48 kHz).
