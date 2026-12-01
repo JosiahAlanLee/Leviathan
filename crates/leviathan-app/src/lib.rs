@@ -16,6 +16,7 @@ mod kit;
 mod kit_ui;
 mod lane_mix;
 mod link;
+mod bytebus_lan;
 mod locks_ui;
 mod master_ui;
 mod midi;
@@ -238,6 +239,10 @@ struct LeviathanApp {
     lane_patches: [LanePatch; NUM_LANES],
     master_meters: MasterMeters,
     sound_link: SoundLinkBridge,
+    bytebus_lan: bytebus_lan::Lan,
+    lan_publications: u64,
+    lan_last: Option<u8>,
+    lan_refreshed: Option<std::time::Instant>,
     midi: MidiControls,
     midi_target: MidiTarget,
     play_request: u64,
@@ -371,6 +376,10 @@ impl LeviathanApp {
             lane_patches: calibrated_lane_patches(),
             master_meters: MasterMeters::default(),
             sound_link: SoundLinkBridge::default(),
+            bytebus_lan: bytebus_lan::Lan::default(),
+            lan_publications: 0,
+            lan_last: None,
+            lan_refreshed: None,
             midi,
             midi_target: MidiTarget::default(),
             play_request: 0,
@@ -1726,6 +1735,7 @@ impl eframe::App for LeviathanApp {
                     *peak = peak.max(gate);
                 }
                 self.latest_cv = telemetry.cv;
+                self.lan_publications = telemetry.bus_publications;
                 self.midi.clock_bpm = telemetry.midi_clock_bpm;
                 self.latest_scope = telemetry.scope;
                 self.latest_song = telemetry.song;
@@ -1919,6 +1929,16 @@ impl eframe::App for LeviathanApp {
         self.advance_offline_transport(now);
 
         self.sound_link.emit_frame(&self.latest_cv, self.playing);
+        let local_word = (self.offline_player.is_none() && self.latest_cv.run_v > 2.5).then(|| {
+            self.latest_cv.bytebus_v[..8].iter().enumerate().fold(0u8, |w,(i,v)|w|(u8::from(*v>5.0)<<i))
+        });
+        let remote_word = self.bytebus_lan.tick(ctx, local_word, self.lan_publications);
+        let lan_now = std::time::Instant::now();
+        if remote_word != self.lan_last || (remote_word.is_some() && self.lan_refreshed.is_none_or(|t|lan_now.duration_since(t)>=std::time::Duration::from_millis(100))) {
+            self.lan_last = remote_word;
+            self.lan_refreshed = Some(lan_now);
+            self.send_audio(AudioCommand::SetLanWord(remote_word));
+        }
         let mut visual_cv = self.latest_cv;
         if telemetry_generation == self.project_generation {
             for (gate, peak) in visual_cv.gate_v.iter_mut().zip(visual_gates) {
@@ -2017,6 +2037,7 @@ impl eframe::App for LeviathanApp {
                 });
                 ui.separator();
                 self.sound_link.draw_controls(ui);
+                self.bytebus_lan.draw(ui);
                 ui.separator();
                 if let Some(preview) = preview {
                     if ui
