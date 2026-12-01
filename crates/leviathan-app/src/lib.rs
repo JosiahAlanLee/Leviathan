@@ -17,6 +17,7 @@ mod kit_ui;
 mod lane_mix;
 mod link;
 mod bytebus_lan;
+mod bytebus_studio;
 mod locks_ui;
 mod master_ui;
 mod midi;
@@ -240,6 +241,7 @@ struct LeviathanApp {
     master_meters: MasterMeters,
     sound_link: SoundLinkBridge,
     bytebus_lan: bytebus_lan::Lan,
+    bytebus_studio: bytebus_studio::StudioUi,
     lan_publications: u64,
     lan_last: Option<u8>,
     lan_refreshed: Option<std::time::Instant>,
@@ -377,6 +379,7 @@ impl LeviathanApp {
             master_meters: MasterMeters::default(),
             sound_link: SoundLinkBridge::default(),
             bytebus_lan: bytebus_lan::Lan::default(),
+            bytebus_studio: bytebus_studio::StudioUi::default(),
             lan_publications: 0,
             lan_last: None,
             lan_refreshed: None,
@@ -2038,6 +2041,7 @@ impl eframe::App for LeviathanApp {
                 ui.separator();
                 self.sound_link.draw_controls(ui);
                 self.bytebus_lan.draw(ui);
+                self.bytebus_studio.draw(ui);
                 ui.separator();
                 if let Some(preview) = preview {
                     if ui
