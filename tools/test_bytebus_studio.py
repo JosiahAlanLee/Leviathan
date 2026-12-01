@@ -2,6 +2,9 @@ import copy
 import json
 from pathlib import Path
 import socket
+import subprocess
+import sys
+import time
 import tempfile
 import unittest
 from bytebus_lan import Frame
@@ -61,6 +64,80 @@ class StudioTest(unittest.TestCase):
             raw,src=dst.recvfrom(41)
             self.assertEqual(src,out.getsockname())
             self.assertEqual((Frame.unpack(raw).stream,Frame.unpack(raw).word),(102,0))
+    def test_live_relay_repatch(self):
+        # Real independent process, three bound peers, stable destination stream.
+        # No timing assertions tighter than the protocol's lease.
+        with tempfile.TemporaryDirectory() as tmp, \
+             socket.socket(socket.AF_INET,socket.SOCK_DGRAM) as a, \
+             socket.socket(socket.AF_INET,socket.SOCK_DGRAM) as b, \
+             socket.socket(socket.AF_INET,socket.SOCK_DGRAM) as c:
+            for peer in (a,b,c):
+                peer.bind(("127.0.0.1",0))
+                peer.settimeout(.05)
+            with socket.socket(socket.AF_INET,socket.SOCK_DGRAM) as probe:
+                probe.bind(("127.0.0.1",0))
+                addr=probe.getsockname()
+            d=fixture()
+            d["bind"]=f"{addr[0]}:{addr[1]}"
+            for node,peer in zip(d["nodes"],(a,b,c)):
+                host,port=peer.getsockname()
+                node["endpoint"]=f"{host}:{port}"
+            session=Path(tmp)/"studio.json"
+            status=Path(str(session)+".status.json")
+            atomic_json(session,d)
+            script=Path(__file__).resolve().with_name("bytebus_studio.py")
+            process=subprocess.Popen([sys.executable,str(script),str(session)],
+                                     stdout=subprocess.DEVNULL,stderr=subprocess.PIPE)
+            sequence=0
+            def pump(wanted,revision,expect_error=False):
+                nonlocal sequence
+                deadline=time.monotonic()+5
+                while time.monotonic()<deadline:
+                    self.assertIsNone(process.poll(),"Relay process exited")
+                    sequence+=1
+                    a.sendto(Frame(0,1,101,sequence,0,sequence).pack(),addr)
+                    c.sendto(Frame(165,3,303,sequence,0,sequence).pack(),addr)
+                    try:
+                        wire,origin=b.recvfrom(41)
+                        frame=Frame.unpack(wire)
+                    except socket.timeout:
+                        continue
+                    if origin!=addr or frame.stream!=102 or frame.word!=wanted:
+                        continue
+                    try:
+                        state=load(status)
+                    except (OSError,ValueError):
+                        continue
+                    if state["revision"]==revision and bool(state["error"])==expect_error:
+                        return frame
+                self.fail(f"Relay did not produce expected word {wanted}, revision {revision}")
+            try:
+                first=pump(0,1)
+                d["revision"]=2
+                d["routes"][0].update(source=3,operation="invert")
+                atomic_json(session,d)
+                second=pump(90,2)
+                self.assertEqual(first.session,second.session)
+                self.assertGreater(second.seq,first.seq)
+                invalid=copy.deepcopy(d)
+                invalid["revision"]=3
+                invalid["routes"][0]["source"]=2
+                atomic_json(session,invalid)
+                third=pump(90,2,True)
+                self.assertEqual(third.session,second.session)
+                d["revision"]=4
+                d["routes"]=[]
+                atomic_json(session,d)
+                fourth=pump(None,4)
+                self.assertEqual(fourth.session,first.session)
+            finally:
+                process.terminate()
+                try:
+                    process.communicate(timeout=3)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+                    process.communicate()
+
     def test_atomic_file(self):
         with tempfile.TemporaryDirectory() as d:
             p=Path(d)/"session.json"
