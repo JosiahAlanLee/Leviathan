@@ -56,6 +56,7 @@ pub enum AudioCommand {
     SetOtis(OtisSettings),
     SetOversample(OversampleSettings),
     SetRackRouting(RackRouting),
+    SetLanWord(Option<u8>),
     SetShaderRoute(shader_bus::Route),
     ShaderReply(shader_bus::Reply),
     ClearShaderField,
@@ -321,6 +322,7 @@ pub struct AudioTelemetry {
     pub capture_beats_left: Option<f64>,
     pub transport_position: (f64, usize),
     pub routed_byte: Option<u8>,
+    pub bus_publications: u64,
     pub echo_timing: echo::Timing,
     pub kit_sounding: [u8; NUM_LANES],
     /// Tempo of an incoming MIDI clock while it is followed and running.
@@ -355,6 +357,10 @@ struct RtAudioWorker {
     tel_tx: rtrb::Producer<AudioTelemetry>,
     tel_divider: u32,
     last_reported_gates: [f32; NUM_LANES],
+    lan_word: Option<u8>,
+    lan_remaining: u32,
+    bus_publications: u64,
+    bus_clock_high: bool,
     generation: u64,
     play_request: u64,
     midi_events: Option<MidiReceiver>,
@@ -440,6 +446,10 @@ impl RtAudioWorker {
             tel_tx,
             tel_divider: 0,
             last_reported_gates: [0.0; NUM_LANES],
+            lan_word: None,
+            lan_remaining: 0,
+            bus_publications: 0,
+            bus_clock_high: false,
             generation: 0,
             play_request: 0,
             midi_events,
@@ -511,6 +521,10 @@ impl RtAudioWorker {
                 AudioCommand::SetBbus(bbus) => self.synth.set_bbus_grit_lanes(bbus.grit_lanes()),
                 AudioCommand::SetOtis(otis) => self.synth.set_otis_warm_tables(otis.warm_tables),
                 AudioCommand::SetOversample(o) => self.synth.set_alias_grit_lanes(o.grit_lanes()),
+                AudioCommand::SetLanWord(word) => {
+                    self.lan_word = word;
+                    self.lan_remaining = if word.is_some() { (self.player.evaluator.config.sample_rate * 0.75) as u32 } else { 0 };
+                }
                 AudioCommand::SetRackRouting(routing) => {
                     if self.synth.set_routing(routing) {
                         self.shader_lookup = routing.bytebus;
@@ -930,6 +944,15 @@ impl RtAudioWorker {
         let (cv, retrigger) = self
             .player
             .step_sample(&self.patterns[..self.pattern_count]);
+        if cv.run_v > 2.5 {
+            let high = cv.bytebus_v[8] > 5.0;
+            if high && !self.bus_clock_high {
+                self.bus_publications = self.bus_publications.saturating_add(1);
+            }
+            self.bus_clock_high = high;
+        }
+        if self.lan_remaining > 0 { self.lan_remaining -= 1; }
+        else { self.lan_word = None; }
         let render_cv = if self.midi_preview.iter().any(Option::is_some) {
             self.midi_frame(cv, retrigger)
         } else {
@@ -956,8 +979,8 @@ impl RtAudioWorker {
         let mut samples = self.takes.samples();
         samples.kit = Some(&self.kit);
         samples.ot2_frame = shader_return.address;
-        let (pair, capture) = self.synth.render_session_with_echo(
-            &render_cv, &samples, tap, &mut self.echo_storage,
+        let (pair, capture) = self.synth.render_session_with_lan_word(
+            &render_cv, &samples, tap, &mut self.echo_storage, self.lan_word,
         );
         if let Some(recorder) = self.recorder.as_mut().filter(|_| tap.is_some()) {
             recorder.push(capture);
@@ -994,6 +1017,7 @@ impl RtAudioWorker {
                         .cursor_position(&self.patterns[..self.pattern_count])
                 },
                 routed_byte: self.synth.routed_byte(),
+                bus_publications: self.bus_publications,
                 echo_timing: self.synth.echo_timing(),
                 kit_sounding: self.synth.kit_sounding(),
                 midi_clock_bpm: self.clock.bpm.filter(|_| self.clock.active(self.sample_clock)),

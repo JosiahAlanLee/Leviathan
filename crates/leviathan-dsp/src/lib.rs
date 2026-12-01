@@ -1283,6 +1283,17 @@ impl SynthRack {
         (master, sample)
     }
 
+    /// Live network input is a held byte; the local clock still controls registers.
+    /// An expired/disconnected source falls back to the local tracker word.
+    pub fn render_session_with_lan_word(
+        &mut self, cv: &CvFrame, samples: &CaptureSamples<'_>, tap: Option<CaptureTap>,
+        echo_storage: &mut [[f32; 2]], word: Option<u8>,
+    ) -> ((f32, f32), [f32; 2]) {
+        let bus = if cv.run_v > 2.5 { word.or_else(|| bbus::tracker_word(cv)) } else { None };
+        let (master, _, sample) = self.render_mix(cv, None, None, bus, samples, tap, echo_storage);
+        (master, sample)
+    }
+
     pub fn render_session_with_stems(
         &mut self,
         cv: &CvFrame,
