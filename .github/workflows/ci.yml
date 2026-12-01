@@ -48,7 +48,9 @@ jobs:
 
       - name: ByteBus LAN reference conformance
         if: runner.os == 'Linux'
-        run: python3 tools/test_bytebus_lan.py
+        run: |
+          python3 tools/test_bytebus_lan.py
+          python3 tools/test_bytebus_studio.py
 
       - name: Run unit tests across all crates
         run: cargo test --workspace

@@ -1,0 +1,147 @@
+import copy
+import json
+from pathlib import Path
+import socket
+import subprocess
+import sys
+import time
+import tempfile
+import unittest
+from bytebus_lan import Frame
+from bytebus_studio import Studio, validate, atomic_json, load
+
+def fixture():
+    return dict(version=1, revision=1, name="Test", bind="127.0.0.1:9488",
+                nodes=[dict(id=i, name=f"Node {i}", endpoint=f"127.0.0.1:{9488+i}",tx=i,rx=100+i) for i in range(1,4)],
+                routes=[dict(source=1,destination=2,operation="identity",mask=255)])
+
+class StudioTest(unittest.TestCase):
+    def test_validation(self):
+        for change in (lambda d:d["routes"].append(dict(d["routes"][0])),
+                       lambda d:d["routes"][0].update(source=2),
+                       lambda d:d["nodes"][1].update(endpoint=d["nodes"][0]["endpoint"]),
+                       lambda d:d["nodes"][0].update(endpoint="8.8.8.8:9489"),
+                       lambda d:d["routes"][0].update(mask=256)):
+            d=fixture()
+            change(d)
+            with self.assertRaises(ValueError):
+                validate(d)
+    def test_stable_destination_and_repatch(self):
+        d=fixture()
+        s=Studio(d, 1.)
+        s.ingest(Frame(0,1,10,1,0,0).pack(), ("127.0.0.1",9489),1.)
+        self.assertEqual(s.word(2,1.1),0)
+        old=s.outputs[2].frame(0,1.1)
+        s.ingest(Frame(165,3,30,1,0,0).pack(), ("127.0.0.1",9491),1.1)
+        d["revision"]=2
+        d["routes"][0].update(source=3, operation="invert")
+        s.apply(d,1.2)
+        new=s.outputs[2].frame(s.word(2,1.2),1.2)
+        self.assertEqual((new.word,new.stream,new.session,new.seq),(90,102,old.session,old.seq+1))
+        self.assertIsNone(s.word(2,1.9))
+        # Invalid replacement never changes the live graph.
+        bad=copy.deepcopy(d);bad["routes"][0]["source"]=2
+        with self.assertRaises(ValueError):s.apply(bad,2)
+        self.assertEqual(s.writers[2]["source"],3)
+    def test_wrong_source_and_duplicates(self):
+        s=Studio(fixture(),1)
+        wire=Frame(1,1,10,1,0,0).pack()
+        s.ingest(wire,("127.0.0.1",9491),1)
+        self.assertIsNone(s.word(2,1))
+        s.ingest(wire,("127.0.0.1",9489),1)
+        s.ingest(wire,("127.0.0.1",9489),1.6)
+        self.assertIsNone(s.word(2,1.8))
+        s.ingest(Frame(2,1,10,4,0,2).pack(),("127.0.0.1",9489),2)
+        self.assertEqual(s.status(2)["nodes"][0]["gaps"],2)
+    def test_udp_outputs(self):
+        with socket.socket(socket.AF_INET,socket.SOCK_DGRAM) as out, socket.socket(socket.AF_INET,socket.SOCK_DGRAM) as dst:
+            out.bind(("127.0.0.1",0));dst.bind(("127.0.0.1",0));dst.settimeout(1)
+            d=fixture();d["bind"]="127.0.0.1:"+str(out.getsockname()[1])
+            d["nodes"][1]["endpoint"]="127.0.0.1:"+str(dst.getsockname()[1])
+            s=Studio(d,1)
+            s.ingest(Frame(0,1,1,1,0,0).pack(),("127.0.0.1",9489),1)
+            s.tick(out,1.1)
+            raw,src=dst.recvfrom(41)
+            self.assertEqual(src,out.getsockname())
+            self.assertEqual((Frame.unpack(raw).stream,Frame.unpack(raw).word),(102,0))
+    def test_live_relay_repatch(self):
+        # Real independent process, three bound peers, stable destination stream.
+        # No timing assertions tighter than the protocol's lease.
+        with tempfile.TemporaryDirectory() as tmp, \
+             socket.socket(socket.AF_INET,socket.SOCK_DGRAM) as a, \
+             socket.socket(socket.AF_INET,socket.SOCK_DGRAM) as b, \
+             socket.socket(socket.AF_INET,socket.SOCK_DGRAM) as c:
+            for peer in (a,b,c):
+                peer.bind(("127.0.0.1",0))
+                peer.settimeout(.05)
+            with socket.socket(socket.AF_INET,socket.SOCK_DGRAM) as probe:
+                probe.bind(("127.0.0.1",0))
+                addr=probe.getsockname()
+            d=fixture()
+            d["bind"]=f"{addr[0]}:{addr[1]}"
+            for node,peer in zip(d["nodes"],(a,b,c)):
+                host,port=peer.getsockname()
+                node["endpoint"]=f"{host}:{port}"
+            session=Path(tmp)/"studio.json"
+            status=Path(str(session)+".status.json")
+            atomic_json(session,d)
+            script=Path(__file__).resolve().with_name("bytebus_studio.py")
+            process=subprocess.Popen([sys.executable,str(script),str(session)],
+                                     stdout=subprocess.DEVNULL,stderr=subprocess.PIPE)
+            sequence=0
+            def pump(wanted,revision,expect_error=False):
+                nonlocal sequence
+                deadline=time.monotonic()+5
+                while time.monotonic()<deadline:
+                    self.assertIsNone(process.poll(),"Relay process exited")
+                    sequence+=1
+                    a.sendto(Frame(0,1,101,sequence,0,sequence).pack(),addr)
+                    c.sendto(Frame(165,3,303,sequence,0,sequence).pack(),addr)
+                    try:
+                        wire,origin=b.recvfrom(41)
+                        frame=Frame.unpack(wire)
+                    except socket.timeout:
+                        continue
+                    if origin!=addr or frame.stream!=102 or frame.word!=wanted:
+                        continue
+                    try:
+                        state=load(status)
+                    except (OSError,ValueError):
+                        continue
+                    if state["revision"]==revision and bool(state["error"])==expect_error:
+                        return frame
+                self.fail(f"Relay did not produce expected word {wanted}, revision {revision}")
+            try:
+                first=pump(0,1)
+                d["revision"]=2
+                d["routes"][0].update(source=3,operation="invert")
+                atomic_json(session,d)
+                second=pump(90,2)
+                self.assertEqual(first.session,second.session)
+                self.assertGreater(second.seq,first.seq)
+                invalid=copy.deepcopy(d)
+                invalid["revision"]=3
+                invalid["routes"][0]["source"]=2
+                atomic_json(session,invalid)
+                third=pump(90,2,True)
+                self.assertEqual(third.session,second.session)
+                d["revision"]=4
+                d["routes"]=[]
+                atomic_json(session,d)
+                fourth=pump(None,4)
+                self.assertEqual(fourth.session,first.session)
+            finally:
+                process.terminate()
+                try:
+                    process.communicate(timeout=3)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+                    process.communicate()
+
+    def test_atomic_file(self):
+        with tempfile.TemporaryDirectory() as d:
+            p=Path(d)/"session.json"
+            atomic_json(p,fixture());self.assertEqual(load(p),fixture())
+
+if __name__ == "__main__":
+    unittest.main()
