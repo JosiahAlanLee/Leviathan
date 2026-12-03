@@ -72,6 +72,7 @@ pub struct InstrumentSettings {
     pub sampler_window: SamplerWindow,
     pub lane_sweeps: [Option<LaneSweep>; NUM_LANES],
     pub release_spillover: u8,
+    pub heavy_calibration: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -285,6 +286,8 @@ struct InstrumentFile {
     lane_sweeps: [Option<StoredLaneSweep>; NUM_LANES],
     #[serde(skip_serializing_if = "is_zero_mask")]
     release_spillover: u8,
+    #[serde(skip_serializing_if = "is_false")]
+    heavy_calibration: bool,
 }
 
 impl InstrumentFile {
@@ -302,6 +305,7 @@ impl InstrumentFile {
             && sampler_window_off(&self.sampler_window)
             && lane_sweeps_empty(&self.lane_sweeps)
             && is_zero_mask(&self.release_spillover)
+            && !self.heavy_calibration
     }
 }
 
@@ -838,6 +842,7 @@ impl ProjectFile {
                 sampler_window: self.instruments.sampler_window,
                 lane_sweeps,
                 release_spillover: self.instruments.release_spillover,
+                heavy_calibration: self.instruments.heavy_calibration,
             },
         })
     }
@@ -992,6 +997,7 @@ pub fn encode(project: Project) -> Result<Vec<u8>, String> {
             sampler_window: project.instruments.sampler_window,
             lane_sweeps: project.instruments.lane_sweeps.map(|slot| slot.map(StoredLaneSweep)),
             release_spillover: project.instruments.release_spillover,
+            heavy_calibration: project.instruments.heavy_calibration,
         },
     };
     let mut bytes = serde_json::to_vec(&project).map_err(|error| error.to_string())?;
@@ -1298,7 +1304,7 @@ mod tests {
         use leviathan_core::rack_routing::LaneInput;
 
         let path = std::env::temp_dir().join(format!("leviathan-wave8-{}.leviathan.json", std::process::id()));
-        let mut patterns = vec![Pattern::default(); PATTERN_BANK_CAPACITY];
+        let mut patterns = vec![Pattern::default(); LEGACY_PATTERN_CAPACITY];
         patterns[0].automation[1].byte_override = true;
         patterns[0].automation[2].byte_word = 0x80;
         let mut instruments = InstrumentSettings {
@@ -1306,8 +1312,8 @@ mod tests {
             echo: echo::Params { esp: esp::Mode::Rate128, sync: echo::Sync::ByteBus, echo_mix: 0.4, ..echo::Params::default() },
             ..InstrumentSettings::default()
         };
-        for i in 0..SLOTS {
-            instruments.kit.samples[i] = Some(KitSample::new(format!("Drum {i}"), 44_100 + i as u32, vec![2048 - i as i16; MAX_KIT_FRAMES / SLOTS]).unwrap());
+        for i in 0..CLASSIC_SLOTS {
+            instruments.kit.samples[i] = Some(KitSample::new(format!("Drum {i}"), 44_100 + i as u32, vec![2048 - i as i16; MAX_KIT_FRAMES / CLASSIC_SLOTS]).unwrap());
         }
         instruments.kit.params[7].reverse = true;
         instruments.kit.lanes[0].bytebus = true;
@@ -1345,7 +1351,7 @@ mod tests {
         assert_eq!(loaded.instruments.echo.esp, esp::Mode::Rate128);
         assert_eq!(loaded.patterns[0].automation[1].fixed_byte(), Some(0));
         assert_eq!(loaded.patterns[0].automation[2].fixed_byte(), Some(0x80));
-        assert_eq!(loaded.instruments.kit.samples[7].as_ref().unwrap().pcm, vec![2041; MAX_KIT_FRAMES / SLOTS]);
+        assert_eq!(loaded.instruments.kit.samples[7].as_ref().unwrap().pcm, vec![2041; MAX_KIT_FRAMES / CLASSIC_SLOTS]);
         assert!(loaded.instruments.kit.params[7].reverse && loaded.instruments.kit.lanes[0].bytebus);
         let old = loaded.instruments.kit.samples[0].as_ref().unwrap().clone();
         let too_big = KitSample::new("Oversized".into(), 48_000, vec![0; old.pcm.len() + 1]).unwrap();

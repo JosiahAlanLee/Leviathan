@@ -1,3 +1,4 @@
+use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::env::VarError;
 use std::sync::{Arc, Mutex};
@@ -397,6 +398,7 @@ struct RtAudioWorker {
     extended_sampler: Option<Arc<ExtendedSampler>>,
     sampler_window: SamplerWindow,
     echo_storage: Box<[[f32; 2]]>,
+    release_tails: Box<RefCell<leviathan_dsp::ReleaseTails>>,
     audition: audition::Player,
     recorder: Option<Recorder>,
     last_playing_beat: Option<f64>,
@@ -488,6 +490,7 @@ impl RtAudioWorker {
             extended_sampler: None,
             sampler_window: SamplerWindow::Off,
             echo_storage: vec![[0.0; 2]; echo::capacity(sample_rate as f32)].into_boxed_slice(),
+            release_tails: Box::default(),
             audition: audition::Player::default(),
             recorder: None,
             last_playing_beat: None,
@@ -1022,6 +1025,7 @@ impl RtAudioWorker {
         samples.kit = Some(&self.kit);
         samples.extended_sampler = self.extended_sampler.as_deref().filter(|sampler| sampler.enabled).map(|sampler| sampler as _);
         samples.sampler_window = self.sampler_window;
+        samples.release_tails = Some(&self.release_tails);
         samples.ot2_frame = shader_return.address;
         let (pair, capture) = self.synth.render_session_with_lan_word(
             &render_cv, &samples, tap, &mut self.echo_storage, self.lan_word,

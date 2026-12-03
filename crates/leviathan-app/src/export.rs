@@ -239,10 +239,13 @@ fn render(
     rack.set_kit_controls(project.instruments.kit.params, project.instruments.kit.lanes);
     rack.set_delay_mode(project.delay_mode);
     rack.reset_master(project.master_send);
+    let tails = (project.instruments.release_spillover != 0)
+        .then(Box::<std::cell::RefCell<leviathan_dsp::ReleaseTails>>::default);
     let mut samples = CaptureSamples {
         kit: Some(&project.instruments.kit),
         extended_sampler: project.instruments.active_extended_sampler().map(|sampler| sampler as _),
         sampler_window: project.instruments.sampler_window,
+        release_tails: tails.as_deref(),
         current: project
             .instruments
             .take
