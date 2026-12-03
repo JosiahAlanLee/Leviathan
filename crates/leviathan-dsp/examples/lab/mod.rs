@@ -485,8 +485,9 @@ pub fn synth_kit(clock: u8) -> Kit {
             * 0.45
             * (-t * 3.2).exp()
     });
+    let mut hits = [kick, snare, closed, open, clap, rim, tom, metal].into_iter();
     Kit {
-        pcm: [kick, snare, closed, open, clap, rim, tom, metal],
+        pcm: std::array::from_fn(|_| hits.next().unwrap_or_default()),
         slots: [otis_kit::Slot::default(); otis_kit::SLOTS],
         lanes: [otis_kit::Lane { clock, velocity: otis_kit::VelocityCurve::Soft, ..Default::default() }; NUM_LANES],
     }

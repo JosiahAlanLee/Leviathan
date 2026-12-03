@@ -405,7 +405,6 @@ struct VoiceState {
     perc: perc::Voice,
     west: west::Voice,
     otis: otis::Voice,
-    kit: otis_kit::Voice,
     otis_twin: otis_twin::TwinVoice,
     bbus: bbus::Voice,
     /// BBUS free-runs its register across note cycles (the original sound).
@@ -447,7 +446,6 @@ impl Default for VoiceState {
             perc: perc::Voice::default(),
             west: west::Voice::default(),
             otis: otis::Voice::default(),
-            kit: otis_kit::Voice::default(),
             otis_twin: otis_twin::TwinVoice::default(),
             bbus: bbus::Voice::default(),
             bbus_grit: false,
@@ -481,7 +479,6 @@ impl VoiceState {
         self.perc = perc::Voice::default();
         self.west = west::Voice::default();
         self.otis = otis::Voice::default();
-        self.kit = otis_kit::Voice::default();
         self.otis_twin = otis_twin::TwinVoice::default();
         self.bbus = bbus::Voice::default();
         self.decimator = oversample::Decimator4::default();
@@ -765,6 +762,7 @@ impl VoiceState {
         routing: &RackRouting,
         routed: &[[f32; 2]; NUM_LANES],
         frame_byte: Option<u8>,
+        kit_voice: &mut otis_kit::Voice,
         kit_slots: &[otis_kit::Slot; otis_kit::SLOTS],
         kit_lane: otis_kit::Lane,
     ) -> [f32; 2] {
@@ -784,6 +782,7 @@ impl VoiceState {
             let switching = self.active_machine != Some(machine);
             if switching {
                 self.reset_synthesis();
+                *kit_voice = otis_kit::Voice::default();
             }
             let attack = gate && (switching || !self.prev_gate || cv.retrigger_mask & (1 << lane) != 0);
             self.prev_gate = gate;
@@ -795,8 +794,11 @@ impl VoiceState {
                 [0.5; 8]
             };
             let velocity = attack.then(|| (cv.velocity_v[lane] / 10.0).clamp(0.0, 1.0));
-            let value = self.kit.step(lane, rate, memory, kit_slots, kit_lane, cv.pitch_v[lane], velocity, &params, frame_byte);
-            return [value * if calibrated { 0.8 } else { 1.0 }; 2];
+            let value = kit_voice.step_stereo(lane, rate, memory, kit_slots, kit_lane, cv.pitch_v[lane], velocity, &params, frame_byte);
+            return value.map(|sample| sample * if calibrated { 0.8 } else { 1.0 });
+        }
+        if self.active_machine == Some(MachineKind::OtisKit) {
+            *kit_voice = otis_kit::Voice::default();
         }
         if input == LaneInput::Instrument {
             return [self.render(
@@ -972,6 +974,7 @@ pub struct SynthRack {
     byte_register: byte_route::Register,
     routed_byte: Option<u8>,
     kit_slots: [otis_kit::Slot; otis_kit::SLOTS],
+    kit_voices: [otis_kit::Voice; NUM_LANES],
     kit_lanes: [otis_kit::Lane; NUM_LANES],
     kit_bytebus: bool,
 }
@@ -1009,6 +1012,7 @@ impl SynthRack {
             byte_register: byte_route::Register::default(),
             routed_byte: None,
             kit_slots: [otis_kit::Slot::default(); otis_kit::SLOTS],
+            kit_voices: Default::default(),
             kit_lanes: [otis_kit::Lane::default(); NUM_LANES],
             kit_bytebus: false,
         }
@@ -1056,6 +1060,7 @@ impl SynthRack {
         self.counter = ByteBusCounter::default();
         self.sweep_state = Default::default();
         self.tail_mask = 0;
+        self.kit_voices = Default::default();
     }
 
     pub fn set_release_spillover(&mut self, lanes: u8) {
@@ -1075,6 +1080,7 @@ impl SynthRack {
         for (lane, voice) in self.voices.iter_mut().enumerate() {
             if self.routing.inputs[lane] != routing.inputs[lane] {
                 voice.reset_synthesis();
+                self.kit_voices[lane] = otis_kit::Voice::default();
                 self.tail_mask &= !(1 << lane);
             }
         }
@@ -1119,12 +1125,12 @@ impl SynthRack {
         }
     }
 
-    pub fn kit_sounding(&self) -> [u8; NUM_LANES] {
-        self.voices.each_ref().map(|voice| voice.kit.sounding())
+    pub fn kit_sounding(&self) -> [u16; NUM_LANES] {
+        self.kit_voices.each_ref().map(otis_kit::Voice::sounding)
     }
 
     pub fn kit_generations(&self) -> [[[Option<u64>; 2]; otis_kit::SLOTS]; NUM_LANES] {
-        self.voices.each_ref().map(|voice| voice.kit.generations())
+        self.kit_voices.each_ref().map(otis_kit::Voice::generations)
     }
 
     pub fn capture_generations(&self) -> [Option<u64>; NUM_LANES] {
@@ -1440,6 +1446,7 @@ impl SynthRack {
                 &self.routing,
                 &lane_dry,
                 held_byte,
+                &mut self.kit_voices[lane],
                 &self.kit_slots,
                 self.kit_lanes[lane],
             );

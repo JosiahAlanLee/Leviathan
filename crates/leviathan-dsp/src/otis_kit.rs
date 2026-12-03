@@ -1,8 +1,10 @@
-//! Eight-slot one-shot player. Sample storage and generations belong to the host.
+//! One-shot kit player. Sample storage and generations belong to the host.
 
 use leviathan_core::SOUND_PARAMS;
 
-pub const SLOTS: usize = 8;
+pub const CLASSIC_SLOTS: usize = 8;
+pub const SLOTS: usize = 16;
+pub const TAMER_HZ: f32 = 3500.0;
 pub const MAX_FRAMES: usize = 1_048_320;
 pub const CHIP_RATES: [f32; 3] = [
     10_000_000.0 / 336.0,
@@ -156,6 +158,9 @@ pub struct Slot {
     pub filter: f32,
     pub start: f32,
     pub reverse: bool,
+    pub pan: f32,
+    pub round_robin: u8,
+    pub tamer: f32,
 }
 
 impl Default for Slot {
@@ -167,6 +172,9 @@ impl Default for Slot {
             filter: 1.0,
             start: 0.0,
             reverse: false,
+            pan: 0.0,
+            round_robin: 0,
+            tamer: 0.0,
         }
     }
 }
@@ -174,7 +182,9 @@ impl Default for Slot {
 impl Slot {
     pub fn is_valid(self) -> bool {
         (-24.0..=24.0).contains(&self.tune)
-            && [self.decay, self.level, self.filter, self.start]
+            && (-1.0..=1.0).contains(&self.pan)
+            && usize::from(self.round_robin) <= SLOTS
+            && [self.decay, self.level, self.filter, self.start, self.tamer]
                 .iter()
                 .all(|v| (0.0..=1.0).contains(v))
     }
@@ -190,6 +200,8 @@ pub struct Sample<'a> {
 pub trait Memory {
     fn current(&self, slot: usize) -> Option<Sample<'_>>;
     fn previous(&self, lane: usize, slot: usize, generation: u64) -> Option<Sample<'_>>;
+
+    fn slot_count(&self) -> usize { CLASSIC_SLOTS }
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -213,6 +225,10 @@ struct Hit {
     head: u8,
     /// Chip samples of silence still to pass through the reconstruction.
     tail: u8,
+    pan: f32,
+    tamer: f32,
+    tamer_a: f32,
+    tamer_low: f32,
 }
 
 const ONE: u64 = 1 << 32;
@@ -295,6 +311,10 @@ impl Hit {
             history: [0.0; TAPS],
             head: 0,
             tail: TAPS as u8,
+            pan: params.pan,
+            tamer: params.tamer * 0.5,
+            tamer_a: (core::f32::consts::TAU * TAMER_HZ / rate).clamp(0.0, 1.0),
+            tamer_low: 0.0,
         }
     }
 
@@ -356,7 +376,11 @@ impl Hit {
                 }
             }
         }
-        let out = self.kernel.map_or(self.held, |kernel| self.reconstruct(kernel));
+        let mut out = self.kernel.map_or(self.held, |kernel| self.reconstruct(kernel));
+        if self.tamer > 0.0 {
+            self.tamer_low += self.tamer_a * (out - self.tamer_low);
+            out += self.tamer * (self.tamer_low - out);
+        }
         self.phase += self.ratio;
         out
     }
@@ -394,15 +418,17 @@ struct Player {
 #[derive(Clone, Debug, Default)]
 pub(super) struct Voice {
     slots: [Player; SLOTS],
+    round_robin: [usize; SLOTS],
+    count: usize,
 }
 
 impl Voice {
-    pub(super) fn sounding(&self) -> u8 {
+    pub(super) fn sounding(&self) -> u16 {
         self.slots
             .iter()
             .enumerate()
             .fold(0, |mask, (slot, state)| {
-                mask | (u8::from(state.hit.generation.is_some() || state.old.generation.is_some())
+                mask | (u16::from(state.hit.generation.is_some() || state.old.generation.is_some())
                     << slot)
             })
     }
@@ -413,7 +439,7 @@ impl Voice {
             .map(|s| [s.hit.generation, s.old.generation])
     }
 
-    pub(super) fn step(
+    pub(super) fn step_stereo(
         &mut self,
         lane: usize,
         sample_rate: f32,
@@ -424,18 +450,37 @@ impl Voice {
         trigger: Option<f32>,
         offset: &[f32; SOUND_PARAMS],
         bus: Option<u8>,
-    ) -> f32 {
+    ) -> [f32; 2] {
+        let count = memory.slot_count().clamp(CLASSIC_SLOTS, SLOTS);
+        if count != self.count {
+            for slot in &mut self.slots[count..] { *slot = Player::default(); }
+            self.round_robin = [0; SLOTS];
+            self.count = count;
+        }
         if let Some(velocity) = trigger {
-            let (slot, pitch) = addressing(
+            let (mut slot, pitch) = addressed_slot(
                 pitch,
                 offset[0],
                 settings.bytebus.then_some(bus.unwrap_or(0)),
+                count,
             );
+            if count > CLASSIC_SLOTS && slots[slot].round_robin != 0 && velocity > 0.0 {
+                let group = slots[slot].round_robin;
+                let mut members = slots[..count].iter().enumerate()
+                    .filter(|(index, candidate)| candidate.round_robin == group && memory.current(*index).is_some());
+                let member_count = members.clone().count();
+                if member_count > 0 {
+                    let next = &mut self.round_robin[usize::from(group) - 1];
+                    slot = members.nth(*next % member_count).unwrap().0;
+                    *next = (*next + 1) % member_count;
+                }
+            }
             if let Some(sample) = memory
                 .current(slot)
                 .filter(|s| s.pcm.len() >= 2 && s.rate != 0)
             {
                 let mut params = slots[slot];
+                if count == CLASSIC_SLOTS { params.tamer = 0.0; }
                 params.tune = (params.tune + 48.0 * (offset[1] - 0.5)).clamp(-24.0, 24.0);
                 for (value, shift) in [
                     &mut params.decay,
@@ -471,23 +516,38 @@ impl Voice {
                 }
             }
         }
-        self.slots
-            .iter_mut()
-            .enumerate()
-            .map(|(slot, voice)| {
+        let mut mix = [0.0; 2];
+        for (slot, voice) in self.slots[..count].iter_mut().enumerate() {
+                let panned = |value, pan| {
+                    if count == CLASSIC_SLOTS { [value; 2] } else { super::stereo_pan(pan).map(|gain| value * gain) }
+                };
                 let current = voice.hit.render(memory, lane, slot);
+                let mut part = panned(current, voice.hit.pan);
                 if voice.fade_left == 0 {
-                    return current;
+                    mix[0] += part[0];
+                    mix[1] += part[1];
+                    continue;
                 }
                 let old = voice.old.render(memory, lane, slot);
+                let old = panned(old, voice.old.pan);
                 let blend = f32::from(voice.fade_left) / f32::from(voice.fade_len);
                 voice.fade_left -= 1;
                 if voice.fade_left == 0 {
                     voice.old = Hit::default();
                 }
-                current + blend * (old - current)
-            })
-            .sum()
+                for (sample, previous) in part.iter_mut().zip(old) {
+                    *sample += blend * (previous - *sample);
+                }
+                mix[0] += part[0];
+                mix[1] += part[1];
+        }
+        mix
+    }
+
+    #[cfg(test)]
+    fn step(&mut self, lane: usize, rate: f32, memory: &dyn Memory, slots: &[Slot; SLOTS], settings: Lane,
+        pitch: f32, trigger: Option<f32>, offset: &[f32; SOUND_PARAMS], bus: Option<u8>) -> f32 {
+        self.step_stereo(lane, rate, memory, slots, settings, pitch, trigger, offset, bus)[0]
     }
 }
 
@@ -504,34 +564,45 @@ fn clock_offset(value: f32) -> i8 {
 /// Authoring inverse for note-addressed hits. Prefer the native-pitch group
 /// (semitones 0..8) and share the same rounding and slot shift as playback.
 pub fn note_for_slot(slot: usize, offset: f32, pitch_zero: i32, key_offset: i32) -> Option<u8> {
-    (slot < SLOTS).then_some(())?;
+    note_for_kit_slot(slot, offset, pitch_zero, key_offset, CLASSIC_SLOTS)
+}
+
+pub fn note_for_kit_slot(slot: usize, offset: f32, pitch_zero: i32, key_offset: i32, count: usize) -> Option<u8> {
+    (slot < count).then_some(())?;
     let base = pitch_zero.checked_sub(key_offset)?;
-    for semi in 0..8 {
+    for semi in 0..count as i32 {
         let note = base.checked_add(semi)?;
-        if (0..=127).contains(&note) && addressing(semi as f32 / 12.0, offset, None).0 == slot {
+        if (0..=127).contains(&note) && addressed_slot(semi as f32 / 12.0, offset, None, count).0 == slot {
             return Some(note as u8);
         }
     }
     None
 }
 
+#[cfg(test)]
 fn addressing(pitch: f32, offset: f32, byte: Option<u8>) -> (usize, f32) {
+    addressed_slot(pitch, offset, byte, CLASSIC_SLOTS)
+}
+
+pub fn addressed_slot(pitch: f32, offset: f32, byte: Option<u8>, count: usize) -> (usize, f32) {
+    let count = count.clamp(CLASSIC_SLOTS, SLOTS) as i32;
     let pitch = if pitch.is_finite() {
         pitch.clamp(-10.0, 10.0)
     } else {
         0.0
     };
     let semitones = (pitch * 12.0 + 0.5 * pitch.signum()) as i32;
-    let shift = (8.0 * (offset - 0.5)).clamp(-4.0, 4.0);
+    let half = count as f32 * 0.5;
+    let shift = (count as f32 * (offset - 0.5)).clamp(-half, half);
     let shift = (shift + 0.5 * shift.signum()) as i32;
     match byte {
         Some(word) => (
-            ((i32::from(word & 7) + shift).rem_euclid(8)) as usize,
+            ((i32::from(word) + shift).rem_euclid(count)) as usize,
             pitch,
         ),
         None => (
-            ((semitones + shift).rem_euclid(8)) as usize,
-            semitones.div_euclid(8) as f32,
+            ((semitones + shift).rem_euclid(count)) as usize,
+            semitones.div_euclid(count) as f32,
         ),
     }
 }
@@ -544,7 +615,7 @@ mod tests {
     fn native_pitch_note_matches_renderer_with_offset_and_shift() {
         for (pitch_zero, key_offset) in [(60, 0), (48, 5)] {
             for shift in [0.0, 0.375, 0.5, 0.875, 1.0] {
-                for slot in 0..SLOTS {
+                for slot in 0..CLASSIC_SLOTS {
                     let note = note_for_slot(slot, shift, pitch_zero, key_offset).unwrap();
                     let pitch = (i32::from(note) + key_offset - pitch_zero) as f32 / 12.0;
                     assert_eq!(addressing(pitch, shift, None), (slot, 0.0));
@@ -665,7 +736,7 @@ mod tests {
                 Some(word),
             );
         }
-        assert!(voice.generations().iter().all(|pair| pair[0] == Some(1)));
+        assert!(voice.generations()[..CLASSIC_SLOTS].iter().all(|pair| pair[0] == Some(1)));
         bank.old = Some(bank.current);
         bank.current = Sample {
             generation: 2,
@@ -800,6 +871,7 @@ mod tests {
             filter: 1.0,
             start: 0.0,
             reverse: false,
+            ..Slot::default()
         };
         assert!(valid.is_valid());
         let mut bad = valid;

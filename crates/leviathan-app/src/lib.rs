@@ -261,7 +261,7 @@ struct LeviathanApp {
     show_waveform: bool,
     visual_sampler: visual_sampler::VisualSampler,
     split_undo: Option<(kit::Kit, kit::Kit)>,
-    kit_sounding: [u8; NUM_LANES],
+    kit_sounding: [u16; NUM_LANES],
     capture_kit_slot: Option<usize>,
     routed_byte: Option<u8>,
     latest_shader: shader_bus::Status,
@@ -1321,7 +1321,7 @@ impl LeviathanApp {
     fn undo_visual_split(&mut self) -> Result<(), String> {
         let (before, after) = self.split_undo.as_ref().ok_or("No sampler split to undo.")?;
         let kit = &self.instruments.kit;
-        if kit.params != after.params || kit.lanes != after.lanes ||
+        if kit.params != after.params || kit.lanes != after.lanes || kit.expanded != after.expanded ||
             !kit.samples.iter().zip(&after.samples).all(|(a, b)|
                 a.as_ref().map(|s| s.generation()) == b.as_ref().map(|s| s.generation()))
         {
@@ -1348,8 +1348,8 @@ impl LeviathanApp {
             return Err("Select a note-addressed OtisKit lane in Voice / Trig or Grid.".into());
         }
         let config = EngineConfig::default();
-        let midi = leviathan_dsp::otis_kit::note_for_slot(
-            slot, patch.params[0], config.pitch_zero, config.key_offset,
+        let midi = leviathan_dsp::otis_kit::note_for_kit_slot(
+            slot, patch.params[0], config.pitch_zero, config.key_offset, self.instruments.kit.slot_count(),
         ).ok_or("No native-pitch note for the selected slot.")?;
         let cell = NoteCell { active: true, midi, velocity: 100, ..NoteCell::default() };
         self.histories[pattern].record_before_edit(cells);

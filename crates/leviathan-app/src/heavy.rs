@@ -326,6 +326,7 @@ struct StepEvent {
     salt: u16,
     sampler_window: Option<(usize, usize)>,
     mix: MixerLock,
+    kit_address: Option<(usize, f32)>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -579,6 +580,10 @@ fn extract_timeline(
                     }).unwrap_or(0..1);
                     Some((window.start, window.end))
                 } else { None };
+                let kit_address = if machine == MachineKind::OtisKit && project.instruments.kit.expanded {
+                    let bytebus = project.instruments.kit.lanes[lane].bytebus;
+                    Some(otis_kit::addressed_slot(cv.pitch_v[lane], params[0], bytebus.then_some(0), otis_kit::SLOTS))
+                } else { None };
                 lanes[lane].push(StepEvent {
                     tick,
                     sub_delay_ms,
@@ -592,6 +597,7 @@ fn extract_timeline(
                     salt: encode_meta_tag(usize::from(salt.max(1))) as u16,
                     sampler_window,
                     mix: cv.mixer_locks[lane],
+                    kit_address,
                 });
                 open_event[lane] = Some((ev_idx, sample));
             }
@@ -690,6 +696,10 @@ fn pitch_to_hz(pitch_v: f32) -> f32 {
 fn compute_velocity(project: &Project, lane: usize, machine: MachineKind, raw_vel: f32) -> f32 {
     if machine != MachineKind::OtisKit {
         return raw_vel.clamp(0.05, 1.0);
+    }
+    if project.instruments.kit.expanded {
+        let curve = project.instruments.kit.lanes[lane].velocity;
+        return otis_kit::velocity_gain_db_with(raw_vel, curve).map_or(0.0, |db| 10.0_f32.powf(db / 20.0));
     }
     let midi_vel = (raw_vel * 127.0).round().clamp(0.0, 127.0);
     if midi_vel <= 0.5 {
@@ -1316,6 +1326,210 @@ fn build_extended_sampler(
 }
 
 #[allow(clippy::too_many_arguments)]
+fn build_expanded_kit(
+    patch: &mut PdPatch, x: i32, y: i32, lane: usize, table_lane: usize,
+    project: &Project, unpack: NodeId, dyn_vel: NodeId, r_byte: NodeId, reset: NodeId,
+) -> [NodeId; 2] {
+    let kit = &project.instruments.kit;
+    let count = kit.slot_count();
+    let lane_settings = kit.lanes[lane];
+    let args = (0..count).map(|slot| slot.to_string()).collect::<Vec<_>>().join(" ");
+    let address = patch.obj(x, y, if lane_settings.bytebus {
+        "expr int($f2 + $f3) % 16"
+    } else { "expr $f2" });
+    patch.connect(unpack, 11, address, 1);
+    if lane_settings.bytebus { patch.connect(r_byte, 0, address, 2); }
+    patch.connect(unpack, 0, address, 0);
+    let requested = patch.obj(x, y + 30, &format!("sel {args}"));
+    let selected = patch.obj(x, y + 90, &format!("sel {args}"));
+    patch.connect(address, 0, requested, 0);
+
+    for group in 1..=count as u8 {
+        let members: Vec<usize> = (0..count)
+            .filter(|&slot| kit.params[slot].round_robin == group && kit.samples[slot].is_some())
+            .collect();
+        if members.is_empty() { continue; }
+        let gx = x + i32::from(group) * 100;
+        let counter = patch.obj(gx, y + 30, "f 0");
+        let fan = patch.obj(gx, y + 56, "t f f");
+        let increment = patch.obj(gx, y + 82, "+ 1");
+        let wrap = patch.obj(gx, y + 110, &format!("mod {}", members.len()));
+        let indices = (0..members.len()).map(|index| index.to_string()).collect::<Vec<_>>().join(" ");
+        let choose = patch.obj(gx, y + 138, &format!("sel {indices}"));
+        patch.connect(counter, 0, fan, 0);
+        patch.connect(fan, 1, increment, 0);
+        patch.connect(increment, 0, wrap, 0);
+        patch.connect(wrap, 0, counter, 1);
+        patch.connect(fan, 0, choose, 0);
+        for (index, slot) in members.into_iter().enumerate() {
+            let actual = patch.msg(gx, y + 167, &slot.to_string());
+            patch.connect(choose, index, actual, 0);
+            patch.connect(actual, 0, selected, 0);
+        }
+        for (slot, params) in kit.params[..count].iter().enumerate() {
+            if params.round_robin == group { patch.connect(requested, slot, counter, 0); }
+        }
+    }
+
+    let mix = [patch.obj(x, y + 670, "+~ 0"), patch.obj(x + 90, y + 670, "+~ 0")];
+    for slot in 0..count {
+        let Some(sample) = &kit.samples[slot] else { continue };
+        let params = kit.params[slot];
+        let sx = x + slot as i32 * 210;
+        if params.round_robin == 0 {
+            let actual = patch.msg(sx, y + 58, &slot.to_string());
+            patch.connect(requested, slot, actual, 0);
+            patch.connect(actual, 0, selected, 0);
+        }
+        let table = format!("nr_l{table_lane}_expanded_kit{slot}");
+        let mut pcm: Vec<f32> = sample.pcm.iter().map(|&value| f32::from(value) / 32768.0).collect();
+        pcm.extend([0.0; 2]);
+        patch.array_graph(sx, y + 200, &table, &pcm);
+        let last = sample.pcm.len() - 1;
+        let trigger = patch.obj(sx, y + 228, "t b b b");
+        patch.connect(selected, slot, trigger, 0);
+        let configure = patch.obj(sx, y + 254, "f 0");
+        patch.connect(unpack, 7, configure, 1);
+        patch.connect(trigger, 2, configure, 0);
+        let start = patch.obj(sx, y + 282, &format!(
+            "expr min({}\\, int({last} * min(1\\, max(0\\, {:.8} + 2 * ($f1 - 0.5)))))", last - 1, params.start
+        ));
+        patch.connect(configure, 0, start, 0);
+        let reverse = u8::from(params.reverse);
+        let backwards = format!("(({reverse} == 0 && $f2 >= 0.75) || ({reverse} == 1 && $f2 < 0.75))");
+        let from = patch.obj(sx, y + 310, &format!("expr if({backwards}\\, {last}\\, $f1)"));
+        let to = patch.obj(sx + 90, y + 310, &format!("expr if({backwards}\\, $f1\\, {last})"));
+        for node in [from, to] {
+            patch.connect(start, 0, node, 0);
+            patch.connect(unpack, 8, node, 1);
+        }
+        let duration = patch.obj(sx, y + 338, &format!(
+            "expr (({last} + 1 - $f1) * 1000.0 / {}) / pow(2\\, $f2 + min(24\\, max(-24\\, {:.8} + 48 * ($f3 - 0.5))) / 12)",
+            sample.rate, params.tune
+        ));
+        patch.connect(start, 0, duration, 0);
+        patch.connect(unpack, 12, duration, 1);
+        patch.connect(unpack, 4, duration, 2);
+        let begin = patch.obj(sx, y + 368, "f 0");
+        let destination = patch.obj(sx + 65, y + 368, "f 0");
+        let ramp = patch.obj(sx + 65, y + 396, "pack f f");
+        let playhead = patch.obj(sx, y + 424, "line~");
+        let reader_type = if lane_settings.drop_samples { "tabread~" } else { "tabread4~" };
+        let reader = patch.obj(sx, y + 452, &format!("{reader_type} {table}"));
+        patch.connect(from, 0, begin, 1);
+        patch.connect(to, 0, destination, 1);
+        patch.connect(duration, 0, ramp, 1);
+        patch.connect(trigger, 1, begin, 0);
+        patch.connect(begin, 0, playhead, 0);
+        patch.connect(trigger, 0, destination, 0);
+        patch.connect(destination, 0, ramp, 0);
+        patch.connect(ramp, 0, playhead, 0);
+        patch.connect(playhead, 0, reader, 0);
+
+        let level_slot = patch.obj(sx + 100, y + 424, &format!("expr pow(min(1\\, max(0\\, {:.8} + 2 * ($f1 - 0.5)))\\, 2)", params.level));
+        let gain = patch.obj(sx + 100, y + 452, "expr $f1 * $f2");
+        let hit_gain = patch.obj(sx + 100, y + 480, "f 0");
+        let gain_ramp = patch.obj(sx + 100, y + 508, "pack f 1.5");
+        let env = patch.obj(sx + 100, y + 536, "line~");
+        let lifetime = patch.obj(sx + 180, y + 480, "del 0");
+        let stop = patch.msg(sx + 180, y + 508, "0 1.5");
+        patch.connect(unpack, 10, level_slot, 0);
+        patch.connect(level_slot, 0, gain, 1);
+        patch.connect(dyn_vel, 0, gain, 0);
+        patch.connect(gain, 0, hit_gain, 1);
+        patch.connect(trigger, 0, hit_gain, 0);
+        patch.connect(hit_gain, 0, gain_ramp, 0);
+        patch.connect(gain_ramp, 0, env, 0);
+        patch.connect(duration, 0, lifetime, 1);
+        patch.connect(trigger, 0, lifetime, 0);
+        patch.connect(lifetime, 0, stop, 0);
+        patch.connect(reset, 0, stop, 0);
+        patch.connect(stop, 0, env, 0);
+
+        let clock_control = patch.obj(sx + 130, y + 254, "f 0.5");
+        let clock_index = patch.obj(sx + 130, y + 282, &format!(
+            "expr min(2\\, max(0\\, {} + if($f1 < 0.25\\, -1\\, if($f1 >= 0.75\\, 1\\, 0))))", lane_settings.clock
+        ));
+        let chip_hz = patch.obj(sx + 130, y + 310, &format!("expr if($f1 == 0\\, {:.4}\\, if($f1 == 1\\, {:.4}\\, {:.4}))",
+            otis_kit::CHIP_RATES[0], otis_kit::CHIP_RATES[1], otis_kit::CHIP_RATES[2]
+        ));
+        patch.connect(unpack, 9, clock_control, 1);
+        patch.connect(trigger, 2, clock_control, 0);
+        patch.connect(clock_control, 0, clock_index, 0);
+        patch.connect(clock_index, 0, chip_hz, 0);
+        let mut signal = reader;
+        if lane_settings.raw_output {
+            let clock = patch.obj(sx + 130, y + 338, "phasor~");
+            let hold = patch.obj(sx + 130, y + 366, "samphold~");
+            patch.connect(chip_hz, 0, clock, 0);
+            patch.connect(clock, 0, hold, 1);
+            patch.connect(signal, 0, hold, 0);
+            signal = hold;
+        }
+        let filter_control = patch.obj(sx + 130, y + 394, "f 0.5");
+        let filter_base = patch.obj(sx + 130, y + 422, &format!(
+            "expr min(1\\, max(0\\, {:.8} + 2 * ($f1 - 0.5)))", params.filter
+        ));
+        let taper = if lane_settings.filter_taper == otis_kit::FilterTaper::Squared { "$f1 * $f1" } else { "$f1" };
+        let cutoff = patch.obj(sx + 130, y + 450, &format!("expr (0.015 + 0.985 * {taper}) * $f2 / 6.2831853"));
+        patch.connect(unpack, 6, filter_control, 1);
+        patch.connect(trigger, 2, filter_control, 0);
+        patch.connect(filter_control, 0, filter_base, 0);
+        patch.connect(filter_base, 0, cutoff, 0);
+        patch.connect(chip_hz, 0, cutoff, 1);
+        signal = build_cascaded_lop(patch, sx + 130, y + 560, signal, cutoff, 4800.0);
+
+        let decay_control = patch.obj(sx + 215, y + 394, "f 0.5");
+        let decay_slew = patch.obj(sx + 215, y + 422, &format!(
+            "expr 20 * pow(500\\, min(1\\, max(0\\, {:.8} + 2 * ($f1 - 0.5))))", params.decay
+        ));
+        let decay_target = patch.obj(sx + 300, y + 422, &format!("expr 2 * $f1 + {:.8} >= 2", params.decay));
+        let target = patch.obj(sx + 300, y + 450, "f 1");
+        let decay_end = patch.obj(sx + 215, y + 450, "pack f f");
+        let decay_env = patch.obj(sx + 215, y + 478, "line~");
+        let reset_decay = patch.msg(sx + 215, y + 506, "1");
+        patch.connect(unpack, 5, decay_control, 1);
+        patch.connect(trigger, 2, decay_control, 0);
+        patch.connect(decay_control, 0, decay_slew, 0);
+        patch.connect(decay_control, 0, decay_target, 0);
+        patch.connect(decay_target, 0, target, 1);
+        patch.connect(decay_slew, 0, decay_end, 1);
+        patch.connect(trigger, 1, reset_decay, 0);
+        patch.connect(reset_decay, 0, decay_env, 0);
+        patch.connect(trigger, 0, target, 0);
+        patch.connect(target, 0, decay_end, 0);
+        patch.connect(decay_end, 0, decay_env, 0);
+        let shaped = patch.obj(sx + 215, y + 534, "*~");
+        patch.connect(signal, 0, shaped, 0);
+        patch.connect(decay_env, 0, shaped, 1);
+        signal = shaped;
+        if params.tamer > 0.0 {
+            let wet = params.tamer * 0.5;
+            let dry = patch.obj(sx, y + 480, &format!("*~ {:.6}", 1.0 - wet));
+            let low = patch.obj(sx, y + 508, &format!("lop~ {:.1}", otis_kit::TAMER_HZ));
+            let dark = patch.obj(sx, y + 536, &format!("*~ {wet:.6}"));
+            let output = patch.obj(sx, y + 564, "+~");
+            patch.connect(signal, 0, dry, 0);
+            patch.connect(signal, 0, low, 0);
+            patch.connect(low, 0, dark, 0);
+            patch.connect(dry, 0, output, 0);
+            patch.connect(dark, 0, output, 1);
+            signal = output;
+        }
+        let voice = patch.obj(sx, y + 590, "*~");
+        patch.connect(signal, 0, voice, 0);
+        patch.connect(env, 0, voice, 1);
+        let calibration = if project.voice_calibration { 0.8 } else { 1.0 };
+        for (channel, pan) in stereo_pan_gains(params.pan).into_iter().map(|pan| pan * calibration).enumerate() {
+            let panned = patch.obj(sx + channel as i32 * 85, y + 620, &format!("*~ {pan:.6}"));
+            patch.connect(voice, 0, panned, 0);
+            patch.connect(panned, 0, mix[channel], 0);
+        }
+    }
+    mix
+}
+
+#[allow(clippy::too_many_arguments)]
 fn build_machine_voice(
     patch: &mut PdPatch,
     x: i32,
@@ -1333,10 +1547,12 @@ fn build_machine_voice(
     r_sd: NodeId,
     r_byte: NodeId,
     lb_bang: NodeId,
+    kit_right: &mut Option<NodeId>,
 ) -> (NodeId, NodeId, Option<NodeId>) {
     // Unpack: 0=hz 1=vel 2=gate_ms 3..=10=p0..p7
     let use_window = machine == MachineKind::VarSampler && project.instruments.sampler_window != SamplerWindow::Off;
-    let unpack = patch.obj(x, y, if use_window { "unpack f f f f f f f f f f f f f" }
+    let expanded_kit = machine == MachineKind::OtisKit && project.instruments.kit.expanded;
+    let unpack = patch.obj(x, y, if use_window || expanded_kit { "unpack f f f f f f f f f f f f f" }
         else { "unpack f f f f f f f f f f f" });
     let hit_fan = patch.obj(x, y + 28, "t f b b");
     let lb_zero = patch.msg(x + 320, y, "0 2");
@@ -3056,6 +3272,11 @@ fn build_machine_voice(
             (unpack, out, None)
         }
         MachineKind::OtisKit => {
+            if expanded_kit {
+                let [left, right] = build_expanded_kit(patch, x, y + 58, lane, table_lane, project, unpack, dyn_vel, r_byte, lb_bang);
+                *kit_right = Some(right);
+                return (unpack, left, None);
+            }
             // Embedded 8-slot ES5505 OtisKit carrying kit.samples[0..7] into Pd #X array + tabread~
             // Supports BOTH native MIDI 60..67 slot addressing (via hz) AND step-locked P0 offset!
             let slot_sel = patch.obj(
@@ -3227,6 +3448,8 @@ fn build_lane_abstraction(
 
     let mut voice_unpacks = Vec::with_capacity(machines.len());
     let mut voice_outs = Vec::with_capacity(machines.len());
+    let stereo = project.instruments.kit.expanded && machines.contains(&MachineKind::OtisKit);
+    let mut right_outs = Vec::new();
     let mut duck_out: Option<NodeId> = None;
 
     for slot in 0..(if spill { 2 } else { 1 }) {
@@ -3240,6 +3463,7 @@ fn build_lane_abstraction(
         let m_idx = index + slot * machines.len();
         let vx = 40 + (m_idx as i32) * 860;
         let vy = 320;
+        let mut kit_right = None;
         let (unpack, out, sc) = build_machine_voice(
             &mut patch,
             vx,
@@ -3257,6 +3481,7 @@ fn build_lane_abstraction(
             r_sd,
             r_byte,
             lb,
+            &mut kit_right,
         );
         if let Some((which_slot, which_machine)) = routing {
             let spigot = patch.obj(vx, vy - 84, "spigot 0");
@@ -3277,6 +3502,15 @@ fn build_lane_abstraction(
             patch.connect(out, 0, gated, 0);
             patch.connect(select, 0, gated, 1);
             voice_outs.push(gated);
+            if stereo {
+                let right = if let Some(kit_right) = kit_right {
+                    let right = patch.obj(vx, 1176, "*~");
+                    patch.connect(kit_right, 0, right, 0);
+                    patch.connect(select, 0, right, 1);
+                    right
+                } else { gated };
+                right_outs.push(right);
+            }
             if let Some(sc) = sc {
                 let delta = patch.obj(vx + 80, 1148, "-~ 1");
                 let enabled = patch.obj(vx + 160, 1148, "*~");
@@ -3295,6 +3529,7 @@ fn build_lane_abstraction(
         } else {
             voice_unpacks.push((machine, unpack));
             voice_outs.push(out);
+            if stereo { right_outs.push(kit_right.unwrap_or(out)); }
             if sc.is_some() && duck_out.is_none() {
                 duck_out = sc;
             }
@@ -3387,6 +3622,9 @@ fn build_lane_abstraction(
                         if let Some((start, end)) = ev.sampler_window {
                             msg_str.push_str(&format!(" {start} {end}"));
                         }
+                        if let Some((slot, pitch)) = ev.kit_address {
+                            msg_str.push_str(&format!(" {slot} {pitch:.6}"));
+                        }
                         if let Some((counter, _)) = rotation {
                             patch.connect(trig_src, trig_out, counter, 0);
                         }
@@ -3429,6 +3667,17 @@ fn build_lane_abstraction(
     let sc_sig = duck_out.unwrap_or_else(|| patch.obj(220, 1195, "sig~ 1"));
     let out_duck = patch.obj(220, 1225, "outlet~");
     patch.connect(sc_sig, 0, out_duck, 0);
+    if stereo {
+        let mut right = right_outs[0];
+        for &next in &right_outs[1..] {
+            let sum = patch.obj(400, 1180, "+~");
+            patch.connect(right, 0, sum, 0);
+            patch.connect(next, 0, sum, 1);
+            right = sum;
+        }
+        let outlet = patch.obj(400, 1225, "outlet~");
+        patch.connect(right, 0, outlet, 0);
+    }
 
     (patch.finish(), machines)
 }
@@ -3754,6 +4003,7 @@ fn build_master_score_patch(
     let channels: [LaneChannel; NUM_LANES] = project.lane_mix.dsp_channels();
 
     let mut lane_nodes: [Option<NodeId>; NUM_LANES] = [None; NUM_LANES];
+    let mut right_nodes: [Option<NodeId>; NUM_LANES] = [None; NUM_LANES];
     let mut duck_sources: Vec<NodeId> = Vec::new();
 
     for (slot, &lane) in render_order.iter().enumerate() {
@@ -3763,7 +4013,15 @@ fn build_master_score_patch(
         let node = patch.obj(lx, 548, &name);
         let input_src = match project.instruments.routing.inputs[lane] {
             LaneInput::Lane(src) if usize::from(src) < NUM_LANES => {
-                lane_nodes[usize::from(src)].unwrap_or(zero_sig)
+                let left = lane_nodes[usize::from(src)].unwrap_or(zero_sig);
+                if let Some(right) = right_nodes[usize::from(src)] {
+                    let sum = patch.obj(lx, 516, "+~");
+                    let mono = patch.obj(lx + 95, 516, "*~ 0.5");
+                    patch.connect(left, 0, sum, 0);
+                    patch.connect(right, 0, sum, 1);
+                    patch.connect(sum, 0, mono, 0);
+                    mono
+                } else { left }
             }
             _ => zero_sig,
         };
@@ -3771,6 +4029,13 @@ fn build_master_score_patch(
         lane_nodes[lane] = Some(if let Some(sweep) = project.instruments.lane_sweeps[lane] {
             build_lane_sweep(&mut patch, lx, 1320, node, sweep, project.bpm, timeline.ticks_per_beat)
         } else { node });
+        if project.instruments.kit.expanded && active_lane_machines(base_machine, &timeline.lanes[lane]).contains(&MachineKind::OtisKit) {
+            let right = patch.obj(lx + 95, 548, "+~ 0");
+            patch.connect(node, 2, right, 0);
+            right_nodes[lane] = Some(if let Some(sweep) = project.instruments.lane_sweeps[lane] {
+                build_lane_sweep(&mut patch, lx + 95, 1320, right, sweep, project.bpm, timeline.ticks_per_beat)
+            } else { right });
+        }
         if (audible_mask & (1 << lane)) != 0
             && (base_machine == MachineKind::KickDrum
                 || timeline.lanes[lane]
@@ -3819,12 +4084,19 @@ fn build_master_score_patch(
         }
         let lx = 40 + (lane as i32) * 210;
         let mut sig = node;
+        let mut right = right_nodes[lane];
         if let Some((duck_n, duck_o)) = duck_env {
             if is_ducked_machine(project.lane_patches[lane].machine) {
                 let d_mul = patch.obj(lx, 612, "*~");
                 patch.connect(sig, 0, d_mul, 0);
                 patch.connect(duck_n, duck_o, d_mul, 1);
                 sig = d_mul;
+                if let Some(input) = right {
+                    let d_right = patch.obj(lx + 90, 612, "*~");
+                    patch.connect(input, 0, d_right, 0);
+                    patch.connect(duck_n, duck_o, d_right, 1);
+                    right = Some(d_right);
+                }
             }
         }
         let [pan_l, pan_r] = stereo_pan_gains(ch.pan);
@@ -3854,7 +4126,7 @@ fn build_master_score_patch(
         let al = patch.obj(lx, 672, "+~");
         let ar = patch.obj(lx + 90, 672, "+~");
         patch.connect(sig, 0, ml, 0);
-        patch.connect(sig, 0, mr, 0);
+        patch.connect(right.unwrap_or(sig), 0, mr, 0);
         if let Some([left, right, _, _]) = mixer {
             patch.connect(left, 0, ml, 1);
             patch.connect(right, 0, mr, 1);
@@ -4491,6 +4763,49 @@ mod tests {
         let off = energy(0);
         let on = energy(project.instruments.release_spillover);
         assert!(on[1] > off[1] + 0.1 && on[1] > on[0] * 10.0, "off {off:?}, on {on:?}");
+    }
+
+    #[test]
+    fn expanded_kit_rotates_slots_fifteen_and_sixteen_with_pan_and_taming() {
+        let example = include_bytes!("../../../examples/carbon/expanded-otis-kit.leviathan.json");
+        let project = crate::project::decode(example).unwrap();
+        let timeline = extract_timeline(&project, false, LaunchTarget::Chain, &AtomicU32::new(0));
+        assert_eq!(timeline.lanes[0][0].kit_address, Some((15, 0.0)));
+        let (pd, _) = build_lane_abstraction(&project, 0, &timeline.lanes[0], &kit_slot_profiles(&project), &[0.0; 4]);
+        assert!(pd.contains("mod 2;"));
+        assert!(pd.contains("nr_l0_expanded_kit15"));
+        assert!(pd.contains("lop~ 3500.0;"));
+        assert_eq!(pd.matches("outlet~;").count(), 3);
+
+        let play = |tamer: f32| {
+            let mut rack = Box::new(SynthRack::new(48_000.0));
+            let kit = &project.instruments.kit;
+            let mut params = kit.params;
+            params[15].tamer = tamer;
+            rack.set_kit_controls(params, kit.lanes);
+            let inputs = CaptureSamples { kit: Some(kit), ..Default::default() };
+            let mut cv = leviathan_core::CvFrame::default();
+            cv.pitch_v[0] = 15.0 / 12.0;
+            cv.velocity_v[0] = 10.0;
+            cv.gate_v[0] = 10.0;
+            cv.locks[0] = project.patterns[0].lanes[0][0].lock;
+            let mut hits = [[0.0_f32; 2]; 2];
+            for peaks in &mut hits {
+                cv.retrigger_mask = 1;
+                rack.render_session(&cv, &inputs, None);
+                cv.retrigger_mask = 0;
+                for _ in 0..1500 {
+                    let (left, right) = rack.render_session(&cv, &inputs, None).0;
+                    peaks[0] = peaks[0].max(left.abs());
+                    peaks[1] = peaks[1].max(right.abs());
+                }
+            }
+            hits
+        };
+        let tamed = play(0.65);
+        let raw = play(0.0);
+        assert!(tamed[0][0] > 0.1 && tamed[0][1].abs() < 1e-7);
+        assert!(tamed[1][1] > 0.025 && tamed[1][1] < raw[1][1] * 0.96);
     }
 
     fn sample_project() -> Project {

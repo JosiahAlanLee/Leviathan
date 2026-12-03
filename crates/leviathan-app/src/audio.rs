@@ -348,7 +348,7 @@ pub struct AudioTelemetry {
     pub routed_byte: Option<u8>,
     pub bus_publications: u64,
     pub echo_timing: echo::Timing,
-    pub kit_sounding: [u8; NUM_LANES],
+    pub kit_sounding: [u16; NUM_LANES],
     /// Tempo of an incoming MIDI clock while it is followed and running.
     pub midi_clock_bpm: Option<f32>,
     pub shader: shader_bus::Status,

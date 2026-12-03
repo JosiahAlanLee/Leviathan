@@ -12,7 +12,7 @@ use leviathan_core::{
 use leviathan_dsp::sampler::{ExtendedMemory, ExtendedSample, SampleBank, SampleRegion, SamplerWindow, EXTENDED_BANKS, EXTENDED_FRAMES, MAX_WAVE_LEN, NUM_BANKS};
 use leviathan_dsp::otis_kit::{
     FilterTaper, Lane as KitLane, Slot as KitSlot, VelocityCurve, MAX_FRAMES as MAX_KIT_FRAMES,
-    SLOTS,
+    CLASSIC_SLOTS, SLOTS,
 };
 use leviathan_dsp::{default_lane_patches, echo, esp, BenderParams, DelayMode, LanePatch, LaneSweep, MachineKind};
 use serde::{Deserialize, Serialize};
@@ -418,10 +418,14 @@ impl CaptureFile {
 
 #[derive(Serialize, Deserialize)]
 struct KitFile {
-    samples: [Option<KitSampleFile>; SLOTS],
-    params: [StoredSlot; SLOTS],
+    samples: Vec<Option<KitSampleFile>>,
+    params: Vec<StoredSlot>,
     lanes: [StoredKitLane; NUM_LANES],
+    #[serde(default, skip_serializing_if = "is_false")]
+    expanded: bool,
 }
+
+fn is_false(value: &bool) -> bool { !*value }
 
 #[derive(Serialize, Deserialize)]
 #[serde(remote = "KitSlot")]
@@ -432,7 +436,15 @@ struct KitSlotDef {
     filter: f32,
     start: f32,
     reverse: bool,
+    #[serde(default, skip_serializing_if = "is_zero_float")]
+    pan: f32,
+    #[serde(default, skip_serializing_if = "is_zero_mask")]
+    round_robin: u8,
+    #[serde(default, skip_serializing_if = "is_zero_float")]
+    tamer: f32,
 }
+
+fn is_zero_float(value: &f32) -> bool { *value == 0.0 }
 
 #[derive(Serialize, Deserialize)]
 #[serde(remote = "KitLane")]
@@ -494,24 +506,32 @@ struct KitSampleFile {
 
 impl KitFile {
     fn from_kit(kit: &Kit) -> Option<Self> {
-        if kit.samples.iter().all(Option::is_none)
+        if !kit.expanded && kit.samples.iter().all(Option::is_none)
             && kit.params == [KitSlot::default(); SLOTS] && kit.lanes == [KitLane::default(); NUM_LANES] {
             return None;
         }
+        let extended_data = kit.expanded || kit.samples[CLASSIC_SLOTS..].iter().any(Option::is_some)
+            || kit.params[CLASSIC_SLOTS..].iter().any(|&slot| slot != KitSlot::default());
+        let count = if extended_data { SLOTS } else { CLASSIC_SLOTS };
         Some(Self {
-            samples: kit.samples.each_ref().map(|slot| slot.as_ref().map(|s| KitSampleFile {
+            samples: kit.samples[..count].iter().map(|slot| slot.as_ref().map(|s| KitSampleFile {
                 name: s.name.clone(),
                 rate: s.rate,
                 frame_count: s.pcm.len(),
                 pcm_s16le: pcm::encode(s.pcm.as_chunks::<1>().0),
-            })),
-            params: kit.params.map(StoredSlot),
+            })).collect(),
+            params: kit.params[..count].iter().copied().map(StoredSlot).collect(),
             lanes: kit.lanes.map(StoredKitLane),
+            expanded: kit.expanded,
         })
     }
 
     fn decode(self) -> Result<Kit, String> {
-        let mut kit = Kit { params: self.params.map(|v| v.0), lanes: self.lanes.map(|v| v.0), ..Kit::default() };
+        if self.samples.len() > SLOTS || self.params.len() > SLOTS {
+            return Err("OtisKit supports up to 16 slots".into());
+        }
+        let mut kit = Kit { lanes: self.lanes.map(|v| v.0), expanded: self.expanded, ..Kit::default() };
+        for (dest, source) in kit.params.iter_mut().zip(self.params) { *dest = source.0; }
         let mut count = 0usize;
         for slot in self.samples.iter().flatten() {
             count = count.saturating_add(slot.frame_count);
