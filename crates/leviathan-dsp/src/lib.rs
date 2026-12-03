@@ -19,6 +19,7 @@ pub mod otis_kit;
 mod oversample;
 mod otis_twin;
 mod perc;
+mod polyphase;
 mod pvx;
 pub mod rework;
 pub mod sampler;
