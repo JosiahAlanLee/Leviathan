@@ -76,3 +76,8 @@ const fn make_kernel(cutoff: f32) -> Kernel {
     }
     table
 }
+
+#[cfg(test)]
+pub(crate) fn kernel_table_bytes() -> usize {
+    core::mem::size_of_val(&UPSAMPLE) + core::mem::size_of_val(&DOWNSAMPLE)
+}

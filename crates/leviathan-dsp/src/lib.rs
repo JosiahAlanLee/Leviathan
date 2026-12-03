@@ -9,6 +9,7 @@ mod byte_route;
 mod captured;
 mod cz;
 pub mod dac;
+pub mod es5505;
 pub mod fm;
 pub mod esp;
 pub mod echo;
