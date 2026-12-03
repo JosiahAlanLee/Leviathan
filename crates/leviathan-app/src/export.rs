@@ -240,6 +240,7 @@ fn render(
     let mut samples = CaptureSamples {
         kit: Some(&project.instruments.kit),
         extended_sampler: project.instruments.active_extended_sampler().map(|sampler| sampler as _),
+        sampler_window: project.instruments.sampler_window,
         current: project
             .instruments
             .take

@@ -485,6 +485,7 @@ impl VoiceState {
         sample_rate: f32,
         sample_bank: &SampleBank,
         extended_sampler: Option<&dyn sampler::ExtendedMemory>,
+        sampler_window: sampler::SamplerWindow,
         bus_word: Option<u8>,
         calibrated: bool,
         release_on_gate_off: bool,
@@ -667,9 +668,10 @@ impl VoiceState {
                 noise * voice::rate_noise(sample_rate) * self.env * (0.55 + (lock.values[1] - 0.5) * 0.70)
             }
             MachineKind::VarSampler => {
-                if let Some(memory) = extended_sampler {
+                if extended_sampler.is_some() || sampler_window != sampler::SamplerWindow::Off {
+                    let memory = extended_sampler.unwrap_or(sample_bank);
                     let gain = attack.then(|| (velocity / 10.0).clamp(0.1, 1.0));
-                    self.extended_sampler.step(memory, base_hz, sample_rate, &lock, gain, gate)
+                    self.extended_sampler.step(memory, base_hz, sample_rate, &lock, gain, gate, sampler_window)
                 } else {
                     self.sampler.step_sample_gated(sample_bank, base_hz, sample_rate, &lock, gate) * self.env
                 }
@@ -791,6 +793,7 @@ impl VoiceState {
                 rate,
                 sample_bank,
                 samples.extended_sampler,
+                samples.sampler_window,
                 bus_word,
                 calibrated,
                 release_on_gate_off,
@@ -820,6 +823,7 @@ impl VoiceState {
                 rate,
                 sample_bank,
                 samples.extended_sampler,
+                samples.sampler_window,
                 bus_word,
                 calibrated,
                 release_on_gate_off,

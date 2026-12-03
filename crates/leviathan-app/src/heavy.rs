@@ -8,7 +8,7 @@ use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 
 use leviathan_core::rack_routing::LaneInput;
-use leviathan_dsp::sampler::{ExtendedMemory, C4_HZ, EXTENDED_BANKS};
+use leviathan_dsp::sampler::{ExtendedMemory, SamplerWindow, C4_HZ};
 use leviathan_core::{
     EngineConfig, FillCondition, LaunchTarget, Pattern, SongPlayer, NUM_LANES,
     SOUND_PARAMS,
@@ -324,6 +324,7 @@ struct StepEvent {
     probability: u8,
     fill_code: u8,
     salt: u16,
+    sampler_window: Option<(usize, usize)>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -460,6 +461,11 @@ fn extract_timeline(
     let mut shader = project.instruments.shader_bus.replay(target);
     let ppqn = player.evaluator.config.ppqn;
     let lookup = project.instruments.routing.bytebus;
+    let sampler_mode = project.instruments.sampler_window;
+    let classic_banks = (sampler_mode != SamplerWindow::Off
+        && project.instruments.active_extended_sampler().is_none()).then(|| project.sample_bank());
+    let sampler_memory = project.instruments.active_extended_sampler().map(|sampler| sampler as &dyn ExtendedMemory)
+        .or(classic_banks.as_ref().map(|sampler| sampler as &dyn ExtendedMemory));
     let retrigger_chain_boundary = target == LaunchTarget::Chain
         && (project.chain.has_overrides() || entries.iter().any(|&index| index >= 16));
 
@@ -563,6 +569,15 @@ fn extract_timeline(
                 } else {
                     (40.0 + 850.0 * params[0]).clamp(35.0, 900.0)
                 };
+                let sampler_window = if machine == MachineKind::VarSampler && sampler_mode != SamplerWindow::Off {
+                    let window = sampler_memory.and_then(|memory| {
+                        let bank = (params[3].min(0.999) * memory.bank_count() as f32) as usize;
+                        let sample = memory.bank(bank)?;
+                        let frames = sample.region.frames(sample.pcm.len()).len();
+                        Some(sampler_mode.range(frames, params[4], params[5]))
+                    }).unwrap_or(0..1);
+                    Some((window.start, window.end))
+                } else { None };
                 lanes[lane].push(StepEvent {
                     tick,
                     sub_delay_ms,
@@ -574,6 +589,7 @@ fn extract_timeline(
                     probability: meta.probability,
                     fill_code: fill_code(meta.fill),
                     salt: encode_meta_tag(usize::from(salt.max(1))) as u16,
+                    sampler_window,
                 });
                 open_event[lane] = Some((ev_idx, sample));
             }
@@ -730,6 +746,7 @@ fn measure_reference_loudness(
     let samples = CaptureSamples {
         kit: Some(&project.instruments.kit),
         extended_sampler: project.instruments.active_extended_sampler().map(|sampler| sampler as _),
+        sampler_window: project.instruments.sampler_window,
         current: project
             .instruments
             .take
@@ -1134,6 +1151,68 @@ fn build_gameplay_vel(
 }
 
 #[allow(clippy::too_many_arguments)]
+fn build_sampler_window(
+    patch: &mut PdPatch, x: i32, y: i32, c4_rate: f32, unpack: NodeId, hz: NodeId,
+    reset: NodeId, reader: NodeId,
+) -> (NodeId, NodeId) {
+    let duration = patch.obj(x, y + 84, &format!(
+        "expr max(1\\, $f3 - $f2) * {:.7} / $f1", C4_HZ * 1000.0 / c4_rate
+    ));
+    let sequence = patch.obj(x, y + 112, "t b b");
+    let ramp = patch.obj(x, y + 141, "pack 1 f");
+    let phase = patch.obj(x, y + 170, "line~");
+    let zero = patch.msg(x + 60, y + 141, "0");
+    let end = patch.msg(x + 95, y + 141, "1");
+    patch.connect(unpack, 11, duration, 1);
+    patch.connect(unpack, 12, duration, 2);
+    patch.connect(hz, 1, duration, 0);
+    patch.connect(duration, 0, ramp, 1);
+    patch.connect(hz, 0, sequence, 0);
+    patch.connect(sequence, 1, zero, 0);
+    patch.connect(sequence, 0, ramp, 0);
+    patch.connect(zero, 0, phase, 0);
+    patch.connect(ramp, 0, phase, 0);
+    patch.connect(reset, 0, end, 0);
+    patch.connect(end, 0, phase, 0);
+
+    let start = patch.obj(x + 100, y + 84, "sig~ 0");
+    let span = patch.obj(x + 100, y + 112, "expr max(1\\, $f2 - $f1)");
+    let max_index = patch.obj(x + 100, y + 170, "- 1");
+    let index_scale = patch.obj(x, y + 196, "*~");
+    let clamped = patch.obj(x + 70, y + 196, "min~");
+    let index = patch.obj(x + 140, y + 196, "+~");
+    patch.connect(unpack, 11, start, 0);
+    patch.connect(unpack, 11, span, 0);
+    patch.connect(unpack, 12, span, 1);
+    patch.connect(span, 0, index_scale, 1);
+    patch.connect(span, 0, max_index, 0);
+    patch.connect(max_index, 0, clamped, 1);
+    patch.connect(phase, 0, index_scale, 0);
+    patch.connect(index_scale, 0, clamped, 0);
+    patch.connect(clamped, 0, index, 0);
+    patch.connect(start, 0, index, 1);
+
+    let remaining = patch.obj(x + 100, y + 342, "-~");
+    let one = patch.obj(x + 100, y + 320, "sig~ 1");
+    let edge = patch.obj(x, y + 364, "min~");
+    let fade_ratio = patch.obj(x + 100, y + 364, "* 0.5");
+    let edge_gain = patch.obj(x, y + 390, "*~");
+    let gain = patch.obj(x, y + 418, "clip~ 0 1");
+    let voice = patch.obj(x, y + 446, "*~");
+    patch.connect(one, 0, remaining, 0);
+    patch.connect(phase, 0, remaining, 1);
+    patch.connect(phase, 0, edge, 0);
+    patch.connect(remaining, 0, edge, 1);
+    patch.connect(duration, 0, fade_ratio, 0);
+    patch.connect(fade_ratio, 0, edge_gain, 1);
+    patch.connect(edge, 0, edge_gain, 0);
+    patch.connect(edge_gain, 0, gain, 0);
+    patch.connect(reader, 0, voice, 0);
+    patch.connect(gain, 0, voice, 1);
+    (index, voice)
+}
+
+#[allow(clippy::too_many_arguments)]
 fn build_extended_sampler(
     patch: &mut PdPatch,
     x: i32,
@@ -1142,11 +1221,13 @@ fn build_extended_sampler(
     memory: &dyn ExtendedMemory,
     unpack: NodeId,
     reset: NodeId,
+    use_window: bool,
 ) -> NodeId {
     let hz = patch.obj(x, y, "t b f");
     patch.connect(unpack, 0, hz, 0);
     let mix = patch.obj(x, y + 324, "+~ 0");
-    for bank in 0..EXTENDED_BANKS {
+    let bank_count = memory.bank_count();
+    for bank in 0..bank_count {
         let Some(sample) = memory.bank(bank) else { continue };
         let bx = x + bank as i32 * 190;
         let trim = sample.region.frames(sample.pcm.len());
@@ -1158,11 +1239,14 @@ fn build_extended_sampler(
         patch.array_graph(bx, y + 26, &table, &pcm);
         let reader = patch.obj(bx, y + 224, &format!("tabread4~ {table}"));
 
-        let zero = patch.msg(bx, y + 54, "0");
-        let sequence = patch.obj(bx + 45, y + 54, "t b b");
-        patch.connect(hz, 0, sequence, 0);
-        patch.connect(sequence, 1, zero, 0);
-        let (index, output) = if sample.region.loop_enabled {
+        let (index, output) = if use_window {
+            build_sampler_window(patch, bx, y, sample.c4_rate, unpack, hz, reset, reader)
+        } else {
+            let zero = patch.msg(bx, y + 54, "0");
+            let sequence = patch.obj(bx + 45, y + 54, "t b b");
+            patch.connect(hz, 0, sequence, 0);
+            patch.connect(sequence, 1, zero, 0);
+            if sample.region.loop_enabled {
             let ms_per_cycle = frames as f32 * C4_HZ * 1000.0 / sample.c4_rate;
             let hz_per_cycle = sample.c4_rate / (frames as f32 * C4_HZ);
             let frequency = patch.obj(bx, y + 84, &format!("* {hz_per_cycle:.9}"));
@@ -1209,11 +1293,12 @@ fn build_extended_sampler(
             patch.connect(zero, 0, line, 0);
             patch.connect(sequence, 0, ramp, 0);
             patch.connect(ramp, 0, line, 0);
-            (line, reader)
+                (line, reader)
+            }
         };
         patch.connect(index, 0, reader, 0);
         let selector = patch.obj(bx, y + 251, &format!(
-            "expr int(min($f1\\, 0.999) * {EXTENDED_BANKS}) == {bank}"
+            "expr int(min($f1\\, 0.999) * {bank_count}) == {bank}"
         ));
         let selected = patch.obj(bx, y + 280, "sig~ 0");
         let voice = patch.obj(bx, y + 302, "*~");
@@ -1245,7 +1330,9 @@ fn build_machine_voice(
     lb_bang: NodeId,
 ) -> (NodeId, NodeId, Option<NodeId>) {
     // Unpack: 0=hz 1=vel 2=gate_ms 3..=10=p0..p7
-    let unpack = patch.obj(x, y, "unpack f f f f f f f f f f f");
+    let use_window = machine == MachineKind::VarSampler && project.instruments.sampler_window != SamplerWindow::Off;
+    let unpack = patch.obj(x, y, if use_window { "unpack f f f f f f f f f f f f f" }
+        else { "unpack f f f f f f f f f f f" });
     let hit_fan = patch.obj(x, y + 28, "t f b b");
     let lb_zero = patch.msg(x + 320, y, "0 2");
     patch.connect(lb_bang, 0, lb_zero, 0);
@@ -1648,8 +1735,11 @@ fn build_machine_voice(
             (unpack, out, None)
         }
         MachineKind::VarSampler => {
-            if let Some(memory) = project.instruments.active_extended_sampler() {
-                let sample = build_extended_sampler(patch, x, y + 100, lane, memory, unpack, lb_bang);
+            let extended = project.instruments.active_extended_sampler().map(|sampler| sampler as &dyn ExtendedMemory);
+            if extended.is_some() || use_window {
+                let classic = extended.is_none().then(|| project.sample_bank());
+                let memory = extended.or(classic.as_ref().map(|bank| bank as &dyn ExtendedMemory)).unwrap();
+                let sample = build_extended_sampler(patch, x, y + 100, lane, memory, unpack, lb_bang, use_window);
                 let gain = patch.obj(x + 300, y + 467, "sig~ 0");
                 patch.connect(dyn_vel, 0, gain, 0);
                 let voice = patch.obj(x, y + 496, "*~");
@@ -3213,7 +3303,7 @@ fn build_lane_abstraction(
                             trig_out = 0;
                         }
 
-                        let msg_str = format!(
+                        let mut msg_str = format!(
                             "{:.4} {:.4} {:.2} {:.4} {:.4} {:.4} {:.4} {:.4} {:.4} {:.4} {:.4}",
                             ev.hz,
                             ev.vel,
@@ -3227,6 +3317,9 @@ fn build_lane_abstraction(
                             ev.params[6],
                             ev.params[7],
                         );
+                        if let Some((start, end)) = ev.sampler_window {
+                            msg_str.push_str(&format!(" {start} {end}"));
+                        }
                         let m_box = patch.msg(ex, ey + 72, &msg_str);
                         patch.connect(trig_src, trig_out, m_box, 0);
 
@@ -4126,6 +4219,35 @@ mod tests {
         assert_eq!(timeline.lanes[0].len(), 2);
         assert_eq!(timeline.lanes[0][1].hz, timeline.lanes[0][0].hz * 2.0);
         assert_eq!(timeline.lanes[1].len(), 1);
+    }
+
+    #[test]
+    fn sampler_window_latches_second_slice_and_ends_with_fades() {
+        let example = include_bytes!("../../../examples/carbon/sampler-slices.leviathan.json");
+        let project = crate::project::decode(example).unwrap();
+        let timeline = extract_timeline(&project, false, LaunchTarget::Chain, &AtomicU32::new(0));
+        assert_eq!(timeline.lanes[0][0].sampler_window, Some((1024, 2048)));
+        let (pd, _) = build_lane_abstraction(&project, 0, &timeline.lanes[0], &kit_slot_profiles(&project), &[0.0; 4]);
+        assert!(pd.contains(" 1024 2048;"));
+        let mut rack = SynthRack::new(48_000.0);
+        let mut cv = leviathan_core::CvFrame::default();
+        cv.gate_v[0] = 10.0;
+        cv.velocity_v[0] = 10.0;
+        cv.locks[0] = project.patterns[0].lanes[0][0].lock;
+        let inputs = CaptureSamples {
+            extended_sampler: project.instruments.active_extended_sampler().map(|sampler| sampler as _),
+            sampler_window: project.instruments.sampler_window,
+            ..Default::default()
+        };
+        let peak = |frames: usize, rack: &mut SynthRack| {
+            (0..frames).map(|_| rack.render_session(&cv, &inputs, None).0.0.abs()).fold(0.0, f32::max)
+        };
+        let attack = peak(16, &mut rack);
+        let body = peak(920, &mut rack);
+        let release = peak(75, &mut rack);
+        assert!(body > 0.025 && attack < body * 0.25 && release < body);
+        peak(960, &mut rack);
+        assert!(peak(128, &mut rack) < body * 0.05);
     }
 
     fn sample_project() -> Project {

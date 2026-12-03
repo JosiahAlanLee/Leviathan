@@ -9,7 +9,7 @@ use leviathan_core::{
     ChainOverrides, Pattern, PatternChain, MAX_CHAIN_ENTRIES, MAX_NUDGE, MAX_RETRIG, MAX_SWING, NUM_LANES,
     ROWS_PER_PATTERN, SOUND_PARAMS,
 };
-use leviathan_dsp::sampler::{ExtendedMemory, ExtendedSample, SampleBank, SampleRegion, EXTENDED_BANKS, EXTENDED_FRAMES, MAX_WAVE_LEN, NUM_BANKS};
+use leviathan_dsp::sampler::{ExtendedMemory, ExtendedSample, SampleBank, SampleRegion, SamplerWindow, EXTENDED_BANKS, EXTENDED_FRAMES, MAX_WAVE_LEN, NUM_BANKS};
 use leviathan_dsp::otis_kit::{
     FilterTaper, Lane as KitLane, Slot as KitSlot, VelocityCurve, MAX_FRAMES as MAX_KIT_FRAMES,
     SLOTS,
@@ -69,6 +69,7 @@ pub struct InstrumentSettings {
     pub oversample: OversampleSettings,
     pub shader_bus: shader_bus::Patch,
     pub extended_sampler: Option<Arc<ExtendedSampler>>,
+    pub sampler_window: SamplerWindow,
 }
 
 #[derive(Clone, Debug)]
@@ -276,6 +277,8 @@ struct InstrumentFile {
     shader_bus: shader_bus::Patch,
     #[serde(skip_serializing_if = "Option::is_none")]
     extended_sampler: Option<ExtendedSamplerFile>,
+    #[serde(with = "SamplerWindowDef", skip_serializing_if = "sampler_window_off")]
+    sampler_window: SamplerWindow,
 }
 
 impl InstrumentFile {
@@ -290,8 +293,15 @@ impl InstrumentFile {
             && self.oversample.is_default()
             && self.shader_bus.is_default()
             && self.extended_sampler.is_none()
+            && sampler_window_off(&self.sampler_window)
     }
 }
+
+#[derive(Serialize, Deserialize)]
+#[serde(remote = "SamplerWindow", rename_all = "snake_case")]
+enum SamplerWindowDef { Off, Trim, Slices4, Slices8, Slices16 }
+
+fn sampler_window_off(mode: &SamplerWindow) -> bool { *mode == SamplerWindow::Off }
 
 #[derive(Serialize)]
 #[serde(untagged)]
@@ -769,6 +779,7 @@ impl ProjectFile {
                 oversample: self.instruments.oversample,
                 shader_bus: self.instruments.shader_bus,
                 extended_sampler: self.instruments.extended_sampler.map(ExtendedSamplerFile::decode).transpose()?,
+                sampler_window: self.instruments.sampler_window,
             },
         })
     }
@@ -915,6 +926,7 @@ pub fn encode(project: Project) -> Result<Vec<u8>, String> {
             oversample: project.instruments.oversample,
             shader_bus: project.instruments.shader_bus,
             extended_sampler: project.instruments.extended_sampler.as_deref().map(ExtendedSamplerFile::from),
+            sampler_window: project.instruments.sampler_window,
         },
     };
     let mut bytes = serde_json::to_vec(&project).map_err(|error| error.to_string())?;

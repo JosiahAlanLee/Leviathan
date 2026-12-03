@@ -40,6 +40,39 @@ pub struct ExtendedSample<'a> {
 
 pub trait ExtendedMemory {
     fn bank(&self, bank: usize) -> Option<ExtendedSample<'_>>;
+
+    fn bank_count(&self) -> usize { EXTENDED_BANKS }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SamplerWindow {
+    #[default]
+    Off,
+    Trim,
+    Slices4,
+    Slices8,
+    Slices16,
+}
+
+impl SamplerWindow {
+    pub fn range(self, len: usize, start: f32, end: f32) -> core::ops::Range<usize> {
+        let fraction = |value: f32| value.clamp(0.0, 1.0);
+        let slices = match self {
+            Self::Off => return 0..len,
+            Self::Trim => {
+                let first = ((fraction(start) * len as f32) as usize).min(len - 1);
+                let last = ((fraction(end) * len as f32) as usize).clamp(first + 1, len);
+                return first..last;
+            }
+            Self::Slices4 => 4,
+            Self::Slices8 => 8,
+            Self::Slices16 => 16,
+        };
+        let slice = ((fraction(start) * slices as f32) as usize).min(slices - 1);
+        let first = slice * len / slices;
+        let last = ((slice + 1) * len / slices).max(first + 1);
+        first..last
+    }
 }
 
 #[derive(Clone, Debug, Default)]
@@ -47,6 +80,7 @@ pub(crate) struct ExtendedVoice {
     position: f64,
     finished: bool,
     gain: f32,
+    window: core::ops::Range<usize>,
 }
 
 impl ExtendedVoice {
@@ -58,27 +92,36 @@ impl ExtendedVoice {
         lock: &SoundLock,
         attack: Option<f32>,
         gate: bool,
+        mode: SamplerWindow,
     ) -> f32 {
-        let bank = (lock_param(lock, 3, 0.5).clamp(0.0, 0.999) * EXTENDED_BANKS as f32) as usize;
+        let bank = (lock_param(lock, 3, 0.5).clamp(0.0, 0.999) * memory.bank_count() as f32) as usize;
         let Some(sample) = memory.bank(bank) else { return 0.0 };
-        let pcm = &sample.pcm[sample.region.frames(sample.pcm.len())];
-        if self.position >= pcm.len() as f64 {
-            self.position = 0.0;
-        }
+        let bank_pcm = &sample.pcm[sample.region.frames(sample.pcm.len())];
         if let Some(gain) = attack {
             self.position = 0.0;
             self.finished = false;
             self.gain = gain;
+            self.window = mode.range(bank_pcm.len(), lock_param(lock, 4, 0.0), lock_param(lock, 5, 0.85));
         }
-        if self.finished {
+        if self.finished || self.window.is_empty() || self.window.end > bank_pcm.len() {
             return 0.0;
         }
-        let looping = gate && sample.region.loop_enabled;
+        let pcm = &bank_pcm[self.window.clone()];
+        let looping = mode == SamplerWindow::Off && gate && sample.region.loop_enabled;
         let index = self.position as usize;
-        let next = if index + 1 < pcm.len() { pcm[index + 1] } else if looping { pcm[0] } else { 0 };
+        let next = if index + 1 < pcm.len() { pcm[index + 1] } else if looping { pcm[0] }
+            else if mode == SamplerWindow::Off { 0 } else { pcm[index] };
         let first = f32::from(pcm[index]);
         let fraction = (self.position - index as f64) as f32;
-        self.position += f64::from(sample.c4_rate) * f64::from(pitch / C4_HZ) / f64::from(rate);
+        let advance = f64::from(sample.c4_rate) * f64::from(pitch / C4_HZ) / f64::from(rate);
+        let gain = if mode == SamplerWindow::Off {
+            self.gain
+        } else {
+            let fade_frames = 0.002 * f64::from(rate) * advance;
+            let remaining = pcm.len() as f64 - self.position;
+            self.gain * (self.position.min(remaining) / fade_frames).clamp(0.0, 1.0) as f32
+        };
+        self.position += advance;
         if self.position >= pcm.len() as f64 {
             if looping {
                 self.position %= pcm.len() as f64;
@@ -86,7 +129,7 @@ impl ExtendedVoice {
                 self.finished = true;
             }
         }
-        (first + (f32::from(next) - first) * fraction) * (self.gain / 32_768.0)
+        (first + (f32::from(next) - first) * fraction) * (gain / 32_768.0)
     }
 }
 
@@ -102,6 +145,14 @@ impl Default for SampleBank {
     fn default() -> Self {
         Self::new()
     }
+}
+
+impl ExtendedMemory for SampleBank {
+    fn bank(&self, bank: usize) -> Option<ExtendedSample<'_>> {
+        let len = *self.lengths.get(bank)?;
+        Some(ExtendedSample { pcm: &self.waves[bank][..len], c4_rate: self.c4_rates[bank], region: self.regions[bank] })
+    }
+    fn bank_count(&self) -> usize { NUM_BANKS }
 }
 
 impl SampleBank {

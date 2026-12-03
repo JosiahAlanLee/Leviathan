@@ -10,7 +10,7 @@ use leviathan_core::{
     SongPlayer, SongStatus, SoundLock, NUM_LANES, ROWS_PER_PATTERN,
 };
 use leviathan_dsp::{
-    sampler::{SampleBank, SampleRegion},
+    sampler::{SampleBank, SampleRegion, SamplerWindow},
     echo, otis_kit, BenderParams, DelayMode, LaneChannel, LanePatch, MasterPeaks, SynthRack,
 };
 use leviathan_gpu::{AudioScopeSnapshot, AudioScopeTap};
@@ -91,6 +91,7 @@ pub enum AudioCommand {
     },
     ReplaceProject(Arc<AudioProject>),
     SetExtendedSampler(Arc<ExtendedSampler>),
+    SetSamplerWindow(SamplerWindow),
     LoadSampleBank {
         bank: usize,
         samples: Arc<[i16]>,
@@ -144,6 +145,7 @@ pub struct AudioProject {
     chain: PatternChain,
     sample_bank: SampleBank,
     extended_sampler: Option<Arc<ExtendedSampler>>,
+    sampler_window: SamplerWindow,
     voice_calibration: bool,
     note_gates: NoteGateSettings,
     bbus: BbusSettings,
@@ -172,6 +174,7 @@ impl AudioProject {
             chain: project.chain,
             sample_bank: project.sample_bank(),
             extended_sampler: project.instruments.extended_sampler.clone(),
+            sampler_window: project.instruments.sampler_window,
             voice_calibration: project.voice_calibration,
             note_gates: project.instruments.note_gates,
             bbus: project.instruments.bbus,
@@ -388,6 +391,7 @@ struct RtAudioWorker {
     takes: TakeBank,
     kit: KitBank,
     extended_sampler: Option<Arc<ExtendedSampler>>,
+    sampler_window: SamplerWindow,
     echo_storage: Box<[[f32; 2]]>,
     audition: audition::Player,
     recorder: Option<Recorder>,
@@ -478,6 +482,7 @@ impl RtAudioWorker {
             takes: TakeBank::default(),
             kit: KitBank::default(),
             extended_sampler: None,
+            sampler_window: SamplerWindow::Off,
             echo_storage: vec![[0.0; 2]; echo::capacity(sample_rate as f32)].into_boxed_slice(),
             audition: audition::Player::default(),
             recorder: None,
@@ -630,6 +635,7 @@ impl RtAudioWorker {
                     self.pattern_count = project.patterns.len().min(self.patterns.len());
                     self.synth.sample_bank.clone_from(&project.sample_bank);
                     self.extended_sampler.clone_from(&project.extended_sampler);
+                    self.sampler_window = project.sampler_window;
                     self.synth.set_lane_audible_mask(project.audible_mask);
                     self.synth.set_lane_channels(project.lane_channels);
                     self.synth.set_lane_patches(project.lane_patches);
@@ -678,6 +684,10 @@ impl RtAudioWorker {
                 }
                 AudioCommand::SetExtendedSampler(sampler) => {
                     self.extended_sampler = Some(sampler);
+                    self.synth.retrigger_gates();
+                }
+                AudioCommand::SetSamplerWindow(mode) => {
+                    self.sampler_window = mode;
                     self.synth.retrigger_gates();
                 }
                 AudioCommand::ResetSampleBank { bank } => {
@@ -1003,6 +1013,7 @@ impl RtAudioWorker {
         let mut samples = self.takes.samples();
         samples.kit = Some(&self.kit);
         samples.extended_sampler = self.extended_sampler.as_deref().filter(|sampler| sampler.enabled).map(|sampler| sampler as _);
+        samples.sampler_window = self.sampler_window;
         samples.ot2_frame = shader_return.address;
         let (pair, capture) = self.synth.render_session_with_lan_word(
             &render_cv, &samples, tap, &mut self.echo_storage, self.lan_word,

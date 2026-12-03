@@ -2,7 +2,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use eframe::egui;
-use leviathan_dsp::sampler::{SampleRegion, EXTENDED_BANKS, EXTENDED_FRAMES, MAX_WAVE_LEN, NUM_BANKS, ROM_WAVE_LEN};
+use leviathan_dsp::sampler::{SampleRegion, SamplerWindow, EXTENDED_BANKS, EXTENDED_FRAMES, MAX_WAVE_LEN, NUM_BANKS, ROM_WAVE_LEN};
 
 use crate::project::ExtendedSampler;
 use crate::wav::{decode_sampler_wav, load_wav_file, DecodedWav};
@@ -25,6 +25,7 @@ fn is_wgsl_file(name: &str, path: Option<&Path>) -> bool {
 #[derive(Clone, Debug)]
 pub enum BankAction {
     Extended(Arc<ExtendedSampler>),
+    SetWindow(SamplerWindow),
     Load {
         bank: usize,
         samples: Arc<[i16]>,
@@ -86,6 +87,7 @@ pub struct SamplerBankUi {
     pub samples: [Option<DecodedWav>; NUM_BANKS],
     pub regions: [SampleRegion; NUM_BANKS],
     pub extended: Option<Arc<ExtendedSampler>>,
+    pub window: SamplerWindow,
 }
 
 impl Default for SamplerBankUi {
@@ -98,6 +100,7 @@ impl Default for SamplerBankUi {
             samples: core::array::from_fn(|_| None),
             regions: [SampleRegion::default(); NUM_BANKS],
             extended: None,
+            window: SamplerWindow::Off,
         }
     }
 }
@@ -149,10 +152,12 @@ impl SamplerBankUi {
         samples: [Option<DecodedWav>; NUM_BANKS],
         regions: [SampleRegion; NUM_BANKS],
         extended: Option<Arc<ExtendedSampler>>,
+        window: SamplerWindow,
     ) {
         *self = Self::default();
         self.regions = regions;
         self.extended = extended;
+        self.window = window;
         for (bank, sample) in samples.into_iter().enumerate() {
             if let Some(sample) = sample {
                 self.set_sample(bank, sample);
@@ -214,6 +219,15 @@ impl SamplerBankUi {
             if !extended { self.active_bank = self.active_bank.min(NUM_BANKS - 1); }
             actions.push(BankAction::Extended(Arc::clone(sampler)));
         }
+        let before_window = self.window;
+        let modes = [(SamplerWindow::Off, "Off"), (SamplerWindow::Trim, "Trim"),
+            (SamplerWindow::Slices4, "4 slices"), (SamplerWindow::Slices8, "8 slices"),
+            (SamplerWindow::Slices16, "16 slices")];
+        let selected = modes.iter().find(|(mode, _)| *mode == self.window).map_or("Off", |(_, label)| *label);
+        egui::ComboBox::from_label("Step playback window").selected_text(selected).show_ui(ui, |ui| {
+            for (mode, label) in modes { ui.selectable_value(&mut self.window, mode, label); }
+        });
+        if self.window != before_window { actions.push(BankAction::SetWindow(self.window)); }
 
         if hovering_file {
             ui.colored_label(
