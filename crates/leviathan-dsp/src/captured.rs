@@ -17,6 +17,9 @@ pub struct CaptureSample<'a> {
 pub struct CaptureSamples<'a> {
     pub current: Option<CaptureSample<'a>>,
     pub kit: Option<&'a dyn crate::otis_kit::Memory>,
+    pub extended_sampler: Option<&'a dyn crate::sampler::ExtendedMemory>,
+    pub sampler_window: crate::sampler::SamplerWindow,
+    pub release_tails: Option<&'a core::cell::RefCell<crate::ReleaseTails>>,
     pub previous: [Option<CaptureSample<'a>>; NUM_LANES],
     /// Clocked frame address for one OT2 lane, from the host or a saved take.
     pub ot2_frame: Option<(usize, u8)>,

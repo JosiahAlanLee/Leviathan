@@ -218,7 +218,7 @@ impl VisualSampler {
 
     fn add_split(&mut self) -> Result<(), &'static str> {
         if self.splits.len() >= SLOTS - 1 {
-            return Err("The kit supports up to eight slices.");
+            return Err("The kit supports up to sixteen slices.");
         }
         let i = self.splits.partition_point(|&frame| frame < self.head);
         let lo = if i == 0 {
@@ -248,7 +248,7 @@ impl VisualSampler {
         let count = self.splits.len() + 1;
         let end = first
             .checked_add(count)
-            .filter(|&end| end <= SLOTS)
+            .filter(|&end| end <= kit.slot_count())
             .ok_or("Not enough consecutive kit slots.")?;
         if kit.samples[first..end].iter().any(Option::is_some) {
             return Err(
@@ -412,11 +412,13 @@ impl VisualSampler {
             }
         });
         let count = self.splits.len() + 1;
+        let kit_slots = kit.slot_count();
+        self.lane_slot = self.lane_slot.min(kit_slots - 1);
         ui.horizontal_wrapped(|ui| {
             egui::ComboBox::from_id_salt("slice_slot")
                 .selected_text(format!("Slot {}", self.lane_slot + 1))
                 .show_ui(ui, |ui| {
-                    for i in 0..SLOTS {
+                    for i in 0..kit_slots {
                         let label = kit.samples[i]
                             .as_ref()
                             .map(|s| s.name.as_str())
@@ -424,7 +426,7 @@ impl VisualSampler {
                         ui.selectable_value(&mut self.lane_slot, i, format!("{} · {label}", i + 1));
                     }
                 });
-            if self.lane_slot + count <= SLOTS {
+            if self.lane_slot + count <= kit_slots {
                 ui.label(format!(
                     "Destination {}–{}",
                     self.lane_slot + 1,

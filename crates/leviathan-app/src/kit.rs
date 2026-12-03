@@ -52,9 +52,14 @@ pub struct Kit {
     pub samples: [Option<Arc<KitSample>>; SLOTS],
     pub params: [Slot; SLOTS],
     pub lanes: [Lane; NUM_LANES],
+    pub expanded: bool,
 }
 
 impl Kit {
+    pub fn slot_count(&self) -> usize {
+        if self.expanded { SLOTS } else { otis_kit::CLASSIC_SLOTS }
+    }
+
     pub fn is_valid(&self) -> bool {
         self.samples
             .iter()
@@ -86,10 +91,11 @@ impl Kit {
             return Err("No WAV files in this folder".into());
         }
         let mut updated = self.clone();
-        for slot in &mut updated.samples[..paths.len().min(SLOTS)] {
+        let count = updated.slot_count();
+        for slot in &mut updated.samples[..paths.len().min(count)] {
             *slot = None;
         }
-        for (slot, path) in paths.iter().take(SLOTS).enumerate() {
+        for (slot, path) in paths.iter().take(count).enumerate() {
             updated.load_wav(slot, path)?;
         }
         *self = updated;
@@ -108,7 +114,7 @@ impl Kit {
             ("Metal", 1337.0, 0.30, 0.048),
         ];
         self.samples = std::array::from_fn(|slot| {
-            let (name, hz, noise_mix, decay) = family[slot];
+            let (name, hz, noise_mix, decay) = *family.get(slot)?;
             let mut rnd = 0x941b_3185 ^ (slot as u32 + 1);
             let mut last = 0.0;
             let pcm = (0..(44_100.0 * decay * 6.0) as usize)
@@ -158,6 +164,8 @@ impl Kit {
 }
 
 impl otis_kit::Memory for Kit {
+    fn slot_count(&self) -> usize { Kit::slot_count(self) }
+
     fn current(&self, slot: usize) -> Option<otis_kit::Sample<'_>> {
         self.samples[slot].as_ref().map(|s| s.sample())
     }
@@ -216,6 +224,8 @@ impl KitBank {
 }
 
 impl otis_kit::Memory for KitBank {
+    fn slot_count(&self) -> usize { self.current.slot_count() }
+
     fn current(&self, slot: usize) -> Option<otis_kit::Sample<'_>> {
         self.current.current(slot)
     }

@@ -3,13 +3,13 @@
 const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 
 pub fn encode<const CHANNELS: usize>(frames: &[[i16; CHANNELS]]) -> String {
-    let bytes = frames
-        .iter()
-        .flatten()
-        .flat_map(|sample| sample.to_le_bytes());
-    let count = frames.len() * CHANNELS * 2;
+    encode_mono(frames.as_flattened())
+}
+
+pub fn encode_mono(samples: &[i16]) -> String {
+    let count = samples.len() * 2;
     let mut output = String::with_capacity(count.div_ceil(3) * 4);
-    let mut bytes = bytes;
+    let mut bytes = samples.iter().flat_map(|sample| sample.to_le_bytes());
     while let Some(a) = bytes.next() {
         let b = bytes.next();
         let c = bytes.next();

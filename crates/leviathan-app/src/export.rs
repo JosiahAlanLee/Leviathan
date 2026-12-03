@@ -226,6 +226,8 @@ fn render(
     rack.set_lane_patches(project.lane_patches);
     rack.set_voice_calibration(project.voice_calibration);
     rack.set_note_release_lanes(gates.release_lanes());
+    rack.set_lane_sweeps(project.instruments.lane_sweeps);
+    rack.set_release_spillover(project.instruments.release_spillover);
     rack.set_bbus_grit_lanes(project.instruments.bbus.grit_lanes());
     rack.set_otis_warm_tables(project.instruments.otis.warm_tables);
     rack.set_alias_grit_lanes(project.instruments.oversample.grit_lanes());
@@ -237,8 +239,13 @@ fn render(
     rack.set_kit_controls(project.instruments.kit.params, project.instruments.kit.lanes);
     rack.set_delay_mode(project.delay_mode);
     rack.reset_master(project.master_send);
+    let tails = (project.instruments.release_spillover != 0)
+        .then(Box::<std::cell::RefCell<leviathan_dsp::ReleaseTails>>::default);
     let mut samples = CaptureSamples {
         kit: Some(&project.instruments.kit),
+        extended_sampler: project.instruments.active_extended_sampler().map(|sampler| sampler as _),
+        sampler_window: project.instruments.sampler_window,
+        release_tails: tails.as_deref(),
         current: project
             .instruments
             .take

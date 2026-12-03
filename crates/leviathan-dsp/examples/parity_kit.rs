@@ -102,7 +102,7 @@ fn main() -> std::io::Result<()> {
         let mut rack = SynthRack::new(RATE as f32);
         rack.set_lane_patch(0, LanePatch::for_machine(MachineKind::OtisKit));
         let mut slots = [Slot::default(); otis_kit::SLOTS];
-        slots[0] = Slot { tune, decay, level, filter, start, reverse };
+        slots[0] = Slot { tune, decay, level, filter, start, reverse, ..Slot::default() };
         let mut lane = Lane { clock, drop_samples: drop, velocity: VelocityCurve::Chip, ..Lane::default() };
         if raw {
             lane.raw_output = true;

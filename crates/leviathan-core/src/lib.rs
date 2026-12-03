@@ -5,7 +5,7 @@ mod pattern_serde;
 pub mod rack_routing;
 mod song;
 
-pub use song::{LaunchTarget, PatternChain, SongPlayer, SongStatus, MAX_CHAIN_ENTRIES};
+pub use song::{ChainOverrides, LaunchTarget, PatternChain, SongPlayer, SongStatus, MAX_CHAIN_ENTRIES};
 
 pub const MAX_PATTERNS: usize = 128;
 pub const NUM_LANES: usize = 6;
@@ -153,6 +153,23 @@ const fn single_trigger() -> u8 {
     1
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Deserialize, serde::Serialize), serde(default))]
+pub struct MixerLock {
+    pub pan: Option<f32>,
+    pub delay_send: Option<f32>,
+    pub fx_send: Option<f32>,
+}
+
+impl MixerLock {
+    pub fn is_empty(&self) -> bool { *self == Self::default() }
+
+    pub fn is_valid(self) -> bool {
+        self.pan.is_none_or(|pan| (-1.0..=1.0).contains(&pan))
+            && [self.delay_send, self.fx_send].into_iter().flatten().all(|send| (0.0..=1.0).contains(&send))
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct NoteCell {
@@ -164,6 +181,8 @@ pub struct NoteCell {
     pub probability: u8, // 0..=100
     pub fill: FillCondition,
     pub lock: SoundLock,
+    #[cfg_attr(feature = "serde", serde(default, skip_serializing_if = "MixerLock::is_empty"))]
+    pub mix: MixerLock,
     #[cfg_attr(feature = "serde", serde(default))]
     pub micro_offset: i8,
     #[cfg_attr(feature = "serde", serde(default = "single_trigger"))]
@@ -181,6 +200,7 @@ impl Default for NoteCell {
             probability: 100,
             fill: FillCondition::Always,
             lock: SoundLock::default(),
+            mix: MixerLock::default(),
             micro_offset: 0,
             retrig: single_trigger(),
         }
@@ -336,6 +356,7 @@ pub struct CvFrame {
     pub retrigger_mask: u8,
     pub velocity_v: [f32; NUM_LANES],
     pub locks: [SoundLock; NUM_LANES],
+    pub mixer_locks: [MixerLock; NUM_LANES],
     pub z_v: f32,
     pub roll_v: f32,
     pub feedback_v: f32,
@@ -404,6 +425,7 @@ pub struct TrackerEvaluator {
     held_pitch_v: [f32; NUM_LANES],
     held_vel_v: [f32; NUM_LANES],
     held_locks: [SoundLock; NUM_LANES],
+    held_mixer_locks: [MixerLock; NUM_LANES],
     last_pulse: [Option<(u32, usize, u8)>; NUM_LANES],
     retrigger_held_notes: bool,
     sequence: u64,
@@ -462,6 +484,7 @@ impl TrackerEvaluator {
             held_pitch_v: [0.0; NUM_LANES],
             held_vel_v: [0.0; NUM_LANES],
             held_locks: [SoundLock::default(); NUM_LANES],
+            held_mixer_locks: [MixerLock::default(); NUM_LANES],
             last_pulse: [None; NUM_LANES],
             retrigger_held_notes: true,
             sequence: 0,
@@ -472,6 +495,7 @@ impl TrackerEvaluator {
         self.clock = SampleClock::new(&self.config);
         self.cycle_start_beat = 0.0;
         self.last_pulse = [None; NUM_LANES];
+        self.held_mixer_locks = [MixerLock::default(); NUM_LANES];
     }
 
     /// Emit an attack when a new step starts on an already-high gate.
@@ -481,7 +505,7 @@ impl TrackerEvaluator {
 
     pub fn step_sample(&mut self, pattern: &Pattern) -> CvFrame {
         let beat = self.take_sample();
-        self.evaluate_sample(pattern, pattern.timing(), beat, 0.0, 0)
+        self.evaluate_sample(pattern, pattern.timing(), beat, 0.0, 0, ChainOverrides::default())
     }
 
     fn take_sample(&mut self) -> f64 {
@@ -499,6 +523,7 @@ impl TrackerEvaluator {
         beat: f64,
         pattern_start_beat: f64,
         previous_plays: u32,
+        overrides: ChainOverrides,
     ) -> CvFrame {
         let v_high = self.config.v_high;
         if !self.playing {
@@ -507,6 +532,7 @@ impl TrackerEvaluator {
                 pitch_v: self.held_pitch_v,
                 velocity_v: self.held_vel_v,
                 locks: self.held_locks,
+                mixer_locks: self.held_mixer_locks,
                 bytebus_v: encode_bytebus_frame(0, false),
                 ..CvFrame::default()
             };
@@ -540,6 +566,10 @@ impl TrackerEvaluator {
         let mut retrigger_mask: u8 = 0;
 
         for (lane, gate) in gate_v.iter_mut().enumerate() {
+            if overrides.mute_mask & (1 << lane) != 0 {
+                self.last_pulse[lane] = None;
+                continue;
+            }
             let mut latest: Option<(usize, f64, f64)> = None;
             // A nudge can bring the next row forward or extend the previous
             // row. Keep one more row for notes whose onsets have traded order.
@@ -586,7 +616,8 @@ impl TrackerEvaluator {
                 continue;
             }
             if !cell.air {
-                let semis = cell.midi as i32 + self.config.key_offset - self.config.pitch_zero;
+                let semis = cell.midi as i32 + self.config.key_offset - self.config.pitch_zero
+                    + i32::from(overrides.transpose);
                 self.held_pitch_v[lane] = semis as f32 / 12.0;
             }
             self.held_vel_v[lane] = (cell.velocity.min(127) as f32 / 127.0) * v_high;
@@ -607,6 +638,7 @@ impl TrackerEvaluator {
             };
             if phase < width {
                 *gate = v_high;
+                self.held_mixer_locks[lane] = cell.mix;
                 hit_mask |= 1 << lane;
                 let explicit_pulse = count > 1 || cell.micro_offset != 0;
                 if explicit_pulse || self.retrigger_held_notes {
@@ -635,6 +667,7 @@ impl TrackerEvaluator {
             retrigger_mask,
             velocity_v: self.held_vel_v,
             locks: self.held_locks,
+            mixer_locks: self.held_mixer_locks,
             z_v: auto.z.clamp(0.0, 1.0) * v_high,
             roll_v: auto.roll.clamp(-1.0, 1.0) * 5.0,
             feedback_v: auto.feedback.clamp(0.0, 1.0) * v_high,

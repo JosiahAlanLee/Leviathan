@@ -34,6 +34,11 @@ impl KitUi {
     ) -> Edits {
         let mut edits = Edits::default();
         ui.heading("OtisKit");
+        if ui.checkbox(&mut kit.expanded, "Expanded 16-slot kit").changed() {
+            edits.samples = true;
+        }
+        let count = kit.slot_count();
+        self.slot = self.slot.min(count - 1);
         ui.small(format!(
             "Velocity gain · 110 gives {} · 94 gives {}",
             format_kit_velocity(110, kit.lanes[lane].velocity),
@@ -46,7 +51,7 @@ impl KitUi {
             ui.label(format!("Lane {}", lane + 1));
             ui.selectable_value(&mut settings.bytebus, false, "Tracker");
             ui.selectable_value(&mut settings.bytebus, true, "ByteBus");
-        }).response.on_hover_text("Tracker: C-4 to G-4 selects slots 1–8 at unity, each group of 8 notes shifts an octave. ByteBus: bits 0–2 select a slot, notes control pitch normally.");
+        }).response.on_hover_text("Tracker uses consecutive notes from C-4 to select slots. ByteBus uses the three or four low bits for the slot and the tracker note for pitch.");
         ui.horizontal_wrapped(|ui| {
             egui::ComboBox::from_id_salt("okit_clock")
                 .selected_text(format!(
@@ -98,9 +103,12 @@ impl KitUi {
                         for header in ["Slot", "Tune", "Decay", "Level", "Filter", "Start", "Rev"] {
                             ui.small(header);
                         }
+                        if kit.expanded {
+                            for header in ["Pan", "Round robin", "Tamer"] { ui.small(header); }
+                        }
                         ui.end_row();
                         let mut changed = false;
-                        for i in 0..SLOTS {
+                        for i in 0..count {
                             let name = kit.samples[i].as_ref().map_or("Empty", |s| s.name.as_str());
                             let label = egui::RichText::new(format!("{:02}", i + 1)).monospace();
                             let label = if self.sounding[i] {
@@ -136,6 +144,11 @@ impl KitUi {
                                 );
                             }
                             ui.checkbox(&mut params.reverse, "");
+                            if kit.expanded {
+                                ui.add(egui::DragValue::new(&mut params.pan).range(-1.0..=1.0).speed(0.01));
+                                ui.add(egui::DragValue::new(&mut params.round_robin).range(0..=16));
+                                ui.add(egui::DragValue::new(&mut params.tamer).range(0.0..=1.0).speed(0.01));
+                            }
                             changed |= *params != before;
                             ui.end_row();
                         }

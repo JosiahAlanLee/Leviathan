@@ -2,6 +2,7 @@ use std::io::{self, Write};
 use std::path::Path;
 use std::sync::Arc;
 
+#[cfg(test)]
 use leviathan_dsp::sampler::MAX_WAVE_LEN;
 
 #[derive(Clone, Debug)]
@@ -14,22 +15,28 @@ pub struct DecodedWav {
     pub peaks: [f32; 64],
 }
 
-pub fn load_wav_file(path: &Path) -> Result<DecodedWav, String> {
+pub fn load_wav_file(path: &Path, limit: usize) -> Result<DecodedWav, String> {
     let bytes = std::fs::read(path).map_err(|e| format!("Read error: {e}"))?;
     let name = path
         .file_name()
         .and_then(|s| s.to_str())
         .unwrap_or("sample.wav")
         .to_string();
-    decode_wav_bytes(&name, &bytes)
+    decode_sampler_wav(&name, &bytes, limit)
 }
+
+#[cfg(test)]
 pub fn decode_wav_bytes(name: &str, bytes: &[u8]) -> Result<DecodedWav, String> {
+    decode_sampler_wav(name, bytes, MAX_WAVE_LEN)
+}
+
+pub fn decode_sampler_wav(name: &str, bytes: &[u8], limit: usize) -> Result<DecodedWav, String> {
     let (sample_rate, mono) = decode_mono(bytes, usize::MAX)?;
     let num_frames = mono.len();
     if num_frames < 2 {
         return Err("WAV contains fewer than 2 sample frames".into());
     }
-    make_sample_bank(name, sample_rate, mono)
+    make_sample_bank(name, sample_rate, mono, limit)
 }
 
 pub const MAX_WAV_BYTES: u64 = 64 * 1024 * 1024;
@@ -176,18 +183,18 @@ fn decode_mono(bytes: &[u8], max_frames: usize) -> Result<(u32, Vec<f32>), Strin
     Ok((sample_rate, mono))
 }
 
-fn make_sample_bank(name: &str, sample_rate: u32, mono: Vec<f32>) -> Result<DecodedWav, String> {
+fn make_sample_bank(name: &str, sample_rate: u32, mono: Vec<f32>, limit: usize) -> Result<DecodedWav, String> {
     let num_frames = mono.len();
-    let (pcm_vec, c4_rate_hz) = if mono.len() <= MAX_WAVE_LEN {
+    let (pcm_vec, c4_rate_hz) = if mono.len() <= limit {
         let pcm: Vec<i16> = mono
             .iter()
             .map(|&s| (s.clamp(-1.0, 1.0) * 32_767.0) as i16)
             .collect();
         (pcm, sample_rate as f32)
     } else {
-        let mut pcm = Vec::with_capacity(MAX_WAVE_LEN);
-        let ratio = mono.len() as f64 / MAX_WAVE_LEN as f64;
-        for i in 0..MAX_WAVE_LEN {
+        let mut pcm = Vec::with_capacity(limit);
+        let ratio = mono.len() as f64 / limit as f64;
+        for i in 0..limit {
             let s0 = (i as f64 * ratio) as usize;
             let s1 = (((i + 1) as f64 * ratio) as usize)
                 .max(s0 + 1)

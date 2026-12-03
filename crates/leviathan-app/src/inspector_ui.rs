@@ -27,7 +27,7 @@ const ALL_FILLS: [(FillCondition, &str, &str); 3] = [
 /// Returns `*` for sound-locked steps, `?` for conditional (`Prob` < 100 or `FILL`) steps, or `' '`.
 #[inline]
 pub fn step_marker(cell: &NoteCell) -> char {
-    if cell.lock.mask != 0 || cell.lock.machine >= 0 {
+    if cell.lock.mask != 0 || cell.lock.machine >= 0 || !cell.mix.is_empty() {
         '*'
     } else if cell.probability < 100 || cell.fill != FillCondition::Always {
         '?'
@@ -135,14 +135,33 @@ pub fn draw_step(
                 cell_dirty = true;
             }
         }
-        let has_lock = edit_cell.lock.machine >= 0 || edit_cell.lock.mask != 0;
+        let has_lock = edit_cell.lock.machine >= 0 || edit_cell.lock.mask != 0 || !edit_cell.mix.is_empty();
         if ui
             .add_enabled(has_lock, egui::Button::new("Clear Locks"))
-            .on_hover_text("Reset machine and parameter locks on this step")
+            .on_hover_text("Reset machine, parameter and mixer locks on this step")
             .clicked()
         {
             edit_cell.lock = SoundLock::default();
+            edit_cell.mix = Default::default();
             cell_dirty = true;
+        }
+    });
+
+    ui.collapsing("Mixer locks", |ui| {
+        let controls = [("Pan", &mut edit_cell.mix.pan, -1.0..=1.0),
+            ("Delay send", &mut edit_cell.mix.delay_send, 0.0..=1.0),
+            ("FX send", &mut edit_cell.mix.fx_send, 0.0..=1.0)];
+        for (label, value, range) in controls {
+            ui.horizontal(|ui| {
+                let mut locked = value.is_some();
+                if ui.checkbox(&mut locked, label).changed() {
+                    *value = locked.then_some(0.0);
+                    cell_dirty = true;
+                }
+                if let Some(value) = value {
+                    cell_dirty |= ui.add(egui::Slider::new(value, range)).changed();
+                }
+            });
         }
     });
 

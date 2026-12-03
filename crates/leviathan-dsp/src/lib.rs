@@ -34,6 +34,8 @@ use leviathan_core::rack_routing::{LaneInput, RackRouting};
 use leviathan_core::{CvFrame, SoundLock, NUM_LANES};
 use master::{MasterBus, MAX_SEND};
 use sampler::{SampleBank, VarClockSamplerVoice};
+mod sweep;
+pub use sweep::LaneSweep;
 
 pub use bbus::{ByteBusReceiver, ByteBusSource};
 pub use bender::{BenderParams, BENDER_MAX_SHIFT_HZ};
@@ -74,6 +76,15 @@ impl LaneChannel {
             && (-1.0..=1.0).contains(&self.pan)
             && (0.0..=1.0).contains(&self.delay_send)
             && (0.0..=1.0).contains(&self.fx_send)
+    }
+
+    pub fn with_lock(self, lock: leviathan_core::MixerLock) -> Self {
+        Self {
+            level: self.level,
+            pan: lock.pan.unwrap_or(self.pan).clamp(-1.0, 1.0),
+            delay_send: lock.delay_send.unwrap_or(self.delay_send).clamp(0.0, 1.0),
+            fx_send: lock.fx_send.unwrap_or(self.fx_send).clamp(0.0, 1.0),
+        }
     }
 
     fn slew(&mut self, target: Self, coefficient: f32) {
@@ -378,11 +389,13 @@ struct VoiceState {
     prev_gate: bool,
     output_gain: f32,
     channel: LaneChannel,
+    mixer_lock: leviathan_core::MixerLock,
     ic1eq: f32,
     ic2eq: f32,
     rng: u32,
     fm: FourOpFmVoice,
     sampler: VarClockSamplerVoice,
+    extended_sampler: sampler::ExtendedVoice,
     capture: captured::Playback,
     capture_gain: f32,
     cz: cz::Voice,
@@ -392,7 +405,6 @@ struct VoiceState {
     perc: perc::Voice,
     west: west::Voice,
     otis: otis::Voice,
-    kit: otis_kit::Voice,
     otis_twin: otis_twin::TwinVoice,
     bbus: bbus::Voice,
     /// BBUS free-runs its register across note cycles (the original sound).
@@ -418,11 +430,13 @@ impl Default for VoiceState {
             prev_gate: false,
             output_gain: 1.0,
             channel: LaneChannel::dry(1.0, 0.0),
+            mixer_lock: leviathan_core::MixerLock::default(),
             ic1eq: 0.0,
             ic2eq: 0.0,
             rng: 0x9e37_79b9,
             fm: FourOpFmVoice::default(),
             sampler: VarClockSamplerVoice::default(),
+            extended_sampler: sampler::ExtendedVoice::default(),
             capture: captured::Playback::default(),
             capture_gain: 0.0,
             cz: cz::Voice::default(),
@@ -432,7 +446,6 @@ impl Default for VoiceState {
             perc: perc::Voice::default(),
             west: west::Voice::default(),
             otis: otis::Voice::default(),
-            kit: otis_kit::Voice::default(),
             otis_twin: otis_twin::TwinVoice::default(),
             bbus: bbus::Voice::default(),
             bbus_grit: false,
@@ -456,6 +469,7 @@ impl VoiceState {
         self.ic2eq = 0.0;
         self.fm = FourOpFmVoice::default();
         self.sampler = VarClockSamplerVoice::default();
+        self.extended_sampler = sampler::ExtendedVoice::default();
         self.capture = captured::Playback::default();
         self.capture_gain = 0.0;
         self.cz = cz::Voice::default();
@@ -465,7 +479,6 @@ impl VoiceState {
         self.perc = perc::Voice::default();
         self.west = west::Voice::default();
         self.otis = otis::Voice::default();
-        self.kit = otis_kit::Voice::default();
         self.otis_twin = otis_twin::TwinVoice::default();
         self.bbus = bbus::Voice::default();
         self.decimator = oversample::Decimator4::default();
@@ -481,6 +494,8 @@ impl VoiceState {
         patch: &LanePatch,
         sample_rate: f32,
         sample_bank: &SampleBank,
+        extended_sampler: Option<&dyn sampler::ExtendedMemory>,
+        sampler_window: sampler::SamplerWindow,
         bus_word: Option<u8>,
         calibrated: bool,
         release_on_gate_off: bool,
@@ -663,9 +678,13 @@ impl VoiceState {
                 noise * voice::rate_noise(sample_rate) * self.env * (0.55 + (lock.values[1] - 0.5) * 0.70)
             }
             MachineKind::VarSampler => {
-                self.sampler
-                    .step_sample_gated(sample_bank, base_hz, sample_rate, &lock, gate)
-                    * self.env
+                if extended_sampler.is_some() || sampler_window != sampler::SamplerWindow::Off {
+                    let memory = extended_sampler.unwrap_or(sample_bank);
+                    let gain = attack.then(|| (velocity / 10.0).clamp(0.1, 1.0));
+                    self.extended_sampler.step(memory, base_hz, sample_rate, &lock, gain, gate, sampler_window)
+                } else {
+                    self.sampler.step_sample_gated(sample_bank, base_hz, sample_rate, &lock, gate) * self.env
+                }
             }
             MachineKind::AcidLead => {
                 let saw = if self.oversample {
@@ -743,6 +762,7 @@ impl VoiceState {
         routing: &RackRouting,
         routed: &[[f32; 2]; NUM_LANES],
         frame_byte: Option<u8>,
+        kit_voice: &mut otis_kit::Voice,
         kit_slots: &[otis_kit::Slot; otis_kit::SLOTS],
         kit_lane: otis_kit::Lane,
     ) -> [f32; 2] {
@@ -762,6 +782,7 @@ impl VoiceState {
             let switching = self.active_machine != Some(machine);
             if switching {
                 self.reset_synthesis();
+                *kit_voice = otis_kit::Voice::default();
             }
             let attack = gate && (switching || !self.prev_gate || cv.retrigger_mask & (1 << lane) != 0);
             self.prev_gate = gate;
@@ -773,8 +794,11 @@ impl VoiceState {
                 [0.5; 8]
             };
             let velocity = attack.then(|| (cv.velocity_v[lane] / 10.0).clamp(0.0, 1.0));
-            let value = self.kit.step(lane, rate, memory, kit_slots, kit_lane, cv.pitch_v[lane], velocity, &params, frame_byte);
-            return [value * if calibrated { 0.8 } else { 1.0 }; 2];
+            let value = kit_voice.step_stereo(lane, rate, memory, kit_slots, kit_lane, cv.pitch_v[lane], velocity, &params, frame_byte);
+            return value.map(|sample| sample * if calibrated { 0.8 } else { 1.0 });
+        }
+        if self.active_machine == Some(MachineKind::OtisKit) {
+            *kit_voice = otis_kit::Voice::default();
         }
         if input == LaneInput::Instrument {
             return [self.render(
@@ -783,6 +807,8 @@ impl VoiceState {
                 patch,
                 rate,
                 sample_bank,
+                samples.extended_sampler,
+                samples.sampler_window,
                 bus_word,
                 calibrated,
                 release_on_gate_off,
@@ -811,6 +837,8 @@ impl VoiceState {
                 patch,
                 rate,
                 sample_bank,
+                samples.extended_sampler,
+                samples.sampler_window,
                 bus_word,
                 calibrated,
                 release_on_gate_off,
@@ -919,6 +947,16 @@ impl VoiceState {
     }
 }
 
+/// Optional voice storage provided by the host before entering its audio callback.
+#[derive(Default)]
+pub struct ReleaseTails {
+    voices: [VoiceState; NUM_LANES],
+    cv: CvFrame,
+    primary_cv: CvFrame,
+    mask: u8,
+    epoch: u64,
+}
+
 pub struct SynthRack {
     sample_rate: f32,
     voices: [VoiceState; NUM_LANES],
@@ -931,6 +969,10 @@ pub struct SynthRack {
     lane_patches: [LanePatch; NUM_LANES],
     voice_calibration: bool,
     note_release_lanes: u8,
+    sweeps: [Option<LaneSweep>; NUM_LANES],
+    sweep_state: [sweep::SweepState; NUM_LANES],
+    spill_lanes: u8,
+    spill_epoch: u64,
     bbus_grit_lanes: u8,
     alias_grit_lanes: u8,
     otis_warm_tables: bool,
@@ -939,6 +981,7 @@ pub struct SynthRack {
     byte_register: byte_route::Register,
     routed_byte: Option<u8>,
     kit_slots: [otis_kit::Slot; otis_kit::SLOTS],
+    kit_voices: [otis_kit::Voice; NUM_LANES],
     kit_lanes: [otis_kit::Lane; NUM_LANES],
     kit_bytebus: bool,
 }
@@ -961,6 +1004,10 @@ impl SynthRack {
             lane_patches: DEFAULT_LANE_PATCHES,
             voice_calibration: false,
             note_release_lanes: ALL_LANES_AUDIBLE,
+            sweeps: [None; NUM_LANES],
+            sweep_state: Default::default(),
+            spill_lanes: 0,
+            spill_epoch: 0,
             bbus_grit_lanes: 0,
             alias_grit_lanes: 0,
             otis_warm_tables: true,
@@ -969,6 +1016,7 @@ impl SynthRack {
             byte_register: byte_route::Register::default(),
             routed_byte: None,
             kit_slots: [otis_kit::Slot::default(); otis_kit::SLOTS],
+            kit_voices: Default::default(),
             kit_lanes: [otis_kit::Lane::default(); NUM_LANES],
             kit_bytebus: false,
         }
@@ -1014,6 +1062,21 @@ impl SynthRack {
         self.voices = Self::fresh_voices(self.audible_mask, self.channels);
         self.apply_lane_flags();
         self.counter = ByteBusCounter::default();
+        self.sweep_state = Default::default();
+        self.spill_epoch = self.spill_epoch.wrapping_add(1);
+        self.kit_voices = Default::default();
+    }
+
+    pub fn set_release_spillover(&mut self, lanes: u8) {
+        if self.spill_lanes != lanes {
+            self.spill_lanes = lanes;
+            self.spill_epoch = self.spill_epoch.wrapping_add(1);
+        }
+    }
+
+    pub fn set_lane_sweeps(&mut self, sweeps: [Option<LaneSweep>; NUM_LANES]) {
+        self.sweeps = sweeps.map(|sweep| sweep.filter(|sweep| sweep.is_valid()));
+        self.sweep_state = Default::default();
     }
 
     pub fn set_routing(&mut self, routing: RackRouting) -> bool {
@@ -1023,6 +1086,8 @@ impl SynthRack {
         for (lane, voice) in self.voices.iter_mut().enumerate() {
             if self.routing.inputs[lane] != routing.inputs[lane] {
                 voice.reset_synthesis();
+                self.kit_voices[lane] = otis_kit::Voice::default();
+                self.spill_epoch = self.spill_epoch.wrapping_add(1);
             }
         }
         let was_clocked = self.routing.bytebus.enabled || self.routing.frame_bytebus || self.kit_bytebus;
@@ -1066,12 +1131,12 @@ impl SynthRack {
         }
     }
 
-    pub fn kit_sounding(&self) -> [u8; NUM_LANES] {
-        self.voices.each_ref().map(|voice| voice.kit.sounding())
+    pub fn kit_sounding(&self) -> [u16; NUM_LANES] {
+        self.kit_voices.each_ref().map(otis_kit::Voice::sounding)
     }
 
     pub fn kit_generations(&self) -> [[[Option<u64>; 2]; otis_kit::SLOTS]; NUM_LANES] {
-        self.voices.each_ref().map(|voice| voice.kit.generations())
+        self.kit_voices.each_ref().map(otis_kit::Voice::generations)
     }
 
     pub fn capture_generations(&self) -> [Option<u64>; NUM_LANES] {
@@ -1349,10 +1414,40 @@ impl SynthRack {
         let mut lane_dry = [[0.0; 2]; NUM_LANES];
         let mut lane_send = [[0.0; 2]; NUM_LANES];
         let mut lane_fx = [0.0; NUM_LANES];
+        let mut tails = samples.release_tails.filter(|_| self.spill_lanes != 0).map(|storage| storage.borrow_mut());
+        if let Some(tails) = tails.as_deref_mut() {
+            if tails.epoch != self.spill_epoch {
+                tails.epoch = self.spill_epoch;
+                tails.mask = 0;
+            }
+        }
 
         for lane in self.render_order {
             let v = &mut self.voices[lane];
-            let voice = v.render_capture(
+            let bit = 1 << lane;
+            let gate = cv.gate_v[lane] > 2.5;
+            let attack = gate && (!v.prev_gate || cv.retrigger_mask & bit != 0);
+            let spill = self.spill_lanes & bit != 0 && self.routing.inputs[lane] == LaneInput::Instrument;
+            let mut tail = tails.as_deref_mut().filter(|_| spill);
+            if attack {
+                v.mixer_lock = cv.mixer_locks[lane];
+                if let Some(tail) = tail.as_deref_mut() {
+                    tail.mask &= !bit;
+                    if v.active_machine.is_some_and(|machine| machine != MachineKind::OtisKit) {
+                        tail.voices[lane].clone_from(v);
+                        tail.cv.pitch_v[lane] = tail.primary_cv.pitch_v[lane];
+                        tail.cv.locks[lane] = tail.primary_cv.locks[lane];
+                        tail.mask |= bit;
+                        v.reset_synthesis();
+                        v.prev_gate = false;
+                    }
+                }
+            }
+            if let Some(tail) = tail.as_deref_mut().filter(|_| gate) {
+                tail.primary_cv.pitch_v[lane] = cv.pitch_v[lane];
+                tail.primary_cv.locks[lane] = cv.locks[lane];
+            }
+            let mut voice = v.render_capture(
                 cv,
                 lane,
                 &self.lane_patches[lane],
@@ -1365,9 +1460,22 @@ impl SynthRack {
                 &self.routing,
                 &lane_dry,
                 held_byte,
+                &mut self.kit_voices[lane],
                 &self.kit_slots,
                 self.kit_lanes[lane],
             );
+            if let Some(tail) = tail.filter(|tail| tail.mask & bit != 0) {
+                let value = tail.voices[lane].render(
+                    &tail.cv, lane, &self.lane_patches[lane], self.sample_rate, &self.sample_bank,
+                    samples.extended_sampler, samples.sampler_window, bus_word, self.voice_calibration,
+                    self.note_release_lanes & bit != 0, None,
+                );
+                voice = voice.map(|sample| sample + value);
+            }
+            if let Some(sweep) = self.sweeps[lane] {
+                let beat = (cv.run_v > 2.5).then_some(cv.beat);
+                voice = self.sweep_state[lane].step(voice, sweep, beat, self.sample_rate);
+            }
 
             // Keep the voice running under the mute so it resumes at the same phase.
             v.output_gain = slew(
@@ -1375,7 +1483,7 @@ impl SynthRack {
                 lane_target(self.audible_mask, lane),
                 self.lane_slew,
             );
-            v.channel.slew(self.channels[lane], self.lane_slew);
+            v.channel.slew(self.channels[lane].with_lock(v.mixer_lock), self.lane_slew);
             let [pan_l, pan_r] = stereo_pan(v.channel.pan);
             let signal = voice.map(|sample| sample * v.output_gain * v.channel.level * 0.45);
             let dry = [signal[0] * pan_l, signal[1] * pan_r];
