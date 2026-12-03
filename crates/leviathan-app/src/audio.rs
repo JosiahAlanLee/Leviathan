@@ -147,6 +147,7 @@ pub struct AudioProject {
     extended_sampler: Option<Arc<ExtendedSampler>>,
     sampler_window: SamplerWindow,
     lane_sweeps: [Option<LaneSweep>; NUM_LANES],
+    release_spillover: u8,
     voice_calibration: bool,
     note_gates: NoteGateSettings,
     bbus: BbusSettings,
@@ -177,6 +178,7 @@ impl AudioProject {
             extended_sampler: project.instruments.extended_sampler.clone(),
             sampler_window: project.instruments.sampler_window,
             lane_sweeps: project.instruments.lane_sweeps,
+            release_spillover: project.instruments.release_spillover,
             voice_calibration: project.voice_calibration,
             note_gates: project.instruments.note_gates,
             bbus: project.instruments.bbus,
@@ -644,6 +646,7 @@ impl RtAudioWorker {
                     self.synth.set_voice_calibration(project.voice_calibration);
                     self.synth.set_note_release_lanes(project.note_gates.release_lanes());
                     self.synth.set_lane_sweeps(project.lane_sweeps);
+                    self.synth.set_release_spillover(project.release_spillover);
                     self.synth.set_bbus_grit_lanes(project.bbus.grit_lanes());
                     self.synth.set_otis_warm_tables(project.otis.warm_tables);
                     self.synth.set_alias_grit_lanes(project.oversample.grit_lanes());
@@ -934,6 +937,7 @@ impl RtAudioWorker {
             cv.pitch_v[lane] = preview.pitch;
             cv.velocity_v[lane] = preview.velocity;
             cv.locks[lane] = preview.lock;
+            cv.mixer_locks[lane] = Default::default();
             cv.gate_v[lane] = if held || attack {
                 self.player.evaluator.config.v_high
             } else {
@@ -963,6 +967,7 @@ impl RtAudioWorker {
         frame.pitch_v[lane] = semitones as f32 / 12.0;
         frame.velocity_v[lane] = f32::from(preview.cell.velocity.min(127)) / 127.0 * config.v_high;
         frame.locks[lane] = preview.cell.lock;
+        frame.mixer_locks[lane] = preview.cell.mix;
         frame.gate_v[lane] = config.v_high;
         if std::mem::take(&mut preview.attack) {
             self.synth.retrigger_lanes(1 << lane);

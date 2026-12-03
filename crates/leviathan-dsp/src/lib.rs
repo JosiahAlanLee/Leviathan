@@ -78,6 +78,15 @@ impl LaneChannel {
             && (0.0..=1.0).contains(&self.fx_send)
     }
 
+    pub fn with_lock(self, lock: leviathan_core::MixerLock) -> Self {
+        Self {
+            level: self.level,
+            pan: lock.pan.unwrap_or(self.pan).clamp(-1.0, 1.0),
+            delay_send: lock.delay_send.unwrap_or(self.delay_send).clamp(0.0, 1.0),
+            fx_send: lock.fx_send.unwrap_or(self.fx_send).clamp(0.0, 1.0),
+        }
+    }
+
     fn slew(&mut self, target: Self, coefficient: f32) {
         self.level = slew(self.level, target.level, coefficient);
         self.pan = slew(self.pan, target.pan, coefficient);
@@ -380,6 +389,7 @@ struct VoiceState {
     prev_gate: bool,
     output_gain: f32,
     channel: LaneChannel,
+    mixer_lock: leviathan_core::MixerLock,
     ic1eq: f32,
     ic2eq: f32,
     rng: u32,
@@ -421,6 +431,7 @@ impl Default for VoiceState {
             prev_gate: false,
             output_gain: 1.0,
             channel: LaneChannel::dry(1.0, 0.0),
+            mixer_lock: leviathan_core::MixerLock::default(),
             ic1eq: 0.0,
             ic2eq: 0.0,
             rng: 0x9e37_79b9,
@@ -948,6 +959,11 @@ pub struct SynthRack {
     note_release_lanes: u8,
     sweeps: [Option<LaneSweep>; NUM_LANES],
     sweep_state: [sweep::SweepState; NUM_LANES],
+    spill_lanes: u8,
+    tails: [VoiceState; NUM_LANES],
+    tail_cv: CvFrame,
+    primary_cv: CvFrame,
+    tail_mask: u8,
     bbus_grit_lanes: u8,
     alias_grit_lanes: u8,
     otis_warm_tables: bool,
@@ -980,6 +996,11 @@ impl SynthRack {
             note_release_lanes: ALL_LANES_AUDIBLE,
             sweeps: [None; NUM_LANES],
             sweep_state: Default::default(),
+            spill_lanes: 0,
+            tails: Default::default(),
+            tail_cv: CvFrame::default(),
+            primary_cv: CvFrame::default(),
+            tail_mask: 0,
             bbus_grit_lanes: 0,
             alias_grit_lanes: 0,
             otis_warm_tables: true,
@@ -1034,6 +1055,12 @@ impl SynthRack {
         self.apply_lane_flags();
         self.counter = ByteBusCounter::default();
         self.sweep_state = Default::default();
+        self.tail_mask = 0;
+    }
+
+    pub fn set_release_spillover(&mut self, lanes: u8) {
+        self.spill_lanes = lanes;
+        self.tail_mask &= lanes;
     }
 
     pub fn set_lane_sweeps(&mut self, sweeps: [Option<LaneSweep>; NUM_LANES]) {
@@ -1048,6 +1075,7 @@ impl SynthRack {
         for (lane, voice) in self.voices.iter_mut().enumerate() {
             if self.routing.inputs[lane] != routing.inputs[lane] {
                 voice.reset_synthesis();
+                self.tail_mask &= !(1 << lane);
             }
         }
         let was_clocked = self.routing.bytebus.enabled || self.routing.frame_bytebus || self.kit_bytebus;
@@ -1377,6 +1405,28 @@ impl SynthRack {
 
         for lane in self.render_order {
             let v = &mut self.voices[lane];
+            let bit = 1 << lane;
+            let gate = cv.gate_v[lane] > 2.5;
+            let attack = gate && (!v.prev_gate || cv.retrigger_mask & bit != 0);
+            let spill = self.spill_lanes & bit != 0 && self.routing.inputs[lane] == LaneInput::Instrument;
+            if attack {
+                v.mixer_lock = cv.mixer_locks[lane];
+                if spill {
+                    self.tail_mask &= !bit;
+                    if v.active_machine.is_some_and(|machine| machine != MachineKind::OtisKit) {
+                        self.tails[lane].clone_from(v);
+                        self.tail_cv.pitch_v[lane] = self.primary_cv.pitch_v[lane];
+                        self.tail_cv.locks[lane] = self.primary_cv.locks[lane];
+                        self.tail_mask |= bit;
+                        v.reset_synthesis();
+                        v.prev_gate = false;
+                    }
+                }
+            }
+            if gate && spill {
+                self.primary_cv.pitch_v[lane] = cv.pitch_v[lane];
+                self.primary_cv.locks[lane] = cv.locks[lane];
+            }
             let mut voice = v.render_capture(
                 cv,
                 lane,
@@ -1393,6 +1443,14 @@ impl SynthRack {
                 &self.kit_slots,
                 self.kit_lanes[lane],
             );
+            if self.tail_mask & bit != 0 {
+                let tail = self.tails[lane].render(
+                    &self.tail_cv, lane, &self.lane_patches[lane], self.sample_rate, &self.sample_bank,
+                    samples.extended_sampler, samples.sampler_window, bus_word, self.voice_calibration,
+                    self.note_release_lanes & bit != 0, None,
+                );
+                voice = voice.map(|sample| sample + tail);
+            }
             if let Some(sweep) = self.sweeps[lane] {
                 let beat = (cv.run_v > 2.5).then_some(cv.beat);
                 voice = self.sweep_state[lane].step(voice, sweep, beat, self.sample_rate);
@@ -1404,7 +1462,7 @@ impl SynthRack {
                 lane_target(self.audible_mask, lane),
                 self.lane_slew,
             );
-            v.channel.slew(self.channels[lane], self.lane_slew);
+            v.channel.slew(self.channels[lane].with_lock(v.mixer_lock), self.lane_slew);
             let [pan_l, pan_r] = stereo_pan(v.channel.pan);
             let signal = voice.map(|sample| sample * v.output_gain * v.channel.level * 0.45);
             let dry = [signal[0] * pan_l, signal[1] * pan_r];

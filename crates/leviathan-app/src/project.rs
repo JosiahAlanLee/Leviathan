@@ -71,6 +71,7 @@ pub struct InstrumentSettings {
     pub extended_sampler: Option<Arc<ExtendedSampler>>,
     pub sampler_window: SamplerWindow,
     pub lane_sweeps: [Option<LaneSweep>; NUM_LANES],
+    pub release_spillover: u8,
 }
 
 #[derive(Clone, Debug)]
@@ -282,6 +283,8 @@ struct InstrumentFile {
     sampler_window: SamplerWindow,
     #[serde(skip_serializing_if = "lane_sweeps_empty")]
     lane_sweeps: [Option<StoredLaneSweep>; NUM_LANES],
+    #[serde(skip_serializing_if = "is_zero_mask")]
+    release_spillover: u8,
 }
 
 impl InstrumentFile {
@@ -298,6 +301,7 @@ impl InstrumentFile {
             && self.extended_sampler.is_none()
             && sampler_window_off(&self.sampler_window)
             && lane_sweeps_empty(&self.lane_sweeps)
+            && is_zero_mask(&self.release_spillover)
     }
 }
 
@@ -321,6 +325,13 @@ struct StoredLaneSweep(#[serde(with = "LaneSweepDef")] LaneSweep);
 
 fn lane_sweeps_empty(sweeps: &[Option<StoredLaneSweep>; NUM_LANES]) -> bool {
     sweeps.iter().all(Option::is_none)
+}
+
+fn is_zero_mask(mask: &u8) -> bool { *mask == 0 }
+
+fn validate_spillover(mask: u8) -> Result<(), String> {
+    if mask >= (1 << NUM_LANES) { return Err("Invalid release spillover lane mask".into()); }
+    Ok(())
 }
 
 #[derive(Serialize)]
@@ -729,6 +740,7 @@ impl ProjectFile {
         if !echo.is_valid() { return Err("Invalid BEND Echo or ESP settings".into()); }
         let kit = self.instruments.kit.map(KitFile::decode).transpose()?.unwrap_or_default();
         let take = self.instruments.take.map(CaptureFile::decode).transpose()?;
+        validate_spillover(self.instruments.release_spillover)?;
         let lane_sweeps = self.instruments.lane_sweeps.map(|slot| slot.map(|stored| stored.0));
         if lane_sweeps.iter().flatten().any(|sweep| !sweep.is_valid()) {
             return Err("Invalid lane sweep period, cutoff or level".into());
@@ -805,6 +817,7 @@ impl ProjectFile {
                 extended_sampler: self.instruments.extended_sampler.map(ExtendedSamplerFile::decode).transpose()?,
                 sampler_window: self.instruments.sampler_window,
                 lane_sweeps,
+                release_spillover: self.instruments.release_spillover,
             },
         })
     }
@@ -853,6 +866,7 @@ fn validate_pattern(pattern: &Pattern) -> Result<(), &'static str> {
         if !MachineKind::is_step_lock_valid(cell.lock.machine)
             || cell.lock.mask > 0xff
             || cell.lock.values.iter().any(|value| !value.is_finite())
+            || !cell.mix.is_valid()
         {
             return Err("Invalid sound lock");
         }
@@ -906,6 +920,7 @@ pub fn encode(project: Project) -> Result<Vec<u8>, String> {
     if project.instruments.lane_sweeps.iter().flatten().any(|sweep| !sweep.is_valid()) {
         return Err("Invalid lane sweep period, cutoff or level".into());
     }
+    validate_spillover(project.instruments.release_spillover)?;
     if !project
         .instruments
         .shader_bus
@@ -956,6 +971,7 @@ pub fn encode(project: Project) -> Result<Vec<u8>, String> {
             extended_sampler: project.instruments.extended_sampler.as_deref().map(ExtendedSamplerFile::from),
             sampler_window: project.instruments.sampler_window,
             lane_sweeps: project.instruments.lane_sweeps.map(|slot| slot.map(StoredLaneSweep)),
+            release_spillover: project.instruments.release_spillover,
         },
     };
     let mut bytes = serde_json::to_vec(&project).map_err(|error| error.to_string())?;

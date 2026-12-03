@@ -10,7 +10,7 @@ use std::thread::{self, JoinHandle};
 use leviathan_core::rack_routing::LaneInput;
 use leviathan_dsp::sampler::{ExtendedMemory, SamplerWindow, C4_HZ};
 use leviathan_core::{
-    EngineConfig, FillCondition, LaunchTarget, Pattern, SongPlayer, NUM_LANES,
+    EngineConfig, FillCondition, LaunchTarget, MixerLock, Pattern, SongPlayer, NUM_LANES,
     SOUND_PARAMS,
 };
 use leviathan_dsp::{
@@ -325,6 +325,7 @@ struct StepEvent {
     fill_code: u8,
     salt: u16,
     sampler_window: Option<(usize, usize)>,
+    mix: MixerLock,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -590,6 +591,7 @@ fn extract_timeline(
                     fill_code: fill_code(meta.fill),
                     salt: encode_meta_tag(usize::from(salt.max(1))) as u16,
                     sampler_window,
+                    mix: cv.mixer_locks[lane],
                 });
                 open_event[lane] = Some((ev_idx, sample));
             }
@@ -732,6 +734,7 @@ fn measure_reference_loudness(
     rack.set_voice_calibration(project.voice_calibration);
     rack.set_note_release_lanes(gates.release_lanes());
     rack.set_lane_sweeps(project.instruments.lane_sweeps);
+    rack.set_release_spillover(project.instruments.release_spillover);
     rack.set_bbus_grit_lanes(project.instruments.bbus.grit_lanes());
     rack.set_otis_warm_tables(project.instruments.otis.warm_tables);
     rack.set_alias_grit_lanes(project.instruments.oversample.grit_lanes());
@@ -1318,6 +1321,7 @@ fn build_machine_voice(
     x: i32,
     y: i32,
     lane: usize,
+    table_lane: usize,
     machine: MachineKind,
     project: &Project,
     kit_profiles: &[KitSlotProfile; otis_kit::SLOTS],
@@ -1740,7 +1744,7 @@ fn build_machine_voice(
             if extended.is_some() || use_window {
                 let classic = extended.is_none().then(|| project.sample_bank());
                 let memory = extended.or(classic.as_ref().map(|bank| bank as &dyn ExtendedMemory)).unwrap();
-                let sample = build_extended_sampler(patch, x, y + 100, lane, memory, unpack, lb_bang, use_window);
+                let sample = build_extended_sampler(patch, x, y + 100, table_lane, memory, unpack, lb_bang, use_window);
                 let gain = patch.obj(x + 300, y + 467, "sig~ 0");
                 patch.connect(dyn_vel, 0, gain, 0);
                 let voice = patch.obj(x, y + 496, "*~");
@@ -1758,7 +1762,7 @@ fn build_machine_voice(
             let mut bank_outs = [NodeId(0); 4];
             for b in 0..4 {
                 let bx = x + (b as i32) * 210;
-                let tbl_name = format!("nr_l{lane}_smpl{b}");
+                let tbl_name = format!("nr_l{table_lane}_smpl{b}");
                 let region = project.sample_regions[b];
                 let (pcm_f32, c4_rate, looped) = if let Some(wav) = &project.samples[b] {
                     let range = region.frames(wav.samples.len());
@@ -3068,7 +3072,7 @@ fn build_machine_voice(
             for s in 0..8 {
                 let sx = x + (s as i32) * 165;
                 let prof = kit_profiles[s];
-                let tbl_name = format!("nr_l{lane}_kit{s}");
+                let tbl_name = format!("nr_l{table_lane}_kit{s}");
                 let (pcm_f32, sr_hz) = if let Some(ks) = &project.instruments.kit.samples[s] {
                     let step = (ks.pcm.len() / 8192).max(1);
                     let mut v: Vec<f32> = ks.pcm.iter().step_by(step).take(8192).map(|&x| f32::from(x) / 32768.0).collect();
@@ -3204,12 +3208,36 @@ fn build_lane_abstraction(
     let r_bar = patch.obj(700, 46, "r nr_bar");
     let r_fill = patch.obj(790, 46, "r nr_fill");
     let r_byte = patch.obj(880, 46, "r nr_byte");
+    let mix_send = events.iter().any(|event| !event.mix.is_empty())
+        .then(|| patch.obj(970, 46, &format!("s nr_lmix{lane}")));
+
+    let spill = project.instruments.release_spillover & (1 << lane) != 0
+        && project.instruments.routing.inputs[lane] == LaneInput::Instrument;
+    let rotation = spill.then(|| {
+        let counter = patch.obj(1040, 46, "f 0");
+        let fan = patch.obj(1040, 74, "t f f");
+        let advance = patch.obj(1080, 102, "+ 1");
+        let next = patch.obj(1080, 130, "mod 2");
+        patch.connect(counter, 0, fan, 0);
+        patch.connect(fan, 1, advance, 0);
+        patch.connect(advance, 0, next, 0);
+        patch.connect(next, 0, counter, 1);
+        (counter, fan)
+    });
 
     let mut voice_unpacks = Vec::with_capacity(machines.len());
     let mut voice_outs = Vec::with_capacity(machines.len());
     let mut duck_out: Option<NodeId> = None;
 
-    for (m_idx, &machine) in machines.iter().enumerate() {
+    for slot in 0..(if spill { 2 } else { 1 }) {
+        let routing = rotation.map(|(_, fan)| {
+            let which_slot = patch.obj(1040 + slot as i32 * 140, 168, &format!("== {slot}"));
+            let which_machine = patch.obj(1040 + slot as i32 * 140, 196, "f -1");
+            patch.connect(fan, 0, which_slot, 0);
+            (which_slot, which_machine)
+        });
+        for (index, &machine) in machines.iter().enumerate() {
+        let m_idx = index + slot * machines.len();
         let vx = 40 + (m_idx as i32) * 860;
         let vy = 320;
         let (unpack, out, sc) = build_machine_voice(
@@ -3217,6 +3245,7 @@ fn build_lane_abstraction(
             vx,
             vy,
             lane,
+            lane + slot * NUM_LANES,
             machine,
             project,
             kit_profiles,
@@ -3229,10 +3258,47 @@ fn build_lane_abstraction(
             r_byte,
             lb,
         );
-        voice_unpacks.push((machine, unpack));
-        voice_outs.push(out);
-        if sc.is_some() && duck_out.is_none() {
-            duck_out = sc;
+        if let Some((which_slot, which_machine)) = routing {
+            let spigot = patch.obj(vx, vy - 84, "spigot 0");
+            let route = patch.obj(vx, vy - 56, "t a b");
+            let id = patch.msg(vx + 75, vy - 56, &(machine as u8).to_string());
+            patch.connect(which_slot, 0, spigot, 1);
+            patch.connect(spigot, 0, route, 0);
+            patch.connect(route, 1, id, 0);
+            patch.connect(id, 0, which_machine, 0);
+            patch.connect(route, 0, unpack, 0);
+            voice_unpacks.push((machine, spigot));
+
+            let compare = patch.obj(vx + 140, vy - 56, &format!("== {}", machine as u8));
+            let select = patch.obj(vx + 140, vy - 28, "sig~ 0");
+            patch.connect(which_machine, 0, compare, 0);
+            patch.connect(compare, 0, select, 0);
+            let gated = patch.obj(vx, 1148, "*~");
+            patch.connect(out, 0, gated, 0);
+            patch.connect(select, 0, gated, 1);
+            voice_outs.push(gated);
+            if let Some(sc) = sc {
+                let delta = patch.obj(vx + 80, 1148, "-~ 1");
+                let enabled = patch.obj(vx + 160, 1148, "*~");
+                let gain = patch.obj(vx + 240, 1148, "+~ 1");
+                patch.connect(sc, 0, delta, 0);
+                patch.connect(delta, 0, enabled, 0);
+                patch.connect(select, 0, enabled, 1);
+                patch.connect(enabled, 0, gain, 0);
+                duck_out = Some(if let Some(previous) = duck_out {
+                    let combined = patch.obj(vx + 320, 1148, "*~");
+                    patch.connect(previous, 0, combined, 0);
+                    patch.connect(gain, 0, combined, 1);
+                    combined
+                } else { gain });
+            }
+        } else {
+            voice_unpacks.push((machine, unpack));
+            voice_outs.push(out);
+            if sc.is_some() && duck_out.is_none() {
+                duck_out = sc;
+            }
+        }
         }
     }
 
@@ -3321,12 +3387,23 @@ fn build_lane_abstraction(
                         if let Some((start, end)) = ev.sampler_window {
                             msg_str.push_str(&format!(" {start} {end}"));
                         }
+                        if let Some((counter, _)) = rotation {
+                            patch.connect(trig_src, trig_out, counter, 0);
+                        }
+                        if let Some(send) = mix_send {
+                            let ch = project.lane_mix.dsp_channels()[lane].with_lock(ev.mix);
+                            let [left, right] = stereo_pan_gains(ch.pan);
+                            let delay = (ch.delay_send + project.master_send * 0.42).clamp(0.0, 0.82);
+                            let controls = patch.msg(ex + 100, ey + 72, &format!(
+                                "{:.6} {:.6} {delay:.6} {:.6}", ch.level * left, ch.level * right, ch.fx_send
+                            ));
+                            patch.connect(trig_src, trig_out, controls, 0);
+                            patch.connect(controls, 0, send, 0);
+                        }
                         let m_box = patch.msg(ex, ey + 72, &msg_str);
                         patch.connect(trig_src, trig_out, m_box, 0);
 
-                        if let Some(&(_, unpack_node)) =
-                            voice_unpacks.iter().find(|&&(mk, _)| mk == ev.machine)
-                        {
+                        for &(_, unpack_node) in voice_unpacks.iter().filter(|&&(mk, _)| mk == ev.machine) {
                             patch.connect(m_box, 0, unpack_node, 0);
                         }
                     }
@@ -3753,6 +3830,24 @@ fn build_master_score_patch(
         let [pan_l, pan_r] = stereo_pan_gains(ch.pan);
         let gl = ch.level * pan_l;
         let gr = ch.level * pan_r;
+        let send_dly = (ch.delay_send + project.master_send * 0.42).clamp(0.0, 0.82);
+        let mixer = timeline.lanes[lane].iter().any(|event| !event.mix.is_empty()).then(|| {
+            let receiver = patch.obj(lx, 1230, &format!("r nr_lmix{lane}"));
+            let unpack = patch.obj(lx, 1258, "unpack f f f f");
+            patch.connect(receiver, 0, unpack, 0);
+            let initial_levels = [gl, gr, send_dly, ch.fx_send];
+            std::array::from_fn(|index| {
+                let value = initial_levels[index];
+                let initial = patch.msg(lx, 1286, &format!("{value:.6}"));
+                let ramp = patch.obj(lx, 1314, "pack f 4");
+                let line = patch.obj(lx, 1342, "line~");
+                patch.connect(lb, 0, initial, 0);
+                patch.connect(initial, 0, line, 0);
+                patch.connect(unpack, index, ramp, 0);
+                patch.connect(ramp, 0, line, 0);
+                line
+            })
+        });
 
         let ml = patch.obj(lx, 642, &format!("*~ {gl:.4}"));
         let mr = patch.obj(lx + 90, 642, &format!("*~ {gr:.4}"));
@@ -3760,6 +3855,10 @@ fn build_master_score_patch(
         let ar = patch.obj(lx + 90, 672, "+~");
         patch.connect(sig, 0, ml, 0);
         patch.connect(sig, 0, mr, 0);
+        if let Some([left, right, _, _]) = mixer {
+            patch.connect(left, 0, ml, 1);
+            patch.connect(right, 0, mr, 1);
+        }
         patch.connect(dry_l, 0, al, 0);
         patch.connect(ml, 0, al, 1);
         patch.connect(dry_r, 0, ar, 0);
@@ -3767,14 +3866,17 @@ fn build_master_score_patch(
         dry_l = al;
         dry_r = ar;
 
-        let send_dly = (ch.delay_send + project.master_send * 0.42).clamp(0.0, 0.82);
-        if send_dly > 0.005 {
+        if send_dly > 0.005 || mixer.is_some() {
             let sdl = patch.obj(lx, 702, &format!("*~ {send_dly:.4}"));
             let sdr = patch.obj(lx + 90, 702, &format!("*~ {send_dly:.4}"));
             let adl = patch.obj(lx, 730, "+~");
             let adr = patch.obj(lx + 90, 730, "+~");
             patch.connect(ml, 0, sdl, 0);
             patch.connect(mr, 0, sdr, 0);
+            if let Some([_, _, delay, _]) = mixer {
+                patch.connect(delay, 0, sdl, 1);
+                patch.connect(delay, 0, sdr, 1);
+            }
             patch.connect(dly_l, 0, adl, 0);
             patch.connect(sdl, 0, adl, 1);
             patch.connect(dly_r, 0, adr, 0);
@@ -3783,13 +3885,17 @@ fn build_master_score_patch(
             dly_r = adr;
         }
 
-        if ch.fx_send > 0.005 {
+        if ch.fx_send > 0.005 || mixer.is_some() {
             let sfl = patch.obj(lx, 758, &format!("*~ {:.4}", ch.fx_send));
             let sfr = patch.obj(lx + 90, 758, &format!("*~ {:.4}", ch.fx_send));
             let afl = patch.obj(lx, 786, "+~");
             let afr = patch.obj(lx + 90, 786, "+~");
             patch.connect(ml, 0, sfl, 0);
             patch.connect(mr, 0, sfr, 0);
+            if let Some([_, _, _, fx]) = mixer {
+                patch.connect(fx, 0, sfl, 1);
+                patch.connect(fx, 0, sfr, 1);
+            }
             patch.connect(fx_l, 0, afl, 0);
             patch.connect(sfl, 0, afl, 1);
             patch.connect(fx_r, 0, afr, 0);
@@ -4341,6 +4447,50 @@ mod tests {
         cv.beat = 2.0;
         let open = peak(&mut rack, &cv);
         assert!(open > 0.025 && open > closed * 8.0, "closed {closed}, open {open}");
+    }
+
+    #[test]
+    fn instrument_release_survives_next_hit_and_mixer_locks_follow_the_lane() {
+        let example = include_bytes!("../../../examples/carbon/release-and-mixer-locks.leviathan.json");
+        let project = crate::project::decode(example).unwrap();
+        let timeline = extract_timeline(&project, false, LaunchTarget::Chain, &AtomicU32::new(0));
+        let events = &timeline.lanes[0];
+        assert_eq!(events[0].mix.delay_send, Some(0.5));
+        assert_eq!(events[1].mix.pan, Some(1.0));
+        let (pd, _) = build_lane_abstraction(&project, 0, events, &kit_slot_profiles(&project), &[0.0; 4]);
+        assert!(pd.contains("mod 2;"));
+        assert!(pd.contains("nr_l6_extended15"));
+        assert!(pd.contains("s nr_lmix0;"));
+        let master = build_master_score_patch(&project, "release", "nr_release", &[0, 1, 2, 3, 4, 5], &timeline);
+        assert!(master.contains("r nr_lmix0;"));
+
+        let energy = |spillover| {
+            let mut rack = Box::new(SynthRack::new(48_000.0));
+            rack.set_release_spillover(spillover);
+            let inputs = CaptureSamples {
+                extended_sampler: project.instruments.active_extended_sampler().map(|sampler| sampler as _),
+                ..Default::default()
+            };
+            let mut cv = leviathan_core::CvFrame::default();
+            cv.velocity_v[0] = 10.0;
+            cv.gate_v[0] = 10.0;
+            cv.locks[0] = project.patterns[0].lanes[0][0].lock;
+            cv.mixer_locks[0].pan = Some(-1.0);
+            for _ in 0..1024 { rack.render_session(&cv, &inputs, None); }
+            cv.locks[0] = project.patterns[0].lanes[0][2].lock;
+            cv.mixer_locks[0].pan = Some(1.0);
+            cv.retrigger_mask = 1;
+            rack.render_session(&cv, &inputs, None);
+            cv.retrigger_mask = 0;
+            for _ in 0..2048 { rack.render_session(&cv, &inputs, None); }
+            (0..1024).fold([0.0_f32; 2], |[l, r], _| {
+                let (left, right) = rack.render_session(&cv, &inputs, None).0;
+                [l + left * left, r + right * right]
+            })
+        };
+        let off = energy(0);
+        let on = energy(project.instruments.release_spillover);
+        assert!(on[1] > off[1] + 0.1 && on[1] > on[0] * 10.0, "off {off:?}, on {on:?}");
     }
 
     fn sample_project() -> Project {
