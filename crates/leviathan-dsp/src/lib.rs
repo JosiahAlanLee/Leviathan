@@ -1,7 +1,4 @@
-#![cfg_attr(not(feature = "std"), no_std)]
-
-#[cfg(all(test, not(feature = "std")))]
-extern crate std;
+#![cfg_attr(not(any(feature = "std", test)), no_std)]
 
 mod bbus;
 mod bender;
