@@ -5,7 +5,7 @@ mod pattern_serde;
 pub mod rack_routing;
 mod song;
 
-pub use song::{LaunchTarget, PatternChain, SongPlayer, SongStatus, MAX_CHAIN_ENTRIES};
+pub use song::{ChainOverrides, LaunchTarget, PatternChain, SongPlayer, SongStatus, MAX_CHAIN_ENTRIES};
 
 pub const MAX_PATTERNS: usize = 128;
 pub const NUM_LANES: usize = 6;
@@ -481,7 +481,7 @@ impl TrackerEvaluator {
 
     pub fn step_sample(&mut self, pattern: &Pattern) -> CvFrame {
         let beat = self.take_sample();
-        self.evaluate_sample(pattern, pattern.timing(), beat, 0.0, 0)
+        self.evaluate_sample(pattern, pattern.timing(), beat, 0.0, 0, ChainOverrides::default())
     }
 
     fn take_sample(&mut self) -> f64 {
@@ -499,6 +499,7 @@ impl TrackerEvaluator {
         beat: f64,
         pattern_start_beat: f64,
         previous_plays: u32,
+        overrides: ChainOverrides,
     ) -> CvFrame {
         let v_high = self.config.v_high;
         if !self.playing {
@@ -540,6 +541,10 @@ impl TrackerEvaluator {
         let mut retrigger_mask: u8 = 0;
 
         for (lane, gate) in gate_v.iter_mut().enumerate() {
+            if overrides.mute_mask & (1 << lane) != 0 {
+                self.last_pulse[lane] = None;
+                continue;
+            }
             let mut latest: Option<(usize, f64, f64)> = None;
             // A nudge can bring the next row forward or extend the previous
             // row. Keep one more row for notes whose onsets have traded order.
@@ -586,7 +591,8 @@ impl TrackerEvaluator {
                 continue;
             }
             if !cell.air {
-                let semis = cell.midi as i32 + self.config.key_offset - self.config.pitch_zero;
+                let semis = cell.midi as i32 + self.config.key_offset - self.config.pitch_zero
+                    + i32::from(overrides.transpose);
                 self.held_pitch_v[lane] = semis as f32 / 12.0;
             }
             self.held_vel_v[lane] = (cell.velocity.min(127) as f32 / 127.0) * v_high;

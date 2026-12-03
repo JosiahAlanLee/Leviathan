@@ -2,7 +2,7 @@ use std::path::PathBuf;
 
 use eframe::egui::{self, Key, Modifiers};
 use leviathan_core::{
-    LaunchTarget, Pattern, PatternChain, PlaybackRate, SongStatus, MAX_CHAIN_ENTRIES,
+    ChainOverrides, LaunchTarget, Pattern, PatternChain, PlaybackRate, SongStatus, MAX_CHAIN_ENTRIES, NUM_LANES,
     ROWS_PER_PATTERN,
 };
 
@@ -173,6 +173,7 @@ impl ProjectUi {
 }
 
 pub enum ArrangementAction {
+    SetEntryOverrides(usize, ChainOverrides),
     Select(usize),
     AddPattern { clone: bool },
     SetLength(usize),
@@ -352,6 +353,7 @@ pub fn draw_song(
             ui.strong("Pattern");
             ui.strong("Starts (beat)");
             ui.strong("Beats");
+            ui.strong("Entry settings");
             ui.end_row();
             for (entry, &id) in entries.iter().enumerate() {
                 let index = usize::from(id);
@@ -374,6 +376,28 @@ pub fn draw_song(
                 ui.monospace(format!("{total:.2}"));
                 let length = pattern.duration_beats();
                 ui.monospace(format!("{length:.2}"));
+                let before = chain.entry_overrides(entry).unwrap_or_default();
+                let mut overrides = before;
+                ui.push_id(entry, |ui| {
+                    let caption = if before == ChainOverrides::default() {
+                        "Edit".into()
+                    } else {
+                        format!("{:+} st · {} muted", before.transpose, before.mute_mask.count_ones())
+                    };
+                    ui.menu_button(caption, |ui| {
+                        ui.add(egui::DragValue::new(&mut overrides.transpose).range(-48..=48).prefix("Transpose ").suffix(" st"));
+                        for lane in 0..NUM_LANES {
+                            let bit = 1 << lane;
+                            let mut muted = overrides.mute_mask & bit != 0;
+                            if ui.checkbox(&mut muted, format!("Mute lane {} hits", lane + 1)).changed() {
+                                overrides.mute_mask ^= bit;
+                            }
+                        }
+                    });
+                });
+                if overrides != before {
+                    action = Some(ArrangementAction::SetEntryOverrides(entry, overrides));
+                }
                 ui.end_row();
                 total += length;
             }

@@ -460,6 +460,8 @@ fn extract_timeline(
     let mut shader = project.instruments.shader_bus.replay(target);
     let ppqn = player.evaluator.config.ppqn;
     let lookup = project.instruments.routing.bytebus;
+    let retrigger_chain_boundary = target == LaunchTarget::Chain
+        && (project.chain.has_overrides() || entries.iter().any(|&index| index >= 16));
 
     let mut bus_events: Vec<(u32, BusSnapshot)> = Vec::new();
     let mut last_bus: Option<BusSnapshot> = None;
@@ -470,7 +472,7 @@ fn extract_timeline(
     };
 
     for sample in 0..total_frames {
-        let (cv, _boundary) = player.step_sample(&normalized_patterns);
+        let (cv, boundary) = player.step_sample(&normalized_patterns);
         let return_frame = shader.step(&cv, ppqn);
         if cv.reset_v > 2.5 {
             let _ = bus_receiver.step(ByteBusSource::Standalone, &[0.0; 9]);
@@ -521,7 +523,8 @@ fn extract_timeline(
         let pat_idx = player.status().pattern;
         for lane in 0..NUM_LANES {
             let gate = cv.gate_v[lane] > 2.5;
-            let attack = gate && (!prev_gate[lane] || (cv.retrigger_mask & (1 << lane)) != 0);
+            let attack = gate && (!prev_gate[lane] || (cv.retrigger_mask & (1 << lane)) != 0
+                || (boundary && retrigger_chain_boundary));
             if (!gate || attack) && open_event[lane].is_some() {
                 if let Some((ev_idx, start_sample)) = open_event[lane].take() {
                     let held_ms =
@@ -4094,6 +4097,35 @@ mod tests {
             value.abs()
         }).sum::<f32>();
         assert!(energy > 1.0, "silent after classic frame limit: {energy}");
+    }
+
+    #[test]
+    fn sixty_four_patterns_and_chain_overrides_reach_player_and_heavy() {
+        let example = include_bytes!("../../../examples/carbon/chain-overrides.leviathan.json");
+        let mut project = crate::project::decode(example).unwrap();
+        let pattern = project.patterns[0].clone();
+        project.patterns.resize(64, pattern);
+        let overrides = project.chain.entry_overrides(1).unwrap();
+        project.chain.pop();
+        assert!(project.chain.push_with_overrides(63, overrides));
+        let saved = crate::project::encode(project).unwrap();
+        let project = crate::project::decode(&saved).unwrap();
+
+        let mut player = SongPlayer::new(EngineConfig { bpm: 120.0, sample_rate: 192.0, ..Default::default() });
+        player.set_chain(project.chain);
+        player.launch(LaunchTarget::Chain, project.patterns.len());
+        player.evaluator.playing = true;
+        let (first, _) = player.step_sample(&project.patterns);
+        let (second, _) = (0..192).map(|_| player.step_sample(&project.patterns)).last().unwrap();
+        assert_eq!(player.status().pattern, 63);
+        assert_eq!(second.pitch_v[0], first.pitch_v[0] + 1.0);
+        assert!(first.gate_v[1] > 0.0);
+        assert_eq!(second.gate_v[1], 0.0);
+
+        let timeline = extract_timeline(&project, false, LaunchTarget::Chain, &AtomicU32::new(0));
+        assert_eq!(timeline.lanes[0].len(), 2);
+        assert_eq!(timeline.lanes[0][1].hz, timeline.lanes[0][0].hz * 2.0);
+        assert_eq!(timeline.lanes[1].len(), 1);
     }
 
     fn sample_project() -> Project {

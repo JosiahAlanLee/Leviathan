@@ -1592,6 +1592,10 @@ impl LeviathanApp {
                 self.chain = PatternChain::default();
                 self.send_audio(AudioCommand::SetChain(self.chain));
             }
+            ArrangementAction::SetEntryOverrides(entry, overrides) => {
+                self.chain.set_entry_overrides(entry, overrides);
+                self.send_audio(AudioCommand::SetChain(self.chain));
+            }
         }
     }
 

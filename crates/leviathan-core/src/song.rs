@@ -2,9 +2,23 @@ use crate::{CvFrame, EngineConfig, Pattern, PatternTiming, TrackerEvaluator};
 
 pub const MAX_CHAIN_ENTRIES: usize = 64;
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Deserialize, serde::Serialize), serde(default))]
+pub struct ChainOverrides {
+    pub mute_mask: u8,
+    pub transpose: i8,
+}
+
+impl ChainOverrides {
+    pub fn is_valid(self) -> bool {
+        self.mute_mask & !((1 << crate::NUM_LANES) - 1) == 0 && (-48..=48).contains(&self.transpose)
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PatternChain {
     entries: [u8; MAX_CHAIN_ENTRIES],
+    overrides: [ChainOverrides; MAX_CHAIN_ENTRIES],
     len: usize,
 }
 
@@ -12,6 +26,7 @@ impl Default for PatternChain {
     fn default() -> Self {
         Self {
             entries: [0; MAX_CHAIN_ENTRIES],
+            overrides: [ChainOverrides::default(); MAX_CHAIN_ENTRIES],
             len: 0,
         }
     }
@@ -23,17 +38,37 @@ impl PatternChain {
     }
 
     pub fn push(&mut self, pattern: u8) -> bool {
-        if self.len == MAX_CHAIN_ENTRIES {
+        self.push_with_overrides(pattern, ChainOverrides::default())
+    }
+
+    pub fn push_with_overrides(&mut self, pattern: u8, overrides: ChainOverrides) -> bool {
+        if self.len == MAX_CHAIN_ENTRIES || !overrides.is_valid() {
             return false;
         }
         self.entries[self.len] = pattern;
+        self.overrides[self.len] = overrides;
         self.len += 1;
         true
     }
 
     pub fn pop(&mut self) -> Option<u8> {
         self.len = self.len.checked_sub(1)?;
+        self.overrides[self.len] = ChainOverrides::default();
         Some(core::mem::take(&mut self.entries[self.len]))
+    }
+
+    pub fn entry_overrides(&self, index: usize) -> Option<ChainOverrides> {
+        self.overrides[..self.len].get(index).copied()
+    }
+
+    pub fn has_overrides(&self) -> bool {
+        self.overrides[..self.len].iter().any(|&entry| entry != ChainOverrides::default())
+    }
+
+    pub fn set_entry_overrides(&mut self, index: usize, overrides: ChainOverrides) {
+        if index < self.len && overrides.is_valid() {
+            self.overrides[index] = overrides;
+        }
     }
 }
 
@@ -222,12 +257,14 @@ impl SongPlayer {
         if retrigger {
             self.evaluator.last_pulse = [None; crate::NUM_LANES];
         }
+        let overrides = self.chain_entry.and_then(|index| self.chain.entry_overrides(index)).unwrap_or_default();
         let cv = self.evaluator.evaluate_sample(
             pattern,
             timing,
             beat,
             self.pattern_start_beat,
             self.previous_plays,
+            overrides,
         );
         (cv, retrigger)
     }

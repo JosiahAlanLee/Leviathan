@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use leviathan_core::rack_routing::RackRouting;
 use leviathan_core::{
-    Pattern, PatternChain, MAX_CHAIN_ENTRIES, MAX_NUDGE, MAX_RETRIG, MAX_SWING, NUM_LANES,
+    ChainOverrides, Pattern, PatternChain, MAX_CHAIN_ENTRIES, MAX_NUDGE, MAX_RETRIG, MAX_SWING, NUM_LANES,
     ROWS_PER_PATTERN, SOUND_PARAMS,
 };
 use leviathan_dsp::sampler::{ExtendedMemory, ExtendedSample, SampleBank, SampleRegion, EXTENDED_BANKS, EXTENDED_FRAMES, MAX_WAVE_LEN, NUM_BANKS};
@@ -24,11 +24,17 @@ use crate::lane_mix::LaneMix;
 use crate::shader_bus;
 use crate::wav::{sample_peaks, DecodedWav};
 
-pub const PATTERN_BANK_CAPACITY: usize = 16;
+pub const PATTERN_BANK_CAPACITY: usize = 64;
 const PROJECT_VERSION: u32 = 2;
 const MAX_PROJECT_BYTES: u64 = 8 * 1024 * 1024;
-const EXTENDED_PROJECT_BYTES: u64 = MAX_PROJECT_BYTES
-    + (EXTENDED_BANKS * ((EXTENDED_FRAMES * 2).div_ceil(3) * 4 + 256)) as u64;
+const EXTENDED_PCM_BYTES: u64 = (EXTENDED_BANKS * ((EXTENDED_FRAMES * 2).div_ceil(3) * 4 + 256)) as u64;
+const LEGACY_PATTERN_CAPACITY: usize = 16;
+const ADDITIONAL_PATTERN_BYTES: u64 = 128 * 1024;
+
+const fn project_bytes(patterns: usize, extended: bool) -> u64 {
+    MAX_PROJECT_BYTES + patterns.saturating_sub(LEGACY_PATTERN_CAPACITY) as u64 * ADDITIONAL_PATTERN_BYTES
+        + if extended { EXTENDED_PCM_BYTES } else { 0 }
+}
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CustomShader {
     pub name: String,
@@ -221,7 +227,7 @@ struct ProjectFile {
     lane_patches: Option<[StoredLanePatch; NUM_LANES]>,
     patterns: Vec<Pattern>,
     selected_pattern: usize,
-    chain: Vec<u8>,
+    chain: Vec<ChainEntryFile>,
     sample_banks: [Option<SampleFile>; NUM_BANKS],
     #[serde(default)]
     sample_regions: [StoredSampleRegion; NUM_BANKS],
@@ -231,6 +237,22 @@ struct ProjectFile {
     voice_calibration: bool,
     #[serde(default, skip_serializing_if = "InstrumentFile::is_default")]
     instruments: InstrumentFile,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(untagged)]
+enum ChainEntryFile {
+    Pattern(u8),
+    WithOverrides { pattern: u8, #[serde(flatten)] overrides: ChainOverrides },
+}
+
+impl ChainEntryFile {
+    fn into_entry(self) -> (u8, ChainOverrides) {
+        match self {
+            Self::Pattern(pattern) => (pattern, ChainOverrides::default()),
+            Self::WithOverrides { pattern, overrides } => (pattern, overrides),
+        }
+    }
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -691,20 +713,18 @@ impl ProjectFile {
         if !self.instruments.shader_bus.is_valid(self.patterns.len()) {
             return Err("Invalid ByteBus shader route or take".into());
         }
-        if self.chain.len() > MAX_CHAIN_ENTRIES
-            || self
-                .chain
-                .iter()
-                .any(|&id| usize::from(id) >= self.patterns.len())
-        {
+        if self.chain.len() > MAX_CHAIN_ENTRIES {
             return Err("Invalid pattern chain".to_string());
         }
         for (id, pattern) in self.patterns.iter().enumerate() {
             validate_pattern(pattern).map_err(|error| format!("Pattern {id:02X}: {error}"))?;
         }
         let mut chain = PatternChain::default();
-        for id in self.chain {
-            chain.push(id);
+        for entry in self.chain {
+            let (id, overrides) = entry.into_entry();
+            if usize::from(id) >= self.patterns.len() || !chain.push_with_overrides(id, overrides) {
+                return Err("Invalid pattern chain or chain entry overrides".into());
+            }
         }
         let mut samples = core::array::from_fn(|_| None);
         let mut sample_regions = self.sample_regions.map(|region| region.0);
@@ -815,18 +835,18 @@ fn validate_pattern(pattern: &Pattern) -> Result<(), &'static str> {
 pub fn load(path: &Path) -> Result<Project, String> {
     let mut bytes = Vec::new();
     File::open(path)
-        .and_then(|file| file.take(EXTENDED_PROJECT_BYTES + 1).read_to_end(&mut bytes))
+        .and_then(|file| file.take(project_bytes(PATTERN_BANK_CAPACITY, true) + 1).read_to_end(&mut bytes))
         .map_err(|error| error.to_string())?;
     decode(&bytes)
 }
 
 pub fn decode(bytes: &[u8]) -> Result<Project, String> {
-    if bytes.len() as u64 > EXTENDED_PROJECT_BYTES {
-        return Err("Project exceeds the extended VarSampler size limit".into());
+    if bytes.len() as u64 > project_bytes(PATTERN_BANK_CAPACITY, true) {
+        return Err("Project exceeds the maximum size limit".into());
     }
     let file: ProjectFile = serde_json::from_slice(bytes).map_err(|error| error.to_string())?;
-    if bytes.len() as u64 > MAX_PROJECT_BYTES && file.instruments.extended_sampler.is_none() {
-        return Err("Project exceeds 8 MiB".into());
+    if bytes.len() as u64 > project_bytes(file.patterns.len(), file.instruments.extended_sampler.is_some()) {
+        return Err("Project exceeds its size limit".into());
     }
     file.into_project()
 }
@@ -866,7 +886,14 @@ pub fn encode(project: Project) -> Result<Vec<u8>, String> {
         })),
         patterns: project.patterns,
         selected_pattern: project.selected_pattern,
-        chain: project.chain.as_slice().to_vec(),
+        chain: project.chain.as_slice().iter().enumerate().map(|(index, &pattern)| {
+            let overrides = project.chain.entry_overrides(index).unwrap_or_default();
+            if overrides == ChainOverrides::default() {
+                ChainEntryFile::Pattern(pattern)
+            } else {
+                ChainEntryFile::WithOverrides { pattern, overrides }
+            }
+        }).collect(),
         sample_banks: core::array::from_fn(|bank| {
             project.samples[bank].as_ref().map(SampleFile::from)
         }),
@@ -892,7 +919,7 @@ pub fn encode(project: Project) -> Result<Vec<u8>, String> {
     };
     let mut bytes = serde_json::to_vec(&project).map_err(|error| error.to_string())?;
     bytes.push(b'\n');
-    let size_limit = if project.instruments.extended_sampler.is_some() { EXTENDED_PROJECT_BYTES } else { MAX_PROJECT_BYTES };
+    let size_limit = project_bytes(project.patterns.len(), project.instruments.extended_sampler.is_some());
     if bytes.len() as u64 > size_limit {
         return Err("Project exceeds its size limit".into());
     }
@@ -1269,7 +1296,7 @@ mod tests {
             lane_mix: LaneMix::default(),
             patterns: vec![Pattern::default()],
             selected_pattern: 0,
-            chain: vec![1],
+            chain: vec![ChainEntryFile::Pattern(1)],
             sample_banks: core::array::from_fn(|_| None),
             sample_regions: Default::default(),
             custom_shader: None,
