@@ -34,6 +34,8 @@ use leviathan_core::rack_routing::{LaneInput, RackRouting};
 use leviathan_core::{CvFrame, SoundLock, NUM_LANES};
 use master::{MasterBus, MAX_SEND};
 use sampler::{SampleBank, VarClockSamplerVoice};
+mod sweep;
+pub use sweep::LaneSweep;
 
 pub use bbus::{ByteBusReceiver, ByteBusSource};
 pub use bender::{BenderParams, BENDER_MAX_SHIFT_HZ};
@@ -944,6 +946,8 @@ pub struct SynthRack {
     lane_patches: [LanePatch; NUM_LANES],
     voice_calibration: bool,
     note_release_lanes: u8,
+    sweeps: [Option<LaneSweep>; NUM_LANES],
+    sweep_state: [sweep::SweepState; NUM_LANES],
     bbus_grit_lanes: u8,
     alias_grit_lanes: u8,
     otis_warm_tables: bool,
@@ -974,6 +978,8 @@ impl SynthRack {
             lane_patches: DEFAULT_LANE_PATCHES,
             voice_calibration: false,
             note_release_lanes: ALL_LANES_AUDIBLE,
+            sweeps: [None; NUM_LANES],
+            sweep_state: Default::default(),
             bbus_grit_lanes: 0,
             alias_grit_lanes: 0,
             otis_warm_tables: true,
@@ -1027,6 +1033,12 @@ impl SynthRack {
         self.voices = Self::fresh_voices(self.audible_mask, self.channels);
         self.apply_lane_flags();
         self.counter = ByteBusCounter::default();
+        self.sweep_state = Default::default();
+    }
+
+    pub fn set_lane_sweeps(&mut self, sweeps: [Option<LaneSweep>; NUM_LANES]) {
+        self.sweeps = sweeps.map(|sweep| sweep.filter(|sweep| sweep.is_valid()));
+        self.sweep_state = Default::default();
     }
 
     pub fn set_routing(&mut self, routing: RackRouting) -> bool {
@@ -1365,7 +1377,7 @@ impl SynthRack {
 
         for lane in self.render_order {
             let v = &mut self.voices[lane];
-            let voice = v.render_capture(
+            let mut voice = v.render_capture(
                 cv,
                 lane,
                 &self.lane_patches[lane],
@@ -1381,6 +1393,10 @@ impl SynthRack {
                 &self.kit_slots,
                 self.kit_lanes[lane],
             );
+            if let Some(sweep) = self.sweeps[lane] {
+                let beat = (cv.run_v > 2.5).then_some(cv.beat);
+                voice = self.sweep_state[lane].step(voice, sweep, beat, self.sample_rate);
+            }
 
             // Keep the voice running under the mute so it resumes at the same phase.
             v.output_gain = slew(

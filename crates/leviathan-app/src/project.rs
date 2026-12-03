@@ -14,7 +14,7 @@ use leviathan_dsp::otis_kit::{
     FilterTaper, Lane as KitLane, Slot as KitSlot, VelocityCurve, MAX_FRAMES as MAX_KIT_FRAMES,
     SLOTS,
 };
-use leviathan_dsp::{default_lane_patches, echo, esp, BenderParams, DelayMode, LanePatch, MachineKind};
+use leviathan_dsp::{default_lane_patches, echo, esp, BenderParams, DelayMode, LanePatch, LaneSweep, MachineKind};
 use serde::{Deserialize, Serialize};
 
 use crate::capture::{Take, MAX_CAPTURE_FRAMES};
@@ -70,6 +70,7 @@ pub struct InstrumentSettings {
     pub shader_bus: shader_bus::Patch,
     pub extended_sampler: Option<Arc<ExtendedSampler>>,
     pub sampler_window: SamplerWindow,
+    pub lane_sweeps: [Option<LaneSweep>; NUM_LANES],
 }
 
 #[derive(Clone, Debug)]
@@ -279,6 +280,8 @@ struct InstrumentFile {
     extended_sampler: Option<ExtendedSamplerFile>,
     #[serde(with = "SamplerWindowDef", skip_serializing_if = "sampler_window_off")]
     sampler_window: SamplerWindow,
+    #[serde(skip_serializing_if = "lane_sweeps_empty")]
+    lane_sweeps: [Option<StoredLaneSweep>; NUM_LANES],
 }
 
 impl InstrumentFile {
@@ -294,6 +297,7 @@ impl InstrumentFile {
             && self.shader_bus.is_default()
             && self.extended_sampler.is_none()
             && sampler_window_off(&self.sampler_window)
+            && lane_sweeps_empty(&self.lane_sweeps)
     }
 }
 
@@ -302,6 +306,22 @@ impl InstrumentFile {
 enum SamplerWindowDef { Off, Trim, Slices4, Slices8, Slices16 }
 
 fn sampler_window_off(mode: &SamplerWindow) -> bool { *mode == SamplerWindow::Off }
+
+#[derive(Clone, Copy, Serialize, Deserialize)]
+#[serde(remote = "LaneSweep")]
+struct LaneSweepDef {
+    bars: u8,
+    cutoff_hz: Option<[f32; 2]>,
+    level: Option<[f32; 2]>,
+}
+
+#[derive(Clone, Copy, Serialize, Deserialize)]
+#[serde(transparent)]
+struct StoredLaneSweep(#[serde(with = "LaneSweepDef")] LaneSweep);
+
+fn lane_sweeps_empty(sweeps: &[Option<StoredLaneSweep>; NUM_LANES]) -> bool {
+    sweeps.iter().all(Option::is_none)
+}
 
 #[derive(Serialize)]
 #[serde(untagged)]
@@ -709,6 +729,10 @@ impl ProjectFile {
         if !echo.is_valid() { return Err("Invalid BEND Echo or ESP settings".into()); }
         let kit = self.instruments.kit.map(KitFile::decode).transpose()?.unwrap_or_default();
         let take = self.instruments.take.map(CaptureFile::decode).transpose()?;
+        let lane_sweeps = self.instruments.lane_sweeps.map(|slot| slot.map(|stored| stored.0));
+        if lane_sweeps.iter().flatten().any(|sweep| !sweep.is_valid()) {
+            return Err("Invalid lane sweep period, cutoff or level".into());
+        }
         let mut lane_patches = default_lane_patches();
         if let Some(stored) = &self.lane_patches {
             for (patch, stored) in lane_patches.iter_mut().zip(stored) {
@@ -780,6 +804,7 @@ impl ProjectFile {
                 shader_bus: self.instruments.shader_bus,
                 extended_sampler: self.instruments.extended_sampler.map(ExtendedSamplerFile::decode).transpose()?,
                 sampler_window: self.instruments.sampler_window,
+                lane_sweeps,
             },
         })
     }
@@ -878,6 +903,9 @@ pub fn encode(project: Project) -> Result<Vec<u8>, String> {
     if !project.instruments.kit.is_valid() || !project.instruments.echo.is_valid() {
         return Err("Invalid OtisKit or BEND Echo settings".into());
     }
+    if project.instruments.lane_sweeps.iter().flatten().any(|sweep| !sweep.is_valid()) {
+        return Err("Invalid lane sweep period, cutoff or level".into());
+    }
     if !project
         .instruments
         .shader_bus
@@ -927,6 +955,7 @@ pub fn encode(project: Project) -> Result<Vec<u8>, String> {
             shader_bus: project.instruments.shader_bus,
             extended_sampler: project.instruments.extended_sampler.as_deref().map(ExtendedSamplerFile::from),
             sampler_window: project.instruments.sampler_window,
+            lane_sweeps: project.instruments.lane_sweeps.map(|slot| slot.map(StoredLaneSweep)),
         },
     };
     let mut bytes = serde_json::to_vec(&project).map_err(|error| error.to_string())?;

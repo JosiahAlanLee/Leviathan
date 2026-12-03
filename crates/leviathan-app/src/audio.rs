@@ -11,7 +11,7 @@ use leviathan_core::{
 };
 use leviathan_dsp::{
     sampler::{SampleBank, SampleRegion, SamplerWindow},
-    echo, otis_kit, BenderParams, DelayMode, LaneChannel, LanePatch, MasterPeaks, SynthRack,
+    echo, otis_kit, BenderParams, DelayMode, LaneChannel, LanePatch, LaneSweep, MasterPeaks, SynthRack,
 };
 use leviathan_gpu::{AudioScopeSnapshot, AudioScopeTap};
 
@@ -146,6 +146,7 @@ pub struct AudioProject {
     sample_bank: SampleBank,
     extended_sampler: Option<Arc<ExtendedSampler>>,
     sampler_window: SamplerWindow,
+    lane_sweeps: [Option<LaneSweep>; NUM_LANES],
     voice_calibration: bool,
     note_gates: NoteGateSettings,
     bbus: BbusSettings,
@@ -175,6 +176,7 @@ impl AudioProject {
             sample_bank: project.sample_bank(),
             extended_sampler: project.instruments.extended_sampler.clone(),
             sampler_window: project.instruments.sampler_window,
+            lane_sweeps: project.instruments.lane_sweeps,
             voice_calibration: project.voice_calibration,
             note_gates: project.instruments.note_gates,
             bbus: project.instruments.bbus,
@@ -641,6 +643,7 @@ impl RtAudioWorker {
                     self.synth.set_lane_patches(project.lane_patches);
                     self.synth.set_voice_calibration(project.voice_calibration);
                     self.synth.set_note_release_lanes(project.note_gates.release_lanes());
+                    self.synth.set_lane_sweeps(project.lane_sweeps);
                     self.synth.set_bbus_grit_lanes(project.bbus.grit_lanes());
                     self.synth.set_otis_warm_tables(project.otis.warm_tables);
                     self.synth.set_alias_grit_lanes(project.oversample.grit_lanes());

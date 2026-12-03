@@ -15,7 +15,7 @@ use leviathan_core::{
 };
 use leviathan_dsp::{
     echo, machine_spec, otis_kit, v_oct_to_hz, ByteBusReceiver, ByteBusSource, CaptureSamples,
-    DelayMode, LaneChannel, MachineKind, SynthRack, MACHINE_COUNT,
+    DelayMode, LaneChannel, LaneSweep, MachineKind, SynthRack, MACHINE_COUNT,
 };
 use serde::Serialize;
 
@@ -731,6 +731,7 @@ fn measure_reference_loudness(
     rack.set_lane_patches(project.lane_patches);
     rack.set_voice_calibration(project.voice_calibration);
     rack.set_note_release_lanes(gates.release_lanes());
+    rack.set_lane_sweeps(project.instruments.lane_sweeps);
     rack.set_bbus_grit_lanes(project.instruments.bbus.grit_lanes());
     rack.set_otis_warm_tables(project.instruments.otis.warm_tables);
     rack.set_alias_grit_lanes(project.instruments.oversample.grit_lanes());
@@ -3362,6 +3363,66 @@ fn is_ducked_machine(machine: MachineKind) -> bool {
     )
 }
 
+fn build_lane_sweep(
+    patch: &mut PdPatch, x: i32, y: i32, input: NodeId, sweep: LaneSweep, bpm: f64, ticks_per_beat: u32,
+) -> NodeId {
+    let period_ticks = u32::from(sweep.bars) * ticks_per_beat * 4;
+    let hz = bpm / (240.0 * f64::from(sweep.bars));
+    let global_tick = patch.obj(x, y, "r nr_gstep");
+    let relative_tick = patch.obj(x, y + 28, &format!("mod {period_ticks}"));
+    let phase_target = patch.obj(x, y + 56, &format!("/ {period_ticks}.0"));
+    let phase = patch.obj(x, y + 84, &format!("phasor~ {hz:.9}"));
+    patch.connect(global_tick, 0, relative_tick, 0);
+    patch.connect(relative_tick, 0, phase_target, 0);
+    patch.connect(phase_target, 0, phase, 1);
+
+    let doubled = patch.obj(x, y + 112, "*~ 2");
+    let centered = patch.obj(x, y + 140, "-~ 1");
+    let distance = patch.obj(x, y + 168, "abs~");
+    let inverse = patch.obj(x, y + 196, "*~ -1");
+    let triangle = patch.obj(x, y + 224, "+~ 1");
+    patch.connect(phase, 0, doubled, 0);
+    patch.connect(doubled, 0, centered, 0);
+    patch.connect(centered, 0, distance, 0);
+    patch.connect(distance, 0, inverse, 0);
+    patch.connect(inverse, 0, triangle, 0);
+
+    let mut output = input;
+    if let Some([first, second]) = sweep.cutoff_hz {
+        let scaled = patch.obj(x + 65, y + 252, &format!("*~ {:.6}", second - first));
+        let cutoff = patch.obj(x + 65, y + 280, &format!("+~ {first:.6}"));
+        let init = patch.obj(x + 150, y + 252, "loadbang");
+        let rate = patch.obj(x + 150, y + 280, "samplerate~");
+        let rate_scale = patch.obj(x + 150, y + 308, &format!("/ {:.8}", core::f32::consts::TAU));
+        let denominator = patch.obj(x + 150, y + 336, "+~");
+        let a = patch.obj(x + 65, y + 364, "/~");
+        let negative = patch.obj(x + 150, y + 364, "*~ -1");
+        let feedback = patch.obj(x + 150, y + 392, "+~ 1");
+        let scaled_input = patch.obj(x + 65, y + 392, "*~");
+        let filtered = patch.obj(x + 65, y + 420, "rpole~");
+        for (source, node, inlet) in [
+            (triangle, scaled, 0), (scaled, cutoff, 0), (init, rate, 0), (rate, rate_scale, 0),
+            (cutoff, denominator, 0), (rate_scale, denominator, 1), (cutoff, a, 0), (denominator, a, 1),
+            (a, negative, 0), (negative, feedback, 0), (output, scaled_input, 0), (a, scaled_input, 1),
+            (scaled_input, filtered, 0), (feedback, filtered, 1),
+        ] {
+            patch.connect(source, 0, node, inlet);
+        }
+        output = filtered;
+    }
+    if let Some([first, second]) = sweep.level {
+        let scaled = patch.obj(x, y + 448, &format!("*~ {:.6}", second - first));
+        let gain = patch.obj(x, y + 476, &format!("+~ {first:.6}"));
+        let adjusted = patch.obj(x, y + 504, "*~");
+        patch.connect(triangle, 0, scaled, 0);
+        patch.connect(scaled, 0, gain, 0);
+        patch.connect(output, 0, adjusted, 0);
+        patch.connect(gain, 0, adjusted, 1);
+        output = adjusted;
+    }
+    output
+}
+
 fn build_master_score_patch(
     project: &Project,
     score_name: &str,
@@ -3630,7 +3691,9 @@ fn build_master_score_patch(
             _ => zero_sig,
         };
         patch.connect(input_src, 0, node, 0);
-        lane_nodes[lane] = Some(node);
+        lane_nodes[lane] = Some(if let Some(sweep) = project.instruments.lane_sweeps[lane] {
+            build_lane_sweep(&mut patch, lx, 1320, node, sweep, project.bpm, timeline.ticks_per_beat)
+        } else { node });
         if (audible_mask & (1 << lane)) != 0
             && (base_machine == MachineKind::KickDrum
                 || timeline.lanes[lane]
@@ -4248,6 +4311,36 @@ mod tests {
         assert!(body > 0.025 && attack < body * 0.25 && release < body);
         peak(960, &mut rack);
         assert!(peak(128, &mut rack) < body * 0.05);
+    }
+
+    #[test]
+    fn lane_sweep_opens_the_filter_and_level_during_one_held_gate() {
+        let example = include_bytes!("../../../examples/carbon/held-note-sweep.leviathan.json");
+        let project = crate::project::decode(example).unwrap();
+        let timeline = extract_timeline(&project, false, LaunchTarget::Chain, &AtomicU32::new(0));
+        assert_eq!(timeline.lanes[0].len(), 1);
+        let pd = build_master_score_patch(&project, "sweep", "nr_sweep", &[0, 1, 2, 3, 4, 5], &timeline);
+        assert!(pd.contains("rpole~;"));
+        assert!(pd.contains("phasor~ 0.500000000;"));
+
+        let mut rack = SynthRack::new(48_000.0);
+        rack.set_lane_sweeps(project.instruments.lane_sweeps);
+        let mut cv = leviathan_core::CvFrame::default();
+        cv.run_v = 10.0;
+        cv.gate_v[0] = 10.0;
+        cv.velocity_v[0] = 10.0;
+        cv.locks[0] = project.patterns[0].lanes[0][0].lock;
+        let inputs = CaptureSamples {
+            extended_sampler: project.instruments.active_extended_sampler().map(|sampler| sampler as _),
+            ..Default::default()
+        };
+        let peak = |rack: &mut SynthRack, cv: &leviathan_core::CvFrame| {
+            (0..1024).map(|_| rack.render_session(cv, &inputs, None).0.0.abs()).fold(0.0, f32::max)
+        };
+        let closed = peak(&mut rack, &cv);
+        cv.beat = 2.0;
+        let open = peak(&mut rack, &cv);
+        assert!(open > 0.025 && open > closed * 8.0, "closed {closed}, open {open}");
     }
 
     fn sample_project() -> Project {
