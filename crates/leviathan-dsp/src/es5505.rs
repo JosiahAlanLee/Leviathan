@@ -1704,6 +1704,13 @@ mod tests {
     fn live_act_switches_preserve_sine_phase_continuity() {
         let amplitude = 20_000.0;
         let period = 128.0;
+        let frequency = 220.0;
+        // After a clock increase, samples still in the FIR history can advance
+        // at the new clock. Bound that transient using the largest rate change
+        // in this sweep, with margin for reconstruction.
+        let max_delta = 1.25 * (32.0 / 8.0) * core::f64::consts::TAU * frequency * amplitude
+            / f64::from(HOST)
+            * f64::from(BUS_NORM_F32);
         let memory = Memory(|_, addr| {
             let phase = core::f64::consts::TAU * f64::from(addr % 128) / period;
             (amplitude * phase.sin()) as i16
@@ -1716,13 +1723,19 @@ mod tests {
         for (segment, act) in [31, 7, 31, 7, 31].into_iter().enumerate() {
             word(&mut core, 0x0d, act);
             let count =
-                (220.0 * period * f64::from(Q) / core.exact_sample_rate_hz()).round() as u16;
+                (frequency * period * f64::from(Q) / core.exact_sample_rate_hz()).round() as u16;
             word(&mut core, 0x01, count * 2);
             for frame in 0..512 {
+                let phase_before = resampler.phase;
                 let out = resampler.step_frame(&mut core, &memory, &mut NoIrq)[0][0];
+                if segment != 0 && frame == 0 {
+                    let expected =
+                        phase_before.fract() + core.exact_sample_rate_hz() / f64::from(HOST);
+                    assert!((resampler.phase - expected).abs() < 1e-12, "ACT={act}");
+                }
                 if segment != 0 || frame >= 128 {
                     assert!(
-                        (out - previous).abs() < 0.10 * amplitude as f32 * BUS_NORM_F32,
+                        f64::from((out - previous).abs()) < max_delta,
                         "ACT={act}, frame={frame}: {previous} -> {out}"
                     );
                     peak = peak.max(out.abs());
