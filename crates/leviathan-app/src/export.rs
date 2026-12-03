@@ -239,6 +239,7 @@ fn render(
     rack.reset_master(project.master_send);
     let mut samples = CaptureSamples {
         kit: Some(&project.instruments.kit),
+        extended_sampler: project.instruments.active_extended_sampler().map(|sampler| sampler as _),
         current: project
             .instruments
             .take

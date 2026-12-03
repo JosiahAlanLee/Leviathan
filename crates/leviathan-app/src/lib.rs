@@ -1597,6 +1597,7 @@ impl LeviathanApp {
 
     fn project_snapshot(&self) -> project::Project {
         let mut instruments = self.instruments.clone();
+        instruments.extended_sampler.clone_from(&self.sampler_ui.extended);
         if let Some(take) = self
             .shader_recording
             .as_ref()
@@ -1668,7 +1669,7 @@ impl LeviathanApp {
         self.selected_pattern = project.selected_pattern;
         self.chain = project.chain;
         self.sampler_ui
-            .restore(project.samples, project.sample_regions);
+            .restore(project.samples, project.sample_regions, self.instruments.extended_sampler.clone());
         self.viewport.restore_custom_shader(project.custom_shader);
         self.playing = false;
         self.midi.record_armed = false;
@@ -2186,6 +2187,7 @@ impl eframe::App for LeviathanApp {
 
         for action in bank_actions {
             let cmd = match action {
+                BankAction::Extended(sampler) => AudioCommand::SetExtendedSampler(sampler),
                 BankAction::Load {
                     bank,
                     samples,

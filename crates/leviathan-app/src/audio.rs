@@ -20,7 +20,7 @@ use crate::capture::{Recorder, Stage, Take, TakeBank};
 use crate::kit::{Kit, KitBank, KitSample};
 use crate::midi::{MidiEvent, MidiKey, MidiReceiver, MidiTarget, MIDI_QUEUE_CAPACITY};
 use crate::project::{
-    BbusSettings, NoteGateSettings, OtisSettings, OversampleSettings, Project, PATTERN_BANK_CAPACITY,
+    BbusSettings, ExtendedSampler, NoteGateSettings, OtisSettings, OversampleSettings, Project, PATTERN_BANK_CAPACITY,
 };
 use crate::shader_bus;
 
@@ -90,6 +90,7 @@ pub enum AudioCommand {
         pattern: Arc<Pattern>,
     },
     ReplaceProject(Arc<AudioProject>),
+    SetExtendedSampler(Arc<ExtendedSampler>),
     LoadSampleBank {
         bank: usize,
         samples: Arc<[i16]>,
@@ -142,6 +143,7 @@ pub struct AudioProject {
     selected_pattern: usize,
     chain: PatternChain,
     sample_bank: SampleBank,
+    extended_sampler: Option<Arc<ExtendedSampler>>,
     voice_calibration: bool,
     note_gates: NoteGateSettings,
     bbus: BbusSettings,
@@ -169,6 +171,7 @@ impl AudioProject {
             selected_pattern: project.selected_pattern,
             chain: project.chain,
             sample_bank: project.sample_bank(),
+            extended_sampler: project.instruments.extended_sampler.clone(),
             voice_calibration: project.voice_calibration,
             note_gates: project.instruments.note_gates,
             bbus: project.instruments.bbus,
@@ -205,6 +208,7 @@ enum RetainedSnapshot {
     Pattern(Arc<Pattern>),
     Project(Arc<AudioProject>),
     Sample(Arc<[i16]>),
+    ExtendedSampler(Arc<ExtendedSampler>),
     Take(Arc<Take>),
     KitSample(Arc<KitSample>),
     Kit(Arc<Kit>),
@@ -218,6 +222,7 @@ impl RetainedSnapshot {
             Self::Pattern(pattern) => Arc::strong_count(pattern) > 1,
             Self::Project(project) => Arc::strong_count(project) > 1,
             Self::Sample(sample) => Arc::strong_count(sample) > 1,
+            Self::ExtendedSampler(sampler) => Arc::strong_count(sampler) > 1,
             Self::Take(take) => Arc::strong_count(take) > 1,
             Self::KitSample(sample) => Arc::strong_count(sample) > 1,
             Self::Kit(kit) => Arc::strong_count(kit) > 1,
@@ -253,6 +258,18 @@ impl AudioControl {
                 matches!(item, RetainedSnapshot::Take(retained) if Arc::ptr_eq(retained, take))
             }) {
                 self.retained.push(RetainedSnapshot::Take(Arc::clone(take)));
+            }
+        }
+        let extended_sampler = match &command {
+            AudioCommand::ReplaceProject(project) => project.extended_sampler.as_ref(),
+            AudioCommand::SetExtendedSampler(sampler) => Some(sampler),
+            _ => None,
+        };
+        if let Some(sampler) = extended_sampler {
+            if !self.retained.iter().any(|item| {
+                matches!(item, RetainedSnapshot::ExtendedSampler(held) if Arc::ptr_eq(held, sampler))
+            }) {
+                self.retained.push(RetainedSnapshot::ExtendedSampler(Arc::clone(sampler)));
             }
         }
         let kit = match &command {
@@ -370,6 +387,7 @@ struct RtAudioWorker {
     step_preview: Option<StepPreview>,
     takes: TakeBank,
     kit: KitBank,
+    extended_sampler: Option<Arc<ExtendedSampler>>,
     echo_storage: Box<[[f32; 2]]>,
     audition: audition::Player,
     recorder: Option<Recorder>,
@@ -459,6 +477,7 @@ impl RtAudioWorker {
             step_preview: None,
             takes: TakeBank::default(),
             kit: KitBank::default(),
+            extended_sampler: None,
             echo_storage: vec![[0.0; 2]; echo::capacity(sample_rate as f32)].into_boxed_slice(),
             audition: audition::Player::default(),
             recorder: None,
@@ -610,6 +629,7 @@ impl RtAudioWorker {
                     }
                     self.pattern_count = project.patterns.len().min(self.patterns.len());
                     self.synth.sample_bank.clone_from(&project.sample_bank);
+                    self.extended_sampler.clone_from(&project.extended_sampler);
                     self.synth.set_lane_audible_mask(project.audible_mask);
                     self.synth.set_lane_channels(project.lane_channels);
                     self.synth.set_lane_patches(project.lane_patches);
@@ -655,6 +675,10 @@ impl RtAudioWorker {
                     self.synth
                         .sample_bank
                         .load_pcm_with_rate(bank, &samples, c4_rate_hz);
+                }
+                AudioCommand::SetExtendedSampler(sampler) => {
+                    self.extended_sampler = Some(sampler);
+                    self.synth.retrigger_gates();
                 }
                 AudioCommand::ResetSampleBank { bank } => {
                     self.synth.sample_bank.reset_rom_bank(bank)
@@ -978,6 +1002,7 @@ impl RtAudioWorker {
         let shader_return = self.shader.output_frame(shader_edge);
         let mut samples = self.takes.samples();
         samples.kit = Some(&self.kit);
+        samples.extended_sampler = self.extended_sampler.as_deref().filter(|sampler| sampler.enabled).map(|sampler| sampler as _);
         samples.ot2_frame = shader_return.address;
         let (pair, capture) = self.synth.render_session_with_lan_word(
             &render_cv, &samples, tap, &mut self.echo_storage, self.lan_word,

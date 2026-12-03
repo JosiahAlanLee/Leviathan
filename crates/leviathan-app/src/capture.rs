@@ -81,6 +81,7 @@ impl TakeBank {
     pub fn samples(&self) -> CaptureSamples<'_> {
         CaptureSamples {
             kit: None,
+            extended_sampler: None,
             current: self.current.as_deref().map(Take::sample),
             previous: self
                 .previous

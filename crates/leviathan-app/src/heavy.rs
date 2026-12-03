@@ -8,6 +8,7 @@ use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 
 use leviathan_core::rack_routing::LaneInput;
+use leviathan_dsp::sampler::{ExtendedMemory, C4_HZ, EXTENDED_BANKS};
 use leviathan_core::{
     EngineConfig, FillCondition, LaunchTarget, Pattern, SongPlayer, NUM_LANES,
     SOUND_PARAMS,
@@ -725,6 +726,7 @@ fn measure_reference_loudness(
 
     let samples = CaptureSamples {
         kit: Some(&project.instruments.kit),
+        extended_sampler: project.instruments.active_extended_sampler().map(|sampler| sampler as _),
         current: project
             .instruments
             .take
@@ -1126,6 +1128,99 @@ fn build_gameplay_vel(
     patch.connect(r_int, 0, node, 1);
     patch.connect(r_men, 0, node, 2);
     node
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_extended_sampler(
+    patch: &mut PdPatch,
+    x: i32,
+    y: i32,
+    lane: usize,
+    memory: &dyn ExtendedMemory,
+    unpack: NodeId,
+    reset: NodeId,
+) -> NodeId {
+    let hz = patch.obj(x, y, "t b f");
+    patch.connect(unpack, 0, hz, 0);
+    let mix = patch.obj(x, y + 324, "+~ 0");
+    for bank in 0..EXTENDED_BANKS {
+        let Some(sample) = memory.bank(bank) else { continue };
+        let bx = x + bank as i32 * 190;
+        let trim = sample.region.frames(sample.pcm.len());
+        let frames = trim.len();
+        let mut pcm: Vec<f32> = sample.pcm[trim].iter().map(|&value| f32::from(value) / 32_768.0).collect();
+        let guard = if sample.region.loop_enabled { pcm[0] } else { 0.0 };
+        pcm.extend([guard; 2]);
+        let table = format!("nr_l{lane}_extended{bank}");
+        patch.array_graph(bx, y + 26, &table, &pcm);
+        let reader = patch.obj(bx, y + 224, &format!("tabread4~ {table}"));
+
+        let zero = patch.msg(bx, y + 54, "0");
+        let sequence = patch.obj(bx + 45, y + 54, "t b b");
+        patch.connect(hz, 0, sequence, 0);
+        patch.connect(sequence, 1, zero, 0);
+        let (index, output) = if sample.region.loop_enabled {
+            let ms_per_cycle = frames as f32 * C4_HZ * 1000.0 / sample.c4_rate;
+            let hz_per_cycle = sample.c4_rate / (frames as f32 * C4_HZ);
+            let frequency = patch.obj(bx, y + 84, &format!("* {hz_per_cycle:.9}"));
+            let phase = patch.obj(bx, y + 112, "phasor~");
+            let index = patch.obj(bx, y + 141, &format!("*~ {frames}"));
+            patch.connect(hz, 1, frequency, 0);
+            patch.connect(frequency, 0, phase, 0);
+            patch.connect(zero, 0, phase, 1);
+            patch.connect(phase, 0, index, 0);
+
+            let time = patch.obj(bx + 96, y + 84, &format!(
+                "expr max(1\\, ceil($f2 * $f1 / {ms_per_cycle:.7})) * {ms_per_cycle:.7} / $f1"
+            ));
+            let delay = patch.obj(bx + 96, y + 112, "del 0");
+            let stop = patch.msg(bx + 96, y + 54, "stop");
+            let on = patch.msg(bx + 96, y + 141, "1");
+            let off = patch.msg(bx + 96, y + 170, "0");
+            let gate = patch.obj(bx + 96, y + 196, "sig~ 0");
+            let open = patch.obj(bx + 96, y + 224, "*~");
+            patch.connect(unpack, 2, time, 1);
+            patch.connect(hz, 1, time, 0);
+            patch.connect(time, 0, delay, 1);
+            patch.connect(sequence, 1, stop, 0);
+            patch.connect(stop, 0, delay, 0);
+            patch.connect(sequence, 0, on, 0);
+            patch.connect(sequence, 0, delay, 0);
+            patch.connect(delay, 0, off, 0);
+            patch.connect(reset, 0, off, 0);
+            patch.connect(on, 0, gate, 0);
+            patch.connect(off, 0, gate, 0);
+            patch.connect(reader, 0, open, 0);
+            patch.connect(gate, 0, open, 1);
+            (index, open)
+        } else {
+            let ms_times_hz = frames as f32 * C4_HZ * 1000.0 / sample.c4_rate;
+            let duration = patch.obj(bx, y + 84, &format!("expr {ms_times_hz:.7} / $f1"));
+            let ramp = patch.obj(bx, y + 112, &format!("pack {frames} f"));
+            let line = patch.obj(bx, y + 141, "line~");
+            let end = patch.msg(bx, y + 170, &frames.to_string());
+            patch.connect(hz, 1, duration, 0);
+            patch.connect(duration, 0, ramp, 1);
+            patch.connect(reset, 0, end, 0);
+            patch.connect(end, 0, line, 0);
+            patch.connect(zero, 0, line, 0);
+            patch.connect(sequence, 0, ramp, 0);
+            patch.connect(ramp, 0, line, 0);
+            (line, reader)
+        };
+        patch.connect(index, 0, reader, 0);
+        let selector = patch.obj(bx, y + 251, &format!(
+            "expr int(min($f1\\, 0.999) * {EXTENDED_BANKS}) == {bank}"
+        ));
+        let selected = patch.obj(bx, y + 280, "sig~ 0");
+        let voice = patch.obj(bx, y + 302, "*~");
+        patch.connect(unpack, 6, selector, 0);
+        patch.connect(selector, 0, selected, 0);
+        patch.connect(selected, 0, voice, 1);
+        patch.connect(output, 0, voice, 0);
+        patch.connect(voice, 0, mix, 0);
+    }
+    mix
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1550,6 +1645,18 @@ fn build_machine_voice(
             (unpack, out, None)
         }
         MachineKind::VarSampler => {
+            if let Some(memory) = project.instruments.active_extended_sampler() {
+                let sample = build_extended_sampler(patch, x, y + 100, lane, memory, unpack, lb_bang);
+                let gain = patch.obj(x + 300, y + 467, "sig~ 0");
+                patch.connect(dyn_vel, 0, gain, 0);
+                let voice = patch.obj(x, y + 496, "*~");
+                patch.connect(sample, 0, voice, 0);
+                patch.connect(gain, 0, voice, 1);
+                let cutoff = patch.obj(x + 160, y + 496, "expr 220 + $f1 * 7200");
+                patch.connect(unpack, 5, cutoff, 0);
+                let filter = build_cascaded_lop(patch, x, y + 524, voice, cutoff, 3820.0);
+                return (unpack, filter, None);
+            }
             // Embedded PCM VarSampler (carries project.samples[0..3] into Pd #X array + tabread~ for hvcc)
             let hz_trig = patch.obj(x + 90, y + 58, "t b f");
             patch.connect(unpack, 0, hz_trig, 0);
@@ -3952,6 +4059,42 @@ mod tests {
     use leviathan_core::{AutomationRow, NoteCell, PatternChain, PlaybackRate};
     use leviathan_core::SoundLock;
     use leviathan_dsp::{default_lane_patches, LanePatch};
+
+    #[test]
+    fn extended_sampler_keeps_frames_beyond_classic_limit_in_rack_and_heavy() {
+        let example = include_bytes!("../../../examples/carbon/extended-sampler.leviathan.json");
+        let mut project = crate::project::decode(example).unwrap();
+        assert_eq!(&*project.samples[0].as_ref().unwrap().samples, &[4096, -4096]);
+        let sampler = Arc::make_mut(project.instruments.extended_sampler.as_mut().unwrap());
+        let wav = sampler.banks[15].as_mut().unwrap();
+        let mut pcm = vec![0; leviathan_dsp::sampler::EXTENDED_FRAMES];
+        for (index, frame) in pcm[65_536..].iter_mut().enumerate() {
+            *frame = if index % 48 < 24 { 16_000 } else { -16_000 };
+        }
+        wav.original_frames = pcm.len();
+        wav.samples = pcm.into();
+        let encoded = crate::project::encode(project).unwrap();
+        let project = crate::project::decode(&encoded).unwrap();
+        let timeline = extract_timeline(&project, false, LaunchTarget::Chain, &AtomicU32::new(0));
+        let (pd, _) = build_lane_abstraction(&project, 0, &timeline.lanes[0], &kit_slot_profiles(&project), &[0.0; 4]);
+        assert!(pd.contains("#X array nr_l0_extended15 131074 float 1"));
+
+        let mut rack = SynthRack::new(48_000.0);
+        let mut cv = leviathan_core::CvFrame::default();
+        cv.gate_v[0] = 10.0;
+        cv.velocity_v[0] = 10.0;
+        cv.locks[0] = project.patterns[0].lanes[0][0].lock;
+        let inputs = CaptureSamples {
+            extended_sampler: project.instruments.active_extended_sampler().map(|sampler| sampler as _),
+            ..Default::default()
+        };
+        let energy = (0..66_000).map(|index| {
+            let value = rack.render_session(&cv, &inputs, None).0.0;
+            if index < 65_536 { assert_eq!(value, 0.0); }
+            value.abs()
+        }).sum::<f32>();
+        assert!(energy > 1.0, "silent after classic frame limit: {energy}");
+    }
 
     fn sample_project() -> Project {
         let mut pat0 = Pattern {

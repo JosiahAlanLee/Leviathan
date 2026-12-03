@@ -9,7 +9,7 @@ use leviathan_core::{
     Pattern, PatternChain, MAX_CHAIN_ENTRIES, MAX_NUDGE, MAX_RETRIG, MAX_SWING, NUM_LANES,
     ROWS_PER_PATTERN, SOUND_PARAMS,
 };
-use leviathan_dsp::sampler::{SampleBank, SampleRegion, MAX_WAVE_LEN, NUM_BANKS};
+use leviathan_dsp::sampler::{ExtendedMemory, ExtendedSample, SampleBank, SampleRegion, EXTENDED_BANKS, EXTENDED_FRAMES, MAX_WAVE_LEN, NUM_BANKS};
 use leviathan_dsp::otis_kit::{
     FilterTaper, Lane as KitLane, Slot as KitSlot, VelocityCurve, MAX_FRAMES as MAX_KIT_FRAMES,
     SLOTS,
@@ -27,6 +27,8 @@ use crate::wav::{sample_peaks, DecodedWav};
 pub const PATTERN_BANK_CAPACITY: usize = 16;
 const PROJECT_VERSION: u32 = 2;
 const MAX_PROJECT_BYTES: u64 = 8 * 1024 * 1024;
+const EXTENDED_PROJECT_BYTES: u64 = MAX_PROJECT_BYTES
+    + (EXTENDED_BANKS * ((EXTENDED_FRAMES * 2).div_ceil(3) * 4 + 256)) as u64;
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CustomShader {
     pub name: String,
@@ -60,6 +62,37 @@ pub struct InstrumentSettings {
     pub otis: OtisSettings,
     pub oversample: OversampleSettings,
     pub shader_bus: shader_bus::Patch,
+    pub extended_sampler: Option<Arc<ExtendedSampler>>,
+}
+
+#[derive(Clone, Debug)]
+pub struct ExtendedSampler {
+    pub enabled: bool,
+    pub banks: [Option<DecodedWav>; EXTENDED_BANKS],
+    pub regions: [SampleRegion; EXTENDED_BANKS],
+}
+
+impl Default for ExtendedSampler {
+    fn default() -> Self {
+        Self { enabled: true, banks: Default::default(), regions: Default::default() }
+    }
+}
+
+impl InstrumentSettings {
+    pub fn active_extended_sampler(&self) -> Option<&ExtendedSampler> {
+        self.extended_sampler.as_deref().filter(|sampler| sampler.enabled)
+    }
+}
+
+impl ExtendedMemory for ExtendedSampler {
+    fn bank(&self, bank: usize) -> Option<ExtendedSample<'_>> {
+        let sample = self.banks.get(bank)?.as_ref()?;
+        Some(ExtendedSample {
+            pcm: &sample.samples,
+            c4_rate: sample.c4_rate_hz.clamp(1.0, 192_000.0),
+            region: self.regions[bank],
+        })
+    }
 }
 
 /// FS77 and 4-Op FM at 4x with a band-limited Acid saw. Off (the default for
@@ -219,6 +252,8 @@ struct InstrumentFile {
     oversample: OversampleSettings,
     #[serde(skip_serializing_if = "shader_bus::Patch::is_default")]
     shader_bus: shader_bus::Patch,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    extended_sampler: Option<ExtendedSamplerFile>,
 }
 
 impl InstrumentFile {
@@ -232,6 +267,7 @@ impl InstrumentFile {
             && self.otis.is_default()
             && self.oversample.is_default()
             && self.shader_bus.is_default()
+            && self.extended_sampler.is_none()
     }
 }
 
@@ -524,7 +560,12 @@ struct StoredSampleRegion(#[serde(with = "SampleRegionDef")] SampleRegion);
 #[derive(Serialize, Deserialize)]
 struct SampleFile {
     name: String,
-    pcm: Vec<i16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pcm: Option<Vec<i16>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    frame_count: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pcm_s16le: Option<String>,
     c4_rate_hz: f32,
     original_frames: usize,
     original_sr: u32,
@@ -534,7 +575,9 @@ impl From<&DecodedWav> for SampleFile {
     fn from(sample: &DecodedWav) -> Self {
         Self {
             name: sample.name.clone(),
-            pcm: sample.samples.to_vec(),
+            pcm: None,
+            frame_count: Some(sample.samples.len()),
+            pcm_s16le: Some(pcm::encode_mono(&sample.samples)),
             c4_rate_hz: sample.c4_rate_hz,
             original_frames: sample.original_frames,
             original_sr: sample.original_sr,
@@ -543,24 +586,68 @@ impl From<&DecodedWav> for SampleFile {
 }
 
 impl SampleFile {
-    fn decode(self) -> Result<DecodedWav, String> {
-        if !(2..=MAX_WAVE_LEN).contains(&self.pcm.len())
-            || self.original_frames < self.pcm.len()
+    fn decode(self, limit: usize) -> Result<DecodedWav, String> {
+        let pcm = match (self.pcm, self.frame_count, self.pcm_s16le) {
+            (Some(pcm), None, None) => pcm,
+            (None, Some(frames), Some(data)) => pcm::decode::<1>(&data, frames, limit)?.into_flattened(),
+            _ => return Err("Provide pcm or frame_count and pcm_s16le".into()),
+        };
+        if !(2..=limit).contains(&pcm.len())
+            || self.original_frames < pcm.len()
             || self.original_sr == 0
             || !self.c4_rate_hz.is_finite()
             || self.c4_rate_hz <= 0.0
         {
             return Err("Invalid sample bank data".to_string());
         }
-        let peaks = sample_peaks(&self.pcm);
+        let peaks = sample_peaks(&pcm);
         Ok(DecodedWav {
             name: self.name,
-            samples: Arc::from(self.pcm),
+            samples: Arc::from(pcm),
             c4_rate_hz: self.c4_rate_hz,
             original_frames: self.original_frames,
             original_sr: self.original_sr,
             peaks,
         })
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+struct ExtendedSamplerFile {
+    #[serde(default = "extended_enabled")]
+    enabled: bool,
+    banks: Vec<Option<SampleFile>>,
+    #[serde(default)]
+    regions: Vec<StoredSampleRegion>,
+}
+
+fn extended_enabled() -> bool { true }
+
+impl ExtendedSamplerFile {
+    fn decode(self) -> Result<Arc<ExtendedSampler>, String> {
+        if self.banks.len() > EXTENDED_BANKS || self.regions.len() > EXTENDED_BANKS {
+            return Err("Extended VarSampler supports up to 16 banks".into());
+        }
+        let mut sampler = ExtendedSampler { enabled: self.enabled, ..ExtendedSampler::default() };
+        for (index, (dest, source)) in sampler.banks.iter_mut().zip(self.banks).enumerate() {
+            *dest = source.map(|sample| sample.decode(EXTENDED_FRAMES)).transpose()
+                .map_err(|error| format!("Extended bank B{index}: {error}"))?;
+        }
+        for (dest, region) in sampler.regions.iter_mut().zip(self.regions) {
+            *dest = region.0;
+        }
+        validate_sample_trims(&sampler.regions)?;
+        Ok(Arc::new(sampler))
+    }
+}
+
+impl From<&ExtendedSampler> for ExtendedSamplerFile {
+    fn from(sampler: &ExtendedSampler) -> Self {
+        Self {
+            enabled: sampler.enabled,
+            banks: sampler.banks.iter().map(|slot| slot.as_ref().map(SampleFile::from)).collect(),
+            regions: sampler.regions.iter().copied().map(StoredSampleRegion).collect(),
+        }
     }
 }
 
@@ -627,7 +714,7 @@ impl ProjectFile {
         validate_sample_trims(&sample_regions)?;
         for (bank, sample) in self.sample_banks.into_iter().enumerate() {
             samples[bank] = sample
-                .map(SampleFile::decode)
+                .map(|sample| sample.decode(MAX_WAVE_LEN))
                 .transpose()
                 .map_err(|error| format!("Bank B{bank}: {error}"))?;
         }
@@ -661,6 +748,7 @@ impl ProjectFile {
                 otis: self.instruments.otis,
                 oversample: self.instruments.oversample,
                 shader_bus: self.instruments.shader_bus,
+                extended_sampler: self.instruments.extended_sampler.map(ExtendedSamplerFile::decode).transpose()?,
             },
         })
     }
@@ -677,7 +765,7 @@ fn normalize_legacy_trim(region: &mut SampleRegion) {
     }
 }
 
-fn validate_sample_trims(regions: &[SampleRegion; NUM_BANKS]) -> Result<(), String> {
+fn validate_sample_trims(regions: &[SampleRegion]) -> Result<(), String> {
     for (bank, region) in regions.iter().enumerate() {
         if !region.is_valid() {
             return Err(format!("Bank B{bank}: invalid sample trim"));
@@ -727,16 +815,19 @@ fn validate_pattern(pattern: &Pattern) -> Result<(), &'static str> {
 pub fn load(path: &Path) -> Result<Project, String> {
     let mut bytes = Vec::new();
     File::open(path)
-        .and_then(|file| file.take(MAX_PROJECT_BYTES + 1).read_to_end(&mut bytes))
+        .and_then(|file| file.take(EXTENDED_PROJECT_BYTES + 1).read_to_end(&mut bytes))
         .map_err(|error| error.to_string())?;
     decode(&bytes)
 }
 
 pub fn decode(bytes: &[u8]) -> Result<Project, String> {
-    if bytes.len() as u64 > MAX_PROJECT_BYTES {
-        return Err("Project exceeds 8 MiB".to_string());
+    if bytes.len() as u64 > EXTENDED_PROJECT_BYTES {
+        return Err("Project exceeds the extended VarSampler size limit".into());
     }
     let file: ProjectFile = serde_json::from_slice(bytes).map_err(|error| error.to_string())?;
+    if bytes.len() as u64 > MAX_PROJECT_BYTES && file.instruments.extended_sampler.is_none() {
+        return Err("Project exceeds 8 MiB".into());
+    }
     file.into_project()
 }
 
@@ -747,6 +838,9 @@ pub fn save(path: &Path, project: Project) -> Result<(), String> {
 
 pub fn encode(project: Project) -> Result<Vec<u8>, String> {
     validate_sample_trims(&project.sample_regions)?;
+    if let Some(sampler) = &project.instruments.extended_sampler {
+        validate_sample_trims(&sampler.regions)?;
+    }
     if project.instruments.routing.render_order().is_none() {
         return Err("Invalid or cyclic instrument routing".to_string());
     }
@@ -793,12 +887,14 @@ pub fn encode(project: Project) -> Result<Vec<u8>, String> {
             otis: project.instruments.otis,
             oversample: project.instruments.oversample,
             shader_bus: project.instruments.shader_bus,
+            extended_sampler: project.instruments.extended_sampler.as_deref().map(ExtendedSamplerFile::from),
         },
     };
     let mut bytes = serde_json::to_vec(&project).map_err(|error| error.to_string())?;
     bytes.push(b'\n');
-    if bytes.len() as u64 > MAX_PROJECT_BYTES {
-        return Err("Project exceeds 8 MiB".to_string());
+    let size_limit = if project.instruments.extended_sampler.is_some() { EXTENDED_PROJECT_BYTES } else { MAX_PROJECT_BYTES };
+    if bytes.len() as u64 > size_limit {
+        return Err("Project exceeds its size limit".into());
     }
     Ok(bytes)
 }

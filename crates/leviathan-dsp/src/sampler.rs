@@ -5,6 +5,8 @@ use crate::{fast_sin_turns, lock_param};
 pub const ROM_WAVE_LEN: usize = 1024;
 pub const MAX_WAVE_LEN: usize = 8192;
 pub const NUM_BANKS: usize = 4;
+pub const EXTENDED_BANKS: usize = 16;
+pub const EXTENDED_FRAMES: usize = 131_072;
 pub const C4_HZ: f32 = 261.625_58;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -28,6 +30,65 @@ impl SampleLoopMode {
 }
 
 pub use leviathan_core::rack_routing::SampleRegion;
+
+#[derive(Clone, Copy)]
+pub struct ExtendedSample<'a> {
+    pub pcm: &'a [i16],
+    pub c4_rate: f32,
+    pub region: SampleRegion,
+}
+
+pub trait ExtendedMemory {
+    fn bank(&self, bank: usize) -> Option<ExtendedSample<'_>>;
+}
+
+#[derive(Clone, Debug, Default)]
+pub(crate) struct ExtendedVoice {
+    position: f64,
+    finished: bool,
+    gain: f32,
+}
+
+impl ExtendedVoice {
+    pub(crate) fn step(
+        &mut self,
+        memory: &dyn ExtendedMemory,
+        pitch: f32,
+        rate: f32,
+        lock: &SoundLock,
+        attack: Option<f32>,
+        gate: bool,
+    ) -> f32 {
+        let bank = (lock_param(lock, 3, 0.5).clamp(0.0, 0.999) * EXTENDED_BANKS as f32) as usize;
+        let Some(sample) = memory.bank(bank) else { return 0.0 };
+        let pcm = &sample.pcm[sample.region.frames(sample.pcm.len())];
+        if self.position >= pcm.len() as f64 {
+            self.position = 0.0;
+        }
+        if let Some(gain) = attack {
+            self.position = 0.0;
+            self.finished = false;
+            self.gain = gain;
+        }
+        if self.finished {
+            return 0.0;
+        }
+        let looping = gate && sample.region.loop_enabled;
+        let index = self.position as usize;
+        let next = if index + 1 < pcm.len() { pcm[index + 1] } else if looping { pcm[0] } else { 0 };
+        let first = f32::from(pcm[index]);
+        let fraction = (self.position - index as f64) as f32;
+        self.position += f64::from(sample.c4_rate) * f64::from(pitch / C4_HZ) / f64::from(rate);
+        if self.position >= pcm.len() as f64 {
+            if looping {
+                self.position %= pcm.len() as f64;
+            } else {
+                self.finished = true;
+            }
+        }
+        (first + (f32::from(next) - first) * fraction) * (self.gain / 32_768.0)
+    }
+}
 
 #[derive(Clone, Debug)]
 pub struct SampleBank {

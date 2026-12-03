@@ -383,6 +383,7 @@ struct VoiceState {
     rng: u32,
     fm: FourOpFmVoice,
     sampler: VarClockSamplerVoice,
+    extended_sampler: sampler::ExtendedVoice,
     capture: captured::Playback,
     capture_gain: f32,
     cz: cz::Voice,
@@ -423,6 +424,7 @@ impl Default for VoiceState {
             rng: 0x9e37_79b9,
             fm: FourOpFmVoice::default(),
             sampler: VarClockSamplerVoice::default(),
+            extended_sampler: sampler::ExtendedVoice::default(),
             capture: captured::Playback::default(),
             capture_gain: 0.0,
             cz: cz::Voice::default(),
@@ -456,6 +458,7 @@ impl VoiceState {
         self.ic2eq = 0.0;
         self.fm = FourOpFmVoice::default();
         self.sampler = VarClockSamplerVoice::default();
+        self.extended_sampler = sampler::ExtendedVoice::default();
         self.capture = captured::Playback::default();
         self.capture_gain = 0.0;
         self.cz = cz::Voice::default();
@@ -481,6 +484,7 @@ impl VoiceState {
         patch: &LanePatch,
         sample_rate: f32,
         sample_bank: &SampleBank,
+        extended_sampler: Option<&dyn sampler::ExtendedMemory>,
         bus_word: Option<u8>,
         calibrated: bool,
         release_on_gate_off: bool,
@@ -663,9 +667,12 @@ impl VoiceState {
                 noise * voice::rate_noise(sample_rate) * self.env * (0.55 + (lock.values[1] - 0.5) * 0.70)
             }
             MachineKind::VarSampler => {
-                self.sampler
-                    .step_sample_gated(sample_bank, base_hz, sample_rate, &lock, gate)
-                    * self.env
+                if let Some(memory) = extended_sampler {
+                    let gain = attack.then(|| (velocity / 10.0).clamp(0.1, 1.0));
+                    self.extended_sampler.step(memory, base_hz, sample_rate, &lock, gain, gate)
+                } else {
+                    self.sampler.step_sample_gated(sample_bank, base_hz, sample_rate, &lock, gate) * self.env
+                }
             }
             MachineKind::AcidLead => {
                 let saw = if self.oversample {
@@ -783,6 +790,7 @@ impl VoiceState {
                 patch,
                 rate,
                 sample_bank,
+                samples.extended_sampler,
                 bus_word,
                 calibrated,
                 release_on_gate_off,
@@ -811,6 +819,7 @@ impl VoiceState {
                 patch,
                 rate,
                 sample_bank,
+                samples.extended_sampler,
                 bus_word,
                 calibrated,
                 release_on_gate_off,

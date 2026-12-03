@@ -2,9 +2,10 @@ use std::path::Path;
 use std::sync::Arc;
 
 use eframe::egui;
-use leviathan_dsp::sampler::{SampleRegion, NUM_BANKS, ROM_WAVE_LEN};
+use leviathan_dsp::sampler::{SampleRegion, EXTENDED_BANKS, EXTENDED_FRAMES, MAX_WAVE_LEN, NUM_BANKS, ROM_WAVE_LEN};
 
-use crate::wav::{decode_wav_bytes, load_wav_file, DecodedWav};
+use crate::project::ExtendedSampler;
+use crate::wav::{decode_sampler_wav, load_wav_file, DecodedWav};
 
 const ROM_LABELS: [&str; NUM_BANKS] = [
     "ROM 0: Anvil Clang",
@@ -23,6 +24,7 @@ fn is_wgsl_file(name: &str, path: Option<&Path>) -> bool {
 
 #[derive(Clone, Debug)]
 pub enum BankAction {
+    Extended(Arc<ExtendedSampler>),
     Load {
         bank: usize,
         samples: Arc<[i16]>,
@@ -46,6 +48,10 @@ pub struct BankSlotMeta {
 }
 
 impl BankSlotMeta {
+    fn from_wav(wav: &DecodedWav) -> Self {
+        Self { label: wav.name.clone(), frames: wav.samples.len(), sample_rate: wav.original_sr, peaks: wav.peaks }
+    }
+
     fn rom_default(bank: usize) -> Self {
         let mut peaks = [0.0_f32; 64];
         for (i, slot) in peaks.iter_mut().enumerate() {
@@ -79,6 +85,7 @@ pub struct SamplerBankUi {
     pub slots: [BankSlotMeta; NUM_BANKS],
     pub samples: [Option<DecodedWav>; NUM_BANKS],
     pub regions: [SampleRegion; NUM_BANKS],
+    pub extended: Option<Arc<ExtendedSampler>>,
 }
 
 impl Default for SamplerBankUi {
@@ -90,12 +97,30 @@ impl Default for SamplerBankUi {
             slots: core::array::from_fn(BankSlotMeta::rom_default),
             samples: core::array::from_fn(|_| None),
             regions: [SampleRegion::default(); NUM_BANKS],
+            extended: None,
         }
     }
 }
 
 impl SamplerBankUi {
+    fn extended_enabled(&self) -> bool {
+        self.extended.as_deref().is_some_and(|sampler| sampler.enabled)
+    }
+
+    fn bank_count(&self) -> usize {
+        if self.extended_enabled() { EXTENDED_BANKS } else { NUM_BANKS }
+    }
+
+    fn frame_limit(&self) -> usize {
+        if self.extended_enabled() { EXTENDED_FRAMES } else { MAX_WAVE_LEN }
+    }
+
     fn apply_decoded(&mut self, bank: usize, wav: DecodedWav) -> BankAction {
+        if let Some(sampler) = self.extended.as_mut().filter(|sampler| sampler.enabled) {
+            self.status_msg = format!("Loaded B{bank}: {}", wav.name);
+            Arc::make_mut(sampler).banks[bank] = Some(wav);
+            return BankAction::Extended(Arc::clone(sampler));
+        }
         let b = bank % NUM_BANKS;
         let action = BankAction::Load {
             bank: b,
@@ -107,12 +132,7 @@ impl SamplerBankUi {
     }
 
     fn set_sample(&mut self, b: usize, wav: DecodedWav) {
-        self.slots[b] = BankSlotMeta {
-            label: wav.name.clone(),
-            frames: wav.samples.len(),
-            sample_rate: wav.original_sr,
-            peaks: wav.peaks,
-        };
+        self.slots[b] = BankSlotMeta::from_wav(&wav);
         self.status_msg = format!(
             "Loaded B{}: {} ({} -> {} fr @ {} Hz)",
             b,
@@ -128,9 +148,11 @@ impl SamplerBankUi {
         &mut self,
         samples: [Option<DecodedWav>; NUM_BANKS],
         regions: [SampleRegion; NUM_BANKS],
+        extended: Option<Arc<ExtendedSampler>>,
     ) {
         *self = Self::default();
         self.regions = regions;
+        self.extended = extended;
         for (bank, sample) in samples.into_iter().enumerate() {
             if let Some(sample) = sample {
                 self.set_sample(bank, sample);
@@ -154,7 +176,7 @@ impl SamplerBankUi {
             if is_wgsl_file(&df.name, df.path.as_deref()) {
                 continue;
             }
-            let target_bank = (self.active_bank + wav_offset) % NUM_BANKS;
+            let target_bank = (self.active_bank + wav_offset) % self.bank_count();
             wav_offset += 1;
             let res = if let Some(bytes) = df.bytes.as_deref() {
                 let label = if df.name.is_empty() {
@@ -162,9 +184,9 @@ impl SamplerBankUi {
                 } else {
                     &df.name
                 };
-                decode_wav_bytes(label, bytes)
+                decode_sampler_wav(label, bytes, self.frame_limit())
             } else if let Some(path) = df.path.as_deref() {
-                load_wav_file(path)
+                load_wav_file(path, self.frame_limit())
             } else {
                 Err("Dropped file had no path or bytes".to_string())
             };
@@ -185,18 +207,26 @@ impl SamplerBankUi {
         ui.separator();
         ui.heading("VarSampler Banks (WAV Drag & Drop)");
 
+        let mut extended = self.extended_enabled();
+        if ui.checkbox(&mut extended, "Extended banks").changed() {
+            let sampler = self.extended.get_or_insert_with(|| Arc::new(ExtendedSampler::default()));
+            Arc::make_mut(sampler).enabled = extended;
+            if !extended { self.active_bank = self.active_bank.min(NUM_BANKS - 1); }
+            actions.push(BankAction::Extended(Arc::clone(sampler)));
+        }
+
         if hovering_file {
             ui.colored_label(
                 egui::Color32::from_rgb(110, 220, 255),
                 format!(
-                    ">> Release to load .wav into Bank B{} (multi-file fills B0-B3) <<",
-                    self.active_bank
+                    ">> Release to load .wav into Bank B{} (multi-file fills B0-B{}) <<",
+                    self.active_bank, self.bank_count() - 1
                 ),
             );
         }
 
-        ui.horizontal(|ui| {
-            for b in 0..NUM_BANKS {
+        ui.horizontal_wrapped(|ui| {
+            for b in 0..self.bank_count() {
                 if ui
                     .selectable_label(self.active_bank == b, format!("B{b}"))
                     .clicked()
@@ -204,24 +234,36 @@ impl SamplerBankUi {
                     self.active_bank = b;
                 }
             }
-            if ui.button("Reset ROM").clicked() {
+            if ui.button(if extended { "Clear Bank" } else { "Reset ROM" }).clicked() {
                 let b = self.active_bank;
-                self.slots[b] = BankSlotMeta::rom_default(b);
-                self.samples[b] = None;
-                self.status_msg = format!("Restored B{b} to procedural ROM wave.");
-                actions.push(BankAction::ResetRom { bank: b });
+                if let Some(sampler) = self.extended.as_mut().filter(|sampler| sampler.enabled) {
+                    Arc::make_mut(sampler).banks[b] = None;
+                    self.status_msg = format!("Cleared B{b}.");
+                    actions.push(BankAction::Extended(Arc::clone(sampler)));
+                } else {
+                    self.slots[b] = BankSlotMeta::rom_default(b);
+                    self.samples[b] = None;
+                    self.status_msg = format!("Restored B{b} to procedural ROM wave.");
+                    actions.push(BankAction::ResetRom { bank: b });
+                }
             }
         });
 
         let bank = self.active_bank;
-        let meta = &self.slots[bank];
+        let (meta, before) = if let Some(sampler) = self.extended.as_deref().filter(|sampler| sampler.enabled) {
+            let meta = sampler.banks[bank].as_ref().map(BankSlotMeta::from_wav).unwrap_or_else(|| BankSlotMeta {
+                label: "Empty".into(), frames: 0, sample_rate: 0, peaks: [0.0; 64],
+            });
+            (meta, sampler.regions[bank])
+        } else {
+            (self.slots[bank].clone(), self.regions[bank])
+        };
         ui.monospace(format!(
             "B{}: {} ({} fr @ {} Hz)",
             bank, meta.label, meta.frames, meta.sample_rate
         ));
 
-        let before = self.regions[bank];
-        let region = &mut self.regions[bank];
+        let mut region = before;
         ui.horizontal_wrapped(|ui| {
             let mut start = region.trim_start * 100.0;
             let mut end = region.trim_end * 100.0;
@@ -252,11 +294,14 @@ impl SamplerBankUi {
             ui.checkbox(&mut region.loop_enabled, "Sustain Loop")
                 .on_hover_text("Repeat the trimmed region while the lane gate is high");
         });
-        if before != *region {
-            actions.push(BankAction::SetRegion {
-                bank,
-                region: *region,
-            });
+        if before != region {
+            if let Some(sampler) = self.extended.as_mut().filter(|sampler| sampler.enabled) {
+                Arc::make_mut(sampler).regions[bank] = region;
+                actions.push(BankAction::Extended(Arc::clone(sampler)));
+            } else {
+                self.regions[bank] = region;
+                actions.push(BankAction::SetRegion { bank, region });
+            }
         }
         let trim = region.frames(meta.frames);
         egui::Frame::canvas(ui.style()).show(ui, |ui| {
@@ -266,8 +311,9 @@ impl SamplerBankUi {
             let mid_y = rect.center().y;
             let half_h = rect.height() * 0.44;
             let stroke = egui::Stroke::new(1.5_f32, egui::Color32::from_rgb(95, 195, 250));
-            let start_x = rect.left() + trim.start as f32 / meta.frames as f32 * rect.width();
-            let end_x = rect.left() + trim.end as f32 / meta.frames as f32 * rect.width();
+            let width = rect.width() / meta.frames.max(1) as f32;
+            let start_x = rect.left() + trim.start as f32 * width;
+            let end_x = rect.left() + trim.end as f32 * width;
 
             for (i, &pk) in meta.peaks.iter().enumerate() {
                 let x = rect.left() + (i as f32 + 0.5) * (rect.width() / 64.0);
@@ -303,7 +349,7 @@ impl SamplerBankUi {
             if ui.button("Load WAV").clicked() {
                 let trimmed = self.path_input.trim().to_string();
                 if !trimmed.is_empty() {
-                    match load_wav_file(Path::new(&trimmed)) {
+                    match load_wav_file(Path::new(&trimmed), self.frame_limit()) {
                         Ok(wav) => {
                             let b = self.active_bank;
                             actions.push(self.apply_decoded(b, wav));
