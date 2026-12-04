@@ -85,3 +85,49 @@ impl JungleLane{
     pub fn s950()->Self{Self{converter:ConverterModel::S950{clock_hz:26000.0,tracking:ClockTracking::Downward,carry_error:true},
         filter:FilterModel::Butterworth6{cutoff_hz:9000.0,tracking:ClockTracking::Downward},..Self::s1000()}}
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::sampler::{ExtendedSample, SampleRegion};
+    struct Banks;
+    static A:[i16;128]=[8192;128];
+    static B:[i16;128]=[-8192;128];
+    impl ExtendedMemory for Banks {
+        fn bank_count(&self)->usize{2}
+        fn bank(&self,bank:usize)->Option<ExtendedSample<'_>>{
+            let pcm=match bank{0=>&A[..],1=>&B[..],_=>return None};
+            Some(ExtendedSample{pcm,c4_rate:48000.0,region:SampleRegion{loop_enabled:true,..Default::default()}})
+        }
+    }
+    #[test]
+    fn bank_and_window_latch_at_trigger_not_at_step_lock_change(){
+        let mut voice=JungleVoice::default();
+        let mut settings=JungleLane::s1000();
+        settings.grain=Some(StretchParams{anchor_rate:0.0,..Default::default()});
+        let mut lock=SoundLock::default();
+        lock.mask=1<<3;
+        lock.values[3]=0.0;
+        let a=voice.step(&Banks,48000.0,1.0,&lock,&lock,SamplerWindow::Off,true,Some(1.0),settings);
+        assert_eq!(a,0.25);
+        lock.values[3]=0.9;
+        let b=voice.step(&Banks,48000.0,1.0,&lock,&lock,SamplerWindow::Off,true,None,settings);
+        assert_eq!(b,0.25);
+        let c=voice.step(&Banks,48000.0,1.0,&lock,&lock,SamplerWindow::Off,true,Some(1.0),settings);
+        assert_eq!(c,-0.25);
+        assert_eq!(voice.bank,Some(1));
+    }
+    #[test]
+    fn classic_output_effects_can_be_selected_without_grain_playback(){
+        let mut voice=JungleVoice::default();
+        let mut settings=JungleLane::default();
+        assert!(!settings.active());
+        assert_eq!(voice.effects(1.25,48000.0,1.0,settings),1.25);
+        settings.converter=ConverterModel::S950{clock_hz:24000.0,tracking:ClockTracking::Fixed,carry_error:false};
+        assert!(settings.active()&&settings.grain.is_none());
+        let first=voice.effects(0.25,48000.0,1.0,settings);
+        assert_eq!(first,0.25);
+        assert_eq!(voice.effects(0.5,48000.0,1.0,settings),first);
+        assert_eq!(voice.effects(0.5,48000.0,1.0,settings),0.5);
+    }
+}
