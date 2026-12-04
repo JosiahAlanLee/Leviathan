@@ -96,7 +96,9 @@ fn save_atomic(path:&Path, data:&Session)->Result<(),String>{
     result.map_err(|e|e.to_string())
 }
 #[derive(Deserialize)]
-struct Status { version:u8, revision:u64, name:String, error:Option<String>, nodes:Vec<NodeStatus> }
+struct Status { version:u8, revision:u64, name:String, error:Option<String>, nodes:Vec<NodeStatus>, #[serde(default)] relay_host_pressure_avg10:Option<HostPressure> }
+#[derive(Deserialize)]
+struct HostPressure { cpu:Option<f32>, memory:Option<f32>, io:Option<f32> }
 #[derive(Deserialize)]
 struct NodeStatus { id:u16, word:Option<u8>, output_word:Option<u8>, online:bool, age_ms:Option<u64>, accepted:u64, gaps:u64, rejected:u64, sent:u64, send_errors:u64, #[serde(default)] health:Option<ClientHealth>, #[serde(default)] health_rejected:u64 }
 #[derive(Deserialize)]
@@ -212,6 +214,10 @@ impl StudioUi {
     }
     fn inspector(&mut self,ui:&mut egui::Ui){
         let Some(s)=&self.status else{ui.label("Run the independent relay with this session file to inspect live signals.");return};
+        if let Some(p)=&s.relay_host_pressure_avg10 {
+            let fmt=|v:Option<f32>|v.map_or("Unavailable".into(),|x|format!("{x:.2}%"));
+            ui.label(format!("Relay host kernel PSI (some, avg10): CPU {} · memory {} · I/O {}",fmt(p.cpu),fmt(p.memory),fmt(p.io)));
+        }
         for n in &s.nodes {
             let name=self.saved.as_ref().and_then(|p|p.nodes.iter().find(|x|x.id==n.id)).map(|x|x.name.as_str()).unwrap_or("Unknown node");
             ui.horizontal(|ui|{ui.selectable_value(&mut self.selected,n.id,name);ui.label(if n.online{"Online"}else{"Offline"});ui.monospace(format!("TX {} · RX {}",word(n.word),word(n.output_word)));});
