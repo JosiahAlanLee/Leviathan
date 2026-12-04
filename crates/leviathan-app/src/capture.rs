@@ -84,6 +84,7 @@ impl TakeBank {
             extended_sampler: None,
             sampler_window: Default::default(),
             release_tails: None,
+            splice_storage: None,
             current: self.current.as_deref().map(Take::sample),
             previous: self
                 .previous
