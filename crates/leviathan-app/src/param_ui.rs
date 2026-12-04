@@ -13,25 +13,62 @@ pub fn draw_macro(
     value: &mut f32,
     inherited: Option<f32>,
 ) -> bool {
+    draw_macro_styled(ui, machine, slot, value, inherited, false)
+}
+
+pub fn draw_macro_styled(
+    ui: &mut egui::Ui,
+    machine: &MachineSpec,
+    slot: usize,
+    value: &mut f32,
+    inherited: Option<f32>,
+    locked: bool,
+) -> bool {
     if machine.kind == MachineKind::OtisTwin && slot == MODE_GRIT_SLOT {
         return draw_mode_grit(ui, value, inherited);
     }
 
-    let mut slider =
-        egui::Slider::new(value, 0.0..=1.0).text(machine.params[slot].name);
-    if inherited.is_some() {
-        slider = slider.clamping(egui::SliderClamping::Edits);
-    }
-    let response = ui.add(slider).on_hover_text(format!(
-        "Parameter P{slot} · normalized value 0–1. Drag the value or click it for precise entry."
-    ));
-    if let Some(base) = inherited {
-        response
-            .on_hover_text(format!("Unlocked value · {base:.3}"))
-            .changed()
+    let accent = if locked {
+        crate::ui_style::ACCENT_AMBER
+    } else if inherited.is_some() {
+        crate::ui_style::TEXT_MUTED
     } else {
-        response.changed()
-    }
+        crate::ui_style::ACCENT_CYAN
+    };
+    let name = machine.params[slot].name;
+    let tip = format!(
+        "Parameter P{slot} ({name}) · normalized value 0–1. Drag the bar or click the value for precise entry."
+    );
+    let mut changed = false;
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 6.0;
+        let label_text = egui::RichText::new(name)
+            .size(12.0)
+            .color(if locked {
+                crate::ui_style::ACCENT_AMBER
+            } else {
+                crate::ui_style::TEXT_PRIMARY
+            });
+        ui.add_sized([74.0, 18.0], egui::Label::new(label_text).truncate());
+
+        let bar_w = (ui.available_width() - 58.0).clamp(64.0, 150.0);
+        let bar_resp = crate::audio_widgets::filled_param_bar(ui, value, 0.0, 1.0, accent, bar_w)
+            .on_hover_text(&tip);
+        changed |= bar_resp.changed();
+
+        let dv = egui::DragValue::new(value)
+            .range(0.0..=1.0)
+            .clamp_existing_to_range(inherited.is_none())
+            .speed(0.005)
+            .fixed_decimals(2)
+            .update_while_editing(false);
+        let mut dv_resp = ui.add_sized([46.0, 18.0], dv).on_hover_text(&tip);
+        if let Some(base) = inherited {
+            dv_resp = dv_resp.on_hover_text(format!("Unlocked value · {base:.3}"));
+        }
+        changed |= dv_resp.changed();
+    });
+    changed
 }
 
 fn scan_label(mode: TwinLoopMode) -> &'static str {

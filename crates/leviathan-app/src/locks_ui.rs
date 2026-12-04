@@ -20,39 +20,37 @@ pub fn draw_lane_patch_inspector(
         }
     };
     let mut dirty = false;
-    ui.heading(format!(
-        "Lane {} · {}",
-        lane + 1,
-        patch.machine.short_name()
-    ));
-    ui.horizontal_wrapped(|ui| {
-        let mut machine = patch.machine;
-        egui::ComboBox::from_id_salt("lane_machine")
-            .selected_text(machine.display_name())
-            .show_ui(ui, |ui| {
-                for spec in &MACHINE_SPECS {
-                    ui.selectable_value(&mut machine, spec.kind, spec.name);
-                }
+    let title = format!("Lane {} · {}", lane + 1, patch.machine.short_name());
+    crate::audio_widgets::section_card(ui, &title, crate::ui_style::lane_color(lane), |ui| {
+        ui.horizontal_wrapped(|ui| {
+            let mut machine = patch.machine;
+            egui::ComboBox::from_id_salt("lane_machine")
+                .selected_text(machine.display_name())
+                .show_ui(ui, |ui| {
+                    for spec in &MACHINE_SPECS {
+                        ui.selectable_value(&mut machine, spec.kind, spec.name);
+                    }
+                });
+            let reset = ui
+                .button("Reset patch")
+                .on_hover_text("Restore default macro knobs for this machine")
+                .clicked();
+            if machine != patch.machine || reset {
+                *patch = defaults(machine);
+                dirty = true;
+            }
+        });
+        let spec = patch.machine.spec();
+        if native_fm && spec.kind == leviathan_dsp::MachineKind::FourOpFm {
+            ui.label("Use the OPM register editor for this lane. Legacy macro values are stored but inactive.");
+            return;
+        }
+        let grain = grain_sampler && spec.kind == leviathan_dsp::MachineKind::VarSampler;
+        for slot in 0..SOUND_PARAMS {
+            ui.add_enabled_ui(!grain || (3..=5).contains(&slot), |ui| {
+                dirty |= param_ui::draw_macro(ui, spec, slot, &mut patch.params[slot], None);
             });
-        let reset = ui
-            .button("Reset patch")
-            .on_hover_text("Restore default macro knobs for this machine")
-            .clicked();
-        if machine != patch.machine || reset {
-            *patch = defaults(machine);
-            dirty = true;
         }
     });
-    let spec = patch.machine.spec();
-    if native_fm && spec.kind == leviathan_dsp::MachineKind::FourOpFm {
-        ui.label("Use the OPM register editor for this lane. Legacy macro values are stored but inactive.");
-        return dirty;
-    }
-    let grain = grain_sampler && spec.kind == leviathan_dsp::MachineKind::VarSampler;
-    for slot in 0..SOUND_PARAMS {
-        ui.add_enabled_ui(!grain || (3..=5).contains(&slot), |ui| {
-            dirty |= param_ui::draw_macro(ui, spec, slot, &mut patch.params[slot], None);
-        });
-    }
     dirty
 }

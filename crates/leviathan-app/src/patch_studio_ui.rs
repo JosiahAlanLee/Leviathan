@@ -2307,6 +2307,65 @@ impl PatchStudioUi {
         }
     }
 
+    fn paint_rack_screws(painter: &egui::Painter, rect: egui::Rect) {
+        let inset = 6.5_f32;
+        let corners = [
+            egui::pos2(rect.left() + inset, rect.top() + inset),
+            egui::pos2(rect.right() - inset, rect.top() + inset),
+            egui::pos2(rect.left() + inset, rect.bottom() - inset),
+            egui::pos2(rect.right() - inset, rect.bottom() - inset),
+        ];
+        for c in corners {
+            painter.circle_filled(c, 2.6, egui::Color32::from_rgb(86, 94, 104));
+            painter.circle_stroke(c, 2.6, egui::Stroke::new(0.8_f32, egui::Color32::from_rgb(36, 40, 46)));
+            painter.line_segment(
+                [c + egui::vec2(-1.4, -0.7), c + egui::vec2(1.4, 0.7)],
+                egui::Stroke::new(0.8_f32, egui::Color32::from_rgb(28, 32, 38)),
+            );
+        }
+    }
+
+    fn paint_eurorack_jack(
+        painter: &egui::Painter,
+        pos: egui::Pos2,
+        ring_color: egui::Color32,
+        is_output: bool,
+        active_or_hover: bool,
+    ) {
+        let r_halo = if active_or_hover { 7.0_f32 } else { 5.8_f32 };
+        let r_nut = 4.6_f32;
+        let r_bore = 2.4_f32;
+        if is_output {
+            // Silkscreened colored output collar (like System-100m / Joranalogue out jacks)
+            painter.circle_filled(
+                pos,
+                r_halo,
+                egui::Color32::from_rgba_unmultiplied(
+                    ring_color.r(),
+                    ring_color.g(),
+                    ring_color.b(),
+                    if active_or_hover { 190 } else { 115 },
+                ),
+            );
+            painter.circle_stroke(
+                pos,
+                r_halo,
+                egui::Stroke::new(1.1_f32, ring_color),
+            );
+        } else {
+            // Crisp signal-type collar ring for input jacks
+            painter.circle_stroke(
+                pos,
+                r_halo,
+                egui::Stroke::new(if active_or_hover { 1.8_f32 } else { 1.2_f32 }, ring_color),
+            );
+        }
+        // Brushed silver 3.5 mm metallic jack nut + dark recessed bore
+        painter.circle_filled(pos, r_nut, egui::Color32::from_rgb(138, 148, 160));
+        painter.circle_stroke(pos, r_nut, egui::Stroke::new(0.9_f32, egui::Color32::from_rgb(42, 48, 56)));
+        painter.circle_filled(pos, r_bore, egui::Color32::from_rgb(10, 12, 16));
+    }
+
     fn draw_patch_canvas(
         &mut self,
         ui: &mut egui::Ui,
@@ -2329,22 +2388,36 @@ impl PatchStudioUi {
         }
 
         let painter = ui.painter_at(canvas_rect);
-        painter.rect_filled(canvas_rect, 4.0, egui::Color32::from_rgb(18, 21, 26));
+        painter.rect_filled(canvas_rect, 2.0, egui::Color32::from_rgb(13, 16, 20));
 
-        // Paint only visible grid dots. Walking the entire scrollable canvas
-        // makes a distant saved node monopolize the UI thread.
+        // Top & bottom brushed-aluminum Eurorack skiff rails
+        let top_rail = egui::Rect::from_min_size(canvas_rect.min, egui::vec2(canvas_rect.width(), 6.0));
+        let bot_rail = egui::Rect::from_min_size(
+            egui::pos2(canvas_rect.left(), canvas_rect.bottom() - 6.0),
+            egui::vec2(canvas_rect.width(), 6.0),
+        );
+        for rail in [top_rail, bot_rail] {
+            painter.rect_filled(rail, 0.0, egui::Color32::from_rgb(30, 35, 42));
+            painter.line_segment(
+                [egui::pos2(rail.left(), rail.center().y), egui::pos2(rail.right(), rail.center().y)],
+                egui::Stroke::new(1.0_f32, egui::Color32::from_rgb(18, 21, 26)),
+            );
+        }
+
+        // Subtle lab-instrument mounting grid crosshairs (bounded to visible rect)
         let visible = canvas_rect.intersect(ui.clip_rect());
-        // Keep the grid bounded even when Fit includes a distant saved node.
-        let step = 28.0 * (visible.width().max(visible.height()) / (28.0 * 60.0)).ceil().max(1.0);
+        let step = 36.0 * (visible.width().max(visible.height()) / (36.0 * 50.0)).ceil().max(1.0);
         if visible.is_positive() {
             let first_x = visible.left() + (canvas_rect.left() - visible.left()).rem_euclid(step);
             let first_y = visible.top() + (canvas_rect.top() - visible.top()).rem_euclid(step);
             let cols = (visible.width() / step).ceil() as usize;
             let rows = (visible.height() / step).ceil() as usize;
+            let tick_stroke = egui::Stroke::new(1.0_f32, egui::Color32::from_rgb(26, 32, 40));
             for col in 0..cols {
                 for row in 0..rows {
                     let pos = egui::pos2(first_x + col as f32 * step, first_y + row as f32 * step);
-                    painter.circle_filled(pos, 1.0, egui::Color32::from_rgb(38, 44, 54));
+                    painter.line_segment([pos + egui::vec2(-2.0, 0.0), pos + egui::vec2(2.0, 0.0)], tick_stroke);
+                    painter.line_segment([pos + egui::vec2(0.0, -2.0), pos + egui::vec2(0.0, 2.0)], tick_stroke);
                 }
             }
         }
@@ -2381,24 +2454,32 @@ impl PatchStudioUi {
             }
         };
 
-        // --- Left Rail: TRACKER BREAKOUT ---
+        // --- Left Rail: TRACKER BREAKOUT (Anodized Faceplate) ---
         let left_rail = egui::Rect::from_min_size(
             canvas_rect.min + egui::vec2(8.0, 8.0),
             egui::vec2(176.0, canvas_rect.height() - 16.0),
         );
-        painter.rect_filled(left_rail, 4.0, egui::Color32::from_rgb(25, 30, 38));
+        painter.rect_filled(left_rail, 2.0, egui::Color32::from_rgb(24, 29, 36));
         painter.rect_stroke(
             left_rail,
-            4.0,
-            egui::Stroke::new(1.0_f32, egui::Color32::from_rgb(55, 65, 82)),
+            2.0,
+            egui::Stroke::new(1.0_f32, egui::Color32::from_rgb(72, 84, 98)),
             egui::StrokeKind::Inside,
         );
+        Self::paint_rack_screws(&painter, left_rail);
+        painter.line_segment(
+            [
+                egui::pos2(left_rail.left() + 6.0, left_rail.top() + 21.0),
+                egui::pos2(left_rail.right() - 6.0, left_rail.top() + 21.0),
+            ],
+            egui::Stroke::new(1.0_f32, egui::Color32::from_rgb(56, 68, 82)),
+        );
         painter.text(
-            left_rail.min + egui::vec2(10.0, 12.0),
+            left_rail.min + egui::vec2(16.0, 12.0),
             egui::Align2::LEFT_CENTER,
             "TRACKER OUT",
-            egui::FontId::monospace(11.5),
-            egui::Color32::from_rgb(190, 205, 225),
+            egui::FontId::monospace(12.0),
+            crate::ui_style::ACCENT_CYAN,
         );
 
         let left_globals: &[(PatchSource, &str, SignalKind)] = &[
@@ -2444,24 +2525,32 @@ impl PatchStudioUi {
             ly += 24.0;
         }
 
-        // --- Right Rail: TRACKER & MASTER RETURNS ---
+        // --- Right Rail: TRACKER & MASTER RETURNS (Anodized Faceplate) ---
         let right_rail = egui::Rect::from_min_size(
             egui::pos2(canvas_rect.right() - 188.0, canvas_rect.top() + 8.0),
             egui::vec2(180.0, canvas_rect.height() - 16.0),
         );
-        painter.rect_filled(right_rail, 4.0, egui::Color32::from_rgb(25, 30, 38));
+        painter.rect_filled(right_rail, 2.0, egui::Color32::from_rgb(24, 29, 36));
         painter.rect_stroke(
             right_rail,
-            4.0,
-            egui::Stroke::new(1.0_f32, egui::Color32::from_rgb(55, 65, 82)),
+            2.0,
+            egui::Stroke::new(1.0_f32, egui::Color32::from_rgb(72, 84, 98)),
             egui::StrokeKind::Inside,
         );
+        Self::paint_rack_screws(&painter, right_rail);
+        painter.line_segment(
+            [
+                egui::pos2(right_rail.left() + 6.0, right_rail.top() + 21.0),
+                egui::pos2(right_rail.right() - 6.0, right_rail.top() + 21.0),
+            ],
+            egui::Stroke::new(1.0_f32, egui::Color32::from_rgb(56, 68, 82)),
+        );
         painter.text(
-            right_rail.min + egui::vec2(10.0, 12.0),
+            right_rail.min + egui::vec2(16.0, 12.0),
             egui::Align2::LEFT_CENTER,
             "MIX & LANE IN",
-            egui::FontId::monospace(11.5),
-            egui::Color32::from_rgb(190, 205, 225),
+            egui::FontId::monospace(12.0),
+            crate::ui_style::ACCENT_AMBER,
         );
 
         let mut ry = right_rail.top() + 34.0;
@@ -2525,28 +2614,65 @@ impl PatchStudioUi {
             let is_sel = self.selected_node == Some(def.id);
 
             let bg = if def.bypassed {
-                egui::Color32::from_rgb(28, 30, 34)
+                egui::Color32::from_rgb(22, 24, 28)
             } else if is_sel {
-                egui::Color32::from_rgb(34, 42, 56)
+                egui::Color32::from_rgb(30, 36, 44)
             } else {
-                egui::Color32::from_rgb(28, 34, 44)
+                egui::Color32::from_rgb(25, 30, 37)
             };
             let border = if is_sel {
-                egui::Color32::from_rgb(110, 185, 255)
+                crate::ui_style::ACCENT_CYAN
             } else {
-                egui::Color32::from_rgb(65, 76, 94)
+                egui::Color32::from_rgb(76, 88, 104)
             };
-            painter.rect_filled(card_rect, 6.0, bg);
+            // Subtle rack shadow + sharp anodized Eurorack faceplate
+            painter.rect_filled(
+                card_rect.translate(egui::vec2(2.0, 3.0)),
+                2.0,
+                egui::Color32::from_rgba_unmultiplied(0, 0, 0, 95),
+            );
+            painter.rect_filled(card_rect, 2.0, bg);
             painter.rect_stroke(
                 card_rect,
-                6.0,
-                egui::Stroke::new(if is_sel { 1.8_f32 } else { 1.0_f32 }, border),
+                2.0,
+                egui::Stroke::new(if is_sel { 1.6_f32 } else { 1.0_f32 }, border),
                 egui::StrokeKind::Inside,
             );
+            Self::paint_rack_screws(&painter, card_rect);
 
-            // Draggable Title Bar
+            // Draggable Silkscreen Nameplate Header
             let header_rect = egui::Rect::from_min_size(card_rect.min, egui::vec2(card_w, 26.0));
-            painter.rect_filled(header_rect, 6.0, egui::Color32::from_rgb(38, 47, 62));
+            painter.rect_filled(
+                egui::Rect::from_min_size(card_rect.min + egui::vec2(1.0, 1.0), egui::vec2(card_w - 2.0, 24.0)),
+                1.0,
+                egui::Color32::from_rgb(33, 40, 49),
+            );
+            painter.line_segment(
+                [
+                    egui::pos2(card_rect.left() + 4.0, header_rect.bottom()),
+                    egui::pos2(card_rect.right() - 4.0, header_rect.bottom()),
+                ],
+                egui::Stroke::new(1.0_f32, egui::Color32::from_rgb(64, 76, 90)),
+            );
+            // Tiny hardware power/bypass LED next to title
+            let led_col = if def.bypassed {
+                crate::ui_style::ACCENT_AMBER
+            } else if is_sel {
+                crate::ui_style::ACCENT_CYAN
+            } else {
+                crate::ui_style::ACCENT_EMERALD
+            };
+            painter.circle_filled(header_rect.min + egui::vec2(15.0, 13.0), 2.5, led_col);
+            // Subtle silkscreen vertical divider between IN and OUT columns
+            if !in_ports.is_empty() && !out_ports.is_empty() {
+                painter.line_segment(
+                    [
+                        egui::pos2(card_rect.center().x, header_rect.bottom() + 6.0),
+                        egui::pos2(card_rect.center().x, card_rect.bottom() - 10.0),
+                    ],
+                    egui::Stroke::new(1.0_f32, egui::Color32::from_rgb(42, 50, 60)),
+                );
+            }
             let drag_resp = ui.interact(
                 header_rect,
                 egui::Id::new(("patch_node_hdr", def.id)),
@@ -2567,10 +2693,10 @@ impl PatchStudioUi {
             let word_badge =
                 telemetry.node_bus_words[ni].map_or(String::new(), |w| format!(" {w:02X}"));
             painter.text(
-                header_rect.min + egui::vec2(8.0, 13.0),
+                header_rect.min + egui::vec2(22.0, 13.0),
                 egui::Align2::LEFT_CENTER,
                 format!("{} #{}{}", def.module.badge(), def.id, word_badge),
-                egui::FontId::monospace(12.5),
+                egui::FontId::monospace(12.0),
                 egui::Color32::from_rgb(235, 242, 252),
             );
 
@@ -2683,27 +2809,42 @@ impl PatchStudioUi {
         color: egui::Color32,
         width: f32,
     ) {
-        let dx = (p1.x - p0.x).abs().max(48.0) * 0.45;
-        let sag = ((p1.x - p0.x).abs() * 0.08).clamp(8.0, 36.0);
+        // Physical Eurorack patch cord gravity drape (catenary-like sag)
+        let dist = p0.distance(p1);
+        let dx = (p1.x - p0.x).abs().max(28.0) * 0.22;
+        let sag = (dist * 0.24).clamp(24.0, 110.0);
         let c1 = egui::pos2(p0.x + dx, p0.y + sag);
         let c2 = egui::pos2(p1.x - dx, p1.y + sag);
-        let shadow = egui::Color32::from_rgba_unmultiplied(0, 0, 0, 120);
+        let shadow = egui::Color32::from_rgba_unmultiplied(0, 0, 0, 115);
         let mut pts_shadow = [p0, c1, c2, p1];
         for pt in &mut pts_shadow {
-            pt.y += 2.0;
+            pt.y += 3.0;
         }
         painter.add(egui::epaint::CubicBezierShape::from_points_stroke(
             pts_shadow,
             false,
             egui::Color32::TRANSPARENT,
-            egui::Stroke::new(width + 1.4, shadow),
+            egui::Stroke::new(width + 2.2, shadow),
         ));
+        // Dark outer jacket casing so overlapping cords stay cleanly separated
         painter.add(egui::epaint::CubicBezierShape::from_points_stroke(
             [p0, c1, c2, p1],
             false,
             egui::Color32::TRANSPARENT,
-            egui::Stroke::new(width, color),
+            egui::Stroke::new(width + 1.8, egui::Color32::from_rgb(10, 13, 17)),
         ));
+        // Vivid color-coded patch cord jacket (last CubicBezier keeps exact p1 endpoint)
+        painter.add(egui::epaint::CubicBezierShape::from_points_stroke(
+            [p0, c1, c2, p1],
+            false,
+            egui::Color32::TRANSPARENT,
+            egui::Stroke::new(width + 0.4, color),
+        ));
+        // Plug barrel caps at both jacks
+        for pt in [p0, p1] {
+            painter.circle_filled(pt, 3.0, color);
+            painter.circle_stroke(pt, 3.6, egui::Stroke::new(1.0_f32, egui::Color32::from_rgb(18, 22, 28)));
+        }
     }
 
     fn draw_source_jack(
@@ -2724,14 +2865,13 @@ impl PatchStudioUi {
             egui::Sense::click(),
         );
         let active = self.pending_wire == Some(PendingWire::FromSource(src, kind));
-        painter.circle_filled(pos, if active || resp.hovered() { 5.5 } else { 4.3 }, col);
-        painter.circle_stroke(pos, 5.5, egui::Stroke::new(1.0_f32, egui::Color32::BLACK));
+        Self::paint_eurorack_jack(painter, pos, col, true, active || resp.hovered());
         painter.text(
-            pos - egui::vec2(8.0, 0.0),
+            pos - egui::vec2(9.0, 0.0),
             egui::Align2::RIGHT_CENTER,
             label,
-            egui::FontId::monospace(11.0),
-            egui::Color32::from_rgb(205, 214, 228),
+            egui::FontId::monospace(12.0),
+            egui::Color32::from_rgb(228, 236, 246),
         );
         if resp.clicked() {
             match self.pending_wire {
@@ -2818,22 +2958,13 @@ impl PatchStudioUi {
             egui::Sense::click(),
         );
         let active = self.pending_wire == Some(PendingWire::FromDest(dst, kind));
-        painter.circle_filled(
-            pos,
-            if active || resp.hovered() { 5.5 } else { 4.3 },
-            egui::Color32::from_rgb(20, 24, 30),
-        );
-        painter.circle_stroke(
-            pos,
-            if active || resp.hovered() { 5.5 } else { 4.5 },
-            egui::Stroke::new(1.8_f32, col),
-        );
+        Self::paint_eurorack_jack(painter, pos, col, false, active || resp.hovered());
         painter.text(
             pos + egui::vec2(8.0, 0.0),
             egui::Align2::LEFT_CENTER,
             label,
-            egui::FontId::monospace(11.0),
-            egui::Color32::from_rgb(205, 214, 228),
+            egui::FontId::monospace(12.0),
+            egui::Color32::from_rgb(228, 236, 246),
         );
         if resp.clicked() {
             match self.pending_wire {

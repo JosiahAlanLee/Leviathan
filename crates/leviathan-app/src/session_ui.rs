@@ -53,70 +53,78 @@ impl ProjectUi {
     }
 
     #[cfg_attr(target_os = "android", allow(dead_code))]
-    pub fn toolbar(
+    pub fn toolbar_inline(
         &mut self,
         ui: &mut egui::Ui,
         export: &mut ExportUi,
         heavy: &mut HeavyExportUi,
     ) -> Option<ProjectAction> {
         let mut action = None;
-        ui.horizontal_wrapped(|ui| {
-            self.menu_bar_id = Some(ui.id());
-            let modals_clear =
-                self.dialog.is_none() && !export.dialog_open() && !heavy.dialog_open();
-            let (open, save_as, save) = if modals_clear {
-                ui.input_mut(|input| {
-                    (
-                        input.consume_key(Modifiers::COMMAND, Key::O),
-                        input.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::S),
-                        input.consume_key(Modifiers::COMMAND, Key::S),
-                    )
-                })
-            } else {
-                (false, false, false)
-            };
-            ui.strong("LEVIATHAN");
-            let mut open_clicked = false;
-            let mut save_as_clicked = false;
-            ui.menu_button("File", |ui| {
-                open_clicked = ui.button("Open…").on_hover_text("Ctrl/Cmd+O").clicked();
-                save_as_clicked = ui.button("Save As…")
-                    .on_hover_text("Ctrl/Cmd+Shift+S").clicked();
-                if open_clicked || save_as_clicked {
-                    ui.close_menu();
-                }
+        self.menu_bar_id = Some(ui.id());
+        let modals_clear =
+            self.dialog.is_none() && !export.dialog_open() && !heavy.dialog_open();
+        let (open, save_as, save) = if modals_clear {
+            ui.input_mut(|input| {
+                (
+                    input.consume_key(Modifiers::COMMAND, Key::O),
+                    input.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::S),
+                    input.consume_key(Modifiers::COMMAND, Key::S),
+                )
+            })
+        } else {
+            (false, false, false)
+        };
+        egui::Frame::NONE
+            .fill(crate::ui_style::ACCENT_CYAN_DIM)
+            .stroke(egui::Stroke::new(1.0_f32, crate::ui_style::ACCENT_CYAN))
+            .corner_radius(egui::CornerRadius::same(3))
+            .inner_margin(egui::Margin::symmetric(6, 2))
+            .show(ui, |ui| {
+                ui.label(
+                    egui::RichText::new("LEVIATHAN")
+                        .monospace()
+                        .strong()
+                        .size(12.0)
+                        .color(egui::Color32::WHITE),
+                );
             });
-            let save_clicked = ui.button("Save").on_hover_text("Ctrl/Cmd+S").clicked();
-            if open || open_clicked {
-                self.choose(FileOperation::Open);
-            } else if save_as || save_as_clicked {
-                self.choose(FileOperation::Save);
-            } else if save || save_clicked {
-                if let Some(path) = &self.current {
-                    action = Some(ProjectAction::Save(path.clone()));
-                } else {
-                    self.choose(FileOperation::Save);
-                }
-            }
-            ui.separator();
-            let name = self.current.as_ref()
-                .and_then(|path| path.file_name())
-                .map(|name| name.to_string_lossy())
-                .unwrap_or_else(|| "Untitled session".into());
-            ui.label(name);
-            ui.separator();
-            // Job progress and completion/errors stay visible without opening File.
-            let available = self.dialog.is_none() && !export.dialog_open() && !heavy.dialog_open();
-            export.toolbar(ui, available);
-            heavy.toolbar(ui, available);
-            if !self.status.is_empty() {
-                if self.failed {
-                    ui.colored_label(ui.visuals().error_fg_color, &self.status);
-                } else {
-                    ui.label(&self.status);
-                }
+        let mut open_clicked = false;
+        let mut save_as_clicked = false;
+        ui.menu_button("File", |ui| {
+            open_clicked = ui.button("Open…").on_hover_text("Ctrl/Cmd+O").clicked();
+            save_as_clicked = ui.button("Save As…")
+                .on_hover_text("Ctrl/Cmd+Shift+S").clicked();
+            if open_clicked || save_as_clicked {
+                ui.close_menu();
             }
         });
+        let save_clicked = ui.button("Save").on_hover_text("Ctrl/Cmd+S").clicked();
+        if open || open_clicked {
+            self.choose(FileOperation::Open);
+        } else if save_as || save_as_clicked {
+            self.choose(FileOperation::Save);
+        } else if save || save_clicked {
+            if let Some(path) = &self.current {
+                action = Some(ProjectAction::Save(path.clone()));
+            } else {
+                self.choose(FileOperation::Save);
+            }
+        }
+        let name = self.current.as_ref()
+            .and_then(|path| path.file_name())
+            .map(|name| name.to_string_lossy())
+            .unwrap_or_else(|| "Untitled".into());
+        ui.label(egui::RichText::new(name).color(crate::ui_style::TEXT_MUTED));
+        let available = self.dialog.is_none() && !export.dialog_open() && !heavy.dialog_open();
+        export.toolbar(ui, available);
+        heavy.toolbar(ui, available);
+        if !self.status.is_empty() {
+            if self.failed {
+                ui.colored_label(ui.visuals().error_fg_color, &self.status);
+            } else {
+                ui.small(&self.status);
+            }
+        }
         action
     }
 
@@ -216,104 +224,116 @@ fn rate_label(rate: PlaybackRate) -> &'static str {
     }
 }
 
-pub fn draw_pattern_bar(
+pub fn draw_pattern_bar_inline(
     ui: &mut egui::Ui,
     patterns: &[Pattern],
     selected: usize,
     playing: bool,
 ) -> Option<ArrangementAction> {
     let mut action = None;
-    ui.horizontal_wrapped(|ui| {
-        if ui
-            .add_enabled(selected > 0, egui::Button::new("Prev"))
-            .clicked()
-        {
-            action = Some(ArrangementAction::Select(selected - 1));
-        }
-        egui::ComboBox::from_id_salt("pattern_bank")
-            .selected_text(format!("Pattern {selected:02X}"))
-            .show_ui(ui, |ui| {
-                for index in 0..patterns.len() {
-                    if ui
-                        .selectable_label(index == selected, format!("{index:02X}"))
-                        .clicked()
-                    {
-                        action = Some(ArrangementAction::Select(index));
-                    }
+    if ui
+        .add_enabled(selected > 0, egui::Button::new("◀"))
+        .on_hover_text("Previous pattern")
+        .clicked()
+    {
+        action = Some(ArrangementAction::Select(selected - 1));
+    }
+    egui::ComboBox::from_id_salt("pattern_bank")
+        .width(86.0)
+        .selected_text(format!("Pat {selected:02X}"))
+        .show_ui(ui, |ui| {
+            for index in 0..patterns.len() {
+                if ui
+                    .selectable_label(index == selected, format!("Pattern {index:02X}"))
+                    .clicked()
+                {
+                    action = Some(ArrangementAction::Select(index));
                 }
-            });
-        if ui
-            .add_enabled(selected + 1 < patterns.len(), egui::Button::new("Next"))
-            .clicked()
-        {
-            action = Some(ArrangementAction::Select(selected + 1));
-        }
-        let room = patterns.len() < PATTERN_BANK_CAPACITY;
-        if ui
-            .add_enabled(room, egui::Button::new("New Pattern"))
-            .clicked()
-        {
-            action = Some(ArrangementAction::AddPattern { clone: false });
-        }
-        if ui.add_enabled(room, egui::Button::new("Clone")).clicked() {
-            action = Some(ArrangementAction::AddPattern { clone: true });
-        }
-        let mut rows = patterns[selected].length;
-        if ui
-            .add(
-                egui::DragValue::new(&mut rows)
-                    .range(1..=ROWS_PER_PATTERN)
-                    .prefix("Rows "),
-            )
-            .on_hover_text("Active rows in the selected pattern")
-            .changed()
-        {
-            action = Some(ArrangementAction::SetLength(rows));
-        }
-        let current_rate = patterns[selected].rate;
-        egui::ComboBox::from_id_salt("pattern_rate")
-            .selected_text(format!("Rate {}", rate_label(current_rate)))
-            .show_ui(ui, |ui| {
-                for rate in [
-                    PlaybackRate::Quarter,
-                    PlaybackRate::Half,
-                    PlaybackRate::OneX,
-                    PlaybackRate::TwoX,
-                    PlaybackRate::FourX,
-                    PlaybackRate::EightX,
-                ] {
-                    if ui
-                        .selectable_label(rate == current_rate, rate_label(rate))
-                        .clicked()
-                        && rate != current_rate
-                    {
-                        action = Some(ArrangementAction::SetRate(rate));
-                    }
+            }
+        });
+    if ui
+        .add_enabled(selected + 1 < patterns.len(), egui::Button::new("▶"))
+        .on_hover_text("Next pattern")
+        .clicked()
+    {
+        action = Some(ArrangementAction::Select(selected + 1));
+    }
+    let room = patterns.len() < PATTERN_BANK_CAPACITY;
+    if ui
+        .add_enabled(room, egui::Button::new("+Pat"))
+        .on_hover_text("New blank pattern")
+        .clicked()
+    {
+        action = Some(ArrangementAction::AddPattern { clone: false });
+    }
+    if ui
+        .add_enabled(room, egui::Button::new("Clone"))
+        .on_hover_text("Clone current pattern")
+        .clicked()
+    {
+        action = Some(ArrangementAction::AddPattern { clone: true });
+    }
+    let mut rows = patterns[selected].length;
+    if ui
+        .add(
+            egui::DragValue::new(&mut rows)
+                .range(1..=ROWS_PER_PATTERN)
+                .prefix("Rows "),
+        )
+        .on_hover_text("Active rows in the selected pattern")
+        .changed()
+    {
+        action = Some(ArrangementAction::SetLength(rows));
+    }
+    let current_rate = patterns[selected].rate;
+    egui::ComboBox::from_id_salt("pattern_rate")
+        .width(62.0)
+        .selected_text(rate_label(current_rate))
+        .show_ui(ui, |ui| {
+            for rate in [
+                PlaybackRate::Quarter,
+                PlaybackRate::Half,
+                PlaybackRate::OneX,
+                PlaybackRate::TwoX,
+                PlaybackRate::FourX,
+                PlaybackRate::EightX,
+            ] {
+                if ui
+                    .selectable_label(rate == current_rate, rate_label(rate))
+                    .clicked()
+                    && rate != current_rate
+                {
+                    action = Some(ArrangementAction::SetRate(rate));
                 }
-            });
-        let mut swing = patterns[selected].swing * 100.0;
-        if ui
-            .add(
-                egui::Slider::new(&mut swing, 50.0..=leviathan_core::MAX_SWING * 100.0)
-                    .clamping(egui::SliderClamping::Edits)
-                    .step_by(0.5)
-                    .suffix("%")
-                    .text("Swing"),
-            )
-            .on_hover_text("Delay odd rows while keeping the pattern length fixed")
-            .changed()
-        {
-            action = Some(ArrangementAction::SetSwing(swing / 100.0));
-        }
-        let launch = if playing {
-            "Queue Pattern"
-        } else {
-            "Cue Pattern"
-        };
-        if ui.button(launch).clicked() {
-            action = Some(ArrangementAction::Launch(LaunchTarget::Pattern(selected)));
-        }
-    });
+            }
+        });
+    let mut swing = patterns[selected].swing * 100.0;
+    let orig_swing = swing;
+    if ui
+        .add(
+            egui::DragValue::new(&mut swing)
+                .range(50.0..=leviathan_core::MAX_SWING * 100.0)
+                .clamp_existing_to_range(false)
+                .speed(0.25)
+                .max_decimals(1)
+                .prefix("Swing ")
+                .suffix("%")
+                .update_while_editing(false),
+        )
+        .on_hover_text("Delay odd rows while keeping the pattern length fixed")
+        .changed()
+        && swing != orig_swing
+    {
+        action = Some(ArrangementAction::SetSwing(swing / 100.0));
+    }
+    let launch = if playing { "Queue" } else { "Cue" };
+    if ui
+        .button(launch)
+        .on_hover_text("Queue or cue this pattern")
+        .clicked()
+    {
+        action = Some(ArrangementAction::Launch(LaunchTarget::Pattern(selected)));
+    }
     action
 }
 

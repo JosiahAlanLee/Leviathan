@@ -3,6 +3,7 @@ mod android_files;
 #[cfg(target_os = "android")]
 mod android_orientation;
 mod audio;
+mod audio_widgets;
 mod audition;
 mod capture;
 mod cz_ui;
@@ -1099,11 +1100,23 @@ impl LeviathanApp {
         if master_ui::draw_delay_mode(ui, &mut self.delay_mode) {
             self.send_audio(AudioCommand::SetDelayMode(self.delay_mode));
         }
-        if master_ui::draw_bender(ui, &mut self.bender_params) {
-            self.send_audio(AudioCommand::SetBenderParams(self.bender_params));
-        }
-        if master_ui::draw_echo(ui, &mut self.instruments.echo, self.echo_timing, self.bpm) {
-            self.send_audio(AudioCommand::SetEchoParams(self.instruments.echo));
+        ui.add_space(4.0);
+        if ui.available_width() >= 450.0 {
+            ui.columns(2, |cols| {
+                if master_ui::draw_bender(&mut cols[0], &mut self.bender_params) {
+                    self.send_audio(AudioCommand::SetBenderParams(self.bender_params));
+                }
+                if master_ui::draw_echo(&mut cols[1], &mut self.instruments.echo, self.echo_timing, self.bpm) {
+                    self.send_audio(AudioCommand::SetEchoParams(self.instruments.echo));
+                }
+            });
+        } else {
+            if master_ui::draw_bender(ui, &mut self.bender_params) {
+                self.send_audio(AudioCommand::SetBenderParams(self.bender_params));
+            }
+            if master_ui::draw_echo(ui, &mut self.instruments.echo, self.echo_timing, self.bpm) {
+                self.send_audio(AudioCommand::SetEchoParams(self.instruments.echo));
+            }
         }
     }
 
@@ -1861,13 +1874,15 @@ impl eframe::App for LeviathanApp {
         let now = ctx.input(|input| input.time);
         self.master_meters.update(peaks, now);
 
-        let (file, arrangement) = egui::TopBottomPanel::top("project_and_patterns")
+        let (file, audio_status_open_unused) = egui::TopBottomPanel::top("master_bar")
+            .frame(ui_style::panel_frame())
             .show(ctx, |ui| {
-                #[cfg(not(target_os = "android"))]
-                let file = self.project_ui.toolbar(ui, &mut self.export_ui, &mut self.heavy_ui);
-                #[cfg(target_os = "android")]
-                let file = {
-                    ui.horizontal_wrapped(|ui| {
+                ui.horizontal_wrapped(|ui| {
+                    self.menu_bar_ids[0] = Some(ui.id());
+                    #[cfg(not(target_os = "android"))]
+                    let file = self.project_ui.toolbar_inline(ui, &mut self.export_ui, &mut self.heavy_ui);
+                    #[cfg(target_os = "android")]
+                    let file = {
                         let ready = self.android_files.as_ref().is_some_and(|f| !f.pending() && !f.recovering());
                         if self.android_files.as_ref().is_some_and(|f| f.recovering()) {
                             if ui.button("Restore pre-picker project").clicked() {
@@ -1887,51 +1902,110 @@ impl eframe::App for LeviathanApp {
                             if !files.status.is_empty() { ui.small(&files.status); }
                         }
                         self.export_ui.toolbar(ui, ready);
-                    });
-                    None
-                };
-                let arrangement = session_ui::draw_pattern_bar(
-                    ui,
-                    &self.patterns,
-                    self.selected_pattern,
-                    self.playing,
-                );
-                (file, arrangement)
+                        None
+                    };
+                    ui.separator();
+                    #[cfg(target_os = "android")]
+                    if self._audio_stream.is_none() && ui.button("Enable audio").clicked() {
+                        self.start_diagnostic_audio();
+                    }
+                    let (label, tip) = if self.playing {
+                        ("Pause", "Pause transport at its current position (Space)")
+                    } else {
+                        ("Play", "Continue from the transport position (Space)")
+                    };
+                    if audio_widgets::accent_button(
+                        ui,
+                        label,
+                        self.playing,
+                        ui_style::ACCENT_EMERALD_BG,
+                        ui_style::ACCENT_EMERALD,
+                        ui_style::ACCENT_EMERALD,
+                    )
+                    .on_hover_text(tip)
+                    .clicked()
+                    {
+                        self.toggle_playing();
+                    }
+                    if ui.button("From cursor")
+                        .on_hover_text("Audition the edited pattern from the selected row (Shift+Space). Leaves chain playback and clears queued launches.")
+                        .clicked()
+                    {
+                        self.play_from_cursor();
+                    }
+                    if ui.button("Reset").clicked() {
+                        self.send_audio(AudioCommand::Reset);
+                    }
+                    #[cfg(target_os = "android")]
+                    {
+                        let active = self.touch_fill.draw(ui, !modal_open);
+                        self.set_fill(active);
+                    }
+                    #[cfg(not(target_os = "android"))]
+                    if audio_widgets::accent_button(
+                        ui,
+                        "FILL",
+                        self.fill_active,
+                        ui_style::ACCENT_AMBER_BG,
+                        ui_style::ACCENT_AMBER,
+                        ui_style::ACCENT_AMBER,
+                    )
+                    .clicked()
+                    {
+                        self.set_fill(!self.fill_active);
+                    }
+                    ui.label(egui::RichText::new("BPM").color(ui_style::TEXT_MUTED));
+                    if ui
+                        .add(egui::DragValue::new(&mut self.bpm).range(40.0..=240.0).speed(0.5))
+                        .changed()
+                    {
+                        self.send_audio(AudioCommand::SetBpm(self.bpm));
+                    }
+                    ui.separator();
+                    self.master_meters.draw(ui, now);
+                    ui.separator();
+                    let follow = self.midi.follow_clock;
+                    let midi_label = if self.midi.record_armed { "MIDI · REC" } else { "MIDI" };
+                    ui.menu_button(
+                        if self.midi.record_armed {
+                            egui::RichText::new(midi_label).color(ui_style::ACCENT_RED).strong()
+                        } else {
+                            egui::RichText::new(midi_label)
+                        },
+                        |ui| self.midi.draw(ui),
+                    );
+                    if self.midi.follow_clock != follow {
+                        let follow = self.midi.follow_clock;
+                        self.send_audio(AudioCommand::SetMidiClockFollow(follow));
+                    }
+                    self.midi.request_repaint(ctx);
+                    let audio_ready = self._audio_stream.is_some();
+                    let (alabel, acolor) = if audio_ready {
+                        ("Audio ready", ui_style::ACCENT_EMERALD)
+                    } else {
+                        ("Audio unavailable", ui.visuals().warn_fg_color)
+                    };
+                    ui.menu_button(egui::RichText::new(alabel).color(acolor), |ui| {
+                        ui.set_max_width(360.0);
+                        ui.label(&self.audio_status);
+                        if !audio_ready {
+                            ui.separator();
+                            ui.label("The transport display can run without an audio output.");
+                        }
+                    }).response.on_hover_text(&self.audio_status);
+                    ui.separator();
+                    ui.menu_button(self.sound_link.menu_label(), |ui| self.sound_link.draw_controls(ui));
+                    self.bytebus_lan.draw(ui);
+                    self.bytebus_studio.draw(ui);
+                    (file, ())
+                }).inner
             })
             .inner;
+        let _ = audio_status_open_unused;
+
         let modal_open = self.project_ui.dialog_open()
             || self.export_ui.dialog_open()
             || self.heavy_ui.dialog_open();
-        if let Some(action) = file.or_else(|| self.project_ui.show_dialog(ctx)) {
-            self.apply_project_action(action);
-        } else if !modal_open {
-            if let Some(action) = arrangement {
-                self.apply_arrangement_action(ctx, action);
-            }
-        }
-        if let Some(request) = self.export_ui.show_dialog(
-            ctx,
-            self.selected_pattern,
-            !self.chain.as_slice().is_empty(),
-            &self.instruments.shader_bus,
-        ) {
-            let snapshot = self.project_snapshot();
-            #[cfg(not(target_os = "android"))]
-            self.export_ui.start(ctx, snapshot, self.fill_active, request);
-            #[cfg(target_os = "android")]
-            self.export_ui.start_android(
-                ctx, snapshot, self.fill_active, request,
-                self.android_files.as_ref().and_then(android_files::Files::export_root),
-            );
-        }
-        if let Some(request) = self.heavy_ui.show_dialog(
-            ctx,
-            self.selected_pattern,
-            !self.chain.as_slice().is_empty(),
-        ) {
-            let snapshot = self.project_snapshot();
-            self.heavy_ui.start(ctx, snapshot, self.fill_active, request);
-        }
 
         let pattern_changed = self.cursor.moved_this_frame;
         self.cursor.moved_this_frame = false;
@@ -2033,146 +2107,94 @@ impl eframe::App for LeviathanApp {
             self.send_audio(AudioCommand::ShaderReply(reply));
         }
 
-        egui::TopBottomPanel::top("transport_bar").show(ctx, |ui| {
-            ui.horizontal_wrapped(|ui| {
-                self.menu_bar_ids[0] = Some(ui.id());
-                #[cfg(target_os = "android")]
-                if self._audio_stream.is_none() && ui.button("Enable audio").clicked() {
-                    self.start_diagnostic_audio();
-                }
-                let (label, tip) = if self.playing {
-                    ("Pause", "Pause transport at its current position (Space)")
-                } else {
-                    ("Play", "Continue from the transport position (Space)")
-                };
-                if ui.button(label).on_hover_text(tip).clicked() {
-                    self.toggle_playing();
-                }
-                if ui.button("Play from cursor")
-                    .on_hover_text("Audition the edited pattern from the selected row (Shift+Space). Leaves chain playback and clears queued launches.")
-                    .clicked()
-                {
-                    self.play_from_cursor();
-                }
-                if ui.button("Reset").clicked() {
-                    self.send_audio(AudioCommand::Reset);
-                }
-                #[cfg(target_os = "android")]
-                {
-                    let active = self.touch_fill.draw(ui, !modal_open);
-                    self.set_fill(active);
-                }
-                #[cfg(not(target_os = "android"))]
-                if ui.selectable_label(self.fill_active, "FILL").clicked() {
-                    self.set_fill(!self.fill_active);
-                }
-                ui.separator();
-                ui.label("BPM");
-                if ui
-                    .add(egui::DragValue::new(&mut self.bpm).range(40.0..=240.0).speed(0.5))
-                    .changed()
-                {
-                    self.send_audio(AudioCommand::SetBpm(self.bpm));
-                }
-                ui.separator();
-                let follow = self.midi.follow_clock;
-                let midi_label = if self.midi.record_armed { "MIDI · REC" } else { "MIDI" };
-                ui.menu_button(midi_label, |ui| self.midi.draw(ui));
-                if self.midi.follow_clock != follow {
-                    let follow = self.midi.follow_clock;
-                    self.send_audio(AudioCommand::SetMidiClockFollow(follow));
-                }
-                self.midi.request_repaint(ctx);
-                ui.separator();
-                let audio_ready = self._audio_stream.is_some();
-                let (label, color) = if audio_ready {
-                    ("Audio ready", ui.visuals().text_color())
-                } else {
-                    ("Audio unavailable", ui.visuals().warn_fg_color)
-                };
-                ui.menu_button(egui::RichText::new(label).color(color), |ui| {
-                    ui.set_max_width(360.0);
-                    ui.label(&self.audio_status);
-                    if !audio_ready {
-                        ui.separator();
-                        ui.label("The transport display can run without an audio output.");
-                    }
-                }).response.on_hover_text(&self.audio_status);
-                ui.separator();
-                self.master_meters.draw(ui, now);
-            });
-        });
-
         let follow_row = self.follow_row(ctx, modal_open);
         let selected = self.selected_pattern;
-        egui::TopBottomPanel::top("telemetry").show(ctx, |ui| {
-            ui.horizontal_wrapped(|ui| {
-                self.menu_bar_ids[1] = Some(ui.id());
-                // Optional Chain/Queued labels must not change later menu IDs.
-                ui.scope(|ui| workflow_ui::transport_status(
-                    ui,
-                    selected,
-                    self.latest_song,
-                    self.playing,
-                    self.transport_position,
-                ));
-                ui.separator();
-                ui.horizontal(|ui| {
-                    workflow_ui::bytebus_status(ui, &self.latest_cv, self.routed_byte)
-                });
-                ui.separator();
-                ui.menu_button(self.sound_link.menu_label(), |ui| self.sound_link.draw_controls(ui));
-                self.bytebus_lan.draw(ui);
-                self.bytebus_studio.draw(ui);
-                ui.separator();
-                if let Some(preview) = preview {
-                    if ui
-                        .add(
-                            egui::Image::new((preview, egui::vec2(48.0, 27.0)))
-                                .sense(egui::Sense::click()),
-                        )
-                        .on_hover_text("Open Scene (F6)")
-                        .clicked()
-                    {
-                        self.deck = Deck::Scene;
-                    }
-                }
-                if self.capture_port.busy() {
-                    ui.strong(self.rack_panel.busy_text(self.playing));
-                    if let Some(slot) = self.capture_kit_slot {
-                        ui.small(format!("Kit {}", slot + 1));
-                    }
-                } else if !self.rack_panel.status.is_empty() {
-                    ui.small(self.rack_panel.status);
-                }
-                if self.rework.busy() {
-                    ui.small("REWORK processing");
-                }
-            });
-        });
-
-        egui::TopBottomPanel::top("deck_bar").show(ctx, |ui| {
-            ui.horizontal_wrapped(|ui| {
-                self.menu_bar_ids[2] = Some(ui.id());
-                self.deck.draw_tabs(ui);
-                ui.separator();
-                if self.patch_studio_ui.draw_toolbar_controls(ui) {
-                    self.deck = Deck::Grid;
-                }
-                #[cfg(target_os = "android")]
-                if let Some(orientation) = &self.android_orientation {
+        let arrangement = egui::TopBottomPanel::top("workspace_bar")
+            .frame(ui_style::panel_frame())
+            .show(ctx, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    self.menu_bar_ids[1] = Some(ui.id());
+                    self.deck.draw_tabs(ui);
                     ui.separator();
-                    ui.add_enabled_ui(!modal_open && self.android_files.as_ref().is_none_or(|f| !f.pending()),
-                        |ui| orientation.draw(ui));
-                }
-                ui.separator();
-                ui.checkbox(&mut self.follow_playback, "Follow playback")
-                    .on_hover_text("Show the playing pattern and keep its row visible. The edit cursor stays on its own lane and row.");
-                ui.separator();
-                ui.monospace(format!("Oct {} · Step {}", self.cursor.base_octave, self.cursor.edit_step))
-                    .on_hover_text("Change octave with - or =, and edit step with [ or ]");
-            });
-        });
+                    if self.patch_studio_ui.draw_toolbar_controls(ui) {
+                        self.deck = Deck::Grid;
+                    }
+                    ui.separator();
+                    let arrangement = session_ui::draw_pattern_bar_inline(
+                        ui,
+                        &self.patterns,
+                        self.selected_pattern,
+                        self.playing,
+                    );
+                    ui.separator();
+                    ui.scope(|ui| {
+                        ui.horizontal(|ui| {
+                            workflow_ui::transport_status(
+                                ui,
+                                selected,
+                                self.latest_song,
+                                self.playing,
+                                self.transport_position,
+                            );
+                        });
+                    });
+                    ui.separator();
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 3.0;
+                        workflow_ui::bytebus_status(ui, &self.latest_cv, self.routed_byte)
+                    });
+                    #[cfg(target_os = "android")]
+                    if let Some(orientation) = &self.android_orientation {
+                        ui.separator();
+                        ui.add_enabled_ui(!modal_open && self.android_files.as_ref().is_none_or(|f| !f.pending()),
+                            |ui| orientation.draw(ui));
+                    }
+                    if self.capture_port.busy() {
+                        ui.strong(self.rack_panel.busy_text(self.playing));
+                        if let Some(slot) = self.capture_kit_slot {
+                            ui.small(format!("Kit {}", slot + 1));
+                        }
+                    } else if !self.rack_panel.status.is_empty() {
+                        ui.small(self.rack_panel.status);
+                    }
+                    if self.rework.busy() {
+                        ui.small("REWORK processing");
+                    }
+                    arrangement
+                }).inner
+            })
+            .inner;
+
+        if let Some(action) = file.or_else(|| self.project_ui.show_dialog(ctx)) {
+            self.apply_project_action(action);
+        } else if !modal_open {
+            if let Some(action) = arrangement {
+                self.apply_arrangement_action(ctx, action);
+            }
+        }
+        if let Some(request) = self.export_ui.show_dialog(
+            ctx,
+            self.selected_pattern,
+            !self.chain.as_slice().is_empty(),
+            &self.instruments.shader_bus,
+        ) {
+            let snapshot = self.project_snapshot();
+            #[cfg(not(target_os = "android"))]
+            self.export_ui.start(ctx, snapshot, self.fill_active, request);
+            #[cfg(target_os = "android")]
+            self.export_ui.start_android(
+                ctx, snapshot, self.fill_active, request,
+                self.android_files.as_ref().and_then(android_files::Files::export_root),
+            );
+        }
+        if let Some(request) = self.heavy_ui.show_dialog(
+            ctx,
+            self.selected_pattern,
+            !self.chain.as_slice().is_empty(),
+        ) {
+            let snapshot = self.project_snapshot();
+            self.heavy_ui.start(ctx, snapshot, self.fill_active, request);
+        }
 
         if self.deck == Deck::Samples {
             egui::TopBottomPanel::top("sampler_views").show(ctx, |ui| {
@@ -2321,10 +2343,15 @@ impl eframe::App for LeviathanApp {
                     .height_range(100.0..=max_height)
                     .show(ctx, draw_deck);
             } else {
-                let width = (screen.width() * 0.35).clamp(320.0, 420.0);
+                let width = if screen.width() >= 1200.0 {
+                    (screen.width() * 0.40).clamp(440.0, 560.0)
+                } else {
+                    (screen.width() * 0.35).clamp(320.0, 420.0)
+                };
                 egui::SidePanel::right("workflow_deck")
-                    .resizable(false)
-                    .exact_width(width)
+                    .resizable(true)
+                    .default_width(width)
+                    .width_range(320.0..=640.0)
                     .show(ctx, draw_deck);
             }
         }
@@ -2374,12 +2401,90 @@ impl eframe::App for LeviathanApp {
             let pattern_length = self.patterns[selected].length;
             let has_chain = !self.chain.as_slice().is_empty();
             let (generate, midi_file) = ui
-                .add_enabled_ui(!modal_open, |ui| {
-                    (
-                        self.gen_ui
-                            .pattern_tools(ui, &mut self.cursor, pattern_length),
-                        self.gen_ui.midi_files(ui, has_chain),
+                .horizontal_wrapped(|ui| {
+                    self.menu_bar_ids[2] = Some(ui.id());
+                    let undo_n = self.histories[selected].undo_len();
+                    let redo_n = self.histories[selected].redo_len();
+                    if ui
+                        .add_enabled(undo_n > 0, egui::Button::new(format!("Undo ({undo_n})")))
+                        .on_hover_text("Ctrl+Z / Cmd+Z")
+                        .clicked()
+                    {
+                        self.step_history(selected, false);
+                    }
+                    if ui
+                        .add_enabled(redo_n > 0, egui::Button::new(format!("Redo ({redo_n})")))
+                        .on_hover_text("Ctrl+Y / Ctrl+Shift+Z")
+                        .clicked()
+                    {
+                        self.step_history(selected, true);
+                    }
+                    ui.separator();
+                    if ui.button("Copy").on_hover_text("Ctrl+C").clicked() {
+                        self.cursor.copy_selection(&self.patterns[selected]);
+                    }
+                    if ui.button("Cut").on_hover_text("Ctrl+X").clicked() {
+                        self.cursor.cut_selection(
+                            &mut self.patterns[selected],
+                            &mut self.histories[selected],
+                        );
+                        self.push_full_pattern(selected);
+                    }
+                    if ui
+                        .add_enabled(self.cursor.clipboard.is_some(), egui::Button::new("Paste"))
+                        .on_hover_text("Ctrl+V")
+                        .clicked()
+                        && self.cursor.paste_selection(
+                            &mut self.patterns[selected],
+                            &mut self.histories[selected],
+                        )
+                    {
+                        self.push_full_pattern(selected);
+                    }
+                    ui.separator();
+                    for (label, semi, tip) in [
+                        ("-12", -12, "Ctrl+Shift+Down (-1 octave)"),
+                        ("-1", -1, "Ctrl+Down (-1 semitone)"),
+                        ("+1", 1, "Ctrl+Up (+1 semitone)"),
+                        ("+12", 12, "Ctrl+Shift+Up (+1 octave)"),
+                    ] {
+                        if ui.button(label).on_hover_text(tip).clicked() {
+                            self.cursor.transpose_selection(
+                                &mut self.patterns[selected],
+                                &mut self.histories[selected],
+                                semi,
+                            );
+                            self.push_full_pattern(selected);
+                        }
+                    }
+                    ui.separator();
+                    let (gen_act, midi_act) = ui
+                        .add_enabled_ui(!modal_open, |ui| {
+                            (
+                                self.gen_ui
+                                    .pattern_tools(ui, &mut self.cursor, pattern_length),
+                                self.gen_ui.midi_files(ui, has_chain),
+                            )
+                        })
+                        .inner;
+                    ui.separator();
+                    ui.checkbox(&mut self.follow_playback, "Follow")
+                        .on_hover_text("Follow playback: show the playing pattern and keep its row visible.");
+                    ui.label(
+                        egui::RichText::new(format!("Oct {} · Step {}", self.cursor.base_octave, self.cursor.edit_step))
+                            .monospace()
+                            .color(ui_style::ACCENT_CYAN),
                     )
+                    .on_hover_text("Change octave with - or =, and edit step with [ or ]");
+                    ui.separator();
+                    let (bw, bh) = self.cursor.active_rect().dimensions();
+                    ui.label(
+                        egui::RichText::new(format!("{bw}×{bh} · {}", self.cursor.last_edit_msg))
+                            .monospace()
+                            .color(ui_style::TEXT_MUTED),
+                    )
+                    .on_hover_text(self.cursor.column.label());
+                    (gen_act, midi_act)
                 })
                 .inner;
             if let Some(action) = generate {
@@ -2391,66 +2496,6 @@ impl eframe::App for LeviathanApp {
                     self.push_full_pattern(selected);
                 }
             }
-            ui.horizontal_wrapped(|ui| {
-                let undo_n = self.histories[selected].undo_len();
-                let redo_n = self.histories[selected].redo_len();
-                if ui
-                    .add_enabled(undo_n > 0, egui::Button::new(format!("Undo ({undo_n})")))
-                    .on_hover_text("Ctrl+Z / Cmd+Z")
-                    .clicked()
-                {
-                    self.step_history(selected, false);
-                }
-                if ui
-                    .add_enabled(redo_n > 0, egui::Button::new(format!("Redo ({redo_n})")))
-                    .on_hover_text("Ctrl+Y / Ctrl+Shift+Z")
-                    .clicked()
-                {
-                    self.step_history(selected, true);
-                }
-                ui.separator();
-                if ui.button("Copy").on_hover_text("Ctrl+C").clicked() {
-                    self.cursor.copy_selection(&self.patterns[selected]);
-                }
-                if ui.button("Cut").on_hover_text("Ctrl+X").clicked() {
-                    self.cursor.cut_selection(
-                        &mut self.patterns[selected],
-                        &mut self.histories[selected],
-                    );
-                    self.push_full_pattern(selected);
-                }
-                if ui
-                    .add_enabled(self.cursor.clipboard.is_some(), egui::Button::new("Paste"))
-                    .on_hover_text("Ctrl+V")
-                    .clicked()
-                    && self.cursor.paste_selection(
-                        &mut self.patterns[selected],
-                        &mut self.histories[selected],
-                    )
-                {
-                    self.push_full_pattern(selected);
-                }
-                ui.separator();
-                for (label, semi, tip) in [
-                    ("-12", -12, "Ctrl+Shift+Down (-1 octave)"),
-                    ("-1", -1, "Ctrl+Down (-1 semitone)"),
-                    ("+1", 1, "Ctrl+Up (+1 semitone)"),
-                    ("+12", 12, "Ctrl+Shift+Up (+1 octave)"),
-                ] {
-                    if ui.button(label).on_hover_text(tip).clicked() {
-                        self.cursor.transpose_selection(
-                            &mut self.patterns[selected],
-                            &mut self.histories[selected],
-                            semi,
-                        );
-                        self.push_full_pattern(selected);
-                    }
-                }
-                ui.separator();
-                let (bw, bh) = self.cursor.active_rect().dimensions();
-                ui.monospace(format!("{bw}×{bh} · {}", self.cursor.last_edit_msg))
-                    .on_hover_text(self.cursor.column.label());
-            });
             ui.separator();
 
             self.draw_tracker_grid(ui, selected, portrait, follow_row);

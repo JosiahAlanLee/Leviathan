@@ -69,7 +69,8 @@ impl GenUi {
         pattern_length: usize,
     ) -> Option<GeneratorAction> {
         let mut action = None;
-        egui::CollapsingHeader::new("Pattern Tools").show(ui, |ui| {
+        ui.menu_button("Pattern Tools", |ui| {
+            ui.set_min_width(340.0);
             let rect = cursor.active_rect();
             let available = rect.available_steps(pattern_length);
             self.rhythm.steps = self.rhythm.steps.clamp(1, available.max(1));
@@ -150,7 +151,8 @@ impl GenUi {
 
     pub fn midi_files(&mut self, ui: &mut egui::Ui, has_chain: bool) -> Option<MidiFileAction> {
         let mut action = None;
-        egui::CollapsingHeader::new("MIDI Files").show(ui, |ui| {
+        ui.menu_button("MIDI Files", |ui| {
+            ui.set_min_width(340.0);
             ui.add(egui::TextEdit::singleline(&mut self.path).hint_text("Path to a .mid file"));
             ui.horizontal_wrapped(|ui| {
                 ui.selectable_value(&mut self.scope, Scope::Pattern, "Selected pattern");

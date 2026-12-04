@@ -49,187 +49,208 @@ pub fn draw_step(
     let mut edit_cell = current_cell;
     let mut cell_dirty = false;
     let eff_machine = MachineKind::from_patch_and_lock(lane_patch, &edit_cell.lock);
+    let lane_accent = crate::ui_style::lane_color(lane);
 
-    ui.heading(format!(
+    let step_title = format!(
         "Lane {} · Row {row:02X} · {}",
         lane.min(NUM_LANES - 1) + 1,
         eff_machine.short_name(),
-    ));
-    if edit_cell.lock.machine >= 0 {
-        ui.small(format!(
-            "Step machine override · Lane patch {}",
-            lane_patch.machine.short_name()
-        ));
-    }
+    );
+    crate::audio_widgets::section_card(ui, &step_title, lane_accent, |ui| {
+        if edit_cell.lock.machine >= 0 {
+            ui.label(
+                egui::RichText::new(format!(
+                    "Step machine override · Lane patch {}",
+                    lane_patch.machine.short_name()
+                ))
+                .small()
+                .color(crate::ui_style::ACCENT_AMBER),
+            );
+        }
 
-    ui.horizontal(|ui| {
-        if ui.checkbox(&mut edit_cell.active, "On").changed() {
-            cell_dirty = true;
-        }
-        if ui.checkbox(&mut edit_cell.air, "Air").changed() {
-            cell_dirty = true;
-        }
-        ui.label("MIDI");
-        if ui
-            .add(egui::DragValue::new(&mut edit_cell.midi).range(0..=127))
-            .changed()
-        {
-            cell_dirty = true;
-        }
-        ui.label("Vel");
-        if ui
-            .add(egui::DragValue::new(&mut edit_cell.velocity).range(0..=127))
-            .changed()
-        {
-            cell_dirty = true;
-        }
-    });
-
-    ui.horizontal(|ui| {
-        if ui
-            .add(
-                egui::Slider::new(&mut edit_cell.probability, 0..=100)
-                    .suffix("%")
-                    .text("Prob"),
-            )
-            .on_hover_text("Deterministic lowbias32 trigger probability (0..=100%)")
-            .changed()
-        {
-            cell_dirty = true;
-        }
-    });
-
-    ui.horizontal(|ui| {
-        if ui
-            .add(egui::Slider::new(&mut edit_cell.gate_fraction, 0.0..=1.0).text("Gate"))
-            .on_hover_text("Gate length within each trigger interval")
-            .changed()
-        {
-            cell_dirty = true;
-        }
-    });
-
-    ui.vertical(|ui| {
-        cell_dirty |= ui
-            .add(
-                egui::Slider::new(&mut edit_cell.micro_offset, -MAX_NUDGE..=MAX_NUDGE)
-                    .suffix(" ticks")
-                    .text("Nudge"),
-            )
-            .on_hover_text("Move this hit earlier or later. One row is 48 ticks.")
-            .changed();
-        cell_dirty |= ui
-            .add(egui::Slider::new(&mut edit_cell.retrig, 1..=MAX_RETRIG).text("Retrig"))
-            .on_hover_text("Number of evenly spaced hits in this step")
-            .changed();
-    });
-
-    ui.horizontal_wrapped(|ui| {
-        ui.label("Fill:");
-        for (cond, label, tip) in ALL_FILLS {
-            if ui
-                .selectable_label(edit_cell.fill == cond, label)
-                .on_hover_text(tip)
-                .clicked()
-                && edit_cell.fill != cond
-            {
-                edit_cell.fill = cond;
+        ui.horizontal_wrapped(|ui| {
+            if ui.checkbox(&mut edit_cell.active, "On").changed() {
                 cell_dirty = true;
             }
-        }
-        let has_lock = edit_cell.lock.machine >= 0 || edit_cell.lock.mask != 0 || !edit_cell.mix.is_empty();
-        if ui
-            .add_enabled(has_lock, egui::Button::new("Clear Locks"))
-            .on_hover_text("Reset machine, parameter and mixer locks on this step")
-            .clicked()
-        {
-            edit_cell.lock = SoundLock::default();
-            edit_cell.mix = Default::default();
-            cell_dirty = true;
-        }
-    });
-
-    ui.collapsing("Mixer locks", |ui| {
-        let controls = [("Pan", &mut edit_cell.mix.pan, -1.0..=1.0),
-            ("Delay send", &mut edit_cell.mix.delay_send, 0.0..=1.0),
-            ("FX send", &mut edit_cell.mix.fx_send, 0.0..=1.0)];
-        for (label, value, range) in controls {
-            ui.horizontal(|ui| {
-                let mut locked = value.is_some();
-                if ui.checkbox(&mut locked, label).changed() {
-                    *value = locked.then_some(0.0);
-                    cell_dirty = true;
-                }
-                if let Some(value) = value {
-                    cell_dirty |= ui.add(egui::Slider::new(value, range)).changed();
-                }
-            });
-        }
-    });
-
-    let previous = edit_cell.lock.machine;
-    let machine_label = if previous < 0 {
-        "Inherit lane"
-    } else {
-        eff_machine.display_name()
-    };
-    egui::ComboBox::from_id_salt("step_machine")
-        .selected_text(machine_label)
-        .show_ui(ui, |ui| {
-            ui.selectable_value(&mut edit_cell.lock.machine, -1, "Inherit lane");
-            for spec in &MACHINE_SPECS {
-                ui.selectable_value(&mut edit_cell.lock.machine, i16::from(spec.id), spec.name);
+            if ui.checkbox(&mut edit_cell.air, "Air").changed() {
+                cell_dirty = true;
             }
-        });
-    cell_dirty |= previous != edit_cell.lock.machine;
-
-    let spec = MachineKind::from_patch_and_lock(lane_patch, &edit_cell.lock).spec();
-    if spec.kind == MachineKind::OtisKit {
-        cell_dirty |= ui
-            .push_id((lane, row), |ui| {
-                param_ui::draw_kit_velocity(ui, &mut edit_cell.velocity, kit_curve)
-            })
-            .inner;
-    }
-    if native_fm && spec.kind == MachineKind::FourOpFm {
-        ui.label("Native OPM uses the lane's register patch. Legacy timbre locks are inactive; machine and mixer locks still work.");
-        return cell_dirty.then_some(edit_cell);
-    }
-    let base_params = lane_patch.step_base_params(spec.kind);
-    for (slot, &base) in base_params.iter().enumerate() {
-        if grain_sampler && spec.kind == MachineKind::VarSampler && !(3..=5).contains(&slot) { continue; }
-        ui.horizontal_wrapped(|ui| {
-            let mut locked = edit_cell.lock.has_param(slot);
-            let tip = if spec.kind == MachineKind::OtisTwin && slot == param_ui::MODE_GRIT_SLOT {
-                "Scan mode and grit share this step lock. Clear it to inherit both."
-            } else {
-                "Override this parameter on this step"
-            };
+            ui.label(egui::RichText::new("MIDI").color(crate::ui_style::TEXT_MUTED));
             if ui
-                .checkbox(&mut locked, "")
-                .on_hover_text(tip)
+                .add(egui::DragValue::new(&mut edit_cell.midi).range(0..=127))
                 .changed()
             {
-                if locked {
-                    edit_cell.lock.mask |= 1 << slot;
-                    edit_cell.lock.values[slot] = base;
-                } else {
-                    edit_cell.lock.mask &= !(1 << slot);
-                }
                 cell_dirty = true;
             }
-            let mut value = if locked {
-                edit_cell.lock.values[slot]
-            } else {
-                base
-            };
-            if param_ui::draw_macro(ui, spec, slot, &mut value, Some(base)) {
-                edit_cell.lock.mask |= 1 << slot;
-                edit_cell.lock.values[slot] = value;
+            ui.label(egui::RichText::new("Vel").color(crate::ui_style::TEXT_MUTED));
+            if ui
+                .add(egui::DragValue::new(&mut edit_cell.velocity).range(0..=127))
+                .changed()
+            {
                 cell_dirty = true;
             }
         });
-    }
+
+        egui::Grid::new(("step_trig_grid", lane, row))
+            .num_columns(2)
+            .spacing([10.0, 4.0])
+            .show(ui, |ui| {
+                cell_dirty |= ui
+                    .add(
+                        egui::Slider::new(&mut edit_cell.probability, 0..=100)
+                            .suffix("%")
+                            .text("Prob"),
+                    )
+                    .on_hover_text("Deterministic lowbias32 trigger probability (0..=100%)")
+                    .changed();
+                cell_dirty |= ui
+                    .add(egui::Slider::new(&mut edit_cell.gate_fraction, 0.0..=1.0).text("Gate"))
+                    .on_hover_text("Gate length within each trigger interval")
+                    .changed();
+                ui.end_row();
+                cell_dirty |= ui
+                    .add(
+                        egui::Slider::new(&mut edit_cell.micro_offset, -MAX_NUDGE..=MAX_NUDGE)
+                            .suffix(" t")
+                            .text("Nudge"),
+                    )
+                    .on_hover_text("Move this hit earlier or later. One row is 48 ticks.")
+                    .changed();
+                cell_dirty |= ui
+                    .add(egui::Slider::new(&mut edit_cell.retrig, 1..=MAX_RETRIG).text("Retrig"))
+                    .on_hover_text("Number of evenly spaced hits in this step")
+                    .changed();
+                ui.end_row();
+            });
+
+        ui.horizontal_wrapped(|ui| {
+            ui.label(egui::RichText::new("Fill").color(crate::ui_style::TEXT_MUTED));
+            for (cond, label, tip) in ALL_FILLS {
+                if ui
+                    .selectable_label(edit_cell.fill == cond, label)
+                    .on_hover_text(tip)
+                    .clicked()
+                    && edit_cell.fill != cond
+                {
+                    edit_cell.fill = cond;
+                    cell_dirty = true;
+                }
+            }
+            let has_lock = edit_cell.lock.machine >= 0 || edit_cell.lock.mask != 0 || !edit_cell.mix.is_empty();
+            if ui
+                .add_enabled(has_lock, egui::Button::new("Clear Locks"))
+                .on_hover_text("Reset machine, parameter and mixer locks on this step")
+                .clicked()
+            {
+                edit_cell.lock = SoundLock::default();
+                edit_cell.mix = Default::default();
+                cell_dirty = true;
+            }
+        });
+
+        ui.collapsing("Mixer locks", |ui| {
+            let controls = [
+                ("Pan", &mut edit_cell.mix.pan, -1.0..=1.0),
+                ("Delay send", &mut edit_cell.mix.delay_send, 0.0..=1.0),
+                ("FX send", &mut edit_cell.mix.fx_send, 0.0..=1.0),
+            ];
+            for (label, value, range) in controls {
+                ui.horizontal(|ui| {
+                    let mut locked = value.is_some();
+                    if ui.checkbox(&mut locked, label).changed() {
+                        *value = locked.then_some(0.0);
+                        cell_dirty = true;
+                    }
+                    if let Some(value) = value {
+                        cell_dirty |= ui.add(egui::Slider::new(value, range)).changed();
+                    }
+                });
+            }
+        });
+    });
+
+    ui.add_space(4.0);
+    let any_param_lock = edit_cell.lock.mask != 0 || edit_cell.lock.machine >= 0;
+    crate::audio_widgets::section_card(
+        ui,
+        "Step Sound Locks",
+        if any_param_lock {
+            crate::ui_style::ACCENT_AMBER
+        } else {
+            crate::ui_style::ACCENT_CYAN
+        },
+        |ui| {
+            let previous = edit_cell.lock.machine;
+            let machine_label = if previous < 0 {
+                "Inherit lane"
+            } else {
+                eff_machine.display_name()
+            };
+            ui.horizontal(|ui| {
+                ui.label(egui::RichText::new("Engine").color(crate::ui_style::TEXT_MUTED));
+                egui::ComboBox::from_id_salt("step_machine")
+                    .selected_text(machine_label)
+                    .show_ui(ui, |ui| {
+                        ui.selectable_value(&mut edit_cell.lock.machine, -1, "Inherit lane");
+                        for spec in &MACHINE_SPECS {
+                            ui.selectable_value(&mut edit_cell.lock.machine, i16::from(spec.id), spec.name);
+                        }
+                    });
+            });
+            cell_dirty |= previous != edit_cell.lock.machine;
+
+            let spec = MachineKind::from_patch_and_lock(lane_patch, &edit_cell.lock).spec();
+            if spec.kind == MachineKind::OtisKit {
+                cell_dirty |= ui
+                    .push_id((lane, row), |ui| {
+                        param_ui::draw_kit_velocity(ui, &mut edit_cell.velocity, kit_curve)
+                    })
+                    .inner;
+            }
+            if native_fm && spec.kind == MachineKind::FourOpFm {
+                ui.label("Native OPM uses the lane's register patch. Legacy timbre locks are inactive; machine and mixer locks still work.");
+                return;
+            }
+            let base_params = lane_patch.step_base_params(spec.kind);
+            for (slot, &base) in base_params.iter().enumerate() {
+                if grain_sampler && spec.kind == MachineKind::VarSampler && !(3..=5).contains(&slot) {
+                    continue;
+                }
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 4.0;
+                    let mut locked = edit_cell.lock.has_param(slot);
+                    let tip = if spec.kind == MachineKind::OtisTwin && slot == param_ui::MODE_GRIT_SLOT {
+                        "Scan mode and grit share this step lock. Clear it to inherit both."
+                    } else {
+                        "Override this parameter on this step"
+                    };
+                    if ui
+                        .checkbox(&mut locked, "")
+                        .on_hover_text(tip)
+                        .changed()
+                    {
+                        if locked {
+                            edit_cell.lock.mask |= 1 << slot;
+                            edit_cell.lock.values[slot] = base;
+                        } else {
+                            edit_cell.lock.mask &= !(1 << slot);
+                        }
+                        cell_dirty = true;
+                    }
+                    let mut value = if locked {
+                        edit_cell.lock.values[slot]
+                    } else {
+                        base
+                    };
+                    if param_ui::draw_macro_styled(ui, spec, slot, &mut value, Some(base), locked) {
+                        edit_cell.lock.mask |= 1 << slot;
+                        edit_cell.lock.values[slot] = value;
+                        cell_dirty = true;
+                    }
+                });
+            }
+        },
+    );
     cell_dirty.then_some(edit_cell)
 }
 

@@ -63,9 +63,7 @@ impl LeviathanApp {
         let header_height = if portrait {
             28.0
         } else {
-            ui.text_style_height(&egui::TextStyle::Monospace)
-                + ui.spacing().item_spacing.y
-                + ui.spacing().interact_size.y
+            ui.text_style_height(&egui::TextStyle::Monospace) + 30.0
         };
         let active_row = self.transport_position.1;
         ui.scope(|ui| {
@@ -80,7 +78,7 @@ impl LeviathanApp {
                     ui.spacing_mut().item_spacing.x = column_gap;
                     ui.allocate_ui_with_layout(
                         egui::vec2(total_width, header_height),
-                        egui::Layout::left_to_right(egui::Align::Center),
+                        egui::Layout::left_to_right(egui::Align::TOP),
                         |ui| {
                             column(ui, row_width, header_height, |ui| ui.monospace("ROW"));
                             for (lane, patch) in self.lane_patches.iter().enumerate() {
@@ -118,26 +116,79 @@ impl LeviathanApp {
                         .auto_shrink([false, false])
                         .show(ui, |ui| {
                             ui.set_min_width(total_width);
+                            let grid_origin = ui.next_widget_position();
+                            let grid_full = egui::Rect::from_min_size(
+                                grid_origin,
+                                egui::vec2(total_width, row_height * ROWS_PER_PATTERN as f32),
+                            );
+                            ui.painter().rect_filled(grid_full, 2.0, crate::ui_style::BG_WELL);
+
+                            // Subtle active-lane column highlight + vertical lane dividers
+                            let cur_lane_x = grid_origin.x
+                                + row_width
+                                + column_gap
+                                + cur_lane as f32 * (lane_width + column_gap);
+                            let active_col_rect = egui::Rect::from_min_size(
+                                egui::pos2(cur_lane_x - 2.0, grid_origin.y),
+                                egui::vec2(lane_width + 4.0, grid_full.height()),
+                            );
+                            ui.painter().rect_filled(
+                                active_col_rect,
+                                0.0,
+                                egui::Color32::from_rgba_unmultiplied(76, 208, 232, 10),
+                            );
+                            for lane in 0..NUM_LANES {
+                                let sep_x = grid_origin.x
+                                    + row_width
+                                    + column_gap * 0.5
+                                    + lane as f32 * (lane_width + column_gap);
+                                ui.painter().line_segment(
+                                    [
+                                        egui::pos2(sep_x, grid_origin.y),
+                                        egui::pos2(sep_x, grid_full.bottom()),
+                                    ],
+                                    egui::Stroke::new(1.0_f32, egui::Color32::from_rgb(24, 30, 38)),
+                                );
+                            }
+
                             for row in 0..ROWS_PER_PATTERN {
                                 let row_rect = egui::Rect::from_min_size(
                                     ui.next_widget_position(),
                                     egui::vec2(total_width, row_height),
                                 );
-                                if row % 2 == 1 {
+                                let is_playhead = self.playing
+                                    && self.latest_song.pattern == selected
+                                    && row == active_row;
+                                if is_playhead {
                                     ui.painter().rect_filled(
                                         row_rect,
                                         2.0,
-                                        ui.visuals().faint_bg_color,
+                                        egui::Color32::from_rgba_unmultiplied(64, 212, 142, 34),
+                                    );
+                                } else if row % 16 == 0 {
+                                    ui.painter().rect_filled(
+                                        row_rect,
+                                        1.0,
+                                        egui::Color32::from_rgb(24, 31, 40),
+                                    );
+                                    if row > 0 {
+                                        ui.painter().line_segment(
+                                            [row_rect.left_top(), row_rect.right_top()],
+                                            egui::Stroke::new(1.0_f32, crate::ui_style::BORDER_SUBTLE),
+                                        );
+                                    }
+                                } else if row % 4 == 0 {
+                                    ui.painter().rect_filled(
+                                        row_rect,
+                                        1.0,
+                                        egui::Color32::from_rgb(17, 22, 29),
                                     );
                                 }
                                 ui.allocate_ui_with_layout(
                                     egui::vec2(total_width, row_height),
                                     egui::Layout::left_to_right(egui::Align::Center),
                                     |ui| {
-                                        let row_prefix = if self.playing
-                                            && self.latest_song.pattern == selected
-                                            && row == active_row
-                                        {
+                                        let row_prefix = if is_playhead {
                                             format!("> {:02X}", row)
                                         } else {
                                             format!("  {:02X}", row)
@@ -145,8 +196,15 @@ impl LeviathanApp {
                                         let mut row_rt =
                                             egui::RichText::new(row_prefix).monospace();
                                         if row >= pat_len {
-                                            row_rt =
-                                                row_rt.color(egui::Color32::from_rgb(90, 95, 105));
+                                            row_rt = row_rt.color(crate::ui_style::TEXT_DIM);
+                                        } else if is_playhead {
+                                            row_rt = row_rt.strong().color(crate::ui_style::ACCENT_EMERALD);
+                                        } else if row % 16 == 0 {
+                                            row_rt = row_rt.strong().color(crate::ui_style::ACCENT_CYAN);
+                                        } else if row % 4 == 0 {
+                                            row_rt = row_rt.color(crate::ui_style::TEXT_PRIMARY);
+                                        } else {
+                                            row_rt = row_rt.color(crate::ui_style::TEXT_MUTED);
                                         }
                                         let row_label = column(ui, row_width, row_height, |ui| {
                                             ui.label(row_rt)
@@ -245,22 +303,32 @@ impl LeviathanApp {
                                                     .color(if in_block {
                                                         egui::Color32::from_rgb(245, 250, 255)
                                                     } else if row >= pat_len {
-                                                        egui::Color32::from_rgb(90, 95, 105)
+                                                        crate::ui_style::TEXT_DIM
                                                     } else if cell.active {
-                                                        egui::Color32::from_rgb(220, 235, 255)
+                                                        if mark == '*' {
+                                                            crate::ui_style::ACCENT_AMBER
+                                                        } else if mark == '?' {
+                                                            crate::ui_style::ACCENT_CYAN
+                                                        } else if cell.air {
+                                                            egui::Color32::from_rgb(138, 226, 200)
+                                                        } else {
+                                                            egui::Color32::from_rgb(228, 238, 250)
+                                                        }
+                                                    } else if mark == '*' {
+                                                        egui::Color32::from_rgb(175, 130, 62)
                                                     } else {
-                                                        egui::Color32::from_rgb(125, 130, 140)
+                                                        egui::Color32::from_rgb(82, 92, 106)
                                                     });
                                                 let mut vel_rt = egui::RichText::new(vel_str)
                                                     .monospace()
                                                     .color(if in_block {
                                                         egui::Color32::from_rgb(175, 240, 205)
                                                     } else if row >= pat_len {
-                                                        egui::Color32::from_rgb(80, 85, 95)
+                                                        crate::ui_style::TEXT_DIM
                                                     } else if cell.active {
-                                                        egui::Color32::from_rgb(130, 215, 175)
+                                                        egui::Color32::from_rgb(112, 208, 166)
                                                     } else {
-                                                        egui::Color32::from_rgb(105, 110, 120)
+                                                        egui::Color32::from_rgb(66, 74, 86)
                                                     });
                                                 if in_block {
                                                     let block_bg =

@@ -85,27 +85,115 @@ fn pan_control(ui: &mut egui::Ui, value: &mut f32) -> egui::Response {
 }
 
 pub fn draw(ui: &mut egui::Ui, mix: &mut LaneMix, patches: &[LanePatch; NUM_LANES]) {
-    egui::CollapsingHeader::new("Lane Mixer").default_open(true).show(ui, |ui| {
-        egui::Grid::new("lane_mixer").striped(true).show(ui, |ui| {
-            for label in ["Lane", "Level", "Pan", "Delay", "BEND"] {
-                ui.strong(label);
-            }
-            ui.end_row();
+    crate::audio_widgets::section_card(ui, "Lane Mixer", crate::ui_style::ACCENT_CYAN, |ui| {
+        let avail = ui.available_width();
+        let gap = 4.0_f32;
+        let strip_w = ((avail - gap * (NUM_LANES as f32 - 1.0) - 2.0) / NUM_LANES as f32).clamp(60.0, 84.0);
+        egui::ScrollArea::horizontal()
+            .id_salt("lane_mixer_strips")
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = gap;
+                    let mut mix_action = None;
+                    for (lane, (patch, channel)) in patches.iter().zip(&mut mix.channels).enumerate() {
+                        let accent = crate::ui_style::lane_color(lane);
+                        let channel = &mut channel.0;
+                        let bit = 1 << lane;
+                        let muted = mix.mute_mask & bit != 0;
+                        let soloed = mix.solo_mask & bit != 0;
+                        egui::Frame::NONE
+                            .fill(crate::ui_style::BG_CHASSIS)
+                            .stroke(egui::Stroke::new(1.0_f32, crate::ui_style::BORDER_SUBTLE))
+                            .corner_radius(egui::CornerRadius::same(3))
+                            .inner_margin(egui::Margin::symmetric(4, 5))
+                            .show(ui, |ui| {
+                                ui.set_width((strip_w - 10.0).max(52.0));
+                                ui.vertical_centered(|ui| {
+                                    ui.spacing_mut().item_spacing.y = 4.0;
+                                    let (bar, _) = ui.allocate_exact_size(
+                                        egui::vec2(ui.available_width(), 2.5),
+                                        egui::Sense::hover(),
+                                    );
+                                    ui.painter().rect_filled(
+                                        bar,
+                                        1.0,
+                                        if muted { crate::ui_style::TEXT_DIM } else { accent },
+                                    );
+                                    ui.label(
+                                        egui::RichText::new(format!("L{} {}", lane + 1, patch.machine.short_name()))
+                                            .monospace()
+                                            .size(11.0)
+                                            .strong()
+                                            .color(if muted { crate::ui_style::TEXT_DIM } else { crate::ui_style::TEXT_PRIMARY }),
+                                    );
+                                    ui.horizontal(|ui| {
+                                        ui.spacing_mut().item_spacing.x = 4.0;
+                                        if crate::audio_widgets::pad_toggle(
+                                            ui,
+                                            "M",
+                                            muted,
+                                            crate::ui_style::ACCENT_AMBER_BG,
+                                            crate::ui_style::ACCENT_AMBER,
+                                        )
+                                        .on_hover_text(format!("Mute lane (Alt+{})", lane + 1))
+                                        .clicked()
+                                        {
+                                            mix_action = Some(crate::lane_mix::LaneMixAction::Mute(lane));
+                                        }
+                                        if crate::audio_widgets::pad_toggle(
+                                            ui,
+                                            "S",
+                                            soloed,
+                                            crate::ui_style::ACCENT_EMERALD_BG,
+                                            crate::ui_style::ACCENT_EMERALD,
+                                        )
+                                        .on_hover_text(format!("Solo lane (Alt+Shift+{})", lane + 1))
+                                        .clicked()
+                                        {
+                                            mix_action = Some(crate::lane_mix::LaneMixAction::Solo(lane));
+                                        }
+                                    });
+                                    // Pan bar + exact DragValue
+                                    crate::audio_widgets::bipolar_pan_bar(
+                                        ui,
+                                        &mut channel.pan,
+                                        accent,
+                                        ui.available_width(),
+                                    )
+                                    .on_hover_text("Drag to pan · double-click to center");
+                                    pan_control(ui, &mut channel.pan)
+                                        .on_hover_text("Pan position · L / C / R. Enter L 25%, R 25%, or C. Signed percentages also work; append x for the exact −1 to +1 position.");
 
-            for (lane, (patch, channel)) in patches.iter().zip(&mut mix.channels).enumerate() {
-                let channel = &mut channel.0;
-                ui.monospace(format!("L{} {}", lane + 1, patch.machine.short_name()));
-                percent_control(ui, &mut channel.level, 1.25)
-                    .on_hover_text("Lane level · 100% is unity gain. Enter a percentage, or append x for an exact raw gain (e.g. 0.82462x).");
-                pan_control(ui, &mut channel.pan)
-                    .on_hover_text("Pan position · L / C / R. Enter L 25%, R 25%, or C. Signed percentages also work; append x for the exact −1 to +1 position.");
-                percent_control(ui, &mut channel.delay_send, 1.0)
-                    .on_hover_text("Delay send · percentage of the lane sent to the delay. Append x to enter the exact 0–1 value.");
-                percent_control(ui, &mut channel.fx_send, 1.0)
-                    .on_hover_text("BEND send · percentage of the lane sent to BEND. Append x to enter the exact 0–1 value.");
-                ui.end_row();
-            }
-        });
+                                    // Vertical level fader + exact DragValue
+                                    crate::audio_widgets::vertical_fader(
+                                        ui,
+                                        &mut channel.level,
+                                        0.0,
+                                        1.25,
+                                        Some(1.0),
+                                        accent,
+                                        egui::vec2(28.0, 96.0),
+                                    )
+                                    .on_hover_text("Drag vertically for lane level (Shift for fine) · tick = 100% unity");
+                                    percent_control(ui, &mut channel.level, 1.25)
+                                        .on_hover_text("Lane level · 100% is unity gain. Enter a percentage, or append x for an exact raw gain (e.g. 0.82462x).");
+
+                                    // Sends (DLY / BND)
+                                    ui.add_space(2.0);
+                                    ui.label(egui::RichText::new("DLY").small().color(crate::ui_style::TEXT_MUTED));
+                                    percent_control(ui, &mut channel.delay_send, 1.0)
+                                        .on_hover_text("Delay send · percentage of the lane sent to the delay. Append x to enter the exact 0–1 value.");
+                                    ui.label(egui::RichText::new("BND").small().color(crate::ui_style::TEXT_MUTED));
+                                    percent_control(ui, &mut channel.fx_send, 1.0)
+                                        .on_hover_text("BEND send · percentage of the lane sent to BEND. Append x to enter the exact 0–1 value.");
+                                });
+                            });
+                    }
+                    if let Some(act) = mix_action {
+                        mix.apply(act);
+                    }
+                });
+            });
     });
 }
 

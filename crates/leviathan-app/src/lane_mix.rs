@@ -77,20 +77,51 @@ impl LaneMix {
 
     pub fn header(&mut self, ui: &mut egui::Ui, name: &str, lane: usize) {
         let bit = 1 << lane;
+        let accent = crate::ui_style::lane_color(lane);
+        let muted = self.mute_mask & bit != 0;
+        let soloed = self.solo_mask & bit != 0;
         ui.vertical(|ui| {
-            ui.monospace(name);
+            ui.spacing_mut().item_spacing.y = 3.0;
+            let bar_w = (ui.available_width() - 4.0).max(24.0);
+            let (bar, _) = ui.allocate_exact_size(egui::vec2(bar_w, 2.5), egui::Sense::hover());
+            ui.painter().rect_filled(
+                bar,
+                1.0,
+                if muted { crate::ui_style::TEXT_DIM } else { accent },
+            );
+            ui.label(
+                egui::RichText::new(name)
+                    .monospace()
+                    .strong()
+                    .color(if muted {
+                        crate::ui_style::TEXT_DIM
+                    } else {
+                        crate::ui_style::TEXT_PRIMARY
+                    }),
+            );
             ui.horizontal(|ui| {
-                if ui
-                    .selectable_label(self.mute_mask & bit != 0, "M")
-                    .on_hover_text(format!("Mute lane (Alt+{})", lane + 1))
-                    .clicked()
+                ui.spacing_mut().item_spacing.x = 4.0;
+                if crate::audio_widgets::pad_toggle(
+                    ui,
+                    "M",
+                    muted,
+                    crate::ui_style::ACCENT_AMBER_BG,
+                    crate::ui_style::ACCENT_AMBER,
+                )
+                .on_hover_text(format!("Mute lane (Alt+{})", lane + 1))
+                .clicked()
                 {
                     self.apply(LaneMixAction::Mute(lane));
                 }
-                if ui
-                    .selectable_label(self.solo_mask & bit != 0, "S")
-                    .on_hover_text(format!("Solo lane (Alt+Shift+{})", lane + 1))
-                    .clicked()
+                if crate::audio_widgets::pad_toggle(
+                    ui,
+                    "S",
+                    soloed,
+                    crate::ui_style::ACCENT_EMERALD_BG,
+                    crate::ui_style::ACCENT_EMERALD,
+                )
+                .on_hover_text(format!("Solo lane (Alt+Shift+{})", lane + 1))
+                .clicked()
                 {
                     self.apply(LaneMixAction::Solo(lane));
                 }
