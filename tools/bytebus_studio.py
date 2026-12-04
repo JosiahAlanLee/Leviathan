@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import secrets
 import socket
+import struct
 import tempfile
 import time
 from bytebus_lan import Frame, Receiver, endpoint, MAX, PERIOD
@@ -97,6 +98,7 @@ class Ingress:
         self.receiver = Receiver(node["tx"])
         self.health = HealthReceiver()
         self.health_rejected = 0
+        self.next_health_probe = 0.0
         self.accepted = self.gaps = self.rejected = 0
     def accept(self, frame, now):
         old = self.receiver.last
@@ -187,6 +189,18 @@ class Studio:
                 output.sent += 1
             except OSError:
                 output.errors += 1
+        # 40-byte probe is safe for legacy peers (they ignore the magic).
+        # Only query endpoints with a live BBL1 session. Never forward it.
+        for src in self.inputs.values():
+            rec = src.receiver
+            if rec.last is None or rec.at is None or now-rec.at >= .75 or now < src.next_health_probe:
+                continue
+            src.next_health_probe = now + 1.0
+            probe = struct.pack("<4sBBHQ24x", b"BBQ1", 0, 0, rec.last.stream, rec.last.session)
+            try:
+                sock.sendto(probe, src.node["address"])
+            except OSError:
+                pass
     def status(self, now):
         nodes = []
         for ident, src in self.inputs.items():
