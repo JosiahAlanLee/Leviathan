@@ -25,6 +25,7 @@ use leviathan_dsp::patchbay::{
 };
 use leviathan_dsp::seance::{CrossMode, FftSize, MAX_FREEZE_SLOTS};
 use serde::{Deserialize, Serialize};
+use crate::perc_ui::{draw_beater_editor, draw_membrane_editor, StoredBeater, StoredMembrane};
 
 pub(crate) fn describe_runtime_error(graph: &PatchGraph, error: &RuntimeError) -> String {
     let node_name = |id| {
@@ -476,6 +477,14 @@ pub enum StoredModule {
         source: u8,
         gain: f32,
     },
+    BesselMembrane {
+        base_hz: f32,
+        params: StoredMembrane,
+    },
+    BeaterImpulse {
+        base_hz: f32,
+        params: StoredBeater,
+    },
 }
 
 fn enc_clk(s: ClockSource) -> u8 {
@@ -878,6 +887,14 @@ impl From<PatchModule> for StoredModule {
                 source: source as u8,
                 gain,
             },
+            PatchModule::BesselMembrane { base_hz, params } => Self::BesselMembrane {
+                base_hz,
+                params: params.into(),
+            },
+            PatchModule::BeaterImpulse { base_hz, params } => Self::BeaterImpulse {
+                base_hz,
+                params: params.into(),
+            },
         }
     }
 }
@@ -1260,6 +1277,16 @@ impl From<StoredModule> for PatchModule {
                 gain,
                 arm_latch: 0,
             },
+            // Preserve stored values so validation rejects malformed patches
+            // instead of silently changing their sound during conversion.
+            StoredModule::BesselMembrane { base_hz, params } => Self::BesselMembrane {
+                base_hz,
+                params: params.into(),
+            },
+            StoredModule::BeaterImpulse { base_hz, params } => Self::BeaterImpulse {
+                base_hz,
+                params: params.into(),
+            },
         }
     }
 }
@@ -1368,6 +1395,17 @@ struct PaletteMenuBar {
     last_pass: u64,
 }
 
+/// Ephemeral live A/V bridge state passed from `LeviathanApp` into Patch Studio.
+/// Never serialized into `PatchGraph` or sent to the 48 kHz RT audio thread.
+#[derive(Clone, Default)]
+pub struct AvPatchState {
+    pub preview_tex: Option<egui::TextureId>,
+    pub shader_route: crate::shader_bus::Route,
+    pub shader_rotation: u16,
+    pub shader_latched_word: Option<u8>,
+    pub scope: leviathan_gpu::AudioScopeSnapshot,
+}
+
 pub struct PatchStudioUi {
     pub graph: PatchGraph,
     pub layout: PatchLayoutMode,
@@ -1381,6 +1419,7 @@ pub struct PatchStudioUi {
     view_scale: f32,
     inspector_height: f32,
     palette_menu_bar: Option<PaletteMenuBar>,
+    av_state: AvPatchState,
 }
 
 impl Default for PatchStudioUi {
@@ -1397,6 +1436,7 @@ impl Default for PatchStudioUi {
             view_scale: 1.0,
             inspector_height: 250.0,
             palette_menu_bar: None,
+            av_state: AvPatchState::default(),
         }
     }
 }
@@ -1408,9 +1448,15 @@ pub struct StudioFrameActions {
     pub toggle_play: bool,
     pub play_from_cursor: bool,
     pub reset_transport: bool,
+    pub open_scene_deck: bool,
+    pub shader_route_update: Option<crate::shader_bus::Route>,
 }
 
 impl PatchStudioUi {
+    pub fn set_av_state(&mut self, av_state: AvPatchState) {
+        self.av_state = av_state;
+    }
+
     pub fn restore(&mut self, settings: &PatchSettings) {
         self.status_msg.clear();
         self.graph = settings.to_graph();
@@ -1524,6 +1570,8 @@ impl PatchStudioUi {
             toggle_play: false,
             play_from_cursor: false,
             reset_transport: false,
+            open_scene_deck: false,
+            shader_route_update: None,
         };
 
         if cfg!(target_os = "android") && self.layout != PatchLayoutMode::Off {
@@ -2077,6 +2125,23 @@ impl PatchStudioUi {
                 }
             });
 
+            ui.menu_button("+ Membrane / Transient Drums", |ui| {
+                if ui.button("Bessel Modal Membrane + Shell").clicked() {
+                    actions.graph_changed |= self.add_module(PatchModule::BesselMembrane {
+                        base_hz: 110.0,
+                        params: leviathan_dsp::bessel_membrane::MembranePreset::TightFieldSnare.params(),
+                    });
+                    ui.close_menu();
+                }
+                if ui.button("Beater-Algebra Transient Impulse").clicked() {
+                    actions.graph_changed |= self.add_module(PatchModule::BeaterImpulse {
+                        base_hz: 132.0,
+                        params: leviathan_dsp::beater_impulse::BeaterPreset::SubPunchClick.params(),
+                    });
+                    ui.close_menu();
+                }
+            });
+
             ui.menu_button("+ Genesis / DAC Stage", |ui| {
                 if ui.button("Genesis Host PCM DAC (8/9-Bit)").clicked() {
                     actions.graph_changed |= self.add_module(PatchModule::GenesisPcmDac {
@@ -2139,6 +2204,14 @@ impl PatchStudioUi {
                     actions.graph_changed = true;
                     ui.close_menu();
                 }
+                if ui.button("5 · Beater → Bessel Sympathetic Drum Rig").clicked() {
+                    self.graph = PatchGraph::preset_beater_bessel_sympathetic_rig();
+                    self.selected_node = Some(3);
+                    self.pending_wire = None;
+                    self.canvas_action = CanvasAction::Fit;
+                    actions.graph_changed = true;
+                    ui.close_menu();
+                }
                 ui.separator();
                 if ui.button("Clear Patchbay").clicked() {
                     self.graph = PatchGraph::default();
@@ -2192,6 +2265,16 @@ impl PatchStudioUi {
             }
             ui.label("Drag to pan")
                 .on_hover_text("Ctrl + wheel or touchpad pinch zooms. Scroll also pans. Fit gives an overview; use 100% or Focus selected for readable wiring. Click ports to connect; right-click a port to disconnect.");
+            ui.separator();
+            for (lbl, col) in [
+                ("● Audio", Self::signal_color(SignalKind::Audio)),
+                ("● CV", Self::signal_color(SignalKind::Cv)),
+                ("● Gate", Self::signal_color(SignalKind::Gate)),
+                ("● ByteBus", Self::signal_color(SignalKind::ByteBus)),
+                ("═ Field 60Hz", Self::FIELD_COLOR),
+            ] {
+                ui.label(egui::RichText::new(lbl).monospace().size(10.5).color(col));
+            }
         });
 
         let available = (ui.available_height() - 2.0 * ui.spacing().item_spacing.y).max(0.0);
@@ -2252,7 +2335,7 @@ impl PatchStudioUi {
         for node in self.graph.nodes.iter().take(usize::from(self.graph.node_count).min(MAX_PATCH_NODES)) {
             extent.x = extent.x.max(node.pos[0] + 430.0);
             let rows = node.module.input_ports().len().max(node.module.output_ports().len()).max(2);
-            extent.y = extent.y.max(node.pos[1] + 56.0 + rows as f32 * 20.0);
+            extent.y = extent.y.max(node.pos[1] + 82.0 + rows as f32 * 20.0);
         }
         extent
     }
@@ -2261,7 +2344,7 @@ impl PatchStudioUi {
         let rows = node.module.input_ports().len().max(node.module.output_ports().len()).max(2);
         egui::Rect::from_min_size(
             egui::pos2(node.pos[0].clamp(196.0, extent.x - 412.0), node.pos[1].max(10.0)),
-            egui::vec2(212.0, 40.0 + rows as f32 * 20.0),
+            egui::vec2(212.0, 66.0 + rows as f32 * 20.0),
         )
     }
 
@@ -2297,6 +2380,9 @@ impl PatchStudioUi {
             }
         }
     }
+
+    /// 5th signal domain: 60 Hz GPU visual field / optical probe boundary.
+    const FIELD_COLOR: egui::Color32 = egui::Color32::from_rgb(198, 120, 255);
 
     fn signal_color(kind: SignalKind) -> egui::Color32 {
         match kind {
@@ -2525,6 +2611,16 @@ impl PatchStudioUi {
             ly += 24.0;
         }
 
+        // --- Embedded GPU SHADER FIELD · 60 Hz Sub-Module in lower left rail ---
+        let mut gpu_probe_jack: Option<egui::Pos2> = None;
+        let gpu_bay = egui::Rect::from_min_max(
+            egui::pos2(left_rail.left() + 6.0, ly + 8.0),
+            egui::pos2(left_rail.right() - 6.0, left_rail.bottom() - 10.0),
+        );
+        if gpu_bay.height() >= 150.0 {
+            gpu_probe_jack = Some(self.draw_gpu_field_bay(ui, &painter, gpu_bay, actions));
+        }
+
         // --- Right Rail: TRACKER & MASTER RETURNS (Anodized Faceplate) ---
         let right_rail = egui::Rect::from_min_size(
             egui::pos2(canvas_rect.right() - 188.0, canvas_rect.top() + 8.0),
@@ -2748,6 +2844,13 @@ impl PatchStudioUi {
                 source_positions.insert(src_key(src), (jp, pkind));
                 self.draw_source_jack(ui, &painter, jp, pname, pkind, src, actions);
             }
+
+            // Recessed Hardware OLED Telemetry Window at bottom of module faceplate
+            let oled_rect = egui::Rect::from_min_max(
+                egui::pos2(card_rect.left() + 8.0, card_rect.bottom() - 24.0),
+                egui::pos2(card_rect.right() - 8.0, card_rect.bottom() - 6.0),
+            );
+            Self::paint_module_oled(&painter, oled_rect, &def, telemetry.node_bus_words[ni]);
         }
 
         if let Some(id) = to_delete {
@@ -2764,6 +2867,13 @@ impl PatchStudioUi {
             ) {
                 let col = Self::signal_color(k0);
                 Self::paint_bezier_cable(&painter, p0, p1, col, 2.3);
+            }
+        }
+
+        // --- Render 60 Hz GPU Visual Field Optical Probe Return Cord (double-line braided) ---
+        if let (Some(probe_pos), Some(lane)) = (gpu_probe_jack, self.av_state.shader_route.lane) {
+            if let Some(&(dst_pos, _)) = dest_positions.get(&dst_key(PatchDest::LaneByteBus(lane))) {
+                Self::paint_av_field_cable(&painter, probe_pos, dst_pos, self.av_state.shader_route.feedback);
             }
         }
 
@@ -2799,6 +2909,437 @@ impl PatchStudioUi {
                 (visible.width() - 40.0 / scale).max(1.0),
             );
             painter.galley(visible.center() - text.size() * 0.5, text, egui::Color32::WHITE);
+        }
+    }
+
+    fn paint_module_oled(
+        painter: &egui::Painter,
+        rect: egui::Rect,
+        def: &PatchNodeDef,
+        bus_word: Option<u8>,
+    ) {
+        painter.rect_filled(rect, 2.0, crate::ui_style::BG_WELL);
+        painter.rect_stroke(
+            rect,
+            2.0,
+            egui::Stroke::new(1.0_f32, egui::Color32::from_rgb(44, 54, 66)),
+            egui::StrokeKind::Inside,
+        );
+        if def.bypassed {
+            painter.text(
+                rect.center(),
+                egui::Align2::CENTER_CENTER,
+                "BYPASSED",
+                egui::FontId::monospace(9.5),
+                crate::ui_style::ACCENT_AMBER,
+            );
+            return;
+        }
+        match &def.module {
+            PatchModule::Seance { mix, slots, .. } => {
+                // 4 live slot status badges + wet mix fill bar
+                let mut sx = rect.left() + 5.0;
+                for slot in slots {
+                    let (tag, col) = match slot {
+                        SeanceSlotConfig::Off => ("---", egui::Color32::from_rgb(56, 66, 78)),
+                        SeanceSlotConfig::Freeze { active, .. } => (
+                            "FRZ",
+                            if *active { crate::ui_style::ACCENT_CYAN } else { egui::Color32::from_rgb(90, 128, 146) },
+                        ),
+                        SeanceSlotConfig::Scramble { .. } => ("SCR", crate::ui_style::ACCENT_AMBER),
+                        SeanceSlotConfig::Cross { .. } => ("XMD", Self::FIELD_COLOR),
+                        SeanceSlotConfig::Wipe { .. } => ("WPE", crate::ui_style::ACCENT_EMERALD),
+                        SeanceSlotConfig::Bridge { .. } => ("BRG", egui::Color32::from_rgb(242, 125, 82)),
+                    };
+                    painter.text(
+                        egui::pos2(sx, rect.center().y),
+                        egui::Align2::LEFT_CENTER,
+                        tag,
+                        egui::FontId::monospace(8.5),
+                        col,
+                    );
+                    sx += 26.0;
+                }
+                let bar = egui::Rect::from_min_max(
+                    egui::pos2(sx + 2.0, rect.top() + 5.0),
+                    egui::pos2(rect.right() - 5.0, rect.bottom() - 5.0),
+                );
+                if bar.width() > 8.0 {
+                    painter.rect_filled(bar, 1.0, egui::Color32::from_rgb(24, 30, 38));
+                    let fw = bar.width() * mix.clamp(0.0, 1.0);
+                    painter.rect_filled(
+                        egui::Rect::from_min_size(bar.min, egui::vec2(fw, bar.height())),
+                        1.0,
+                        crate::ui_style::ACCENT_CYAN,
+                    );
+                }
+            }
+            PatchModule::BesselMembrane { base_hz, params } => {
+                // Miniature OLED drumhead + nodal circle + amber striker dot
+                let c = egui::pos2(rect.left() + 12.0, rect.center().y);
+                let r = 6.5_f32;
+                painter.circle_stroke(c, r, egui::Stroke::new(1.0_f32, egui::Color32::from_rgb(130, 146, 162)));
+                painter.circle_stroke(c, r * 0.44, egui::Stroke::new(0.8_f32, crate::ui_style::ACCENT_CYAN));
+                let ang = params.strike_azimuth * std::f32::consts::TAU;
+                let hit = c + egui::vec2(ang.cos(), ang.sin()) * (params.strike_radius * r);
+                painter.circle_filled(hit, 2.0, crate::ui_style::ACCENT_AMBER);
+                painter.text(
+                    egui::pos2(rect.left() + 24.0, rect.center().y),
+                    egui::Align2::LEFT_CENTER,
+                    format!("{:.0}Hz  r={:.2}  sn={:.0}%", base_hz, params.strike_radius, params.snare_wire * 100.0),
+                    egui::FontId::monospace(8.5),
+                    crate::ui_style::TEXT_PRIMARY,
+                );
+            }
+            PatchModule::BeaterImpulse { base_hz, params } => {
+                // Miniature transient exponential decay sparkline + tau readout
+                let x0 = rect.left() + 5.0;
+                let y_bot = rect.bottom() - 3.0;
+                let h = rect.height() - 6.0;
+                let mut prev = egui::pos2(x0, y_bot - h);
+                for s in 1..=12 {
+                    let t = s as f32 / 12.0;
+                    let amp = (-t * (2.5 + (1.0 - params.click_window) * 4.0)).exp();
+                    let cur = egui::pos2(x0 + t * 38.0, y_bot - amp * h);
+                    painter.line_segment([prev, cur], egui::Stroke::new(1.2_f32, crate::ui_style::ACCENT_AMBER));
+                    prev = cur;
+                }
+                let ms = params.click_decay_seconds() * 1000.0;
+                painter.text(
+                    egui::pos2(rect.left() + 48.0, rect.center().y),
+                    egui::Align2::LEFT_CENTER,
+                    format!("{:.0}Hz  τ={:.1}ms", base_hz, ms),
+                    egui::FontId::monospace(8.5),
+                    crate::ui_style::ACCENT_CYAN,
+                );
+            }
+            _ => {
+                let has_bus = bus_word.is_some()
+                    || def.module.input_ports().iter().any(|(_, k)| *k == SignalKind::ByteBus)
+                    || def.module.output_ports().iter().any(|(_, k)| *k == SignalKind::ByteBus);
+                if has_bus {
+                    // 8 live gold ByteBus bit LEDs (b7..b0) + hex readout
+                    let word = bus_word.unwrap_or(0);
+                    for i in 0..8usize {
+                        let bit = 7 - i;
+                        let lit = ((word >> bit) & 1) != 0;
+                        let cx = rect.left() + 10.0 + i as f32 * 13.5;
+                        let cy = rect.center().y;
+                        let col = if lit {
+                            Self::signal_color(SignalKind::ByteBus)
+                        } else {
+                            egui::Color32::from_rgb(34, 40, 48)
+                        };
+                        painter.circle_filled(egui::pos2(cx, cy), 3.2, col);
+                        painter.circle_stroke(
+                            egui::pos2(cx, cy),
+                            3.2,
+                            egui::Stroke::new(0.8_f32, egui::Color32::from_rgb(66, 74, 86)),
+                        );
+                    }
+                    painter.text(
+                        egui::pos2(rect.right() - 6.0, rect.center().y),
+                        egui::Align2::RIGHT_CENTER,
+                        format!("0x{word:02X}"),
+                        egui::FontId::monospace(9.5),
+                        Self::signal_color(SignalKind::ByteBus),
+                    );
+                } else {
+                    painter.text(
+                        egui::pos2(rect.left() + 7.0, rect.center().y),
+                        egui::Align2::LEFT_CENTER,
+                        "48 kHz RT",
+                        egui::FontId::monospace(8.5),
+                        crate::ui_style::ACCENT_EMERALD,
+                    );
+                    painter.text(
+                        egui::pos2(rect.right() - 7.0, rect.center().y),
+                        egui::Align2::RIGHT_CENTER,
+                        def.module.badge(),
+                        egui::FontId::monospace(8.5),
+                        crate::ui_style::TEXT_MUTED,
+                    );
+                }
+            }
+        }
+    }
+
+    fn draw_gpu_field_bay(
+        &self,
+        ui: &mut egui::Ui,
+        painter: &egui::Painter,
+        bay: egui::Rect,
+        actions: &mut StudioFrameActions,
+    ) -> egui::Pos2 {
+        // Anodized inset sub-panel for 60 Hz GPU Shader Field & Optical Probe
+        painter.rect_filled(bay, 2.0, egui::Color32::from_rgb(19, 22, 29));
+        painter.rect_stroke(
+            bay,
+            2.0,
+            egui::Stroke::new(1.0_f32, egui::Color32::from_rgba_unmultiplied(198, 120, 255, 130)),
+            egui::StrokeKind::Inside,
+        );
+        painter.text(
+            bay.min + egui::vec2(7.0, 10.0),
+            egui::Align2::LEFT_CENTER,
+            "GPU FIELD · 60Hz",
+            egui::FontId::monospace(10.0),
+            Self::FIELD_COLOR,
+        );
+        painter.line_segment(
+            [
+                egui::pos2(bay.left() + 4.0, bay.top() + 18.0),
+                egui::pos2(bay.right() - 4.0, bay.top() + 18.0),
+            ],
+            egui::Stroke::new(1.0_f32, egui::Color32::from_rgb(50, 44, 68)),
+        );
+
+        // TouchDesigner-style recessed live OLED texture viewport (16:9)
+        let tex_w = (bay.width() - 12.0).max(40.0);
+        let tex_h = (tex_w * 9.0 / 16.0).min((bay.height() - 86.0).max(48.0));
+        let oled = egui::Rect::from_min_size(
+            egui::pos2(bay.left() + 6.0, bay.top() + 23.0),
+            egui::vec2(tex_w, tex_h),
+        );
+        painter.rect_filled(oled, 2.0, crate::ui_style::BG_WELL);
+        if let Some(tex) = self.av_state.preview_tex {
+            painter.image(
+                tex,
+                oled,
+                egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+                egui::Color32::WHITE,
+            );
+            if self.av_state.shader_route.lane.is_some() {
+                let pts = crate::shader_bus::Probe::points(self.av_state.shader_rotation);
+                let word = self.av_state.shader_latched_word.unwrap_or(0);
+                for (bit, [px, py]) in pts.into_iter().enumerate() {
+                    let pt = egui::pos2(
+                        oled.left() + px * oled.width(),
+                        oled.top() + py * oled.height(),
+                    );
+                    let high = ((word >> bit) & 1) != 0;
+                    painter.circle_filled(
+                        pt,
+                        2.2,
+                        if high { Self::FIELD_COLOR } else { egui::Color32::from_rgb(20, 24, 30) },
+                    );
+                    painter.circle_stroke(pt, 2.6, egui::Stroke::new(0.8_f32, Self::FIELD_COLOR));
+                }
+            }
+        } else {
+            painter.text(
+                oled.center(),
+                egui::Align2::CENTER_CENTER,
+                "WGSL FIELD",
+                egui::FontId::monospace(9.5),
+                crate::ui_style::TEXT_DIM,
+            );
+        }
+        painter.rect_stroke(
+            oled,
+            2.0,
+            egui::Stroke::new(1.0_f32, egui::Color32::from_rgb(76, 62, 102)),
+            egui::StrokeKind::Inside,
+        );
+        let oled_resp = ui.interact(oled, egui::Id::new("patch_gpu_oled"), egui::Sense::click());
+        if oled_resp.on_hover_text("Live GPU feedback field · click to open Scene (F6)").clicked() {
+            actions.open_scene_deck = true;
+        }
+
+        // Live Audio Scope + 4-band energy OLED bar directly below viewport
+        let scope_rect = egui::Rect::from_min_size(
+            egui::pos2(bay.left() + 6.0, oled.bottom() + 5.0),
+            egui::vec2(tex_w, 26.0),
+        );
+        painter.rect_filled(scope_rect, 2.0, crate::ui_style::BG_WELL);
+        painter.rect_stroke(
+            scope_rect,
+            2.0,
+            egui::Stroke::new(1.0_f32, egui::Color32::from_rgb(42, 50, 62)),
+            egui::StrokeKind::Inside,
+        );
+        let wave_w = scope_rect.width() - 34.0;
+        let cy = scope_rect.center().y;
+        let samples = 32usize;
+        let mut prev = egui::pos2(scope_rect.left() + 2.0, cy);
+        for i in 0..samples {
+            let idx = (i * 255) / (samples - 1);
+            let s = (f32::from(self.av_state.scope.wave_l[idx]) - 128.0) / 128.0;
+            let pt = egui::pos2(
+                scope_rect.left() + 2.0 + (i as f32 / (samples - 1) as f32) * wave_w,
+                cy - s * (scope_rect.height() * 0.42),
+            );
+            if i > 0 {
+                painter.line_segment([prev, pt], egui::Stroke::new(1.1_f32, crate::ui_style::ACCENT_CYAN));
+            }
+            prev = pt;
+        }
+        // 4 spectral energy mini-bars (SUB / LM / HM / AIR)
+        let band_cols = [
+            egui::Color32::from_rgb(236, 126, 86),
+            crate::ui_style::ACCENT_AMBER,
+            crate::ui_style::ACCENT_CYAN,
+            Self::FIELD_COLOR,
+        ];
+        for (bi, (&val, col)) in self.av_state.scope.bands.iter().zip(band_cols).enumerate() {
+            let bx = scope_rect.right() - 28.0 + bi as f32 * 6.5;
+            let bh = (val.clamp(0.0, 1.0) * (scope_rect.height() - 6.0)).max(1.5);
+            let brect = egui::Rect::from_min_max(
+                egui::pos2(bx, scope_rect.bottom() - 3.0 - bh),
+                egui::pos2(bx + 4.5, scope_rect.bottom() - 3.0),
+            );
+            painter.rect_filled(brect, 1.0, col);
+        }
+
+        // Interactive Optical Probe Router + metallic violet output jack
+        let ctrl_y = scope_rect.bottom() + 14.0;
+        let route_rect = egui::Rect::from_min_size(
+            egui::pos2(bay.left() + 6.0, ctrl_y - 9.0),
+            egui::vec2(88.0, 18.0),
+        );
+        let route_resp = ui.interact(route_rect, egui::Id::new("patch_gpu_probe_route"), egui::Sense::click());
+        let routed = self.av_state.shader_route.lane;
+        painter.rect_filled(
+            route_rect,
+            2.0,
+            if routed.is_some() {
+                egui::Color32::from_rgb(58, 34, 82)
+            } else {
+                crate::ui_style::BG_CONTROL
+            },
+        );
+        painter.rect_stroke(
+            route_rect,
+            2.0,
+            egui::Stroke::new(
+                1.0_f32,
+                if route_resp.hovered() || routed.is_some() {
+                    Self::FIELD_COLOR
+                } else {
+                    crate::ui_style::BORDER_SUBTLE
+                },
+            ),
+            egui::StrokeKind::Inside,
+        );
+        let route_lbl = match routed {
+            Some(l) => format!("Probe → L{}", l + 1),
+            None => "Probe: Off".into(),
+        };
+        painter.text(
+            route_rect.center(),
+            egui::Align2::CENTER_CENTER,
+            route_lbl,
+            egui::FontId::monospace(9.5),
+            if routed.is_some() { egui::Color32::WHITE } else { crate::ui_style::TEXT_MUTED },
+        );
+        if route_resp
+            .on_hover_text("Click to cycle 60 Hz GPU optical probe return target (Off / L1..L6)")
+            .clicked()
+        {
+            let next_lane = match routed {
+                None => Some(0),
+                Some(l) if usize::from(l) + 1 < NUM_LANES => Some(l + 1),
+                Some(_) => None,
+            };
+            let mut next = self.av_state.shader_route;
+            next.lane = next_lane;
+            actions.shader_route_update = Some(next);
+        }
+
+        // Feedback loop pill (FB)
+        let fb_rect = egui::Rect::from_min_size(
+            egui::pos2(route_rect.right() + 4.0, ctrl_y - 9.0),
+            egui::vec2(30.0, 18.0),
+        );
+        let fb_resp = ui.interact(fb_rect, egui::Id::new("patch_gpu_probe_fb"), egui::Sense::click());
+        let fb_on = self.av_state.shader_route.feedback && routed.is_some();
+        painter.rect_filled(
+            fb_rect,
+            2.0,
+            if fb_on { crate::ui_style::ACCENT_AMBER_BG } else { crate::ui_style::BG_CONTROL },
+        );
+        painter.rect_stroke(
+            fb_rect,
+            2.0,
+            egui::Stroke::new(
+                1.0_f32,
+                if fb_on { crate::ui_style::ACCENT_AMBER } else { crate::ui_style::BORDER_SUBTLE },
+            ),
+            egui::StrokeKind::Inside,
+        );
+        painter.text(
+            fb_rect.center(),
+            egui::Align2::CENTER_CENTER,
+            "FB",
+            egui::FontId::monospace(9.5),
+            if fb_on { crate::ui_style::ACCENT_AMBER } else { crate::ui_style::TEXT_MUTED },
+        );
+        if fb_resp
+            .on_hover_text("Toggle optical probe feedback (Return → Lookup)")
+            .clicked()
+        {
+            let mut next = self.av_state.shader_route;
+            next.feedback = !next.feedback;
+            actions.shader_route_update = Some(next);
+        }
+
+        // Metallic violet 60 Hz Optical Probe jack on right edge of GPU bay
+        let jack_pos = egui::pos2(bay.right() - 10.0, ctrl_y);
+        Self::paint_eurorack_jack(painter, jack_pos, Self::FIELD_COLOR, true, routed.is_some());
+        if let Some(w) = self.av_state.shader_latched_word.filter(|_| routed.is_some()) {
+            painter.text(
+                egui::pos2(bay.left() + 7.0, bay.bottom() - 8.0),
+                egui::Align2::LEFT_CENTER,
+                format!("OPTIC 0x{w:02X} · 60Hz S&H"),
+                egui::FontId::monospace(9.0),
+                Self::FIELD_COLOR,
+            );
+        }
+        jack_pos
+    }
+
+    /// Double-line braided frame-rate cord visually distinguishing 60 Hz GPU optical
+    /// probe links from 48 kHz sample-rate audio/CV/ByteBus patch cords.
+    fn paint_av_field_cable(
+        painter: &egui::Painter,
+        p0: egui::Pos2,
+        p1: egui::Pos2,
+        feedback: bool,
+    ) {
+        let dist = p0.distance(p1);
+        let dx = (p1.x - p0.x).abs().max(40.0) * 0.25;
+        let sag = (dist * 0.16).clamp(28.0, 90.0);
+        let c1 = egui::pos2(p0.x + dx, p0.y + sag);
+        let c2 = egui::pos2(p1.x - dx, p1.y + sag);
+        let outer_col = if feedback {
+            crate::ui_style::ACCENT_AMBER
+        } else {
+            Self::FIELD_COLOR
+        };
+        // Outer braided sheath
+        painter.add(egui::epaint::CubicBezierShape::from_points_stroke(
+            [p0, c1, c2, p1],
+            false,
+            egui::Color32::TRANSPARENT,
+            egui::Stroke::new(4.2_f32, egui::Color32::from_rgba_unmultiplied(outer_col.r(), outer_col.g(), outer_col.b(), 140)),
+        ));
+        // Dark center channel to create the distinctive double-line frame-rate boundary look
+        painter.add(egui::epaint::CubicBezierShape::from_points_stroke(
+            [p0, c1, c2, p1],
+            false,
+            egui::Color32::TRANSPARENT,
+            egui::Stroke::new(1.6_f32, egui::Color32::from_rgb(13, 16, 22)),
+        ));
+        // Inner luminous violet core
+        painter.add(egui::epaint::CubicBezierShape::from_points_stroke(
+            [p0, c1, c2, p1],
+            false,
+            egui::Color32::TRANSPARENT,
+            egui::Stroke::new(0.9_f32, Self::FIELD_COLOR),
+        ));
+        for pt in [p0, p1] {
+            painter.circle_filled(pt, 3.2, Self::FIELD_COLOR);
+            painter.circle_stroke(pt, 4.0, egui::Stroke::new(1.0_f32, outer_col));
         }
     }
 
@@ -2870,7 +3411,7 @@ impl PatchStudioUi {
             pos - egui::vec2(9.0, 0.0),
             egui::Align2::RIGHT_CENTER,
             label,
-            egui::FontId::monospace(12.0),
+            egui::FontId::monospace(10.8),
             egui::Color32::from_rgb(228, 236, 246),
         );
         if resp.clicked() {
@@ -2963,7 +3504,7 @@ impl PatchStudioUi {
             pos + egui::vec2(8.0, 0.0),
             egui::Align2::LEFT_CENTER,
             label,
-            egui::FontId::monospace(12.0),
+            egui::FontId::monospace(10.8),
             egui::Color32::from_rgb(228, 236, 246),
         );
         if resp.clicked() {
@@ -3025,6 +3566,13 @@ impl PatchStudioUi {
             }
             PatchModule::DacStage { .. } => {
                 ui.small("Audio output preserves stereo. The Word output encodes the (L+R)/2 mono average.");
+            }
+            PatchModule::BesselMembrane { .. } => {
+                ui.small("Center pickup is left; rim pickup is right. Separate pickup outputs are mono on both channels. Excite In uses (L+R)/2 as a mono force.");
+                ui.small("Modal approximation; acoustic and hardware parity have not been established. Up to four membrane modules, including bypassed modules.");
+            }
+            PatchModule::BeaterImpulse { .. } => {
+                ui.small("Drum Out and Click Spike are mono on both channels. Vel / Idx controls both strike velocity and algebra index.");
             }
             PatchModule::CrtSpeaker {
                 model: CrtModel::Bedroom13Inch,
@@ -3813,6 +4361,26 @@ impl PatchStudioUi {
                     }
                 });
             }
+            PatchModule::BesselMembrane { base_hz, params } => {
+                changed |= Self::parameter_slider(ui, egui::Slider::new(base_hz, 22.0..=1800.0)
+                    .logarithmic(true).clamping(egui::SliderClamping::Edits).text("Base Hz")).changed();
+                let mut stored = StoredMembrane::from(*params);
+                let mut unused_depth = 0.0;
+                if draw_membrane_editor(ui, &mut stored, &mut unused_depth, false) {
+                    *params = stored.into();
+                    changed = true;
+                }
+            }
+            PatchModule::BeaterImpulse { base_hz, params } => {
+                changed |= Self::parameter_slider(ui, egui::Slider::new(base_hz, 24.0..=3200.0)
+                    .logarithmic(true).clamping(egui::SliderClamping::Edits).text("Base Hz")).changed();
+                let mut stored = StoredBeater::from(*params);
+                let mut unused_depth = 0.0;
+                if draw_beater_editor(ui, &mut stored, &mut unused_depth, false) {
+                    *params = stored.into();
+                    changed = true;
+                }
+            }
         }
 
         if changed {
@@ -3927,6 +4495,7 @@ mod tests {
                 PatchGraph::preset_namagiri_k2000_phrase(),
                 PatchGraph::preset_genesis_1996_crt(),
                 PatchGraph::preset_nlc_cmos_polyrhythm(),
+                PatchGraph::preset_beater_bessel_sympathetic_rig(),
             ] {
                 studio.graph = graph;
                 for index in 0..usize::from(graph.node_count) {
@@ -4127,6 +4696,10 @@ mod tests {
                 PatchGraph::preset_nlc_cmos_polyrhythm(),
                 PatchLayoutMode::RightSplit,
             ),
+            (
+                PatchGraph::preset_beater_bessel_sympathetic_rig(),
+                PatchLayoutMode::RightWindow,
+            ),
         ] {
             let saved = PatchSettings::from_graph(&preset, mode);
             assert!(!saved.is_default());
@@ -4136,9 +4709,62 @@ mod tests {
             let restored: PatchSettings = serde_json::from_str(&json).unwrap();
             assert_eq!(saved, restored);
             let rebuilt = restored.to_graph();
+            assert_eq!(rebuilt.nodes[..usize::from(rebuilt.node_count)], preset.nodes[..usize::from(preset.node_count)]);
+            assert_eq!(rebuilt.cables[..usize::from(rebuilt.cable_count)], preset.cables[..usize::from(preset.cable_count)]);
             assert_eq!(rebuilt.node_count, preset.node_count);
             assert_eq!(rebuilt.cable_count, preset.cable_count);
             assert!(!rebuilt.has_combinational_cycle);
+        }
+    }
+
+    #[test]
+    fn percussion_stored_parameters_reject_invalid_values_without_sanitizing() {
+        let graph = PatchGraph::preset_beater_bessel_sympathetic_rig();
+        let original = PatchSettings::from_graph(&graph, PatchLayoutMode::RightSplit);
+        for invalid in [f32::NAN, f32::INFINITY, 1800.1, 21.9] {
+            let mut settings = original.clone();
+            let StoredModule::BesselMembrane { base_hz, .. } = &mut settings.nodes[2].module else { panic!("membrane preset") };
+            *base_hz = invalid;
+            assert!(!settings.is_valid());
+            assert!(settings.to_graph().compile_error.is_some());
+        }
+        let mut settings = original.clone();
+        let StoredModule::BeaterImpulse { params, .. } = &mut settings.nodes[0].module else { panic!("beater preset") };
+        params.feedback = -0.1;
+        assert!(!settings.is_valid());
+        let mut settings = original;
+        let StoredModule::BesselMembrane { params, .. } = &mut settings.nodes[2].module else { panic!("membrane preset") };
+        params.shell_reflect = f32::NAN;
+        assert!(!settings.is_valid());
+    }
+
+    #[test]
+    fn percussion_inspector_preserves_valid_pitch_extremes_and_discloses_pickup_stereo() {
+        for width in [800.0, 1280.0] {
+            for module in [
+                PatchModule::BesselMembrane { base_hz: 22.0, params: Default::default() },
+                PatchModule::BesselMembrane { base_hz: 1800.0, params: Default::default() },
+                PatchModule::BeaterImpulse { base_hz: 24.0, params: Default::default() },
+                PatchModule::BeaterImpulse { base_hz: 3200.0, params: Default::default() },
+            ] {
+                let ctx = egui::Context::default();
+                let mut studio = PatchStudioUi { layout: PatchLayoutMode::RightSplit, ..Default::default() };
+                studio.graph.node_count = 1;
+                studio.graph.nodes[0].id = 1;
+                studio.graph.nodes[0].module = module;
+                studio.selected_node = Some(1);
+                assert!(studio.graph.compile());
+                for _ in 0..3 {
+                    let (output, actions, _) = studio_frame(&ctx, &mut studio, egui::vec2(width, 840.0), Vec::new());
+                    assert!(!actions.graph_changed);
+                    assert_eq!(studio.graph.nodes[0].module, module);
+                    assert!(studio.snapshot().is_valid());
+                    if matches!(module, PatchModule::BesselMembrane { .. }) {
+                        assert!(output.shapes.iter().any(|shape| matches!(&shape.shape,
+                            egui::Shape::Text(text) if text.galley.job.text.contains("Center pickup is left; rim pickup is right"))));
+                    }
+                }
+            }
         }
     }
 

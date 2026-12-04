@@ -1,5 +1,7 @@
 //! Shared hardware-studio presentation for the tracker, inspectors, and native patch window.
-use eframe::egui::{self, Color32, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, Margin, Stroke, TextStyle};
+use eframe::egui::{self, Color32, CornerRadius, FontId, Margin, Stroke, TextStyle};
+#[cfg(not(target_os = "android"))]
+use eframe::egui::{FontData, FontDefinitions, FontFamily};
 
 pub const BG_CHASSIS: Color32 = Color32::from_rgb(17, 21, 26);
 pub const BG_WELL: Color32 = Color32::from_rgb(11, 14, 18);

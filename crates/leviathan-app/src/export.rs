@@ -235,6 +235,7 @@ fn render(
     project.instruments.opm.apply(&mut rack);
     project.instruments.jungle.apply(&mut rack);
     project.instruments.splice.apply(&mut rack);
+    project.instruments.perc.apply(&mut rack);
     rack.set_routing(project.instruments.routing);
     rack.reset_voices();
     rack.set_bender_params(project.bender_params);

@@ -11,6 +11,7 @@ pub fn draw_lane_patch_inspector(
     calibrated: bool,
     native_fm: bool,
     grain_sampler: bool,
+    perc_engine: crate::perc_ui::Engine,
 ) -> bool {
     let defaults = |machine| {
         if calibrated {
@@ -40,7 +41,7 @@ pub fn draw_lane_patch_inspector(
                 dirty = true;
             }
         });
-        let spec = patch.machine.spec();
+        let spec = crate::perc_ui::macro_spec(patch.machine, perc_engine);
         if native_fm && spec.kind == leviathan_dsp::MachineKind::FourOpFm {
             ui.label("Use the OPM register editor for this lane. Legacy macro values are stored but inactive.");
             return;
@@ -48,7 +49,7 @@ pub fn draw_lane_patch_inspector(
         let grain = grain_sampler && spec.kind == leviathan_dsp::MachineKind::VarSampler;
         for slot in 0..SOUND_PARAMS {
             ui.add_enabled_ui(!grain || (3..=5).contains(&slot), |ui| {
-                dirty |= param_ui::draw_macro(ui, spec, slot, &mut patch.params[slot], None);
+                dirty |= param_ui::draw_macro(ui, &spec, slot, &mut patch.params[slot], None);
             });
         }
     });

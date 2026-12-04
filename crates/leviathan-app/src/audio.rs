@@ -60,6 +60,7 @@ pub enum AudioCommand {
     SetOpm(crate::opm_ui::OpmSettings),
     SetJungle(crate::jungle_ui::JungleSettings),
     SetSplice(crate::splice_ui::SpliceSettings),
+    SetPerc(crate::perc_ui::PercSettings),
     SetPatchGraph(leviathan_dsp::patchbay::PatchGraph),
     SetRackRouting(RackRouting),
     SetLanWord(Option<u8>),
@@ -163,6 +164,7 @@ pub struct AudioProject {
     opm: crate::opm_ui::OpmSettings,
     jungle: crate::jungle_ui::JungleSettings,
     splice: crate::splice_ui::SpliceSettings,
+    perc: crate::perc_ui::PercSettings,
     patch_graph: leviathan_dsp::patchbay::PatchGraph,
     routing: RackRouting,
     shader_route: shader_bus::Route,
@@ -199,6 +201,7 @@ impl AudioProject {
             opm: project.instruments.opm,
             jungle: project.instruments.jungle,
             splice: project.instruments.splice,
+            perc: project.instruments.perc,
             patch_graph: project.instruments.patch_studio.to_graph(),
             routing: project.instruments.routing,
             shader_route: project.instruments.shader_bus.route,
@@ -576,6 +579,7 @@ impl RtAudioWorker {
                 AudioCommand::SetOpm(settings) => settings.apply(&mut self.synth),
                 AudioCommand::SetJungle(settings) => settings.apply(&mut self.synth),
                 AudioCommand::SetSplice(settings) => settings.apply(&mut self.synth),
+                AudioCommand::SetPerc(settings) => settings.apply(&mut self.synth),
                 AudioCommand::SetPatchGraph(graph) => { let _ = self.patch_host.set_graph(graph); }
                 AudioCommand::SetLanWord(word) => {
                     self.lan_word = word;
@@ -683,6 +687,7 @@ impl RtAudioWorker {
                     project.opm.apply(&mut self.synth);
                     project.jungle.apply(&mut self.synth);
                     project.splice.apply(&mut self.synth);
+                    project.perc.apply(&mut self.synth);
                     self.patch_host.reset_transport();
                     let _ = self.patch_host.set_graph(project.patch_graph);
                     self.synth.set_routing(project.routing);
@@ -3451,6 +3456,78 @@ mod tests {
     }
 
     #[test]
+    fn percussion_modes_save_reload_and_match_native_wav_at_all_export_rates() {
+        use leviathan_dsp::{beater_impulse::BeaterPreset, bessel_membrane::MembranePreset, MachineKind};
+        let ctx = eframe::CreationContext::_new_kittest(eframe::egui::Context::default());
+        let app = crate::LeviathanApp::with_audio(&ctx, |_, _, _, _, _| Err("Offline".into()));
+        let make = || {
+            let mut project = app.project_snapshot();
+            project.bpm = 240.0;
+            project.patterns[0] = Pattern { length: 4, ..Pattern::default() };
+            project.master_send = 0.0;
+            project.instruments.perc.test_bessel(0, MembranePreset::TightFieldSnare);
+            project.instruments.perc.test_beater(1, BeaterPreset::XorGlitchTick);
+            // A configured backend on another machine must still work on PERC-locked steps.
+            project.instruments.perc.test_beater(2, BeaterPreset::SubPunchClick);
+            for lane in 0..3 {
+                project.lane_patches[lane] = LanePatch::for_machine(
+                    if lane == 2 { MachineKind::KickDrum } else { MachineKind::ElectroPerc }
+                );
+                for row in 0..4 {
+                    let mut cell = NoteCell {
+                        active: true, midi: 36 + (lane * 9 + row) as u8,
+                        velocity: 80 + (row * 9) as u8,
+                        gate_fraction: 1.0, retrig: if row == 1 { 3 } else { 1 },
+                        ..NoteCell::default()
+                    };
+                    if lane == 2 && row % 2 == 0 { cell.lock.machine = MachineKind::ElectroPerc as i16; }
+                    if row == 2 {
+                        cell.lock.mask = (1 << 0) | (1 << 5);
+                        cell.lock.values[0] = 0.8;
+                        cell.lock.values[5] = 0.2;
+                    }
+                    project.patterns[0].lanes[lane][row] = cell;
+                }
+            }
+            project
+        };
+        let dir = std::env::temp_dir().join(format!("leviathan-percussion-export-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let project_path = dir.join("percussion.leviathan.json");
+        crate::project::save(&project_path, make()).unwrap();
+        let loaded = crate::project::load(&project_path).unwrap();
+        assert_eq!(loaded.instruments.perc, make().instruments.perc);
+        for rate in crate::export::SAMPLE_RATES {
+            let frames = (loaded.patterns[0].duration_beats() * 60.0 * f64::from(rate) / loaded.bpm).floor() as usize - 1;
+            let before = render_test_project_live_at(&make(), f64::from(rate), frames, frames);
+            let after = render_test_project_live_at(&loaded, f64::from(rate), frames, frames);
+            assert_eq!(before, after, "save/reload at {rate} Hz");
+            let destination = dir.join(format!("percussion-{rate}.wav"));
+            ExportJob::start(
+                crate::project::load(&project_path).unwrap(), false,
+                ExportRequest {
+                    destination: destination.clone(),
+                    settings: ExportSettings {
+                        encoding: WavEncoding::Float32, sample_rate: rate,
+                        tail_seconds: 0.01, ..ExportSettings::default()
+                    },
+                },
+            ).unwrap().finish().unwrap();
+            let wav = std::fs::read(&destination).unwrap();
+            let data = wav.windows(4).position(|w| w == b"data").unwrap() + 8;
+            assert!(wav.len() >= data + frames * 8);
+            let mut energy = 0.0f64;
+            for (index, bytes) in wav[data..data + frames * 8].chunks_exact(8).enumerate() {
+                let sample = (f32::from_le_bytes(bytes[..4].try_into().unwrap()), f32::from_le_bytes(bytes[4..].try_into().unwrap()));
+                assert_eq!(before[index], sample, "native WAV at {rate} Hz frame {index}");
+                energy += f64::from(sample.0 * sample.0 + sample.1 * sample.1);
+            }
+            assert!(energy > 0.1, "PERC render must be audible at {rate} Hz");
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
     fn every_voice_option_survives_save_and_reload_sample_for_sample() {
         use crate::project;
         use leviathan_dsp::otis_kit::{FilterTaper, VelocityCurve};
@@ -3513,6 +3590,8 @@ mod tests {
             instruments.jungle.test_cyclic(5);
             instruments.splice.test_enabled(2);
             instruments.splice.test_note_tracking(2);
+            instruments.perc.test_bessel(0, leviathan_dsp::bessel_membrane::MembranePreset::TightFieldSnare);
+            instruments.perc.test_beater(1, leviathan_dsp::beater_impulse::BeaterPreset::XorGlitchTick);
             instruments.note_gates.enabled = coin();
             let kit_lane = &mut instruments.kit.lanes[4];
             kit_lane.raw_output = coin();
