@@ -1,0 +1,1640 @@
+// SPDX-License-Identifier: BSD-3-Clause
+//! Modular Patch Studio data model and deterministic graph compiler.
+//! The runtime consumes compiled delayed_cables flags explicitly; execution
+//! order never implicitly selects which feedback cable receives a delay.
+use crate::bytebus_lab::{
+    AdapterParams, ClockSource, ConverterParams, CounterRunMode, LatticeJumpMode, Lookup2Family,
+    LookupFamily, NamagiriParams, SwitchMode,
+};
+use crate::crt_speaker::CrtModel;
+use crate::dac::{ConverterProfile, CzRange};
+use crate::genesis_board::BoardModel;
+use crate::genesis_dac::PcmMode;
+use crate::k2000::K2000Preset;
+use crate::seance::{CrossMode, FftSize, MAX_FREEZE_SLOTS};
+use leviathan_core::NUM_LANES;
+
+pub const MAX_PATCH_NODES: usize = 16;
+pub const MAX_PATCH_CABLES: usize = 48;
+pub const MAX_SEANCE_SLOTS: usize = 2;
+pub const MAX_K2000_SLOTS: usize = 2;
+pub const MAX_ES5505_SLOTS: usize = 2;
+pub const MAX_CRT_SLOTS: usize = 2;
+/// Bounded editor coordinates keep saved layouts renderable on every host.
+pub const MAX_PATCH_POSITION: f32 = 1_000_000.0;
+/// Maximum frames recorded by `OtisCapture` on the host before slot commit (`8` beats at 120 BPM @ 48k = 192,000 frames).
+pub const OTIS_CAPTURE_MAX_FRAMES: usize = 192_000;
+
+/// Port signal domain for visual color-coding and type-safe patching.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SignalKind {
+    Audio,
+    Cv,
+    Gate,
+    ByteBus,
+}
+
+/// Source endpoint on a patch cable (either from the Tracker Left Rail or a Patchbay Node).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PatchSource {
+    LaneAudio(u8),
+    LanePitch(u8),
+    LaneGate(u8),
+    LaneVel(u8),
+    TransportClock,
+    TransportReset,
+    TransportRun,
+    TransportFill,
+    TrackerByteBus,
+    AutomationZ,
+    AutomationRoll,
+    AutomationFeedback,
+    KitAudio,
+    NodeOut { node_id: u16, port: u8 },
+}
+
+/// Destination endpoint on a patch cable (either a Patchbay Node input or Tracker/Mix Right Rail).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PatchDest {
+    NodeIn { node_id: u16, port: u8 },
+    LaneAudioReturn(u8),
+    LanePitchMod(u8),
+    LaneGateOverride(u8),
+    LaneByteBus(u8),
+    MasterAuxReturn,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PatchCable {
+    pub source: PatchSource,
+    pub dest: PatchDest,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum OtisCaptureSource {
+    #[default]
+    ExternalIn,
+    KitOut,
+    InPlusKit,
+}
+
+/// Compact inline expander slot configuration inside a `SeanceRow` patchbay module.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum SeanceSlotConfig {
+    Off,
+    Freeze {
+        active: bool,
+        drift: f32,
+    },
+    Scramble {
+        range_semitones: f32,
+        hold_frames: u8,
+        phase_diffuse: f32,
+    },
+    Cross {
+        mode: CrossMode,
+        depth: f32,
+        smooth: f32,
+    },
+    Wipe {
+        wipe: f32,
+        soft: f32,
+    },
+    Bridge {
+        thresh_dbfs: f32,
+        hyst_db: f32,
+        slew_ms: f32,
+    },
+}
+
+impl Default for SeanceSlotConfig {
+    fn default() -> Self {
+        Self::Off
+    }
+}
+
+/// Saved module catalog, including variants that remain editable draft nodes.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum PatchModule {
+    // --- SeanceLab Spectral Suite (Core + 4 inline expander slots) ---
+    Seance {
+        size: FftSize,
+        seed: u16,
+        mix: f32,
+        slots: [SeanceSlotConfig; 4],
+    },
+    // --- ByteBusLab 15-Module Suite ---
+    BbRegister {
+        seed: u8,
+        source: ClockSource,
+        rate_hz: f32,
+    },
+    BbConverter {
+        params: ConverterParams,
+    },
+    BbAdapter {
+        params: AdapterParams,
+        source: ClockSource,
+        rate_hz: f32,
+    },
+    BbLookup {
+        family: LookupFamily,
+        shape: f32,
+        phase: f32,
+        seed: u8,
+        jump_bit: u8,
+    },
+    BbLookup2 {
+        family: Lookup2Family,
+        shape: f32,
+        b_word: u8,
+    },
+    BbSwitch {
+        mode: SwitchMode,
+        sel_bit: u8,
+        b_word: u8,
+        c_word: u8,
+    },
+    BbCounter {
+        mode: CounterRunMode,
+        inc: u8,
+        modulus: u16,
+        seed: u8,
+        source: ClockSource,
+        rate_hz: f32,
+    },
+    BbCounter2 {
+        n: u8,
+        d: u8,
+        seed: u8,
+        source: ClockSource,
+        rate_hz: f32,
+    },
+    BbPipeline {
+        delay: u8,
+        spread: u8,
+        loop_on: bool,
+        source: ClockSource,
+        rate_hz: f32,
+    },
+    BbFan {
+        length: u8,
+        count_down: bool,
+        seed: u8,
+        hold_unselected: bool,
+        glitch: bool,
+        source: ClockSource,
+        rate_hz: f32,
+    },
+    BbLattice {
+        steps: [f32; 16],
+        jump_mode: LatticeJumpMode,
+        dir_h_down: bool,
+        dir_v_down: bool,
+        slew_a_s: f32,
+        slew_b_s: f32,
+        seed: u8,
+        source: ClockSource,
+        rate_hz: f32,
+    },
+    BbParallelSum {
+        mask: u8,
+        xnor_sense: bool,
+        threshold_v: f32,
+        weights: [f32; 8],
+        hot: bool,
+        seed: u8,
+        source: ClockSource,
+        rate_hz: f32,
+    },
+    BbWheel {
+        loop_length: u8,
+        offset: u8,
+        stride: u8,
+        seed: u8,
+        source: ClockSource,
+        rate_hz: f32,
+    },
+    BbRoulette {
+        f_max_hz: f32,
+        filter_kohm: f32,
+        cap_scale: f32,
+    },
+    BbNamagiri {
+        params: NamagiriParams,
+        source: ClockSource,
+        rate_hz: f32,
+    },
+    // --- Standalone Synthesizers & Hardware Processors Wired Live ---
+    K2000Vast {
+        preset: K2000Preset,
+        mono: bool,
+        portamento_keys_s: f32,
+        gain: f32,
+    },
+    Es5505Chip {
+        bank: u8,
+        clock_scale: f32,
+        cutoff: f32,
+        loop_on: bool,
+        gain: f32,
+    },
+    PvxVoice {
+        wave_mix: f32,
+        cutoff: f32,
+        resonance: f32,
+        drive: f32,
+        bandpass: bool,
+        decay: f32,
+    },
+    GenesisPcmDac {
+        mode: PcmMode,
+    },
+    GenesisBoard {
+        model: BoardModel,
+    },
+    CrtSpeaker {
+        model: CrtModel,
+    },
+    DacStage {
+        profile: ConverterProfile,
+        clock_hold: f32,
+        drive: f32,
+    },
+    OtisCapture {
+        slot: u8, // 0..7 (`Slot 1..=8`)
+        beats: f32,
+        source: OtisCaptureSource,
+        gain: f32,
+        arm_latch: u32, // incremented by UI button to trigger one-shot arm
+    },
+}
+
+impl PatchModule {
+    /// The saved parameter contract is checked before an audio host sees it.
+    /// Processor clamps are a final safeguard, not silent project conversion.
+    pub fn valid_parameters(&self) -> bool {
+        use PatchModule::*;
+        let range = |x: f32, lo: f32, hi: f32| x.is_finite() && (lo..=hi).contains(&x);
+        let unit = |x| range(x, 0.0, 1.0);
+        let clock = |hz| range(hz, 0.125, 2048.0);
+        match *self {
+            Seance {
+                seed, mix, slots, ..
+            } => {
+                seed < 1000
+                    && unit(mix)
+                    && slots.iter().all(|slot| match *slot {
+                        SeanceSlotConfig::Off => true,
+                        SeanceSlotConfig::Freeze { drift, .. } => unit(drift),
+                        SeanceSlotConfig::Scramble {
+                            range_semitones,
+                            hold_frames,
+                            phase_diffuse,
+                        } => {
+                            range(range_semitones, 0.0, 12.0)
+                                && (1..=64).contains(&hold_frames)
+                                && unit(phase_diffuse)
+                        }
+                        SeanceSlotConfig::Cross { depth, smooth, .. } => {
+                            unit(depth) && unit(smooth)
+                        }
+                        SeanceSlotConfig::Wipe { wipe, soft } => {
+                            range(wipe, -1.0, 1.0) && unit(soft)
+                        }
+                        SeanceSlotConfig::Bridge {
+                            thresh_dbfs,
+                            hyst_db,
+                            slew_ms,
+                        } => {
+                            range(thresh_dbfs, -72.0, 0.0)
+                                && range(hyst_db, 0.0, 24.0)
+                                && range(slew_ms, 0.0, 250.0)
+                        }
+                    })
+            }
+            BbRegister { rate_hz, .. } => clock(rate_hz),
+            BbCounter {
+                modulus, rate_hz, ..
+            } => (2..=256).contains(&modulus) && clock(rate_hz),
+            BbCounter2 { n, d, rate_hz, .. } => {
+                (1..=16).contains(&n) && (1..=64).contains(&d) && clock(rate_hz)
+            }
+            BbPipeline {
+                delay,
+                spread,
+                rate_hz,
+                ..
+            } => (1..=64).contains(&delay) && spread <= 8 && clock(rate_hz),
+            BbFan {
+                length,
+                seed,
+                rate_hz,
+                ..
+            } => (1..=32).contains(&length) && seed < 32 && clock(rate_hz),
+            BbWheel {
+                loop_length,
+                offset,
+                stride,
+                rate_hz,
+                ..
+            } => loop_length <= 24 && offset < 24 && (1..=3).contains(&stride) && clock(rate_hz),
+            BbConverter { params: p } => {
+                range(p.adc_gain, -4.0, 4.0)
+                    && range(p.adc_offset_v, -10.0, 10.0)
+                    && range(p.dac_gain, -4.0, 4.0)
+                    && range(p.dac_offset_v, -10.0, 10.0)
+            }
+            BbAdapter {
+                params: p, rate_hz, ..
+            } => range(p.cz_track_pct, -50.0, 50.0) && clock(rate_hz),
+            BbLookup {
+                shape,
+                phase,
+                jump_bit,
+                ..
+            } => range(shape, 0.0, 64.0) && range(phase, -1.0, 1.0) && jump_bit < 8,
+            BbLookup2 { shape, .. } => range(shape, 0.0, 64.0),
+            BbSwitch { sel_bit, .. } => sel_bit < 8,
+            BbLattice {
+                steps,
+                slew_a_s,
+                slew_b_s,
+                rate_hz,
+                ..
+            } => {
+                steps.iter().all(|&x| range(x, -10.0, 10.0))
+                    && range(slew_a_s, 0.0005, 0.5)
+                    && range(slew_b_s, 0.0005, 0.5)
+                    && clock(rate_hz)
+            }
+            BbParallelSum {
+                threshold_v,
+                weights,
+                rate_hz,
+                ..
+            } => {
+                weights.iter().all(|&x| range(x, -1.0, 1.0))
+                    && range(threshold_v, -5.0, 5.0)
+                    && clock(rate_hz)
+            }
+            BbRoulette {
+                f_max_hz,
+                filter_kohm,
+                cap_scale,
+            } => {
+                range(f_max_hz, 1.0, 20_000.0)
+                    && range(filter_kohm, 0.0, 100.0)
+                    && range(cap_scale, 0.1, 10.0)
+            }
+            BbNamagiri {
+                params: p, rate_hz, ..
+            } => {
+                range(p.radius, 0.0, 0.97)
+                    && unit(p.angle_turns)
+                    && (1..=32).contains(&p.depth)
+                    && p.root_midi <= 127
+                    && (1..=96).contains(&p.span_semi)
+                    && unit(p.thresh)
+                    && range(p.settle_v, 0.001, 10.0)
+                    && clock(rate_hz)
+            }
+            K2000Vast {
+                portamento_keys_s,
+                gain,
+                ..
+            } => range(portamento_keys_s, 0.0, 3000.0) && range(gain, 0.0, 2.0),
+            Es5505Chip {
+                bank,
+                clock_scale,
+                cutoff,
+                gain,
+                ..
+            } => bank < 4 && range(clock_scale, 0.25, 2.0) && unit(cutoff) && range(gain, 0.0, 3.0),
+            PvxVoice {
+                wave_mix,
+                cutoff,
+                resonance,
+                drive,
+                decay,
+                ..
+            } => [wave_mix, cutoff, resonance, drive, decay]
+                .into_iter()
+                .all(unit),
+            DacStage {
+                profile,
+                clock_hold,
+                drive,
+            } => {
+                unit(clock_hold)
+                    && range(drive, 0.1, 8.0)
+                    && match profile {
+                        ConverterProfile::CzProvisional { track, .. } => unit(track),
+                        ConverterProfile::R2rOffset { skew } => unit(skew),
+                        ConverterProfile::LinearSigned { bits } => (4..=16).contains(&bits),
+                        _ => true,
+                    }
+            }
+            GenesisPcmDac {
+                mode: PcmMode::Pcm8 {
+                    rate_hz, jitter, ..
+                },
+            } => range(rate_hz, 2000.0, 32000.0) && unit(jitter),
+            OtisCapture {
+                beats, gain, slot, ..
+            } => slot < 8 && range(beats, 0.5, 16.0) && range(gain, 0.0, 2.0),
+            GenesisPcmDac { .. } | GenesisBoard { .. } | CrtSpeaker { .. } => true,
+        }
+    }
+    pub const fn badge(&self) -> &'static str {
+        match self {
+            Self::Seance { .. } => "SEANCE",
+            Self::BbRegister { .. } => "REG",
+            Self::BbConverter { .. } => "CONV",
+            Self::BbAdapter { .. } => "ADAPT",
+            Self::BbLookup { .. } => "LKUP",
+            Self::BbLookup2 { .. } => "LKUP2",
+            Self::BbSwitch { .. } => "SWCH",
+            Self::BbCounter { .. } => "CNT",
+            Self::BbCounter2 { .. } => "CNT2",
+            Self::BbPipeline { .. } => "PIPE",
+            Self::BbFan { .. } => "FAN32",
+            Self::BbLattice { .. } => "LAT4X4",
+            Self::BbParallelSum { .. } => "PSUM",
+            Self::BbWheel { .. } => "WHEEL",
+            Self::BbRoulette { .. } => "ROUL",
+            Self::BbNamagiri { .. } => "NAMA",
+            Self::K2000Vast { .. } => "K2000",
+            Self::Es5505Chip { .. } => "ES5505",
+            Self::PvxVoice { .. } => "PVX-IN",
+            Self::GenesisPcmDac { .. } => "GENDAC",
+            Self::GenesisBoard { .. } => "GENBRD",
+            Self::CrtSpeaker { .. } => "CRTTV",
+            Self::DacStage { .. } => "DACSTG",
+            Self::OtisCapture { .. } => "OTCAP",
+        }
+    }
+
+    pub const fn title(&self) -> &'static str {
+        match self {
+            Self::Seance { .. } => "Séance STFT + Expanders",
+            Self::BbRegister { .. } => "Clocked Register",
+            Self::BbConverter { .. } => "ADC / DAC Converter",
+            Self::BbAdapter { .. } => "Format & Bit Adapter",
+            Self::BbLookup { .. } => "Lookup (10 Families)",
+            Self::BbLookup2 { .. } => "Lookup2 (Logic/Math/Walsh)",
+            Self::BbSwitch { .. } => "Switch (Select/Bits/Mix)",
+            Self::BbCounter { .. } => "Counter (Loop/1-Shot/Pend)",
+            Self::BbCounter2 { .. } => "Counter 2 (N/D Polymeter)",
+            Self::BbPipeline { .. } => "Pipeline (Delay/Spread)",
+            Self::BbFan { .. } => "Fan (32-Way Router)",
+            Self::BbLattice { .. } => "Lattice (4x4 XY Bindubba)",
+            Self::BbParallelSum { .. } => "Parallel Sum (8-Tap FIR)",
+            Self::BbWheel { .. } => "Wheel (24-Stage Pseudo)",
+            Self::BbRoulette { .. } => "Roulette (PLL Coast VCO)",
+            Self::BbNamagiri { .. } => "Namagiri (Ramanujan CF)",
+            Self::K2000Vast { .. } => "K2000 31-Alg V.A.S.T.",
+            Self::Es5505Chip { .. } => "ES5505 Register Chip",
+            Self::PvxVoice { .. } => "PVX Ext-Audio Filter Voice",
+            Self::GenesisPcmDac { .. } => "Genesis Host PCM DAC",
+            Self::GenesisBoard { .. } => "Genesis Board (VA2/VA6/M2)",
+            Self::CrtSpeaker { .. } => "CRT TV Speaker (13\"/20\")",
+            Self::DacStage { .. } => "DAC Stage (YM/CZ/Linear)",
+            Self::OtisCapture { .. } => "Otis Capture (Kit Looper)",
+        }
+    }
+
+    /// True if this node's `ByteBus` output is clocked/latching and therefore safe to break a cycle
+    /// via 1-sample wire delay (matching Rack's 1-sample cable hop for feedback loops).
+    pub const fn is_latching_bus_sender(&self) -> bool {
+        matches!(
+            self,
+            Self::Seance { .. }
+                | Self::BbRegister { .. }
+                | Self::BbAdapter { .. }
+                | Self::BbCounter { .. }
+                | Self::BbCounter2 { .. }
+                | Self::BbPipeline { .. }
+                | Self::BbLattice { .. }
+                | Self::BbParallelSum { .. }
+                | Self::BbWheel { .. }
+                | Self::BbRoulette { .. }
+                | Self::BbNamagiri { .. }
+        )
+    }
+
+    pub const fn input_ports(&self) -> &'static [(&'static str, SignalKind)] {
+        match self {
+            Self::Seance { .. } => &[
+                ("In A", SignalKind::Audio),
+                ("Ref B", SignalKind::Audio),
+                ("Reset", SignalKind::Gate),
+                ("Mask", SignalKind::ByteBus),
+            ],
+            Self::BbRegister { .. } => &[
+                ("Bus In", SignalKind::ByteBus),
+                ("Clock", SignalKind::Gate),
+                ("Reset", SignalKind::Gate),
+            ],
+            Self::BbConverter { .. } => &[
+                ("Mono (L+R)/2", SignalKind::Audio),
+                ("Bus In", SignalKind::ByteBus),
+                ("Clock", SignalKind::Gate),
+            ],
+            Self::BbAdapter { .. } => &[
+                ("Bus In", SignalKind::ByteBus),
+                ("Clock", SignalKind::Gate),
+                ("Reset", SignalKind::Gate),
+            ],
+            Self::BbLookup { .. } => &[
+                ("Bus In", SignalKind::ByteBus),
+                ("Mono (L+R)/2", SignalKind::Audio),
+                ("Jump", SignalKind::Gate),
+                ("Shape CV", SignalKind::Cv),
+            ],
+            Self::BbLookup2 { .. } => &[
+                ("Bus A", SignalKind::ByteBus),
+                ("Bus B", SignalKind::ByteBus),
+                ("Shape CV", SignalKind::Cv),
+            ],
+            Self::BbSwitch { .. } => &[
+                ("Bus A", SignalKind::ByteBus),
+                ("Bus B", SignalKind::ByteBus),
+                ("Bus C", SignalKind::ByteBus),
+            ],
+            Self::BbCounter { .. } => &[
+                ("Inc Bus", SignalKind::ByteBus),
+                ("Clock", SignalKind::Gate),
+                ("Reset", SignalKind::Gate),
+            ],
+            Self::BbCounter2 { .. } => &[
+                ("Ratio Bus", SignalKind::ByteBus),
+                ("Clock", SignalKind::Gate),
+                ("Reset", SignalKind::Gate),
+            ],
+            Self::BbPipeline { .. } => &[
+                ("Bus In", SignalKind::ByteBus),
+                ("Loop", SignalKind::Gate),
+                ("Clock", SignalKind::Gate),
+                ("Reset", SignalKind::Gate),
+            ],
+            Self::BbFan { .. } => &[
+                ("Com (L+R)/2", SignalKind::Audio),
+                ("Addr Bus", SignalKind::ByteBus),
+                ("Clock", SignalKind::Gate),
+                ("Reset", SignalKind::Gate),
+            ],
+            Self::BbLattice { .. } => &[
+                ("H Clk", SignalKind::Gate),
+                ("V Clk", SignalKind::Gate),
+                ("Jump H", SignalKind::Gate),
+                ("Jump V", SignalKind::Gate),
+                ("Bus Jmp", SignalKind::ByteBus),
+                ("Reset", SignalKind::Gate),
+            ],
+            Self::BbParallelSum { .. } => &[
+                ("Inject (L+R)/2", SignalKind::Audio),
+                ("Mask Bus", SignalKind::ByteBus),
+                ("Clock", SignalKind::Gate),
+                ("Reset", SignalKind::Gate),
+            ],
+            Self::BbWheel { .. } => &[
+                ("Capture", SignalKind::Gate),
+                ("Clock", SignalKind::Gate),
+                ("Reset", SignalKind::Gate),
+            ],
+            Self::BbRoulette { .. } => &[
+                ("Track (L+R)/2", SignalKind::Audio),
+                ("Spin Gate", SignalKind::Gate),
+                ("Div Clk", SignalKind::Gate),
+                ("Range CV", SignalKind::Cv),
+                ("Reset", SignalKind::Gate),
+            ],
+            Self::BbNamagiri { .. } => &[
+                ("Clock", SignalKind::Gate),
+                ("Reset", SignalKind::Gate),
+                ("Step Bus", SignalKind::ByteBus),
+                ("Angle CV", SignalKind::Cv),
+            ],
+            Self::K2000Vast { .. } => &[
+                ("V/Oct", SignalKind::Cv),
+                ("Gate", SignalKind::Gate),
+                ("Vel", SignalKind::Cv),
+                ("Audio In", SignalKind::Audio),
+                ("Mod CV", SignalKind::Cv),
+                ("ByteBus", SignalKind::ByteBus),
+            ],
+            Self::Es5505Chip { .. } => &[
+                ("V/Oct", SignalKind::Cv),
+                ("Gate", SignalKind::Gate),
+                ("Vel", SignalKind::Cv),
+                ("Patch Bus", SignalKind::ByteBus),
+            ],
+            Self::PvxVoice { .. } => &[
+                ("V/Oct", SignalKind::Cv),
+                ("Gate", SignalKind::Gate),
+                ("Vel", SignalKind::Cv),
+                ("Ext Audio", SignalKind::Audio),
+                ("Cut CV", SignalKind::Cv),
+            ],
+            Self::GenesisPcmDac { .. }
+            | Self::GenesisBoard { .. }
+            | Self::CrtSpeaker { .. }
+            | Self::DacStage { .. } => &[("Audio In", SignalKind::Audio)],
+            Self::OtisCapture { .. } => &[
+                ("Audio In", SignalKind::Audio),
+                ("Arm", SignalKind::Gate),
+                ("Clock", SignalKind::Gate),
+            ],
+        }
+    }
+
+    pub const fn output_ports(&self) -> &'static [(&'static str, SignalKind)] {
+        match self {
+            Self::Seance { .. } => &[
+                ("Audio", SignalKind::Audio),
+                ("Act Bus", SignalKind::ByteBus),
+            ],
+            Self::BbRegister { .. } | Self::BbSwitch { .. } | Self::BbPipeline { .. } => {
+                &[("Bus Out", SignalKind::ByteBus)]
+            }
+            Self::BbConverter { .. } => &[
+                ("ADC Bus", SignalKind::ByteBus),
+                ("DAC Out", SignalKind::Audio),
+            ],
+            Self::BbAdapter { .. } => &[
+                ("Bus Out", SignalKind::ByteBus),
+                ("Bipolar", SignalKind::Audio),
+                ("Level CV", SignalKind::Cv),
+                ("Trig", SignalKind::Gate),
+            ],
+            Self::BbLookup { .. } | Self::BbLookup2 { .. } => &[
+                ("Bus Out", SignalKind::ByteBus),
+                ("Audio", SignalKind::Audio),
+            ],
+            Self::BbCounter { .. } | Self::BbCounter2 { .. } => &[
+                ("Bus Out", SignalKind::ByteBus),
+                ("Carry", SignalKind::Gate),
+            ],
+            Self::BbFan { .. } => &[
+                ("Bus Out", SignalKind::ByteBus),
+                ("Com Out", SignalKind::Audio),
+                ("EOC", SignalKind::Gate),
+            ],
+            Self::BbLattice { .. } => &[
+                ("CV Out", SignalKind::Cv),
+                ("Inv CV", SignalKind::Cv),
+                ("Slew A", SignalKind::Cv),
+                ("Slew B", SignalKind::Cv),
+                ("Bus Out", SignalKind::ByteBus),
+            ],
+            Self::BbParallelSum { .. } => &[
+                ("Audio", SignalKind::Audio),
+                ("CV Out", SignalKind::Cv),
+                ("Bus Out", SignalKind::ByteBus),
+                ("Gate", SignalKind::Gate),
+            ],
+            Self::BbWheel { .. } => &[
+                ("Loop Bus", SignalKind::ByteBus),
+                ("Free Bus", SignalKind::ByteBus),
+                ("U DAC", SignalKind::Audio),
+                ("G Bell", SignalKind::Cv),
+                ("Loop Gate", SignalKind::Gate),
+            ],
+            Self::BbRoulette { .. } => &[
+                ("Lo Bus", SignalKind::ByteBus),
+                ("Hi Bus", SignalKind::ByteBus),
+                ("Result", SignalKind::ByteBus),
+                ("VCO Out", SignalKind::Audio),
+            ],
+            Self::BbNamagiri { .. } => &[
+                ("V/Oct", SignalKind::Cv),
+                ("Gate", SignalKind::Gate),
+                ("Vel", SignalKind::Cv),
+                ("Real", SignalKind::Cv),
+                ("Imag", SignalKind::Cv),
+                ("Phase", SignalKind::Cv),
+                ("Delta", SignalKind::Cv),
+                ("Conv", SignalKind::Gate),
+                ("EOC", SignalKind::Gate),
+                ("Bus Out", SignalKind::ByteBus),
+            ],
+            Self::K2000Vast { .. }
+            | Self::Es5505Chip { .. }
+            | Self::PvxVoice { .. }
+            | Self::GenesisPcmDac { .. }
+            | Self::GenesisBoard { .. }
+            | Self::CrtSpeaker { .. } => &[("Audio", SignalKind::Audio)],
+            Self::DacStage { .. } => &[
+                ("Audio", SignalKind::Audio),
+                ("Word (L+R)/2", SignalKind::ByteBus),
+            ],
+            Self::OtisCapture { .. } => &[("Rec", SignalKind::Gate), ("Done", SignalKind::Gate)],
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PatchNodeDef {
+    pub id: u16,
+    pub pos: [f32; 2],
+    pub bypassed: bool,
+    pub module: PatchModule,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GraphError {
+    Capacity,
+    Parameter,
+    NodeId,
+    Endpoint,
+    SignalType,
+    DuplicateCable,
+    MultipleWriters,
+    ProcessorCapacity,
+    CombinationalCycle,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PatchGraph {
+    pub enabled: bool,
+    pub aux_gain: f32,
+    pub node_count: u8,
+    pub nodes: [PatchNodeDef; MAX_PATCH_NODES],
+    pub cable_count: u8,
+    pub cables: [PatchCable; MAX_PATCH_CABLES],
+    /// Computed topological execution order of `nodes[0..node_count]`.
+    pub exec_order: [u8; MAX_PATCH_NODES],
+    pub has_combinational_cycle: bool,
+    /// Node-to-node cables that read the previous frame, independent of sort order.
+    pub delayed_cables: [bool; MAX_PATCH_CABLES],
+    pub compile_error: Option<GraphError>,
+}
+
+impl Default for PatchGraph {
+    fn default() -> Self {
+        let dummy = PatchNodeDef {
+            id: 0,
+            pos: [0.0_f32, 0.0_f32],
+            bypassed: false,
+            module: PatchModule::BbRegister {
+                seed: 0,
+                source: ClockSource::Auto,
+                rate_hz: 8.0_f32,
+            },
+        };
+        let dummy_cable = PatchCable {
+            source: PatchSource::TransportClock,
+            dest: PatchDest::MasterAuxReturn,
+        };
+        Self {
+            enabled: true,
+            aux_gain: 0.8_f32,
+            node_count: 0,
+            nodes: [dummy; MAX_PATCH_NODES],
+            cable_count: 0,
+            cables: [dummy_cable; MAX_PATCH_CABLES],
+            exec_order: core::array::from_fn(|i| i as u8),
+            has_combinational_cycle: false,
+            delayed_cables: [false; MAX_PATCH_CABLES],
+            compile_error: None,
+        }
+    }
+}
+
+impl PatchGraph {
+    #[inline]
+    pub fn is_empty(&self) -> bool {
+        !self.enabled || (self.node_count == 0 && self.cable_count == 0)
+    }
+
+    pub fn node_index(&self, id: u16) -> Option<usize> {
+        let n = usize::from(self.node_count).min(MAX_PATCH_NODES);
+        (0..n).find(|&i| self.nodes[i].id == id)
+    }
+
+    /// Validate before compiling. No invalid endpoint is silently skipped.
+    pub fn source_kind(&self, source: PatchSource) -> Option<SignalKind> {
+        use PatchSource::*;
+        use SignalKind::*;
+        match source {
+            LaneAudio(l) if (l as usize) < NUM_LANES => Some(Audio),
+            LanePitch(l) | LaneVel(l) if (l as usize) < NUM_LANES => Some(Cv),
+            LaneGate(l) if (l as usize) < NUM_LANES => Some(Gate),
+            KitAudio => Some(Audio),
+            TransportClock | TransportReset | TransportRun | TransportFill => Some(Gate),
+            TrackerByteBus => Some(ByteBus),
+            AutomationZ | AutomationRoll | AutomationFeedback => Some(Cv),
+            NodeOut { node_id, port } => self.node_index(node_id).and_then(|i| {
+                self.nodes[i]
+                    .module
+                    .output_ports()
+                    .get(port as usize)
+                    .map(|p| p.1)
+            }),
+            _ => None,
+        }
+    }
+    pub fn dest_kind(&self, dest: PatchDest) -> Option<SignalKind> {
+        use PatchDest::*;
+        use SignalKind::*;
+        match dest {
+            LaneAudioReturn(l) if (l as usize) < NUM_LANES => Some(Audio),
+            LanePitchMod(l) if (l as usize) < NUM_LANES => Some(Cv),
+            LaneGateOverride(l) if (l as usize) < NUM_LANES => Some(Gate),
+            LaneByteBus(l) if (l as usize) < NUM_LANES => Some(ByteBus),
+            MasterAuxReturn => Some(Audio),
+            NodeIn { node_id, port } => self.node_index(node_id).and_then(|i| {
+                self.nodes[i]
+                    .module
+                    .input_ports()
+                    .get(port as usize)
+                    .map(|p| p.1)
+            }),
+            _ => None,
+        }
+    }
+    fn validate_structure(&self) -> Result<(), GraphError> {
+        let n = self.node_count as usize;
+        let c = self.cable_count as usize;
+        if n > MAX_PATCH_NODES || c > MAX_PATCH_CABLES {
+            return Err(GraphError::Capacity);
+        }
+        if !self.aux_gain.is_finite() || !(0.0..=1.5).contains(&self.aux_gain) {
+            return Err(GraphError::Parameter);
+        }
+        for (i, node) in self.nodes[..n].iter().enumerate() {
+            if node.id == 0 || self.nodes[..i].iter().any(|other| other.id == node.id) {
+                return Err(GraphError::NodeId);
+            }
+            if node
+                .pos
+                .iter()
+                .any(|x| !x.is_finite() || x.abs() > MAX_PATCH_POSITION)
+                || !node.module.valid_parameters()
+            {
+                return Err(GraphError::Parameter);
+            }
+            if let PatchModule::Seance { slots, .. } = node.module {
+                if slots
+                    .iter()
+                    .filter(|s| matches!(s, SeanceSlotConfig::Freeze { .. }))
+                    .count()
+                    > MAX_FREEZE_SLOTS
+                {
+                    return Err(GraphError::ProcessorCapacity);
+                }
+            }
+        }
+        for (i, cable) in self.cables[..c].iter().enumerate() {
+            let src = self.source_kind(cable.source).ok_or(GraphError::Endpoint)?;
+            let dst = self.dest_kind(cable.dest).ok_or(GraphError::Endpoint)?;
+            if src != dst {
+                return Err(GraphError::SignalType);
+            }
+            if self.cables[..i].contains(cable) {
+                return Err(GraphError::DuplicateCable);
+            }
+            if matches!(dst, SignalKind::ByteBus | SignalKind::Gate)
+                && self.cables[..i]
+                    .iter()
+                    .any(|other| other.dest == cable.dest)
+            {
+                return Err(GraphError::MultipleWriters);
+            }
+        }
+        // Heavy processor capacity is part of the contract, not a runtime surprise.
+        for (kind, limit) in [
+            (0, MAX_SEANCE_SLOTS),
+            (1, MAX_K2000_SLOTS),
+            (2, MAX_ES5505_SLOTS),
+            (3, MAX_CRT_SLOTS),
+        ] {
+            let count = self.nodes[..n]
+                .iter()
+                .filter(|node| match kind {
+                    0 => matches!(node.module, PatchModule::Seance { .. }),
+                    1 => matches!(node.module, PatchModule::K2000Vast { .. }),
+                    2 => matches!(node.module, PatchModule::Es5505Chip { .. }),
+                    _ => matches!(node.module, PatchModule::CrtSpeaker { .. }),
+                })
+                .count();
+            if count > limit {
+                return Err(GraphError::ProcessorCapacity);
+            }
+        }
+        Ok(())
+    }
+    /// Compile deterministically by stable node id, not array placement.
+    /// Only latching ByteBus edges inside a directed cycle may be delayed.
+    /// A delayed edge always reads the previous frame in the future runtime.
+    pub fn compile(&mut self) -> bool {
+        self.delayed_cables = [false; MAX_PATCH_CABLES];
+        self.exec_order = [0; MAX_PATCH_NODES];
+        self.has_combinational_cycle = false;
+        self.compile_error = None;
+        if let Err(error) = self.validate_structure() {
+            self.compile_error = Some(error);
+            return false;
+        }
+        let n = self.node_count as usize;
+        let c = self.cable_count as usize;
+        let mut reach = [[false; MAX_PATCH_NODES]; MAX_PATCH_NODES];
+        let mut edges = [None; MAX_PATCH_CABLES];
+        for (ci, edge) in self.cables[..c].iter().enumerate() {
+            if let (
+                PatchSource::NodeOut { node_id: src, port },
+                PatchDest::NodeIn { node_id: dst, .. },
+            ) = (edge.source, edge.dest)
+            {
+                let si = self.node_index(src).unwrap();
+                let di = self.node_index(dst).unwrap();
+                reach[si][di] = true;
+                edges[ci] = Some((si, di, port));
+            }
+        }
+        for k in 0..n {
+            for i in 0..n {
+                for j in 0..n {
+                    let via = reach[i][k] && reach[k][j];
+                    reach[i][j] |= via;
+                }
+            }
+        }
+        let mut indegree = [0u8; MAX_PATCH_NODES];
+        for (ci, e) in edges[..c].iter().enumerate() {
+            if let Some((si, di, port)) = *e {
+                let delay = reach[di][si] && self.is_bus_feedback_port(si, port);
+                self.delayed_cables[ci] = delay;
+                if !delay {
+                    indegree[di] += 1;
+                }
+            }
+        }
+        let mut scheduled = [false; MAX_PATCH_NODES];
+        for pos in 0..n {
+            let Some(next) = (0..n)
+                .filter(|&i| !scheduled[i] && indegree[i] == 0)
+                .min_by_key(|&i| self.nodes[i].id)
+            else {
+                self.has_combinational_cycle = true;
+                self.compile_error = Some(GraphError::CombinationalCycle);
+                self.exec_order = [0; MAX_PATCH_NODES];
+                self.delayed_cables = [false; MAX_PATCH_CABLES];
+                return false;
+            };
+            self.exec_order[pos] = next as u8;
+            scheduled[next] = true;
+            for (ci, e) in edges[..c].iter().enumerate() {
+                if let Some((si, di, _)) = *e {
+                    if si == next && !self.delayed_cables[ci] {
+                        indegree[di] -= 1;
+                    }
+                }
+            }
+        }
+        true
+    }
+
+    fn is_bus_feedback_port(&self, node_idx: usize, port: u8) -> bool {
+        let m = &self.nodes[node_idx].module;
+        if !m.is_latching_bus_sender() {
+            return false;
+        }
+        m.output_ports()
+            .get(usize::from(port))
+            .is_some_and(|&(_, kind)| kind == SignalKind::ByteBus)
+    }
+}
+
+/// Live UI telemetry snapshot of the patchbay (`Copy` & small so it rides `AudioTelemetry` lock-free).
+#[derive(Clone, Copy, Debug)]
+pub struct PatchTelemetry {
+    pub active_nodes: u8,
+    pub runtime_error: Option<RuntimeError>,
+    pub node_bus_words: [Option<u8>; MAX_PATCH_NODES],
+    pub node_rms_peak: [f32; MAX_PATCH_NODES],
+    pub otis_capture_recording: bool,
+    pub otis_capture_slot: u8,
+    pub otis_capture_progress: f32,
+}
+
+impl Default for PatchTelemetry {
+    fn default() -> Self {
+        Self {
+            active_nodes: 0,
+            runtime_error: None,
+            node_bus_words: [None; MAX_PATCH_NODES],
+            node_rms_peak: [0.0_f32; MAX_PATCH_NODES],
+            otis_capture_recording: false,
+            otis_capture_slot: 0,
+            otis_capture_progress: 0.0_f32,
+        }
+    }
+}
+
+/// Convenience preset graphs demonstrating the newly integrated Rust ecosystem!
+impl PatchGraph {
+    /// Preset 1: `OTIS × Séance` Spectral ByteBus Feedback (`Lane 5 -> Seance(Scramble + Bridge) -> Register -> Lookup(Walsh) -> Bridge Mask + Lane 5 ByteBus`).
+    pub fn preset_seance_spectral_feedback() -> Self {
+        let mut g = Self::default();
+        g.nodes[0] = PatchNodeDef {
+            id: 1,
+            pos: [260.0, 90.0],
+            bypassed: false,
+            module: PatchModule::Seance {
+                size: FftSize::S2048,
+                seed: 42,
+                mix: 0.85,
+                slots: [
+                    SeanceSlotConfig::Scramble {
+                        range_semitones: 3.0,
+                        hold_frames: 8,
+                        phase_diffuse: 0.15,
+                    },
+                    SeanceSlotConfig::Bridge {
+                        thresh_dbfs: -38.0,
+                        hyst_db: 6.0,
+                        slew_ms: 20.0,
+                    },
+                    SeanceSlotConfig::Wipe {
+                        wipe: 0.0,
+                        soft: 0.25,
+                    },
+                    SeanceSlotConfig::Off,
+                ],
+            },
+        };
+        g.nodes[1] = PatchNodeDef {
+            id: 2,
+            pos: [530.0, 110.0],
+            bypassed: false,
+            module: PatchModule::BbRegister {
+                seed: 0x0f,
+                source: ClockSource::Internal,
+                rate_hz: 4.0,
+            },
+        };
+        g.nodes[2] = PatchNodeDef {
+            id: 3,
+            pos: [770.0, 110.0],
+            bypassed: false,
+            module: PatchModule::BbLookup {
+                family: LookupFamily::Walsh,
+                shape: 12.0,
+                phase: 0.0,
+                seed: 0x5a,
+                jump_bit: 0,
+            },
+        };
+        g.node_count = 3;
+        g.cables[0] = PatchCable {
+            source: PatchSource::LaneAudio(4),
+            dest: PatchDest::NodeIn {
+                node_id: 1,
+                port: 0,
+            },
+        };
+        g.cables[1] = PatchCable {
+            source: PatchSource::NodeOut {
+                node_id: 1,
+                port: 1,
+            },
+            dest: PatchDest::NodeIn {
+                node_id: 2,
+                port: 0,
+            },
+        };
+        g.cables[2] = PatchCable {
+            source: PatchSource::NodeOut {
+                node_id: 2,
+                port: 0,
+            },
+            dest: PatchDest::NodeIn {
+                node_id: 3,
+                port: 0,
+            },
+        };
+        g.cables[3] = PatchCable {
+            source: PatchSource::NodeOut {
+                node_id: 3,
+                port: 0,
+            },
+            dest: PatchDest::NodeIn {
+                node_id: 1,
+                port: 3,
+            },
+        };
+        g.cables[4] = PatchCable {
+            source: PatchSource::NodeOut {
+                node_id: 3,
+                port: 0,
+            },
+            dest: PatchDest::LaneByteBus(4),
+        };
+        g.cables[5] = PatchCable {
+            source: PatchSource::NodeOut {
+                node_id: 1,
+                port: 0,
+            },
+            dest: PatchDest::LaneAudioReturn(4),
+        };
+        g.cable_count = 6;
+        g.compile();
+        g
+    }
+
+    /// Preset 2: `Namagiri → K2000 V.A.S.T.` Rogers–Ramanujan Convergent Phrase into Master Aux.
+    pub fn preset_namagiri_k2000_phrase() -> Self {
+        let mut g = Self::default();
+        g.nodes[0] = PatchNodeDef {
+            id: 1,
+            pos: [250.0, 100.0],
+            bypassed: false,
+            module: PatchModule::BbNamagiri {
+                params: NamagiriParams {
+                    radius: 0.84,
+                    angle_turns: 0.37,
+                    depth: 12,
+                    root_midi: 48,
+                    span_semi: 24,
+                    thresh: 0.05,
+                    settle_v: 0.12,
+                },
+                source: ClockSource::Auto,
+                rate_hz: 6.0,
+            },
+        };
+        g.nodes[1] = PatchNodeDef {
+            id: 2,
+            pos: [560.0, 100.0],
+            bypassed: false,
+            module: PatchModule::K2000Vast {
+                preset: K2000Preset::HybridOrbitPad,
+                mono: false,
+                portamento_keys_s: 40.0,
+                gain: 0.85,
+            },
+        };
+        g.node_count = 2;
+        g.cables[0] = PatchCable {
+            source: PatchSource::TransportClock,
+            dest: PatchDest::NodeIn {
+                node_id: 1,
+                port: 0,
+            },
+        };
+        g.cables[1] = PatchCable {
+            source: PatchSource::TransportReset,
+            dest: PatchDest::NodeIn {
+                node_id: 1,
+                port: 1,
+            },
+        };
+        g.cables[2] = PatchCable {
+            source: PatchSource::NodeOut {
+                node_id: 1,
+                port: 0,
+            },
+            dest: PatchDest::NodeIn {
+                node_id: 2,
+                port: 0,
+            },
+        };
+        g.cables[3] = PatchCable {
+            source: PatchSource::NodeOut {
+                node_id: 1,
+                port: 1,
+            },
+            dest: PatchDest::NodeIn {
+                node_id: 2,
+                port: 1,
+            },
+        };
+        g.cables[4] = PatchCable {
+            source: PatchSource::NodeOut {
+                node_id: 1,
+                port: 2,
+            },
+            dest: PatchDest::NodeIn {
+                node_id: 2,
+                port: 2,
+            },
+        };
+        g.cables[5] = PatchCable {
+            source: PatchSource::NodeOut {
+                node_id: 1,
+                port: 9,
+            },
+            dest: PatchDest::NodeIn {
+                node_id: 2,
+                port: 5,
+            },
+        };
+        g.cables[6] = PatchCable {
+            source: PatchSource::NodeOut {
+                node_id: 2,
+                port: 0,
+            },
+            dest: PatchDest::MasterAuxReturn,
+        };
+        g.cable_count = 7;
+        g.compile();
+        g
+    }
+
+    /// Preset 3: `1996 Bedroom Genesis` (`Lane 2 FM -> Genesis PCM DAC -> Model 1 VA2 Board -> 13" Bedroom CRT -> Lane 2 Return`).
+    pub fn preset_genesis_1996_crt() -> Self {
+        let mut g = Self::default();
+        g.nodes[0] = PatchNodeDef {
+            id: 1,
+            pos: [240.0, 120.0],
+            bypassed: false,
+            module: PatchModule::GenesisPcmDac {
+                mode: PcmMode::Ladder9,
+            },
+        };
+        g.nodes[1] = PatchNodeDef {
+            id: 2,
+            pos: [500.0, 120.0],
+            bypassed: false,
+            module: PatchModule::GenesisBoard {
+                model: BoardModel::Model1Va2,
+            },
+        };
+        g.nodes[2] = PatchNodeDef {
+            id: 3,
+            pos: [760.0, 120.0],
+            bypassed: false,
+            module: PatchModule::CrtSpeaker {
+                model: CrtModel::Bedroom13Inch,
+            },
+        };
+        g.node_count = 3;
+        g.cables[0] = PatchCable {
+            source: PatchSource::LaneAudio(1),
+            dest: PatchDest::NodeIn {
+                node_id: 1,
+                port: 0,
+            },
+        };
+        g.cables[1] = PatchCable {
+            source: PatchSource::NodeOut {
+                node_id: 1,
+                port: 0,
+            },
+            dest: PatchDest::NodeIn {
+                node_id: 2,
+                port: 0,
+            },
+        };
+        g.cables[2] = PatchCable {
+            source: PatchSource::NodeOut {
+                node_id: 2,
+                port: 0,
+            },
+            dest: PatchDest::NodeIn {
+                node_id: 3,
+                port: 0,
+            },
+        };
+        g.cables[3] = PatchCable {
+            source: PatchSource::NodeOut {
+                node_id: 3,
+                port: 0,
+            },
+            dest: PatchDest::LaneAudioReturn(1),
+        };
+        g.cable_count = 4;
+        g.compile();
+        g
+    }
+
+    /// Preset 4: `NLC CMOS Polyrhythm` (`Counter2 N/D -> Lattice 4x4 + Wheel 24-bit -> ParallelSum FIR -> PVX Ext Filter -> Master Aux`).
+    pub fn preset_nlc_cmos_polyrhythm() -> Self {
+        let mut g = Self::default();
+        let steps: [f32; 16] = [
+            0.0, 0.25, 0.58, 0.75, 1.0, 0.42, 0.17, 0.83, -0.25, 0.5, 0.92, 0.33, 0.67, -0.17,
+            0.08, 1.17,
+        ];
+        g.nodes[0] = PatchNodeDef {
+            id: 1,
+            pos: [220.0, 80.0],
+            bypassed: false,
+            module: PatchModule::BbCounter2 {
+                n: 3,
+                d: 16,
+                seed: 0,
+                source: ClockSource::Auto,
+                rate_hz: 8.0,
+            },
+        };
+        g.nodes[1] = PatchNodeDef {
+            id: 2,
+            pos: [450.0, 80.0],
+            bypassed: false,
+            module: PatchModule::BbLattice {
+                steps,
+                jump_mode: LatticeJumpMode::Follow,
+                dir_h_down: false,
+                dir_v_down: false,
+                slew_a_s: 0.015,
+                slew_b_s: 0.080,
+                seed: 0,
+                source: ClockSource::Auto,
+                rate_hz: 8.0,
+            },
+        };
+        g.nodes[2] = PatchNodeDef {
+            id: 3,
+            pos: [450.0, 290.0],
+            bypassed: false,
+            module: PatchModule::BbWheel {
+                loop_length: 16,
+                offset: 0,
+                stride: 3,
+                seed: 0xa5,
+                source: ClockSource::Auto,
+                rate_hz: 12.0,
+            },
+        };
+        g.nodes[3] = PatchNodeDef {
+            id: 4,
+            pos: [710.0, 170.0],
+            bypassed: false,
+            module: PatchModule::BbParallelSum {
+                mask: 0xb8,
+                xnor_sense: true,
+                threshold_v: 1.2,
+                weights: [1.0, 0.8, -0.6, 0.5, -0.4, 0.7, -0.3, 0.9],
+                hot: false,
+                seed: 0x00,
+                source: ClockSource::EngineRate,
+                rate_hz: 440.0,
+            },
+        };
+        g.nodes[4] = PatchNodeDef {
+            id: 5,
+            pos: [950.0, 140.0],
+            bypassed: false,
+            module: PatchModule::PvxVoice {
+                wave_mix: 0.4,
+                cutoff: 0.48,
+                resonance: 0.68,
+                drive: 0.35,
+                bandpass: false,
+                decay: 0.42,
+            },
+        };
+        g.node_count = 5;
+        g.cables[0] = PatchCable {
+            source: PatchSource::TransportClock,
+            dest: PatchDest::NodeIn {
+                node_id: 1,
+                port: 1,
+            },
+        };
+        g.cables[1] = PatchCable {
+            source: PatchSource::TransportClock,
+            dest: PatchDest::NodeIn {
+                node_id: 2,
+                port: 0,
+            },
+        };
+        g.cables[2] = PatchCable {
+            source: PatchSource::NodeOut {
+                node_id: 1,
+                port: 1,
+            },
+            dest: PatchDest::NodeIn {
+                node_id: 2,
+                port: 2,
+            },
+        };
+        g.cables[3] = PatchCable {
+            source: PatchSource::TransportClock,
+            dest: PatchDest::NodeIn {
+                node_id: 3,
+                port: 1,
+            },
+        };
+        g.cables[4] = PatchCable {
+            source: PatchSource::NodeOut {
+                node_id: 1,
+                port: 1,
+            },
+            dest: PatchDest::NodeIn {
+                node_id: 3,
+                port: 0,
+            },
+        };
+        g.cables[5] = PatchCable {
+            source: PatchSource::NodeOut {
+                node_id: 3,
+                port: 0,
+            },
+            dest: PatchDest::NodeIn {
+                node_id: 4,
+                port: 1,
+            },
+        };
+        g.cables[6] = PatchCable {
+            source: PatchSource::NodeOut {
+                node_id: 2,
+                port: 0,
+            },
+            dest: PatchDest::NodeIn {
+                node_id: 5,
+                port: 0,
+            },
+        };
+        g.cables[7] = PatchCable {
+            source: PatchSource::NodeOut {
+                node_id: 3,
+                port: 4,
+            },
+            dest: PatchDest::NodeIn {
+                node_id: 5,
+                port: 1,
+            },
+        };
+        g.cables[8] = PatchCable {
+            source: PatchSource::NodeOut {
+                node_id: 4,
+                port: 0,
+            },
+            dest: PatchDest::NodeIn {
+                node_id: 5,
+                port: 3,
+            },
+        };
+        g.cables[9] = PatchCable {
+            source: PatchSource::NodeOut {
+                node_id: 5,
+                port: 0,
+            },
+            dest: PatchDest::MasterAuxReturn,
+        };
+        g.cable_count = 10;
+        g.compile();
+        g
+    }
+
+    pub const fn dac_cz_syllabic() -> ConverterProfile {
+        ConverterProfile::CzProvisional {
+            range: CzRange::Syllabic,
+            track: 0.25,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn starter_graphs_validate() {
+        for mut g in [
+            PatchGraph::preset_seance_spectral_feedback(),
+            PatchGraph::preset_namagiri_k2000_phrase(),
+            PatchGraph::preset_genesis_1996_crt(),
+            PatchGraph::preset_nlc_cmos_polyrhythm(),
+        ] {
+            assert!(g.compile(), "{:?}", g.compile_error);
+        }
+    }
+    #[test]
+    fn feedback_delays_and_order_are_invariant_under_node_permutation() {
+        let mut a = PatchGraph::preset_seance_spectral_feedback();
+        assert!(a.compile());
+        let mut b = a;
+        b.nodes.swap(0, 2);
+        assert!(b.compile());
+        assert_eq!(a.delayed_cables, b.delayed_cables);
+        assert!(a.delayed_cables[1] && a.delayed_cables[2]);
+        assert!(!a.delayed_cables[3]);
+        for i in 0..a.node_count as usize {
+            assert_eq!(
+                a.nodes[a.exec_order[i] as usize].id,
+                b.nodes[b.exec_order[i] as usize].id
+            );
+        }
+    }
+    #[test]
+    fn malformed_graphs_are_rejected() {
+        let original = PatchGraph::preset_genesis_1996_crt();
+        let mut g = original;
+        g.nodes[1].id = g.nodes[0].id;
+        assert!(!g.compile());
+        assert_eq!(g.compile_error, Some(GraphError::NodeId));
+        let mut g = original;
+        g.cables[0].source = PatchSource::LaneAudio(255);
+        assert!(!g.compile());
+        assert_eq!(g.compile_error, Some(GraphError::Endpoint));
+        let mut g = original;
+        g.cables[0].source = PatchSource::TrackerByteBus;
+        assert!(!g.compile());
+        assert_eq!(g.compile_error, Some(GraphError::SignalType));
+        let mut g = original;
+        g.cables[0].source = PatchSource::NodeOut {
+            node_id: 3,
+            port: 0,
+        };
+        assert!(!g.compile());
+        assert_eq!(g.compile_error, Some(GraphError::CombinationalCycle));
+        let mut g = original;
+        g.node_count = 255;
+        assert!(!g.compile());
+        let mut g = original;
+        g.aux_gain = f32::NAN;
+        assert!(!g.compile());
+    }
+    #[test]
+    fn heavy_module_limit_and_gate_single_writer() {
+        let mut g = PatchGraph::preset_genesis_1996_crt();
+        g.nodes[0].module = g.nodes[2].module;
+        g.nodes[1].module = g.nodes[2].module;
+        assert!(!g.compile());
+        assert_eq!(g.compile_error, Some(GraphError::ProcessorCapacity));
+        let mut g = PatchGraph::preset_namagiri_k2000_phrase();
+        g.cables[g.cable_count as usize] = PatchCable {
+            source: PatchSource::TransportRun,
+            dest: g.cables[0].dest,
+        };
+        g.cable_count += 1;
+        assert!(!g.compile());
+        assert_eq!(g.compile_error, Some(GraphError::MultipleWriters));
+    }
+
+    #[test]
+    fn parameter_bounds_and_freeze_capacity_are_validated_before_render() {
+        let mut graph = PatchGraph::default();
+        graph.node_count = 1;
+        graph.nodes[0].id = 1;
+        for module in [
+            PatchModule::BbLookup {
+                family: LookupFamily::Curve,
+                shape: f32::MAX,
+                phase: 0.0,
+                seed: 0,
+                jump_bit: 0,
+            },
+            PatchModule::BbLookup {
+                family: LookupFamily::Curve,
+                shape: 0.0,
+                phase: f32::MIN,
+                seed: 0,
+                jump_bit: 0,
+            },
+            PatchModule::BbCounter2 {
+                n: 0,
+                d: 16,
+                seed: 0,
+                source: ClockSource::Auto,
+                rate_hz: 8.0,
+            },
+            PatchModule::DacStage {
+                profile: ConverterProfile::LinearSigned { bits: 3 },
+                clock_hold: 0.0,
+                drive: 1.0,
+            },
+            PatchModule::BbNamagiri {
+                params: NamagiriParams {
+                    angle_turns: f32::MIN,
+                    ..NamagiriParams::default()
+                },
+                source: ClockSource::Auto,
+                rate_hz: 6.0,
+            },
+        ] {
+            graph.nodes[0].module = module;
+            assert!(!graph.compile());
+            assert_eq!(graph.compile_error, Some(GraphError::Parameter));
+        }
+        let freeze = SeanceSlotConfig::Freeze {
+            active: true,
+            drift: 0.0,
+        };
+        graph.nodes[0].module = PatchModule::Seance {
+            size: FftSize::S512,
+            seed: 0,
+            mix: 1.0,
+            slots: [freeze, SeanceSlotConfig::Off, freeze, SeanceSlotConfig::Off],
+        };
+        assert!(graph.compile());
+        if let PatchModule::Seance { slots, .. } = &mut graph.nodes[0].module {
+            slots[3] = freeze;
+        }
+        assert!(!graph.compile());
+        assert_eq!(graph.compile_error, Some(GraphError::ProcessorCapacity));
+        graph.nodes[0].module = PatchModule::GenesisBoard {
+            model: BoardModel::Raw,
+        };
+        graph.nodes[0].pos[0] = f32::MAX;
+        assert!(!graph.compile());
+        assert_eq!(graph.compile_error, Some(GraphError::Parameter));
+    }
+}
+
+#[path = "patch_runtime.rs"]
+mod runtime;
+pub use runtime::{validate_runtime, PatchHost, PatchState, PreVoiceOverrides, RuntimeError};

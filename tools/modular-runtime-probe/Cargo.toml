@@ -1,0 +1,17 @@
+[package]
+name = "leviathan-modular-runtime-probe"
+version = "0.1.0"
+edition = "2021"
+license = "BSD-3-Clause"
+publish = false
+
+# Keep measurement-only dependencies out of the application workspace.
+[workspace]
+
+[dependencies]
+leviathan-core = { path = "../../crates/leviathan-core" }
+leviathan-dsp = { path = "../../crates/leviathan-dsp" }
+stats_alloc = "=0.1.10"
+
+[profile.release]
+debug = 1

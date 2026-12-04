@@ -1,0 +1,3784 @@
+// SPDX-License-Identifier: BSD-3-Clause
+//! Pure-Rust Modular Patch Studio (`PatchSettings` and `PatchStudioUi`) — runtime-connected editor
+//! supporting Josiah's dual-screen workflow:
+//! - Left Screen: Leviathan Score v3 Tracker
+//! - Right Screen: Native detached `egui` OS viewport (`RightWindow`) or docked `50/50` `RightSplit`
+//!   hosting the interactive node-and-Bezier-cable modular patchbay.
+
+use std::collections::HashMap;
+
+use eframe::egui;
+use leviathan_core::NUM_LANES;
+use leviathan_dsp::bytebus_lab::{
+    AdapterParams, ByteFormat, ClockSource, ConverterParams, CounterRunMode, LatticeJumpMode,
+    Lookup2Family, LookupFamily, NamagiriParams, SwitchMode,
+};
+use leviathan_dsp::crt_speaker::CrtModel;
+use leviathan_dsp::dac::{ConverterProfile, CzRange};
+use leviathan_dsp::genesis_board::BoardModel;
+use leviathan_dsp::genesis_dac::PcmMode;
+use leviathan_dsp::k2000::K2000Preset;
+use leviathan_dsp::patchbay::{
+    OtisCaptureSource, PatchCable, PatchDest, PatchGraph, PatchModule, PatchNodeDef, PatchSource,
+    PatchTelemetry, RuntimeError, SeanceSlotConfig, SignalKind, MAX_PATCH_CABLES, MAX_PATCH_NODES,
+    MAX_PATCH_POSITION,
+};
+use leviathan_dsp::seance::{CrossMode, FftSize, MAX_FREEZE_SLOTS};
+use serde::{Deserialize, Serialize};
+
+pub(crate) fn describe_runtime_error(graph: &PatchGraph, error: &RuntimeError) -> String {
+    let node_name = |id| {
+        graph.node_index(id).map_or_else(
+            || format!("Module #{id}"),
+            |index| format!("{} #{id}", graph.nodes[index].module.title()),
+        )
+    };
+    match *error {
+        RuntimeError::Graph => "The patch has invalid connections or parameters.".into(),
+        RuntimeError::UnsupportedModule(id) => format!("{} is not available in this runtime. Keep it in a disabled draft or remove it to play.", node_name(id)),
+        RuntimeError::UnsupportedConnection(id) => format!("{} does not yet support external audio input. Remove its audio input cable to play.", node_name(id)),
+        RuntimeError::UnsupportedParameter(id) => format!("{} supports Jump bit 0 only. Set Jump bit to 0 to play.", node_name(id)),
+        RuntimeError::InvalidProgram(id) => format!("{} has an unavailable instrument program.", node_name(id)),
+        RuntimeError::Storage => "Patch audio storage is unavailable; restart the audio stream.".into(),
+        RuntimeError::UnavailableFill => "The FILL signal is unavailable. Remove its cable to play.".into(),
+    }
+}
+
+// ============================================================================
+// 1. Serializable Project Representation (`PatchSettings`)
+// ============================================================================
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PatchLayoutMode {
+    #[default]
+    Off,
+    RightSplit,
+    RightWindow,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PatchSettings {
+    pub version: u8,
+    pub enabled: bool,
+    pub aux_gain: f32,
+    pub layout: PatchLayoutMode,
+    pub nodes: Vec<StoredNode>,
+    pub cables: Vec<StoredCable>,
+}
+
+impl Default for PatchSettings {
+    fn default() -> Self {
+        Self {
+            version: 1,
+            enabled: true,
+            aux_gain: 0.8,
+            layout: PatchLayoutMode::Off,
+            nodes: Vec::new(),
+            cables: Vec::new(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct StoredNode {
+    pub id: u16,
+    pub pos: [f32; 2],
+    #[serde(default)]
+    pub bypassed: bool,
+    pub module: StoredModule,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum StoredSource {
+    LaneAudio { lane: u8 },
+    LanePitch { lane: u8 },
+    LaneGate { lane: u8 },
+    LaneVel { lane: u8 },
+    TransportClock,
+    TransportReset,
+    TransportRun,
+    TransportFill,
+    TrackerByteBus,
+    AutomationZ,
+    AutomationRoll,
+    AutomationFeedback,
+    KitAudio,
+    NodeOut { node_id: u16, port: u8 },
+}
+
+impl From<PatchSource> for StoredSource {
+    fn from(s: PatchSource) -> Self {
+        match s {
+            PatchSource::LaneAudio(lane) => Self::LaneAudio { lane },
+            PatchSource::LanePitch(lane) => Self::LanePitch { lane },
+            PatchSource::LaneGate(lane) => Self::LaneGate { lane },
+            PatchSource::LaneVel(lane) => Self::LaneVel { lane },
+            PatchSource::TransportClock => Self::TransportClock,
+            PatchSource::TransportReset => Self::TransportReset,
+            PatchSource::TransportRun => Self::TransportRun,
+            PatchSource::TransportFill => Self::TransportFill,
+            PatchSource::TrackerByteBus => Self::TrackerByteBus,
+            PatchSource::AutomationZ => Self::AutomationZ,
+            PatchSource::AutomationRoll => Self::AutomationRoll,
+            PatchSource::AutomationFeedback => Self::AutomationFeedback,
+            PatchSource::KitAudio => Self::KitAudio,
+            PatchSource::NodeOut { node_id, port } => Self::NodeOut { node_id, port },
+        }
+    }
+}
+
+impl From<StoredSource> for PatchSource {
+    fn from(s: StoredSource) -> Self {
+        match s {
+            StoredSource::LaneAudio { lane } => Self::LaneAudio(lane),
+            StoredSource::LanePitch { lane } => Self::LanePitch(lane),
+            StoredSource::LaneGate { lane } => Self::LaneGate(lane),
+            StoredSource::LaneVel { lane } => Self::LaneVel(lane),
+            StoredSource::TransportClock => Self::TransportClock,
+            StoredSource::TransportReset => Self::TransportReset,
+            StoredSource::TransportRun => Self::TransportRun,
+            StoredSource::TransportFill => Self::TransportFill,
+            StoredSource::TrackerByteBus => Self::TrackerByteBus,
+            StoredSource::AutomationZ => Self::AutomationZ,
+            StoredSource::AutomationRoll => Self::AutomationRoll,
+            StoredSource::AutomationFeedback => Self::AutomationFeedback,
+            StoredSource::KitAudio => Self::KitAudio,
+            StoredSource::NodeOut { node_id, port } => Self::NodeOut { node_id, port },
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum StoredDest {
+    NodeIn { node_id: u16, port: u8 },
+    LaneAudioReturn { lane: u8 },
+    LanePitchMod { lane: u8 },
+    LaneGateOverride { lane: u8 },
+    LaneByteBus { lane: u8 },
+    MasterAuxReturn,
+}
+
+impl From<PatchDest> for StoredDest {
+    fn from(d: PatchDest) -> Self {
+        match d {
+            PatchDest::NodeIn { node_id, port } => Self::NodeIn { node_id, port },
+            PatchDest::LaneAudioReturn(lane) => Self::LaneAudioReturn { lane },
+            PatchDest::LanePitchMod(lane) => Self::LanePitchMod { lane },
+            PatchDest::LaneGateOverride(lane) => Self::LaneGateOverride { lane },
+            PatchDest::LaneByteBus(lane) => Self::LaneByteBus { lane },
+            PatchDest::MasterAuxReturn => Self::MasterAuxReturn,
+        }
+    }
+}
+
+impl From<StoredDest> for PatchDest {
+    fn from(d: StoredDest) -> Self {
+        match d {
+            StoredDest::NodeIn { node_id, port } => Self::NodeIn { node_id, port },
+            StoredDest::LaneAudioReturn { lane } => Self::LaneAudioReturn(lane),
+            StoredDest::LanePitchMod { lane } => Self::LanePitchMod(lane),
+            StoredDest::LaneGateOverride { lane } => Self::LaneGateOverride(lane),
+            StoredDest::LaneByteBus { lane } => Self::LaneByteBus(lane),
+            StoredDest::MasterAuxReturn => Self::MasterAuxReturn,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StoredCable {
+    pub source: StoredSource,
+    pub dest: StoredDest,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "slot", rename_all = "snake_case")]
+pub enum StoredSeanceSlot {
+    Off,
+    Freeze {
+        active: bool,
+        drift: f32,
+    },
+    Scramble {
+        range_semitones: f32,
+        hold_frames: u8,
+        phase_diffuse: f32,
+    },
+    Cross {
+        morph: bool,
+        depth: f32,
+        smooth: f32,
+    },
+    Wipe {
+        wipe: f32,
+        soft: f32,
+    },
+    Bridge {
+        thresh_dbfs: f32,
+        hyst_db: f32,
+        slew_ms: f32,
+    },
+}
+
+impl From<SeanceSlotConfig> for StoredSeanceSlot {
+    fn from(s: SeanceSlotConfig) -> Self {
+        match s {
+            SeanceSlotConfig::Off => Self::Off,
+            SeanceSlotConfig::Freeze { active, drift } => Self::Freeze { active, drift },
+            SeanceSlotConfig::Scramble {
+                range_semitones,
+                hold_frames,
+                phase_diffuse,
+            } => Self::Scramble {
+                range_semitones,
+                hold_frames,
+                phase_diffuse,
+            },
+            SeanceSlotConfig::Cross {
+                mode,
+                depth,
+                smooth,
+            } => Self::Cross {
+                morph: mode == CrossMode::Morph,
+                depth,
+                smooth,
+            },
+            SeanceSlotConfig::Wipe { wipe, soft } => Self::Wipe { wipe, soft },
+            SeanceSlotConfig::Bridge {
+                thresh_dbfs,
+                hyst_db,
+                slew_ms,
+            } => Self::Bridge {
+                thresh_dbfs,
+                hyst_db,
+                slew_ms,
+            },
+        }
+    }
+}
+
+impl From<StoredSeanceSlot> for SeanceSlotConfig {
+    fn from(s: StoredSeanceSlot) -> Self {
+        match s {
+            StoredSeanceSlot::Off => Self::Off,
+            StoredSeanceSlot::Freeze { active, drift } => Self::Freeze { active, drift },
+            StoredSeanceSlot::Scramble {
+                range_semitones,
+                hold_frames,
+                phase_diffuse,
+            } => Self::Scramble {
+                range_semitones,
+                hold_frames,
+                phase_diffuse,
+            },
+            StoredSeanceSlot::Cross {
+                morph,
+                depth,
+                smooth,
+            } => Self::Cross {
+                mode: if morph {
+                    CrossMode::Morph
+                } else {
+                    CrossMode::Multiply
+                },
+                depth,
+                smooth,
+            },
+            StoredSeanceSlot::Wipe { wipe, soft } => Self::Wipe { wipe, soft },
+            StoredSeanceSlot::Bridge {
+                thresh_dbfs,
+                hyst_db,
+                slew_ms,
+            } => Self::Bridge {
+                thresh_dbfs,
+                hyst_db,
+                slew_ms,
+            },
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum StoredModule {
+    Seance {
+        fft_size: usize,
+        seed: u16,
+        mix: f32,
+        slots: [StoredSeanceSlot; 4],
+    },
+    BbRegister {
+        seed: u8,
+        source: u8,
+        rate_hz: f32,
+    },
+    BbConverter {
+        range_10v: bool,
+        adc_gain: f32,
+        adc_offset_v: f32,
+        dac_gain: f32,
+        dac_offset_v: f32,
+        clocked_adc: bool,
+    },
+    BbAdapter {
+        in_fmt: u8,
+        out_fmt: u8,
+        bit_map: [u8; 8],
+        keep_mask: u8,
+        xor_mask: u8,
+        idle_word: u8,
+        cz_track_pct: f32,
+        source: u8,
+        rate_hz: f32,
+    },
+    BbLookup {
+        family: u8,
+        shape: f32,
+        phase: f32,
+        seed: u8,
+        jump_bit: u8,
+    },
+    BbLookup2 {
+        family: u8,
+        shape: f32,
+        b_word: u8,
+    },
+    BbSwitch {
+        mode: u8,
+        sel_bit: u8,
+        b_word: u8,
+        c_word: u8,
+    },
+    BbCounter {
+        mode: u8,
+        inc: u8,
+        modulus: u16,
+        seed: u8,
+        source: u8,
+        rate_hz: f32,
+    },
+    BbCounter2 {
+        n: u8,
+        d: u8,
+        seed: u8,
+        source: u8,
+        rate_hz: f32,
+    },
+    BbPipeline {
+        delay: u8,
+        spread: u8,
+        loop_on: bool,
+        source: u8,
+        rate_hz: f32,
+    },
+    BbFan {
+        length: u8,
+        count_down: bool,
+        seed: u8,
+        hold_unselected: bool,
+        glitch: bool,
+        source: u8,
+        rate_hz: f32,
+    },
+    BbLattice {
+        steps: [f32; 16],
+        load_mode: bool,
+        dir_h_down: bool,
+        dir_v_down: bool,
+        slew_a_s: f32,
+        slew_b_s: f32,
+        seed: u8,
+        source: u8,
+        rate_hz: f32,
+    },
+    BbParallelSum {
+        mask: u8,
+        xnor_sense: bool,
+        threshold_v: f32,
+        weights: [f32; 8],
+        hot: bool,
+        seed: u8,
+        source: u8,
+        rate_hz: f32,
+    },
+    BbWheel {
+        loop_length: u8,
+        offset: u8,
+        stride: u8,
+        seed: u8,
+        source: u8,
+        rate_hz: f32,
+    },
+    BbRoulette {
+        f_max_hz: f32,
+        filter_kohm: f32,
+        cap_scale: f32,
+    },
+    BbNamagiri {
+        radius: f32,
+        angle_turns: f32,
+        depth: u8,
+        root_midi: u8,
+        span_semi: u8,
+        thresh: f32,
+        settle_v: f32,
+        source: u8,
+        rate_hz: f32,
+    },
+    K2000Vast {
+        preset: u8,
+        mono: bool,
+        portamento_keys_s: f32,
+        gain: f32,
+    },
+    Es5505Chip {
+        bank: u8,
+        clock_scale: f32,
+        cutoff: f32,
+        loop_on: bool,
+        gain: f32,
+    },
+    PvxVoice {
+        wave_mix: f32,
+        cutoff: f32,
+        resonance: f32,
+        drive: f32,
+        bandpass: bool,
+        decay: f32,
+    },
+    GenesisPcmDac {
+        kind: u8,
+        rate_hz: f32,
+        jitter: f32,
+        ladder: bool,
+        prefilter: bool,
+    },
+    GenesisBoard {
+        model: u8,
+    },
+    CrtSpeaker {
+        model: u8,
+    },
+    DacStage {
+        kind: u8,
+        bits: u8,
+        skew: f32,
+        track: f32,
+        clock_hold: f32,
+        drive: f32,
+    },
+    OtisCapture {
+        slot: u8,
+        beats: f32,
+        source: u8,
+        gain: f32,
+    },
+}
+
+fn enc_clk(s: ClockSource) -> u8 {
+    match s {
+        ClockSource::Auto => 0,
+        ClockSource::ClockJack => 1,
+        ClockSource::BusClk => 2,
+        ClockSource::Internal => 3,
+        ClockSource::EngineRate => 4,
+    }
+}
+fn dec_clk(v: u8) -> ClockSource {
+    match v {
+        1 => ClockSource::ClockJack,
+        2 => ClockSource::BusClk,
+        3 => ClockSource::Internal,
+        4 => ClockSource::EngineRate,
+        _ => ClockSource::Auto,
+    }
+}
+fn enc_fmt(f: ByteFormat) -> u8 {
+    match f {
+        ByteFormat::OffsetRaw => 0,
+        ByteFormat::SignedLinear => 1,
+        ByteFormat::CzEncoded => 2,
+        ByteFormat::YmEncoded => 3,
+    }
+}
+fn dec_fmt(v: u8) -> ByteFormat {
+    match v {
+        1 => ByteFormat::SignedLinear,
+        2 => ByteFormat::CzEncoded,
+        3 => ByteFormat::YmEncoded,
+        _ => ByteFormat::OffsetRaw,
+    }
+}
+
+impl From<PatchModule> for StoredModule {
+    fn from(m: PatchModule) -> Self {
+        match m {
+            PatchModule::Seance {
+                size,
+                seed,
+                mix,
+                slots,
+            } => Self::Seance {
+                fft_size: size.samples(),
+                seed,
+                mix,
+                slots: slots.map(StoredSeanceSlot::from),
+            },
+            PatchModule::BbRegister {
+                seed,
+                source,
+                rate_hz,
+            } => Self::BbRegister {
+                seed,
+                source: enc_clk(source),
+                rate_hz,
+            },
+            PatchModule::BbConverter { params } => Self::BbConverter {
+                range_10v: params.range_10v,
+                adc_gain: params.adc_gain,
+                adc_offset_v: params.adc_offset_v,
+                dac_gain: params.dac_gain,
+                dac_offset_v: params.dac_offset_v,
+                clocked_adc: params.clocked_adc,
+            },
+            PatchModule::BbAdapter {
+                params,
+                source,
+                rate_hz,
+            } => Self::BbAdapter {
+                in_fmt: enc_fmt(params.input_fmt),
+                out_fmt: enc_fmt(params.output_fmt),
+                bit_map: params.bit_map,
+                keep_mask: params.keep_mask,
+                xor_mask: params.xor_mask,
+                idle_word: params.idle_word,
+                cz_track_pct: params.cz_track_pct,
+                source: enc_clk(source),
+                rate_hz,
+            },
+            PatchModule::BbLookup {
+                family,
+                shape,
+                phase,
+                seed,
+                jump_bit,
+            } => Self::BbLookup {
+                family: family as u8,
+                shape,
+                phase,
+                seed,
+                jump_bit,
+            },
+            PatchModule::BbLookup2 {
+                family,
+                shape,
+                b_word,
+            } => Self::BbLookup2 {
+                family: family as u8,
+                shape,
+                b_word,
+            },
+            PatchModule::BbSwitch {
+                mode,
+                sel_bit,
+                b_word,
+                c_word,
+            } => Self::BbSwitch {
+                mode: mode as u8,
+                sel_bit,
+                b_word,
+                c_word,
+            },
+            PatchModule::BbCounter {
+                mode,
+                inc,
+                modulus,
+                seed,
+                source,
+                rate_hz,
+            } => Self::BbCounter {
+                mode: mode as u8,
+                inc,
+                modulus,
+                seed,
+                source: enc_clk(source),
+                rate_hz,
+            },
+            PatchModule::BbCounter2 {
+                n,
+                d,
+                seed,
+                source,
+                rate_hz,
+            } => Self::BbCounter2 {
+                n,
+                d,
+                seed,
+                source: enc_clk(source),
+                rate_hz,
+            },
+            PatchModule::BbPipeline {
+                delay,
+                spread,
+                loop_on,
+                source,
+                rate_hz,
+            } => Self::BbPipeline {
+                delay,
+                spread,
+                loop_on,
+                source: enc_clk(source),
+                rate_hz,
+            },
+            PatchModule::BbFan {
+                length,
+                count_down,
+                seed,
+                hold_unselected,
+                glitch,
+                source,
+                rate_hz,
+            } => Self::BbFan {
+                length,
+                count_down,
+                seed,
+                hold_unselected,
+                glitch,
+                source: enc_clk(source),
+                rate_hz,
+            },
+            PatchModule::BbLattice {
+                steps,
+                jump_mode,
+                dir_h_down,
+                dir_v_down,
+                slew_a_s,
+                slew_b_s,
+                seed,
+                source,
+                rate_hz,
+            } => Self::BbLattice {
+                steps,
+                load_mode: jump_mode == LatticeJumpMode::Load,
+                dir_h_down,
+                dir_v_down,
+                slew_a_s,
+                slew_b_s,
+                seed,
+                source: enc_clk(source),
+                rate_hz,
+            },
+            PatchModule::BbParallelSum {
+                mask,
+                xnor_sense,
+                threshold_v,
+                weights,
+                hot,
+                seed,
+                source,
+                rate_hz,
+            } => Self::BbParallelSum {
+                mask,
+                xnor_sense,
+                threshold_v,
+                weights,
+                hot,
+                seed,
+                source: enc_clk(source),
+                rate_hz,
+            },
+            PatchModule::BbWheel {
+                loop_length,
+                offset,
+                stride,
+                seed,
+                source,
+                rate_hz,
+            } => Self::BbWheel {
+                loop_length,
+                offset,
+                stride,
+                seed,
+                source: enc_clk(source),
+                rate_hz,
+            },
+            PatchModule::BbRoulette {
+                f_max_hz,
+                filter_kohm,
+                cap_scale,
+            } => Self::BbRoulette {
+                f_max_hz,
+                filter_kohm,
+                cap_scale,
+            },
+            PatchModule::BbNamagiri {
+                params,
+                source,
+                rate_hz,
+            } => Self::BbNamagiri {
+                radius: params.radius,
+                angle_turns: params.angle_turns,
+                depth: params.depth,
+                root_midi: params.root_midi,
+                span_semi: params.span_semi,
+                thresh: params.thresh,
+                settle_v: params.settle_v,
+                source: enc_clk(source),
+                rate_hz,
+            },
+            PatchModule::K2000Vast {
+                preset,
+                mono,
+                portamento_keys_s,
+                gain,
+            } => Self::K2000Vast {
+                preset: preset as u8,
+                mono,
+                portamento_keys_s,
+                gain,
+            },
+            PatchModule::Es5505Chip {
+                bank,
+                clock_scale,
+                cutoff,
+                loop_on,
+                gain,
+            } => Self::Es5505Chip {
+                bank,
+                clock_scale,
+                cutoff,
+                loop_on,
+                gain,
+            },
+            PatchModule::PvxVoice {
+                wave_mix,
+                cutoff,
+                resonance,
+                drive,
+                bandpass,
+                decay,
+            } => Self::PvxVoice {
+                wave_mix,
+                cutoff,
+                resonance,
+                drive,
+                bandpass,
+                decay,
+            },
+            PatchModule::GenesisPcmDac { mode } => match mode {
+                PcmMode::Bypass => Self::GenesisPcmDac {
+                    kind: 0,
+                    rate_hz: 13_300.0,
+                    jitter: 0.15,
+                    ladder: true,
+                    prefilter: true,
+                },
+                PcmMode::Linear9 => Self::GenesisPcmDac {
+                    kind: 1,
+                    rate_hz: 13_300.0,
+                    jitter: 0.15,
+                    ladder: true,
+                    prefilter: true,
+                },
+                PcmMode::Ladder9 => Self::GenesisPcmDac {
+                    kind: 2,
+                    rate_hz: 13_300.0,
+                    jitter: 0.15,
+                    ladder: true,
+                    prefilter: true,
+                },
+                PcmMode::Pcm8 {
+                    rate_hz,
+                    jitter,
+                    ladder,
+                    prefilter,
+                } => Self::GenesisPcmDac {
+                    kind: 3,
+                    rate_hz,
+                    jitter,
+                    ladder,
+                    prefilter,
+                },
+            },
+            PatchModule::GenesisBoard { model } => {
+                let id = match model {
+                    BoardModel::Raw => 0,
+                    BoardModel::Model1Va2 => 1,
+                    BoardModel::Model1Va6 => 2,
+                    BoardModel::Model2Va1 => 3,
+                };
+                Self::GenesisBoard { model: id }
+            }
+            PatchModule::CrtSpeaker { model } => {
+                let id = match model {
+                    CrtModel::Off => 0,
+                    CrtModel::Bedroom13Inch => 1,
+                    CrtModel::Trinitron20Inch => 2,
+                };
+                Self::CrtSpeaker { model: id }
+            }
+            PatchModule::DacStage {
+                profile,
+                clock_hold,
+                drive,
+            } => match profile {
+                ConverterProfile::Bypass => Self::DacStage {
+                    kind: 0,
+                    bits: 12,
+                    skew: 0.3,
+                    track: 0.2,
+                    clock_hold,
+                    drive,
+                },
+                ConverterProfile::R2rOffset { skew } => Self::DacStage {
+                    kind: 1,
+                    bits: 12,
+                    skew,
+                    track: 0.2,
+                    clock_hold,
+                    drive,
+                },
+                ConverterProfile::Ym3012Fp => Self::DacStage {
+                    kind: 2,
+                    bits: 12,
+                    skew: 0.3,
+                    track: 0.2,
+                    clock_hold,
+                    drive,
+                },
+                ConverterProfile::CzProvisional { range, track } => Self::DacStage {
+                    kind: if range == CzRange::Syllabic { 4 } else { 3 },
+                    bits: 12,
+                    skew: 0.3,
+                    track,
+                    clock_hold,
+                    drive,
+                },
+                ConverterProfile::LinearSigned { bits } => Self::DacStage {
+                    kind: 5,
+                    bits,
+                    skew: 0.3,
+                    track: 0.2,
+                    clock_hold,
+                    drive,
+                },
+            },
+            PatchModule::OtisCapture {
+                slot,
+                beats,
+                source,
+                gain,
+                ..
+            } => Self::OtisCapture {
+                slot,
+                beats,
+                source: source as u8,
+                gain,
+            },
+        }
+    }
+}
+
+impl From<StoredModule> for PatchModule {
+    fn from(s: StoredModule) -> Self {
+        match s {
+            StoredModule::Seance {
+                fft_size,
+                seed,
+                mix,
+                slots,
+            } => Self::Seance {
+                size: FftSize::nearest(fft_size),
+                seed: seed % 1000,
+                mix: mix.clamp(0.0, 1.0),
+                slots: slots.map(SeanceSlotConfig::from),
+            },
+            StoredModule::BbRegister {
+                seed,
+                source,
+                rate_hz,
+            } => Self::BbRegister {
+                seed,
+                source: dec_clk(source),
+                rate_hz,
+            },
+            StoredModule::BbConverter {
+                range_10v,
+                adc_gain,
+                adc_offset_v,
+                dac_gain,
+                dac_offset_v,
+                clocked_adc,
+            } => Self::BbConverter {
+                params: ConverterParams {
+                    range_10v,
+                    adc_gain,
+                    adc_offset_v,
+                    dac_gain,
+                    dac_offset_v,
+                    clocked_adc,
+                },
+            },
+            StoredModule::BbAdapter {
+                in_fmt,
+                out_fmt,
+                bit_map,
+                keep_mask,
+                xor_mask,
+                idle_word,
+                cz_track_pct,
+                source,
+                rate_hz,
+            } => Self::BbAdapter {
+                params: AdapterParams {
+                    input_fmt: dec_fmt(in_fmt),
+                    output_fmt: dec_fmt(out_fmt),
+                    bit_map,
+                    keep_mask,
+                    xor_mask,
+                    idle_word,
+                    cz_track_pct,
+                },
+                source: dec_clk(source),
+                rate_hz,
+            },
+            StoredModule::BbLookup {
+                family,
+                shape,
+                phase,
+                seed,
+                jump_bit,
+            } => Self::BbLookup {
+                family: LookupFamily::ALL
+                    .get(usize::from(family))
+                    .copied()
+                    .unwrap_or_default(),
+                shape,
+                phase,
+                seed,
+                jump_bit,
+            },
+            StoredModule::BbLookup2 {
+                family,
+                shape,
+                b_word,
+            } => Self::BbLookup2 {
+                family: Lookup2Family::ALL
+                    .get(usize::from(family))
+                    .copied()
+                    .unwrap_or_default(),
+                shape,
+                b_word,
+            },
+            StoredModule::BbSwitch {
+                mode,
+                sel_bit,
+                b_word,
+                c_word,
+            } => Self::BbSwitch {
+                mode: match mode {
+                    1 => SwitchMode::Bits,
+                    2 => SwitchMode::Mix,
+                    _ => SwitchMode::Select,
+                },
+                sel_bit,
+                b_word,
+                c_word,
+            },
+            StoredModule::BbCounter {
+                mode,
+                inc,
+                modulus,
+                seed,
+                source,
+                rate_hz,
+            } => Self::BbCounter {
+                mode: match mode {
+                    1 => CounterRunMode::OneShot,
+                    2 => CounterRunMode::Pendulum,
+                    _ => CounterRunMode::Loop,
+                },
+                inc,
+                modulus,
+                seed,
+                source: dec_clk(source),
+                rate_hz,
+            },
+            StoredModule::BbCounter2 {
+                n,
+                d,
+                seed,
+                source,
+                rate_hz,
+            } => Self::BbCounter2 {
+                n,
+                d,
+                seed,
+                source: dec_clk(source),
+                rate_hz,
+            },
+            StoredModule::BbPipeline {
+                delay,
+                spread,
+                loop_on,
+                source,
+                rate_hz,
+            } => Self::BbPipeline {
+                delay,
+                spread,
+                loop_on,
+                source: dec_clk(source),
+                rate_hz,
+            },
+            StoredModule::BbFan {
+                length,
+                count_down,
+                seed,
+                hold_unselected,
+                glitch,
+                source,
+                rate_hz,
+            } => Self::BbFan {
+                length,
+                count_down,
+                seed,
+                hold_unselected,
+                glitch,
+                source: dec_clk(source),
+                rate_hz,
+            },
+            StoredModule::BbLattice {
+                steps,
+                load_mode,
+                dir_h_down,
+                dir_v_down,
+                slew_a_s,
+                slew_b_s,
+                seed,
+                source,
+                rate_hz,
+            } => Self::BbLattice {
+                steps,
+                jump_mode: if load_mode {
+                    LatticeJumpMode::Load
+                } else {
+                    LatticeJumpMode::Follow
+                },
+                dir_h_down,
+                dir_v_down,
+                slew_a_s,
+                slew_b_s,
+                seed,
+                source: dec_clk(source),
+                rate_hz,
+            },
+            StoredModule::BbParallelSum {
+                mask,
+                xnor_sense,
+                threshold_v,
+                weights,
+                hot,
+                seed,
+                source,
+                rate_hz,
+            } => Self::BbParallelSum {
+                mask,
+                xnor_sense,
+                threshold_v,
+                weights,
+                hot,
+                seed,
+                source: dec_clk(source),
+                rate_hz,
+            },
+            StoredModule::BbWheel {
+                loop_length,
+                offset,
+                stride,
+                seed,
+                source,
+                rate_hz,
+            } => Self::BbWheel {
+                loop_length,
+                offset,
+                stride,
+                seed,
+                source: dec_clk(source),
+                rate_hz,
+            },
+            StoredModule::BbRoulette {
+                f_max_hz,
+                filter_kohm,
+                cap_scale,
+            } => Self::BbRoulette {
+                f_max_hz,
+                filter_kohm,
+                cap_scale,
+            },
+            StoredModule::BbNamagiri {
+                radius,
+                angle_turns,
+                depth,
+                root_midi,
+                span_semi,
+                thresh,
+                settle_v,
+                source,
+                rate_hz,
+            } => Self::BbNamagiri {
+                params: NamagiriParams {
+                    radius,
+                    angle_turns,
+                    depth,
+                    root_midi,
+                    span_semi,
+                    thresh,
+                    settle_v,
+                },
+                source: dec_clk(source),
+                rate_hz,
+            },
+            StoredModule::K2000Vast {
+                preset,
+                mono,
+                portamento_keys_s,
+                gain,
+            } => Self::K2000Vast {
+                preset: K2000Preset::ALL
+                    .get(usize::from(preset))
+                    .copied()
+                    .unwrap_or_default(),
+                mono,
+                portamento_keys_s,
+                gain,
+            },
+            StoredModule::Es5505Chip {
+                bank,
+                clock_scale,
+                cutoff,
+                loop_on,
+                gain,
+            } => Self::Es5505Chip {
+                bank,
+                clock_scale,
+                cutoff,
+                loop_on,
+                gain,
+            },
+            StoredModule::PvxVoice {
+                wave_mix,
+                cutoff,
+                resonance,
+                drive,
+                bandpass,
+                decay,
+            } => Self::PvxVoice {
+                wave_mix,
+                cutoff,
+                resonance,
+                drive,
+                bandpass,
+                decay,
+            },
+            StoredModule::GenesisPcmDac {
+                kind,
+                rate_hz,
+                jitter,
+                ladder,
+                prefilter,
+            } => Self::GenesisPcmDac {
+                mode: match kind {
+                    1 => PcmMode::Linear9,
+                    2 => PcmMode::Ladder9,
+                    3 => PcmMode::Pcm8 {
+                        rate_hz,
+                        jitter,
+                        ladder,
+                        prefilter,
+                    },
+                    _ => PcmMode::Bypass,
+                },
+            },
+            StoredModule::GenesisBoard { model } => Self::GenesisBoard {
+                model: match model {
+                    1 => BoardModel::Model1Va2,
+                    2 => BoardModel::Model1Va6,
+                    3 => BoardModel::Model2Va1,
+                    _ => BoardModel::Raw,
+                },
+            },
+            StoredModule::CrtSpeaker { model } => Self::CrtSpeaker {
+                model: match model {
+                    1 => CrtModel::Bedroom13Inch,
+                    2 => CrtModel::Trinitron20Inch,
+                    _ => CrtModel::Off,
+                },
+            },
+            StoredModule::DacStage {
+                kind,
+                bits,
+                skew,
+                track,
+                clock_hold,
+                drive,
+            } => Self::DacStage {
+                profile: match kind {
+                    1 => ConverterProfile::R2rOffset { skew },
+                    2 => ConverterProfile::Ym3012Fp,
+                    3 => ConverterProfile::CzProvisional {
+                        range: CzRange::Instantaneous,
+                        track,
+                    },
+                    4 => ConverterProfile::CzProvisional {
+                        range: CzRange::Syllabic,
+                        track,
+                    },
+                    5 => ConverterProfile::LinearSigned {
+                        bits: bits.clamp(4, 16),
+                    },
+                    _ => ConverterProfile::Bypass,
+                },
+                clock_hold,
+                drive,
+            },
+            StoredModule::OtisCapture {
+                slot,
+                beats,
+                source,
+                gain,
+            } => Self::OtisCapture {
+                slot: slot.min(7),
+                beats,
+                source: match source {
+                    1 => OtisCaptureSource::KitOut,
+                    2 => OtisCaptureSource::InPlusKit,
+                    _ => OtisCaptureSource::ExternalIn,
+                },
+                gain,
+                arm_latch: 0,
+            },
+        }
+    }
+}
+
+impl PatchSettings {
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+
+    pub fn is_valid(&self) -> bool {
+        self.version == 1
+            && self.nodes.len() <= MAX_PATCH_NODES
+            && self.cables.len() <= MAX_PATCH_CABLES
+            && self.aux_gain.is_finite()
+            && (0.0..=1.5).contains(&self.aux_gain)
+            && self
+                .nodes
+                .iter()
+                .all(|n| n.pos[0].is_finite() && n.pos[1].is_finite())
+            && self
+                .nodes
+                .iter()
+                .all(|n| StoredModule::from(PatchModule::from(n.module.clone())) == n.module)
+            && self.to_graph().compile_error.is_none()
+    }
+
+    pub fn to_graph(&self) -> PatchGraph {
+        let mut g = PatchGraph {
+            enabled: self.enabled,
+            aux_gain: self.aux_gain.clamp(0.0, 1.5),
+            ..PatchGraph::default()
+        };
+        let n = self.nodes.len().min(MAX_PATCH_NODES);
+        for i in 0..n {
+            g.nodes[i] = PatchNodeDef {
+                id: self.nodes[i].id,
+                pos: self.nodes[i].pos,
+                bypassed: self.nodes[i].bypassed,
+                module: PatchModule::from(self.nodes[i].module.clone()),
+            };
+        }
+        g.node_count = n as u8;
+        let c = self.cables.len().min(MAX_PATCH_CABLES);
+        for i in 0..c {
+            g.cables[i] = PatchCable {
+                source: PatchSource::from(self.cables[i].source),
+                dest: PatchDest::from(self.cables[i].dest),
+            };
+        }
+        g.cable_count = c as u8;
+        g.compile();
+        g
+    }
+
+    pub fn from_graph(g: &PatchGraph, layout: PatchLayoutMode) -> Self {
+        let n = usize::from(g.node_count).min(MAX_PATCH_NODES);
+        let c = usize::from(g.cable_count).min(MAX_PATCH_CABLES);
+        Self {
+            version: 1,
+            enabled: g.enabled,
+            aux_gain: g.aux_gain,
+            layout,
+            nodes: (0..n)
+                .map(|i| StoredNode {
+                    id: g.nodes[i].id,
+                    pos: g.nodes[i].pos,
+                    bypassed: g.nodes[i].bypassed,
+                    module: StoredModule::from(g.nodes[i].module),
+                })
+                .collect(),
+            cables: (0..c)
+                .map(|i| StoredCable {
+                    source: StoredSource::from(g.cables[i].source),
+                    dest: StoredDest::from(g.cables[i].dest),
+                })
+                .collect(),
+        }
+    }
+}
+
+// ============================================================================
+// 3. Interactive Dual-Screen / Split Visual Patching Studio (`PatchStudioUi`)
+// ============================================================================
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PendingWire {
+    FromSource(PatchSource, SignalKind),
+    FromDest(PatchDest, SignalKind),
+}
+
+pub struct PatchStudioUi {
+    pub graph: PatchGraph,
+    pub layout: PatchLayoutMode,
+    pub selected_node: Option<u16>,
+    pending_wire: Option<PendingWire>,
+    dragging_node: Option<(u16, egui::Vec2)>,
+    pub status_msg: String,
+}
+
+impl Default for PatchStudioUi {
+    fn default() -> Self {
+        Self {
+            graph: PatchGraph::default(),
+            layout: PatchLayoutMode::Off,
+            selected_node: None,
+            pending_wire: None,
+            dragging_node: None,
+            status_msg: String::new(),
+        }
+    }
+}
+
+#[derive(Default)]
+pub struct StudioFrameActions {
+    pub graph_changed: bool,
+    pub entered_right_window: bool,
+    pub toggle_play: bool,
+    pub play_from_cursor: bool,
+    pub reset_transport: bool,
+}
+
+impl PatchStudioUi {
+    pub fn restore(&mut self, settings: &PatchSettings) {
+        self.status_msg.clear();
+        self.graph = settings.to_graph();
+        if let Err(error) = leviathan_dsp::patchbay::validate_runtime(&self.graph) {
+            self.graph.enabled = false;
+            self.status_msg = format!(
+                "Graph disabled: {}",
+                describe_runtime_error(&self.graph, &error)
+            );
+        }
+        self.layout =
+            if cfg!(target_os = "android") && settings.layout == PatchLayoutMode::RightWindow {
+                PatchLayoutMode::RightSplit
+            } else {
+                settings.layout
+            };
+        self.selected_node = (self.graph.node_count > 0).then(|| self.graph.nodes[0].id);
+        self.pending_wire = None;
+        self.dragging_node = None;
+    }
+
+    pub fn snapshot(&self) -> PatchSettings {
+        PatchSettings::from_graph(&self.graph, self.layout)
+    }
+
+    pub fn read_shortcut(&mut self, ctx: &egui::Context) -> bool {
+        if ctx.wants_keyboard_input() {
+            return false;
+        }
+        if ctx.input_mut(|i| i.consume_key(egui::Modifiers::SHIFT, egui::Key::F8)) {
+            self.layout = if self.layout == PatchLayoutMode::RightWindow {
+                PatchLayoutMode::Off
+            } else {
+                PatchLayoutMode::RightWindow
+            };
+            return self.layout == PatchLayoutMode::RightWindow;
+        }
+        if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::F8)) {
+            self.layout = match self.layout {
+                PatchLayoutMode::Off => PatchLayoutMode::RightSplit,
+                PatchLayoutMode::RightSplit => PatchLayoutMode::RightWindow,
+                PatchLayoutMode::RightWindow => PatchLayoutMode::Off,
+            };
+            return self.layout == PatchLayoutMode::RightWindow;
+        }
+        false
+    }
+
+    pub fn draw_toolbar_controls(&mut self, ui: &mut egui::Ui) -> bool {
+        let prev = self.layout;
+        let btn_label = match self.layout {
+            PatchLayoutMode::Off => "Patchbay",
+            PatchLayoutMode::RightSplit => "Patchbay · Split",
+            PatchLayoutMode::RightWindow => "Patchbay · Right Screen",
+        };
+        ui.menu_button(btn_label, |ui| {
+            for (mode, label, tip) in [
+                (PatchLayoutMode::Off, "Tracker Only (F8)", "Hide Modular Patch Studio"),
+                (
+                    PatchLayoutMode::RightSplit,
+                    "Split Left/Right (F8)",
+                    "Left half Tracker · Right half Modular Patch Studio inside one window",
+                ),
+                (
+                    PatchLayoutMode::RightWindow,
+                    "Right Screen Window (Shift+F8)",
+                    "Spawn a second native OS window for your right monitor while keeping the left screen pure Tracker",
+                ),
+            ] {
+                if cfg!(target_os="android") && mode==PatchLayoutMode::RightWindow {continue;}
+                if ui.selectable_label(self.layout == mode, label).on_hover_text(tip).clicked() {
+                    self.layout = mode;
+                    ui.close_menu();
+                }
+            }
+        })
+        .response
+        .on_hover_text("Modular Patch Studio: F8 cycles Tracker / Split / Right Screen · Shift+F8 toggles Right Screen window");
+        prev != PatchLayoutMode::RightWindow && self.layout == PatchLayoutMode::RightWindow
+    }
+
+    /// Render the Modular Patch Studio in either `RightSplit` (docked right `SidePanel`) or
+    /// `RightWindow` (native second OS viewport via `ctx.show_viewport_immediate`).
+    pub fn show(
+        &mut self,
+        ctx: &egui::Context,
+        playing: bool,
+        bpm: f64,
+        telemetry: &PatchTelemetry,
+        bytebus_studio: &mut crate::bytebus_studio::StudioUi,
+    ) -> StudioFrameActions {
+        let mut actions = StudioFrameActions {
+            graph_changed: false,
+            entered_right_window: false,
+            toggle_play: false,
+            play_from_cursor: false,
+            reset_transport: false,
+        };
+
+        if cfg!(target_os = "android") && self.layout != PatchLayoutMode::Off {
+            self.layout = PatchLayoutMode::RightSplit;
+            let mut open = true;
+            egui::Window::new("Modular Patch Studio")
+                .open(&mut open)
+                .default_size(ctx.screen_rect().size() * 0.9)
+                .resizable(true)
+                .show(ctx, |ui| {
+                    self.draw_studio_contents(
+                        ui,
+                        playing,
+                        bpm,
+                        telemetry,
+                        bytebus_studio,
+                        &mut actions,
+                    )
+                });
+            if !open {
+                self.layout = PatchLayoutMode::Off;
+            }
+            return actions;
+        }
+        match self.layout {
+            PatchLayoutMode::Off => {}
+            PatchLayoutMode::RightSplit => {
+                let screen_w = ctx.screen_rect().width();
+                let default_w = (screen_w * 0.50).clamp(460.0, 1400.0);
+                egui::SidePanel::right("modular_patch_studio_split")
+                    .resizable(true)
+                    .default_width(default_w)
+                    .width_range(400.0..=(screen_w * 0.72).max(440.0))
+                    .show(ctx, |ui| {
+                        self.draw_studio_contents(
+                            ui,
+                            playing,
+                            bpm,
+                            telemetry,
+                            bytebus_studio,
+                            &mut actions,
+                        );
+                    });
+            }
+            PatchLayoutMode::RightWindow => {
+                let viewport_id = egui::ViewportId::from_hash_of("leviathan_modular_patch_studio");
+                let builder = egui::ViewportBuilder::default()
+                    .with_title("Leviathan · Modular Patch Studio (Right Screen)")
+                    .with_inner_size([1280.0, 840.0]);
+                ctx.show_viewport_immediate(viewport_id, builder, |vctx, class| {
+                    if vctx.input(|i| i.viewport().close_requested()) {
+                        self.layout = PatchLayoutMode::Off;
+                        return;
+                    }
+                    // Allow Space / Shift+Space inside the Right Screen window to control Tracker transport!
+                    if !vctx.wants_keyboard_input() {
+                        match crate::workflow_ui::TransportShortcut::read(vctx) {
+                            Some(crate::workflow_ui::TransportShortcut::Toggle) => {
+                                actions.toggle_play = true
+                            }
+                            Some(crate::workflow_ui::TransportShortcut::FromCursor) => {
+                                actions.play_from_cursor = true
+                            }
+                            None => {}
+                        }
+                    }
+                    match class {
+                        egui::ViewportClass::Embedded => {
+                            let mut open = true;
+                            egui::Window::new("Leviathan · Modular Patch Studio")
+                                .open(&mut open)
+                                .default_size([920.0, 680.0])
+                                .resizable(true)
+                                .show(vctx, |ui| {
+                                    self.draw_studio_contents(
+                                        ui,
+                                        playing,
+                                        bpm,
+                                        telemetry,
+                                        bytebus_studio,
+                                        &mut actions,
+                                    );
+                                });
+                            if !open {
+                                self.layout = PatchLayoutMode::Off;
+                            }
+                        }
+                        _ => {
+                            egui::CentralPanel::default().show(vctx, |ui| {
+                                self.draw_studio_contents(
+                                    ui,
+                                    playing,
+                                    bpm,
+                                    telemetry,
+                                    bytebus_studio,
+                                    &mut actions,
+                                );
+                            });
+                        }
+                    }
+                });
+            }
+        }
+
+        actions
+    }
+
+    fn add_module(&mut self, module: PatchModule) -> bool {
+        let n = usize::from(self.graph.node_count);
+        if n >= MAX_PATCH_NODES {
+            self.status_msg = format!("Maximum of {MAX_PATCH_NODES} modules reached in one patch.");
+            return false;
+        }
+        let next_id = (1..=u16::MAX)
+            .find(|&id| !(0..n).any(|i| self.graph.nodes[i].id == id))
+            .unwrap_or(1);
+        let col = (n % 3) as f32;
+        let row = (n / 3) as f32;
+        self.graph.nodes[n] = PatchNodeDef {
+            id: next_id,
+            pos: [230.0 + col * 245.0, 48.0 + row * 195.0],
+            bypassed: false,
+            module,
+        };
+        self.graph.node_count += 1;
+        if !self.graph.compile() {
+            self.status_msg = format!("Module rejected: {:?}", self.graph.compile_error);
+            self.graph.node_count -= 1;
+            self.graph.compile();
+            return false;
+        }
+        self.selected_node = Some(next_id);
+        true
+    }
+
+    fn remove_node(&mut self, node_id: u16) -> bool {
+        let Some(idx) = self.graph.node_index(node_id) else {
+            return false;
+        };
+        let n = usize::from(self.graph.node_count);
+        for i in idx..(n - 1) {
+            self.graph.nodes[i] = self.graph.nodes[i + 1];
+        }
+        self.graph.node_count -= 1;
+
+        let mut write = 0usize;
+        let c = usize::from(self.graph.cable_count);
+        for read in 0..c {
+            let cab = self.graph.cables[read];
+            let touches = matches!(cab.source, PatchSource::NodeOut { node_id: id, .. } if id == node_id)
+                || matches!(cab.dest, PatchDest::NodeIn { node_id: id, .. } if id == node_id);
+            if !touches {
+                self.graph.cables[write] = cab;
+                write += 1;
+            }
+        }
+        self.graph.cable_count = write as u8;
+        if self.selected_node == Some(node_id) {
+            self.selected_node = (self.graph.node_count > 0).then(|| self.graph.nodes[0].id);
+        }
+        self.graph.compile();
+        true
+    }
+
+    fn connect(&mut self, source: PatchSource, dest: PatchDest) -> bool {
+        let c = usize::from(self.graph.cable_count);
+        if self.graph.cables[..c]
+            .iter()
+            .any(|cab| cab.source == source && cab.dest == dest)
+        {
+            return false;
+        }
+        let mut candidate = self.graph;
+        let existing = if matches!(
+            candidate.dest_kind(dest),
+            Some(SignalKind::Gate | SignalKind::ByteBus)
+        ) {
+            candidate.cables[..c]
+                .iter()
+                .position(|cab| cab.dest == dest)
+        } else {
+            None
+        };
+        if let Some(i) = existing {
+            candidate.cables[i] = PatchCable { source, dest };
+        } else {
+            if c >= MAX_PATCH_CABLES {
+                self.status_msg = "Patch cable capacity reached".into();
+                return false;
+            }
+            candidate.cables[c] = PatchCable { source, dest };
+            candidate.cable_count += 1;
+        }
+        if !candidate.compile() {
+            self.status_msg = format!("Connection rejected: {:?}", candidate.compile_error);
+            return false;
+        }
+        self.graph = candidate;
+        self.status_msg.clear();
+        true
+    }
+
+    fn disconnect_source(&mut self, src: PatchSource) -> bool {
+        let c = usize::from(self.graph.cable_count);
+        let mut write = 0usize;
+        for read in 0..c {
+            if self.graph.cables[read].source != src {
+                self.graph.cables[write] = self.graph.cables[read];
+                write += 1;
+            }
+        }
+        let changed = write != c;
+        self.graph.cable_count = write as u8;
+        if changed {
+            self.graph.compile();
+        }
+        changed
+    }
+
+    fn disconnect_dest(&mut self, dst: PatchDest) -> bool {
+        let c = usize::from(self.graph.cable_count);
+        let mut write = 0usize;
+        for read in 0..c {
+            if self.graph.cables[read].dest != dst {
+                self.graph.cables[write] = self.graph.cables[read];
+                write += 1;
+            }
+        }
+        let changed = write != c;
+        self.graph.cable_count = write as u8;
+        if changed {
+            self.graph.compile();
+        }
+        changed
+    }
+
+    fn draw_studio_contents(
+        &mut self,
+        ui: &mut egui::Ui,
+        playing: bool,
+        bpm: f64,
+        telemetry: &PatchTelemetry,
+        bytebus_studio: &mut crate::bytebus_studio::StudioUi,
+        actions: &mut StudioFrameActions,
+    ) {
+        // 1. Top Studio Header & Module Palette
+        ui.horizontal_wrapped(|ui| {
+            ui.strong("MODULAR PATCH STUDIO");
+            ui.colored_label(
+                egui::Color32::from_rgb(249, 199, 79),
+                "PATCH RUNTIME — supported nodes only",
+            );
+            if ui
+                .button(if playing { "⏸ Pause" } else { "▶ Play" })
+                .on_hover_text(
+                    "Transport Play/Pause (Space works in both Tracker and Patch Studio windows)",
+                )
+                .clicked()
+            {
+                actions.toggle_play = true;
+            }
+            if ui.button("⟲ Reset").clicked() {
+                actions.reset_transport = true;
+            }
+            ui.monospace(format!("{bpm:.1} BPM"));
+            ui.separator();
+            if ui.checkbox(&mut self.graph.enabled, "Active").changed() {
+                actions.graph_changed = true;
+            }
+            ui.add(
+                egui::DragValue::new(&mut self.graph.aux_gain)
+                    .range(0.0..=1.5)
+                    .speed(0.01)
+                    .prefix("Aux "),
+            )
+            .changed()
+            .then(|| actions.graph_changed = true);
+            ui.separator();
+            bytebus_studio.draw(ui);
+            if self.layout == PatchLayoutMode::RightWindow {
+                if ui.button("Dock to Split").clicked() {
+                    self.layout = PatchLayoutMode::RightSplit;
+                }
+            } else if self.layout == PatchLayoutMode::RightSplit
+                && !cfg!(target_os = "android")
+                && ui.button("Pop Out to Right Screen").clicked()
+            {
+                self.layout = PatchLayoutMode::RightWindow;
+                actions.entered_right_window = true;
+            }
+        });
+
+        // 2. Module Browser & 1-Click Starter Templates
+        ui.horizontal_wrapped(|ui| {
+            ui.menu_button("+ Séance STFT", |ui| {
+                if ui
+                    .button("Séance Core + 4 Expanders (Freeze/Scramble/Cross/Wipe/Bridge)")
+                    .clicked()
+                {
+                    actions.graph_changed |= self.add_module(PatchModule::Seance {
+                        size: FftSize::S2048,
+                        seed: 42,
+                        mix: 1.0,
+                        slots: [
+                            SeanceSlotConfig::Freeze {
+                                active: false,
+                                drift: 0.1,
+                            },
+                            SeanceSlotConfig::Scramble {
+                                range_semitones: 0.0,
+                                hold_frames: 8,
+                                phase_diffuse: 0.0,
+                            },
+                            SeanceSlotConfig::Wipe {
+                                wipe: 0.0,
+                                soft: 0.25,
+                            },
+                            SeanceSlotConfig::Bridge {
+                                thresh_dbfs: -36.0,
+                                hyst_db: 6.0,
+                                slew_ms: 20.0,
+                            },
+                        ],
+                    });
+                    ui.close_menu();
+                }
+            });
+
+            ui.menu_button("+ ByteBusLab (15)", |ui| {
+                let items: &[(&str, PatchModule)] = &[
+                    (
+                        "Clocked Register",
+                        PatchModule::BbRegister {
+                            seed: 0,
+                            source: ClockSource::Auto,
+                            rate_hz: 8.0,
+                        },
+                    ),
+                    (
+                        "Converter (ADC / DAC)",
+                        PatchModule::BbConverter {
+                            params: ConverterParams::default(),
+                        },
+                    ),
+                    (
+                        "Adapter (Offset/Signed/CZ/YM)",
+                        PatchModule::BbAdapter {
+                            params: AdapterParams::default(),
+                            source: ClockSource::Auto,
+                            rate_hz: 8.0,
+                        },
+                    ),
+                    (
+                        "Lookup (10 Families)",
+                        PatchModule::BbLookup {
+                            family: LookupFamily::Harmonic,
+                            shape: 8.0,
+                            phase: 0.0,
+                            seed: 0,
+                            jump_bit: 0,
+                        },
+                    ),
+                    (
+                        "Lookup2 (Logic/Math/Fold/Walsh)",
+                        PatchModule::BbLookup2 {
+                            family: Lookup2Family::Logic,
+                            shape: 3.0,
+                            b_word: 0x55,
+                        },
+                    ),
+                    (
+                        "Switch (Select/Bits/Mix)",
+                        PatchModule::BbSwitch {
+                            mode: SwitchMode::Select,
+                            sel_bit: 0,
+                            b_word: 0,
+                            c_word: 0,
+                        },
+                    ),
+                    (
+                        "Counter (Loop/1-Shot/Pend)",
+                        PatchModule::BbCounter {
+                            mode: CounterRunMode::Loop,
+                            inc: 1,
+                            modulus: 256,
+                            seed: 0,
+                            source: ClockSource::Auto,
+                            rate_hz: 8.0,
+                        },
+                    ),
+                    (
+                        "Counter 2 (N/D Polymeter)",
+                        PatchModule::BbCounter2 {
+                            n: 3,
+                            d: 16,
+                            seed: 0,
+                            source: ClockSource::Auto,
+                            rate_hz: 8.0,
+                        },
+                    ),
+                    (
+                        "Pipeline (1–64 Delay & Spread)",
+                        PatchModule::BbPipeline {
+                            delay: 16,
+                            spread: 0,
+                            loop_on: false,
+                            source: ClockSource::Auto,
+                            rate_hz: 8.0,
+                        },
+                    ),
+                    (
+                        "Fan (32-Way Router + Glitch)",
+                        PatchModule::BbFan {
+                            length: 32,
+                            count_down: false,
+                            seed: 0,
+                            hold_unselected: false,
+                            glitch: false,
+                            source: ClockSource::Auto,
+                            rate_hz: 8.0,
+                        },
+                    ),
+                    (
+                        "Lattice (4x4 XY Bindubba)",
+                        PatchModule::BbLattice {
+                            steps: [
+                                0.0, 0.2, 0.4, 0.6, 0.25, 0.5, 0.75, 1.0, -0.2, 0.3, 0.7, 0.9, 0.1,
+                                0.4, 0.8, 1.2,
+                            ],
+                            jump_mode: LatticeJumpMode::Follow,
+                            dir_h_down: false,
+                            dir_v_down: false,
+                            slew_a_s: 0.015,
+                            slew_b_s: 0.08,
+                            seed: 0,
+                            source: ClockSource::Auto,
+                            rate_hz: 8.0,
+                        },
+                    ),
+                    (
+                        "Parallel Sum (8-Stage FIR)",
+                        PatchModule::BbParallelSum {
+                            mask: 0xb8,
+                            xnor_sense: true,
+                            threshold_v: 1.2,
+                            weights: [1.0; 8],
+                            hot: false,
+                            seed: 0,
+                            source: ClockSource::Auto,
+                            rate_hz: 120.0,
+                        },
+                    ),
+                    (
+                        "Wheel (24-Stage Pseudo Loop)",
+                        PatchModule::BbWheel {
+                            loop_length: 16,
+                            offset: 0,
+                            stride: 1,
+                            seed: 0xa5,
+                            source: ClockSource::Auto,
+                            rate_hz: 8.0,
+                        },
+                    ),
+                    (
+                        "Roulette (4046 PLL Coast VCO)",
+                        PatchModule::BbRoulette {
+                            f_max_hz: 2000.0,
+                            filter_kohm: 50.0,
+                            cap_scale: 1.0,
+                        },
+                    ),
+                    (
+                        "Namagiri (Ramanujan CF)",
+                        PatchModule::BbNamagiri {
+                            params: NamagiriParams::default(),
+                            source: ClockSource::Auto,
+                            rate_hz: 6.0,
+                        },
+                    ),
+                ];
+                for (label, m) in items {
+                    if ui.button(*label).clicked() {
+                        actions.graph_changed |= self.add_module(*m);
+                        ui.close_menu();
+                    }
+                }
+            });
+
+            ui.menu_button("+ Synths & Capture", |ui| {
+                if ui.button("K2000 31-Alg V.A.S.T. Voice").clicked() {
+                    actions.graph_changed |= self.add_module(PatchModule::K2000Vast {
+                        preset: K2000Preset::GrandAndStrings,
+                        mono: false,
+                        portamento_keys_s: 40.0,
+                        gain: 0.85,
+                    });
+                    ui.close_menu();
+                }
+                if ui.button("ES5505 Register OTIS Chip").clicked() {
+                    actions.graph_changed |= self.add_module(PatchModule::Es5505Chip {
+                        bank: 0,
+                        clock_scale: 1.0,
+                        cutoff: 0.75,
+                        loop_on: true,
+                        gain: 1.2,
+                    });
+                    ui.close_menu();
+                }
+                if ui.button("PVX Subtractive + Ext Filter In").clicked() {
+                    actions.graph_changed |= self.add_module(PatchModule::PvxVoice {
+                        wave_mix: 0.35,
+                        cutoff: 0.45,
+                        resonance: 0.65,
+                        drive: 0.30,
+                        bandpass: false,
+                        decay: 0.40,
+                    });
+                    ui.close_menu();
+                }
+                if ui
+                    .button("Otis Capture (Beat-Loop -> OtisKit Slot)")
+                    .clicked()
+                {
+                    actions.graph_changed |= self.add_module(PatchModule::OtisCapture {
+                        slot: 0,
+                        beats: 4.0,
+                        source: OtisCaptureSource::ExternalIn,
+                        gain: 1.0,
+                        arm_latch: 0,
+                    });
+                    ui.close_menu();
+                }
+            });
+
+            ui.menu_button("+ Genesis / DAC Stage", |ui| {
+                if ui.button("Genesis Host PCM DAC (8/9-Bit)").clicked() {
+                    actions.graph_changed |= self.add_module(PatchModule::GenesisPcmDac {
+                        mode: PcmMode::Ladder9,
+                    });
+                    ui.close_menu();
+                }
+                if ui.button("Genesis Motherboard (VA2/VA6/M2)").clicked() {
+                    actions.graph_changed |= self.add_module(PatchModule::GenesisBoard {
+                        model: BoardModel::Model1Va2,
+                    });
+                    ui.close_menu();
+                }
+                if ui.button("CRT TV Speaker (13\" / 20\")").clicked() {
+                    actions.graph_changed |= self.add_module(PatchModule::CrtSpeaker {
+                        model: CrtModel::Bedroom13Inch,
+                    });
+                    ui.close_menu();
+                }
+                if ui.button("DAC Stage (YM3012 / CZ / Linear)").clicked() {
+                    actions.graph_changed |= self.add_module(PatchModule::DacStage {
+                        profile: PatchGraph::dac_cz_syllabic(),
+                        clock_hold: 0.0,
+                        drive: 1.0,
+                    });
+                    ui.close_menu();
+                }
+            });
+
+            ui.separator();
+            ui.menu_button("Starter Patches", |ui| {
+                if ui
+                    .button("1 · OTIS × Séance Spectral Byte Feedback")
+                    .clicked()
+                {
+                    self.graph = PatchGraph::preset_seance_spectral_feedback();
+                    self.selected_node = Some(1);
+                    actions.graph_changed = true;
+                    ui.close_menu();
+                }
+                if ui.button("2 · Namagiri → K2000 V.A.S.T. Phrase").clicked() {
+                    self.graph = PatchGraph::preset_namagiri_k2000_phrase();
+                    self.selected_node = Some(1);
+                    actions.graph_changed = true;
+                    ui.close_menu();
+                }
+                if ui.button("3 · 1996 Bedroom Genesis + 13\" CRT").clicked() {
+                    self.graph = PatchGraph::preset_genesis_1996_crt();
+                    self.selected_node = Some(1);
+                    actions.graph_changed = true;
+                    ui.close_menu();
+                }
+                if ui.button("4 · NLC Polyrhythm + PVX Ext Filter").clicked() {
+                    self.graph = PatchGraph::preset_nlc_cmos_polyrhythm();
+                    self.selected_node = Some(1);
+                    actions.graph_changed = true;
+                    ui.close_menu();
+                }
+                ui.separator();
+                if ui.button("Clear Patchbay").clicked() {
+                    self.graph = PatchGraph::default();
+                    self.selected_node = None;
+                    self.pending_wire = None;
+                    actions.graph_changed = true;
+                    ui.close_menu();
+                }
+            });
+
+            if self.pending_wire.is_some() && ui.small_button("Cancel wire (Esc)").clicked() {
+                self.pending_wire = None;
+            }
+            if let Some(error) = telemetry.runtime_error {
+                ui.colored_label(
+                    egui::Color32::from_rgb(249, 199, 79),
+                    describe_runtime_error(&self.graph, &error),
+                );
+            }
+            if !self.status_msg.is_empty() {
+                ui.colored_label(egui::Color32::from_rgb(249, 199, 79), &self.status_msg);
+            }
+        });
+
+        if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+            self.pending_wire = None;
+        }
+
+        ui.separator();
+
+        // Reserve bottom space for Selected Module Inspector
+        let avail_h = ui.available_height();
+        let canvas_h = (avail_h - 195.0).max(240.0);
+
+        // 3. Interactive Visual Node + Bezier Cable Canvas
+        egui::ScrollArea::both()
+            .id_salt("patch_studio_canvas_scroll")
+            .max_height(canvas_h)
+            .show(ui, |ui| {
+                self.draw_patch_canvas(ui, telemetry, canvas_h, actions);
+            });
+
+        ui.separator();
+
+        // 4. Bottom Deep Parameter Inspector + Active Cable List
+        egui::ScrollArea::vertical()
+            .id_salt("patch_studio_inspector_scroll")
+            .show(ui, |ui| {
+                self.draw_bottom_inspector(ui, telemetry, actions);
+            });
+    }
+
+    fn signal_color(kind: SignalKind) -> egui::Color32 {
+        match kind {
+            SignalKind::Audio => egui::Color32::from_rgb(242, 125, 82), // warm coral
+            SignalKind::Cv => egui::Color32::from_rgb(76, 201, 240),    // electric cyan
+            SignalKind::Gate => egui::Color32::from_rgb(128, 237, 153), // phosphor green
+            SignalKind::ByteBus => egui::Color32::from_rgb(249, 199, 79), // harriot gold
+        }
+    }
+
+    fn draw_patch_canvas(
+        &mut self,
+        ui: &mut egui::Ui,
+        telemetry: &PatchTelemetry,
+        min_height: f32,
+        actions: &mut StudioFrameActions,
+    ) {
+        let n_nodes = usize::from(self.graph.node_count).min(MAX_PATCH_NODES);
+        let mut max_x = 1160.0_f32;
+        let mut max_y = min_height.max(520.0);
+        for i in 0..n_nodes {
+            max_x = max_x.max(self.graph.nodes[i].pos[0] + 430.0);
+            max_y = max_y.max(self.graph.nodes[i].pos[1] + 240.0);
+        }
+        let desired = egui::vec2(ui.available_width().max(max_x), max_y);
+        let (canvas_rect, canvas_resp) = ui.allocate_exact_size(desired, egui::Sense::click());
+        if canvas_resp.clicked() {
+            self.pending_wire = None;
+        }
+
+        let painter = ui.painter_at(canvas_rect);
+        painter.rect_filled(canvas_rect, 4.0, egui::Color32::from_rgb(18, 21, 26));
+
+        // Paint only visible grid dots. Walking the entire scrollable canvas
+        // makes a distant saved node monopolize the UI thread.
+        let step = 28.0_f32;
+        let visible = canvas_rect.intersect(ui.clip_rect());
+        if visible.is_positive() {
+            let first_x = visible.left() + (canvas_rect.left() - visible.left()).rem_euclid(step);
+            let first_y = visible.top() + (canvas_rect.top() - visible.top()).rem_euclid(step);
+            let cols = (visible.width() / step).ceil() as usize;
+            let rows = (visible.height() / step).ceil() as usize;
+            for col in 0..cols {
+                for row in 0..rows {
+                    let pos = egui::pos2(first_x + col as f32 * step, first_y + row as f32 * step);
+                    painter.circle_filled(pos, 1.0, egui::Color32::from_rgb(38, 44, 54));
+                }
+            }
+        }
+
+        let mut source_positions: HashMap<(u8, u16, u8), (egui::Pos2, SignalKind)> = HashMap::new();
+        let mut dest_positions: HashMap<(u8, u16, u8), (egui::Pos2, SignalKind)> = HashMap::new();
+
+        let src_key = |s: PatchSource| -> (u8, u16, u8) {
+            match s {
+                PatchSource::LaneAudio(l) => (1, 0, l),
+                PatchSource::LanePitch(l) => (2, 0, l),
+                PatchSource::LaneGate(l) => (3, 0, l),
+                PatchSource::LaneVel(l) => (4, 0, l),
+                PatchSource::TransportClock => (5, 0, 0),
+                PatchSource::TransportReset => (5, 0, 1),
+                PatchSource::TransportRun => (5, 0, 2),
+                PatchSource::TransportFill => (5, 0, 3),
+                PatchSource::TrackerByteBus => (5, 0, 4),
+                PatchSource::AutomationZ => (5, 0, 5),
+                PatchSource::AutomationRoll => (5, 0, 6),
+                PatchSource::AutomationFeedback => (5, 0, 7),
+                PatchSource::KitAudio => (5, 0, 8),
+                PatchSource::NodeOut { node_id, port } => (9, node_id, port),
+            }
+        };
+        let dst_key = |d: PatchDest| -> (u8, u16, u8) {
+            match d {
+                PatchDest::NodeIn { node_id, port } => (9, node_id, port),
+                PatchDest::LaneAudioReturn(l) => (1, 0, l),
+                PatchDest::LanePitchMod(l) => (2, 0, l),
+                PatchDest::LaneGateOverride(l) => (3, 0, l),
+                PatchDest::LaneByteBus(l) => (4, 0, l),
+                PatchDest::MasterAuxReturn => (5, 0, 0),
+            }
+        };
+
+        // --- Left Rail: TRACKER BREAKOUT ---
+        let left_rail = egui::Rect::from_min_size(
+            canvas_rect.min + egui::vec2(8.0, 8.0),
+            egui::vec2(176.0, canvas_rect.height() - 16.0),
+        );
+        painter.rect_filled(left_rail, 4.0, egui::Color32::from_rgb(25, 30, 38));
+        painter.rect_stroke(
+            left_rail,
+            4.0,
+            egui::Stroke::new(1.0_f32, egui::Color32::from_rgb(55, 65, 82)),
+            egui::StrokeKind::Inside,
+        );
+        painter.text(
+            left_rail.min + egui::vec2(10.0, 12.0),
+            egui::Align2::LEFT_CENTER,
+            "TRACKER OUT",
+            egui::FontId::monospace(11.5),
+            egui::Color32::from_rgb(190, 205, 225),
+        );
+
+        let left_globals: &[(PatchSource, &str, SignalKind)] = &[
+            (PatchSource::TransportClock, "CLK (Row)", SignalKind::Gate),
+            (PatchSource::TransportReset, "RESET", SignalKind::Gate),
+            (PatchSource::TransportFill, "FILL Gate", SignalKind::Gate),
+            (
+                PatchSource::TrackerByteBus,
+                "BYTEBUS 9ch",
+                SignalKind::ByteBus,
+            ),
+            (PatchSource::AutomationZ, "Auto Z", SignalKind::Cv),
+            (PatchSource::AutomationRoll, "Auto Roll", SignalKind::Cv),
+            (PatchSource::KitAudio, "OtisKit Mix", SignalKind::Audio),
+        ];
+        let mut ly = left_rail.top() + 32.0;
+        for &(src, label, kind) in left_globals {
+            let p = egui::pos2(left_rail.right() - 12.0, ly);
+            source_positions.insert(src_key(src), (p, kind));
+            self.draw_source_jack(ui, &painter, p, label, kind, src, actions);
+            ly += 19.0;
+        }
+        ly += 6.0;
+        for lane in 0..NUM_LANES as u8 {
+            painter.text(
+                egui::pos2(left_rail.left() + 8.0, ly),
+                egui::Align2::LEFT_CENTER,
+                format!("L{}", lane + 1),
+                egui::FontId::monospace(10.5),
+                egui::Color32::from_rgb(150, 165, 185),
+            );
+            let jacks = [
+                (PatchSource::LaneAudio(lane), "A", SignalKind::Audio, 42.0),
+                (PatchSource::LanePitch(lane), "V", SignalKind::Cv, 78.0),
+                (PatchSource::LaneGate(lane), "G", SignalKind::Gate, 114.0),
+                (PatchSource::LaneVel(lane), "Vel", SignalKind::Cv, 154.0),
+            ];
+            for (src, short, kind, dx) in jacks {
+                let p = egui::pos2(left_rail.left() + dx, ly);
+                source_positions.insert(src_key(src), (p, kind));
+                self.draw_compact_source_jack(ui, &painter, p, short, kind, src, actions);
+            }
+            ly += 24.0;
+        }
+
+        // --- Right Rail: TRACKER & MASTER RETURNS ---
+        let right_rail = egui::Rect::from_min_size(
+            egui::pos2(canvas_rect.right() - 188.0, canvas_rect.top() + 8.0),
+            egui::vec2(180.0, canvas_rect.height() - 16.0),
+        );
+        painter.rect_filled(right_rail, 4.0, egui::Color32::from_rgb(25, 30, 38));
+        painter.rect_stroke(
+            right_rail,
+            4.0,
+            egui::Stroke::new(1.0_f32, egui::Color32::from_rgb(55, 65, 82)),
+            egui::StrokeKind::Inside,
+        );
+        painter.text(
+            right_rail.min + egui::vec2(10.0, 12.0),
+            egui::Align2::LEFT_CENTER,
+            "MIX & LANE IN",
+            egui::FontId::monospace(11.5),
+            egui::Color32::from_rgb(190, 205, 225),
+        );
+
+        let mut ry = right_rail.top() + 34.0;
+        let master_pos = egui::pos2(right_rail.left() + 12.0, ry);
+        dest_positions.insert(
+            dst_key(PatchDest::MasterAuxReturn),
+            (master_pos, SignalKind::Audio),
+        );
+        self.draw_dest_jack(
+            ui,
+            &painter,
+            master_pos,
+            "Master Aux Stereo",
+            SignalKind::Audio,
+            PatchDest::MasterAuxReturn,
+            actions,
+        );
+        ry += 28.0;
+
+        for lane in 0..NUM_LANES as u8 {
+            let items = [
+                (
+                    PatchDest::LaneAudioReturn(lane),
+                    format!("L{} Audio Ret", lane + 1),
+                    SignalKind::Audio,
+                ),
+                (
+                    PatchDest::LanePitchMod(lane),
+                    format!("L{} +V/Oct", lane + 1),
+                    SignalKind::Cv,
+                ),
+                (
+                    PatchDest::LaneGateOverride(lane),
+                    format!("L{} Gate In", lane + 1),
+                    SignalKind::Gate,
+                ),
+                (
+                    PatchDest::LaneByteBus(lane),
+                    format!("L{} ByteBus", lane + 1),
+                    SignalKind::ByteBus,
+                ),
+            ];
+            for (dst, label, kind) in items {
+                let p = egui::pos2(right_rail.left() + 12.0, ry);
+                dest_positions.insert(dst_key(dst), (p, kind));
+                self.draw_dest_jack(ui, &painter, p, &label, kind, dst, actions);
+                ry += 17.5;
+            }
+            ry += 6.0;
+        }
+
+        // --- Center Field: Module Rack Cards ---
+        let mut to_delete: Option<u16> = None;
+        for ni in 0..n_nodes {
+            let def = self.graph.nodes[ni];
+            let in_ports = def.module.input_ports();
+            let out_ports = def.module.output_ports();
+            let rows = in_ports.len().max(out_ports.len()).max(2);
+            let card_w = 212.0_f32;
+            let card_h = 40.0 + (rows as f32) * 20.0;
+            let card_min = egui::pos2(
+                (canvas_rect.left() + def.pos[0])
+                    .clamp(left_rail.right() + 12.0, right_rail.left() - card_w - 12.0),
+                (canvas_rect.top() + def.pos[1]).max(canvas_rect.top() + 10.0),
+            );
+            let card_rect = egui::Rect::from_min_size(card_min, egui::vec2(card_w, card_h));
+            let is_sel = self.selected_node == Some(def.id);
+
+            let bg = if def.bypassed {
+                egui::Color32::from_rgb(28, 30, 34)
+            } else if is_sel {
+                egui::Color32::from_rgb(34, 42, 56)
+            } else {
+                egui::Color32::from_rgb(28, 34, 44)
+            };
+            let border = if is_sel {
+                egui::Color32::from_rgb(110, 185, 255)
+            } else {
+                egui::Color32::from_rgb(65, 76, 94)
+            };
+            painter.rect_filled(card_rect, 6.0, bg);
+            painter.rect_stroke(
+                card_rect,
+                6.0,
+                egui::Stroke::new(if is_sel { 1.8_f32 } else { 1.0_f32 }, border),
+                egui::StrokeKind::Inside,
+            );
+
+            // Draggable Title Bar
+            let header_rect = egui::Rect::from_min_size(card_rect.min, egui::vec2(card_w, 26.0));
+            painter.rect_filled(header_rect, 6.0, egui::Color32::from_rgb(38, 47, 62));
+            let drag_resp = ui.interact(
+                header_rect,
+                egui::Id::new(("patch_node_hdr", def.id)),
+                egui::Sense::click_and_drag(),
+            );
+            if drag_resp.clicked() || drag_resp.drag_started() {
+                self.selected_node = Some(def.id);
+            }
+            if drag_resp.dragged() {
+                let delta = drag_resp.drag_delta();
+                self.graph.nodes[ni].pos[0] =
+                    (self.graph.nodes[ni].pos[0] + delta.x).clamp(196.0, MAX_PATCH_POSITION);
+                self.graph.nodes[ni].pos[1] =
+                    (self.graph.nodes[ni].pos[1] + delta.y).clamp(10.0, MAX_PATCH_POSITION);
+                actions.graph_changed = true;
+            }
+
+            let word_badge =
+                telemetry.node_bus_words[ni].map_or(String::new(), |w| format!(" {w:02X}"));
+            painter.text(
+                header_rect.min + egui::vec2(8.0, 13.0),
+                egui::Align2::LEFT_CENTER,
+                format!("{} #{}{}", def.module.badge(), def.id, word_badge),
+                egui::FontId::monospace(11.0),
+                egui::Color32::from_rgb(235, 242, 252),
+            );
+
+            // Delete `×` hotspot on right of title bar
+            let del_rect = egui::Rect::from_min_size(
+                egui::pos2(header_rect.right() - 22.0, header_rect.top() + 3.0),
+                egui::vec2(18.0, 18.0),
+            );
+            let del_resp = ui.interact(
+                del_rect,
+                egui::Id::new(("patch_node_del", def.id)),
+                egui::Sense::click(),
+            );
+            painter.text(
+                del_rect.center(),
+                egui::Align2::CENTER_CENTER,
+                "×",
+                egui::FontId::monospace(13.0),
+                if del_resp.hovered() {
+                    egui::Color32::LIGHT_RED
+                } else {
+                    egui::Color32::GRAY
+                },
+            );
+            if del_resp.on_hover_text("Remove module").clicked() {
+                to_delete = Some(def.id);
+            }
+
+            // Input Jacks (left edge)
+            for (pi, &(pname, pkind)) in in_ports.iter().enumerate() {
+                let py = card_rect.top() + 38.0 + (pi as f32) * 20.0;
+                let jp = egui::pos2(card_rect.left() + 8.0, py);
+                let dst = PatchDest::NodeIn {
+                    node_id: def.id,
+                    port: pi as u8,
+                };
+                dest_positions.insert(dst_key(dst), (jp, pkind));
+                self.draw_dest_jack(ui, &painter, jp, pname, pkind, dst, actions);
+            }
+
+            // Output Jacks (right edge)
+            for (po, &(pname, pkind)) in out_ports.iter().enumerate() {
+                let py = card_rect.top() + 38.0 + (po as f32) * 20.0;
+                let jp = egui::pos2(card_rect.right() - 8.0, py);
+                let src = PatchSource::NodeOut {
+                    node_id: def.id,
+                    port: po as u8,
+                };
+                source_positions.insert(src_key(src), (jp, pkind));
+                self.draw_source_jack(ui, &painter, jp, pname, pkind, src, actions);
+            }
+        }
+
+        if let Some(id) = to_delete {
+            actions.graph_changed |= self.remove_node(id);
+        }
+
+        // --- Render Cubic Bezier Patch Cables ---
+        let n_cables = usize::from(self.graph.cable_count).min(MAX_PATCH_CABLES);
+        for ci in 0..n_cables {
+            let cab = self.graph.cables[ci];
+            if let (Some(&(p0, k0)), Some(&(p1, _))) = (
+                source_positions.get(&src_key(cab.source)),
+                dest_positions.get(&dst_key(cab.dest)),
+            ) {
+                let col = Self::signal_color(k0);
+                Self::paint_bezier_cable(&painter, p0, p1, col, 2.3);
+            }
+        }
+
+        // Pending live wire to cursor
+        if let Some(pending) = self.pending_wire {
+            if let Some(ptr) = ui.input(|i| i.pointer.hover_pos()) {
+                match pending {
+                    PendingWire::FromSource(s, k) => {
+                        if let Some(&(p0, _)) = source_positions.get(&src_key(s)) {
+                            Self::paint_bezier_cable(&painter, p0, ptr, Self::signal_color(k), 2.0);
+                        }
+                    }
+                    PendingWire::FromDest(d, k) => {
+                        if let Some(&(p1, _)) = dest_positions.get(&dst_key(d)) {
+                            Self::paint_bezier_cable(&painter, ptr, p1, Self::signal_color(k), 2.0);
+                        }
+                    }
+                }
+            }
+        }
+
+        if n_nodes == 0 {
+            painter.text(
+                canvas_rect.center(),
+                egui::Align2::CENTER_CENTER,
+                "Pick a Starter Patch above or add Séance / ByteBusLab / K2000 / Genesis modules.\nClick any port to patch cables · Right-click a port to unpatch.",
+                egui::FontId::proportional(14.0),
+                egui::Color32::from_rgb(135, 148, 168),
+            );
+        }
+    }
+
+    fn paint_bezier_cable(
+        painter: &egui::Painter,
+        p0: egui::Pos2,
+        p1: egui::Pos2,
+        color: egui::Color32,
+        width: f32,
+    ) {
+        let dx = (p1.x - p0.x).abs().max(48.0) * 0.45;
+        let sag = ((p1.x - p0.x).abs() * 0.08).clamp(8.0, 36.0);
+        let c1 = egui::pos2(p0.x + dx, p0.y + sag);
+        let c2 = egui::pos2(p1.x - dx, p1.y + sag);
+        let shadow = egui::Color32::from_rgba_unmultiplied(0, 0, 0, 120);
+        let mut pts_shadow = [p0, c1, c2, p1];
+        for pt in &mut pts_shadow {
+            pt.y += 2.0;
+        }
+        painter.add(egui::epaint::CubicBezierShape::from_points_stroke(
+            pts_shadow,
+            false,
+            egui::Color32::TRANSPARENT,
+            egui::Stroke::new(width + 1.4, shadow),
+        ));
+        painter.add(egui::epaint::CubicBezierShape::from_points_stroke(
+            [p0, c1, c2, p1],
+            false,
+            egui::Color32::TRANSPARENT,
+            egui::Stroke::new(width, color),
+        ));
+    }
+
+    fn draw_source_jack(
+        &mut self,
+        ui: &mut egui::Ui,
+        painter: &egui::Painter,
+        pos: egui::Pos2,
+        label: &str,
+        kind: SignalKind,
+        src: PatchSource,
+        actions: &mut StudioFrameActions,
+    ) {
+        let col = Self::signal_color(kind);
+        let hit = egui::Rect::from_center_size(pos, egui::vec2(14.0, 14.0));
+        let resp = ui.interact(
+            hit,
+            egui::Id::new(("patch_src", format!("{src:?}"))),
+            egui::Sense::click(),
+        );
+        let active = self.pending_wire == Some(PendingWire::FromSource(src, kind));
+        painter.circle_filled(pos, if active || resp.hovered() { 5.5 } else { 4.3 }, col);
+        painter.circle_stroke(pos, 5.5, egui::Stroke::new(1.0_f32, egui::Color32::BLACK));
+        painter.text(
+            pos - egui::vec2(8.0, 0.0),
+            egui::Align2::RIGHT_CENTER,
+            label,
+            egui::FontId::monospace(9.5),
+            egui::Color32::from_rgb(205, 214, 228),
+        );
+        if resp.clicked() {
+            match self.pending_wire {
+                Some(PendingWire::FromDest(dst, _)) => {
+                    actions.graph_changed |= self.connect(src, dst);
+                    self.pending_wire = None;
+                }
+                Some(PendingWire::FromSource(prev, _)) if prev == src => {
+                    self.pending_wire = None;
+                }
+                _ => {
+                    self.pending_wire = Some(PendingWire::FromSource(src, kind));
+                }
+            }
+        }
+        if resp.secondary_clicked() {
+            actions.graph_changed |= self.disconnect_source(src);
+        }
+        resp.on_hover_text(format!(
+            "{label} ({kind:?} out) · Click to patch, right-click to clear"
+        ));
+    }
+
+    fn draw_compact_source_jack(
+        &mut self,
+        ui: &mut egui::Ui,
+        painter: &egui::Painter,
+        pos: egui::Pos2,
+        short: &str,
+        kind: SignalKind,
+        src: PatchSource,
+        actions: &mut StudioFrameActions,
+    ) {
+        let col = Self::signal_color(kind);
+        let hit = egui::Rect::from_center_size(pos, egui::vec2(26.0, 16.0));
+        let resp = ui.interact(
+            hit,
+            egui::Id::new(("patch_csrc", format!("{src:?}"))),
+            egui::Sense::click(),
+        );
+        painter.rect_filled(hit, 3.0, egui::Color32::from_rgb(36, 43, 55));
+        painter.rect_stroke(
+            hit,
+            3.0,
+            egui::Stroke::new(1.0_f32, col),
+            egui::StrokeKind::Inside,
+        );
+        painter.text(
+            pos,
+            egui::Align2::CENTER_CENTER,
+            short,
+            egui::FontId::monospace(9.0),
+            col,
+        );
+        if resp.clicked() {
+            match self.pending_wire {
+                Some(PendingWire::FromDest(dst, _)) => {
+                    actions.graph_changed |= self.connect(src, dst);
+                    self.pending_wire = None;
+                }
+                _ => self.pending_wire = Some(PendingWire::FromSource(src, kind)),
+            }
+        }
+        if resp.secondary_clicked() {
+            actions.graph_changed |= self.disconnect_source(src);
+        }
+    }
+
+    fn draw_dest_jack(
+        &mut self,
+        ui: &mut egui::Ui,
+        painter: &egui::Painter,
+        pos: egui::Pos2,
+        label: &str,
+        kind: SignalKind,
+        dst: PatchDest,
+        actions: &mut StudioFrameActions,
+    ) {
+        let col = Self::signal_color(kind);
+        let hit = egui::Rect::from_center_size(pos, egui::vec2(14.0, 14.0));
+        let resp = ui.interact(
+            hit,
+            egui::Id::new(("patch_dst", format!("{dst:?}"))),
+            egui::Sense::click(),
+        );
+        let active = self.pending_wire == Some(PendingWire::FromDest(dst, kind));
+        painter.circle_filled(
+            pos,
+            if active || resp.hovered() { 5.5 } else { 4.3 },
+            egui::Color32::from_rgb(20, 24, 30),
+        );
+        painter.circle_stroke(
+            pos,
+            if active || resp.hovered() { 5.5 } else { 4.5 },
+            egui::Stroke::new(1.8_f32, col),
+        );
+        painter.text(
+            pos + egui::vec2(8.0, 0.0),
+            egui::Align2::LEFT_CENTER,
+            label,
+            egui::FontId::monospace(9.5),
+            egui::Color32::from_rgb(205, 214, 228),
+        );
+        if resp.clicked() {
+            match self.pending_wire {
+                Some(PendingWire::FromSource(src, _)) => {
+                    actions.graph_changed |= self.connect(src, dst);
+                    self.pending_wire = None;
+                }
+                Some(PendingWire::FromDest(prev, _)) if prev == dst => {
+                    self.pending_wire = None;
+                }
+                _ => {
+                    self.pending_wire = Some(PendingWire::FromDest(dst, kind));
+                }
+            }
+        }
+        if resp.secondary_clicked() {
+            actions.graph_changed |= self.disconnect_dest(dst);
+        }
+        resp.on_hover_text(format!(
+            "{label} ({kind:?} in) · Click to patch, right-click to clear"
+        ));
+    }
+
+    fn draw_bottom_inspector(
+        &mut self,
+        ui: &mut egui::Ui,
+        telemetry: &PatchTelemetry,
+        actions: &mut StudioFrameActions,
+    ) {
+        let Some(sel_id) = self.selected_node else {
+            ui.small("Select any module card on the canvas above to edit its parameters.");
+            return;
+        };
+        let Some(ni) = self.graph.node_index(sel_id) else {
+            self.selected_node = None;
+            return;
+        };
+
+        let mut def = self.graph.nodes[ni];
+        let mut changed = false;
+        ui.horizontal_wrapped(|ui| {
+            ui.strong(format!("Inspector · {} #{}", def.module.title(), def.id));
+            changed |= ui.checkbox(&mut def.bypassed, "Bypass").changed();
+            if let Some(w) = telemetry.node_bus_words[ni] {
+                ui.monospace(format!("Live Bus: 0x{w:02X} ({w:08b})"));
+            }
+        });
+
+        match def.module {
+            PatchModule::BbConverter { .. } | PatchModule::BbLookup { .. } => {
+                ui.small("Audio input averages left and right into one byte. Audio output is mono on both channels.");
+            }
+            PatchModule::BbParallelSum { .. } | PatchModule::BbRoulette { .. } => {
+                ui.small("Audio input uses (L+R)/2 as a scalar control. Generated audio is mono on both channels.");
+            }
+            PatchModule::BbFan { .. } => {
+                ui.small("Fan audio routing is unavailable; this module is an editor draft and cannot run yet.");
+            }
+            PatchModule::DacStage { .. } => {
+                ui.small("Audio output preserves stereo. The Word output encodes the (L+R)/2 mono average.");
+            }
+            PatchModule::CrtSpeaker {
+                model: CrtModel::Bedroom13Inch,
+            } => {
+                ui.small("The 13-inch TV intentionally averages left and right to mono on both channels.");
+            }
+            PatchModule::CrtSpeaker {
+                model: CrtModel::Trinitron20Inch,
+            } => {
+                ui.small("The 20-inch stereo TV intentionally crossfeeds 22% of each input into the opposite channel.");
+            }
+            _ => {}
+        }
+        match &mut def.module {
+            PatchModule::Seance {
+                size,
+                seed,
+                mix,
+                slots,
+            } => {
+                ui.horizontal_wrapped(|ui| {
+                    egui::ComboBox::from_id_salt("seance_fft_sz")
+                        .selected_text(format!("FFT {}", size.samples()))
+                        .show_ui(ui, |ui| {
+                            for sz in FftSize::ALL {
+                                changed |= ui
+                                    .selectable_value(size, sz, format!("{}", sz.samples()))
+                                    .changed();
+                            }
+                        });
+                    changed |= ui
+                        .add(egui::DragValue::new(seed).range(0..=999).prefix("Seed "))
+                        .changed();
+                    changed |= ui
+                        .add(egui::Slider::new(mix, 0.0..=1.0).text("Dry/Wet"))
+                        .changed();
+                });
+                let mut freeze_count = slots
+                    .iter()
+                    .filter(|s| matches!(s, SeanceSlotConfig::Freeze { .. }))
+                    .count();
+                for (si, slot) in slots.iter_mut().enumerate() {
+                    let was_freeze = matches!(slot, SeanceSlotConfig::Freeze { .. });
+                    ui.horizontal_wrapped(|ui| {
+                        ui.monospace(format!("Exp {}:", si + 1));
+                        let cur_tag = match slot {
+                            SeanceSlotConfig::Off => "Off",
+                            SeanceSlotConfig::Freeze { .. } => "Freeze",
+                            SeanceSlotConfig::Scramble { .. } => "Scramble",
+                            SeanceSlotConfig::Cross { .. } => "Cross (A×B)",
+                            SeanceSlotConfig::Wipe { .. } => "Wipe",
+                            SeanceSlotConfig::Bridge { .. } => "Bridge (8-Band)",
+                        };
+                        egui::ComboBox::from_id_salt(("seance_slot", si))
+                            .selected_text(cur_tag)
+                            .show_ui(ui, |ui| {
+                                if ui.selectable_label(matches!(slot, SeanceSlotConfig::Off), "Off").clicked() {
+                                    *slot = SeanceSlotConfig::Off; changed = true;
+                                }
+                                let can_freeze = was_freeze || freeze_count < MAX_FREEZE_SLOTS;
+                                if ui.add_enabled(can_freeze, egui::SelectableLabel::new(was_freeze, "Freeze"))
+                                    .on_disabled_hover_text("Each Séance row supports at most two independent Freeze slots.")
+                                    .clicked() {
+                                    *slot = SeanceSlotConfig::Freeze { active: true, drift: 0.12 }; changed = true;
+                                }
+                                if ui.selectable_label(matches!(slot, SeanceSlotConfig::Scramble { .. }), "Scramble").clicked() {
+                                    *slot = SeanceSlotConfig::Scramble { range_semitones: 3.0, hold_frames: 8, phase_diffuse: 0.1 }; changed = true;
+                                }
+                                if ui.selectable_label(matches!(slot, SeanceSlotConfig::Cross { .. }), "Cross (A×B)").clicked() {
+                                    *slot = SeanceSlotConfig::Cross { mode: CrossMode::Multiply, depth: 0.7, smooth: 0.35 }; changed = true;
+                                }
+                                if ui.selectable_label(matches!(slot, SeanceSlotConfig::Wipe { .. }), "Wipe").clicked() {
+                                    *slot = SeanceSlotConfig::Wipe { wipe: 0.0, soft: 0.25 }; changed = true;
+                                }
+                                if ui.selectable_label(matches!(slot, SeanceSlotConfig::Bridge { .. }), "Bridge (8-Band)").clicked() {
+                                    *slot = SeanceSlotConfig::Bridge { thresh_dbfs: -36.0, hyst_db: 6.0, slew_ms: 20.0 }; changed = true;
+                                }
+                            });
+                        match slot {
+                            SeanceSlotConfig::Off => {}
+                            SeanceSlotConfig::Freeze { active, drift } => {
+                                changed |= ui.checkbox(active, "Hold").changed();
+                                changed |= ui.add(egui::Slider::new(drift, 0.0..=1.0).text("Drift")).changed();
+                            }
+                            SeanceSlotConfig::Scramble { range_semitones, hold_frames, phase_diffuse } => {
+                                changed |= ui.add(egui::Slider::new(range_semitones, 0.0..=12.0).text("Range st")).changed();
+                                changed |= ui.add(egui::DragValue::new(hold_frames).range(1..=64).prefix("Hold ")).changed();
+                                changed |= ui.add(egui::Slider::new(phase_diffuse, 0.0..=1.0).text("Phase")).changed();
+                            }
+                            SeanceSlotConfig::Cross { mode, depth, smooth } => {
+                                changed |= ui.selectable_value(mode, CrossMode::Multiply, "Mult").changed();
+                                changed |= ui.selectable_value(mode, CrossMode::Morph, "Morph").changed();
+                                changed |= ui.add(egui::Slider::new(depth, 0.0..=1.0).text("Depth")).changed();
+                                changed |= ui.add(egui::Slider::new(smooth, 0.0..=1.0).text("Smooth")).changed();
+                            }
+                            SeanceSlotConfig::Wipe { wipe, soft } => {
+                                changed |= ui.add(egui::Slider::new(wipe, -1.0..=1.0).text("Wipe")).changed();
+                                changed |= ui.add(egui::Slider::new(soft, 0.0..=1.0).text("Soft")).changed();
+                            }
+                            SeanceSlotConfig::Bridge { thresh_dbfs, hyst_db, slew_ms } => {
+                                changed |= ui.add(egui::Slider::new(thresh_dbfs, -72.0..=0.0).text("Thresh dB")).changed();
+                                changed |= ui.add(egui::Slider::new(hyst_db, 0.0..=24.0).text("Hyst dB")).changed();
+                                changed |= ui.add(egui::Slider::new(slew_ms, 0.0..=250.0).text("Slew ms")).changed();
+                            }
+                        }
+                    });
+                    freeze_count = freeze_count
+                        + usize::from(matches!(slot, SeanceSlotConfig::Freeze { .. }))
+                        - usize::from(was_freeze);
+                }
+            }
+            PatchModule::BbNamagiri {
+                params,
+                source,
+                rate_hz,
+            } => {
+                ui.horizontal_wrapped(|ui| {
+                    changed |= ui
+                        .add(egui::Slider::new(&mut params.radius, 0.0..=0.97).text("Radius |q|"))
+                        .changed();
+                    changed |= ui
+                        .add(
+                            egui::Slider::new(&mut params.angle_turns, 0.0..=1.0)
+                                .text("Angle (turns)"),
+                        )
+                        .changed();
+                    changed |= ui
+                        .add(
+                            egui::DragValue::new(&mut params.depth)
+                                .range(1..=32)
+                                .prefix("Depth "),
+                        )
+                        .changed();
+                });
+                ui.horizontal_wrapped(|ui| {
+                    changed |= ui
+                        .add(
+                            egui::DragValue::new(&mut params.root_midi)
+                                .range(0..=127)
+                                .prefix("Root MIDI "),
+                        )
+                        .changed();
+                    changed |= ui
+                        .add(
+                            egui::DragValue::new(&mut params.span_semi)
+                                .range(1..=96)
+                                .prefix("Span st "),
+                        )
+                        .changed();
+                    changed |= ui
+                        .add(egui::Slider::new(&mut params.thresh, 0.0..=1.0).text("Thresh"))
+                        .changed();
+                    changed |= Self::clock_controls(ui, source, rate_hz);
+                });
+            }
+            PatchModule::BbLookup {
+                family,
+                shape,
+                phase,
+                seed,
+                jump_bit,
+            } => {
+                ui.horizontal_wrapped(|ui| {
+                    egui::ComboBox::from_id_salt("lkup_fam")
+                        .selected_text(family.label())
+                        .show_ui(ui, |ui| {
+                            for f in LookupFamily::ALL {
+                                changed |= ui.selectable_value(family, f, f.label()).changed();
+                            }
+                        });
+                    changed |= ui
+                        .add(egui::Slider::new(shape, 0.0..=63.99).text("Shape"))
+                        .changed();
+                    changed |= ui
+                        .add(egui::Slider::new(phase, -1.0..=1.0).text("Phase"))
+                        .changed();
+                    changed |= ui.add(egui::DragValue::new(seed).prefix("Seed ")).changed();
+                    if *jump_bit != 0 && ui.button("Use Jump bit 0").clicked() {
+                        *jump_bit = 0;
+                        changed = true;
+                    }
+                });
+            }
+            PatchModule::BbLookup2 {
+                family,
+                shape,
+                b_word,
+            } => {
+                ui.horizontal_wrapped(|ui| {
+                    for (f, name) in [
+                        (Lookup2Family::Logic, "Logic"),
+                        (Lookup2Family::Arithmetic, "Arithmetic"),
+                        (Lookup2Family::Fold, "2D Fold"),
+                        (Lookup2Family::Walsh, "Walsh(A^B)"),
+                    ] {
+                        changed |= ui.selectable_value(family, f, name).changed();
+                    }
+                    changed |= ui
+                        .add(egui::Slider::new(shape, 0.0..=63.99).text("Shape"))
+                        .changed();
+                    changed |= ui
+                        .add(egui::DragValue::new(b_word).prefix("B Word "))
+                        .changed();
+                });
+            }
+            PatchModule::BbRegister {
+                seed,
+                source,
+                rate_hz,
+            } => {
+                ui.horizontal_wrapped(|ui| {
+                    changed |= ui.add(egui::DragValue::new(seed).prefix("Seed ")).changed();
+                    changed |= Self::clock_controls(ui, source, rate_hz);
+                });
+            }
+            PatchModule::BbConverter { params } => {
+                ui.horizontal_wrapped(|ui| {
+                    changed |= ui.checkbox(&mut params.range_10v, "±10V Range").changed();
+                    changed |= ui
+                        .checkbox(&mut params.clocked_adc, "Clocked S&H")
+                        .changed();
+                    changed |= ui
+                        .add(egui::Slider::new(&mut params.adc_gain, -4.0..=4.0).text("ADC Gain"))
+                        .changed();
+                    changed |= ui
+                        .add(egui::Slider::new(&mut params.dac_gain, -4.0..=4.0).text("DAC Gain"))
+                        .changed();
+                });
+            }
+            PatchModule::BbAdapter {
+                params,
+                source,
+                rate_hz,
+            } => {
+                ui.horizontal_wrapped(|ui| {
+                    for (label, target) in [
+                        ("In", &mut params.input_fmt),
+                        ("Out", &mut params.output_fmt),
+                    ] {
+                        egui::ComboBox::from_id_salt(("adapt_fmt", label))
+                            .selected_text(format!("{label}: {target:?}"))
+                            .show_ui(ui, |ui| {
+                                for fmt in [
+                                    ByteFormat::OffsetRaw,
+                                    ByteFormat::SignedLinear,
+                                    ByteFormat::CzEncoded,
+                                    ByteFormat::YmEncoded,
+                                ] {
+                                    changed |= ui
+                                        .selectable_value(target, fmt, format!("{fmt:?}"))
+                                        .changed();
+                                }
+                            });
+                    }
+                    changed |= ui
+                        .add(egui::DragValue::new(&mut params.keep_mask).prefix("KEEP "))
+                        .changed();
+                    changed |= ui
+                        .add(egui::DragValue::new(&mut params.xor_mask).prefix("XOR "))
+                        .changed();
+                    changed |= Self::clock_controls(ui, source, rate_hz);
+                });
+            }
+            PatchModule::BbSwitch {
+                mode,
+                sel_bit,
+                b_word,
+                c_word,
+            } => {
+                ui.horizontal_wrapped(|ui| {
+                    for m in [SwitchMode::Select, SwitchMode::Bits, SwitchMode::Mix] {
+                        changed |= ui.selectable_value(mode, m, format!("{m:?}")).changed();
+                    }
+                    changed |= ui
+                        .add(egui::DragValue::new(sel_bit).range(0..=7).prefix("Bit "))
+                        .changed();
+                    changed |= ui.add(egui::DragValue::new(b_word).prefix("B ")).changed();
+                    changed |= ui.add(egui::DragValue::new(c_word).prefix("C ")).changed();
+                });
+            }
+            PatchModule::BbCounter {
+                mode,
+                inc,
+                modulus,
+                seed,
+                source,
+                rate_hz,
+            } => {
+                ui.horizontal_wrapped(|ui| {
+                    for m in [
+                        CounterRunMode::Loop,
+                        CounterRunMode::OneShot,
+                        CounterRunMode::Pendulum,
+                    ] {
+                        changed |= ui.selectable_value(mode, m, format!("{m:?}")).changed();
+                    }
+                    changed |= ui
+                        .add(egui::DragValue::new(inc).range(1..=255).prefix("Inc "))
+                        .changed();
+                    changed |= ui
+                        .add(egui::DragValue::new(modulus).range(2..=256).prefix("Mod "))
+                        .changed();
+                    changed |= ui.add(egui::DragValue::new(seed).prefix("Seed ")).changed();
+                    changed |= Self::clock_controls(ui, source, rate_hz);
+                });
+            }
+            PatchModule::BbCounter2 {
+                n,
+                d,
+                seed,
+                source,
+                rate_hz,
+            } => {
+                ui.horizontal_wrapped(|ui| {
+                    changed |= ui
+                        .add(egui::DragValue::new(n).range(1..=16).prefix("N "))
+                        .changed();
+                    changed |= ui
+                        .add(egui::DragValue::new(d).range(1..=64).prefix("D "))
+                        .changed();
+                    changed |= ui.add(egui::DragValue::new(seed).prefix("Seed ")).changed();
+                    changed |= Self::clock_controls(ui, source, rate_hz);
+                });
+            }
+            PatchModule::BbPipeline {
+                delay,
+                spread,
+                loop_on,
+                source,
+                rate_hz,
+            } => {
+                ui.horizontal_wrapped(|ui| {
+                    changed |= ui
+                        .add(egui::DragValue::new(delay).range(1..=64).prefix("Delay "))
+                        .changed();
+                    changed |= ui
+                        .add(egui::DragValue::new(spread).range(0..=8).prefix("Spread "))
+                        .changed();
+                    changed |= ui.checkbox(loop_on, "Loop").changed();
+                    changed |= Self::clock_controls(ui, source, rate_hz);
+                });
+            }
+            PatchModule::BbFan {
+                length,
+                count_down,
+                seed,
+                hold_unselected,
+                glitch,
+                source,
+                rate_hz,
+            } => {
+                ui.horizontal_wrapped(|ui| {
+                    changed |= ui
+                        .add(egui::DragValue::new(length).range(1..=32).prefix("Len "))
+                        .changed();
+                    changed |= ui.checkbox(count_down, "Down").changed();
+                    changed |= ui.checkbox(hold_unselected, "Hold").changed();
+                    changed |= ui.checkbox(glitch, "32:1 Glitch").changed();
+                    changed |= ui
+                        .add(egui::DragValue::new(seed).range(0..=31).prefix("Seed "))
+                        .changed();
+                    changed |= Self::clock_controls(ui, source, rate_hz);
+                });
+            }
+            PatchModule::BbLattice {
+                steps,
+                jump_mode,
+                dir_h_down,
+                dir_v_down,
+                slew_a_s,
+                slew_b_s,
+                seed,
+                source,
+                rate_hz,
+            } => {
+                ui.horizontal_wrapped(|ui| {
+                    changed |= ui
+                        .selectable_value(jump_mode, LatticeJumpMode::Follow, "Follow Jump")
+                        .changed();
+                    changed |= ui
+                        .selectable_value(jump_mode, LatticeJumpMode::Load, "Load Jump")
+                        .changed();
+                    changed |= ui.checkbox(dir_h_down, "H Down").changed();
+                    changed |= ui.checkbox(dir_v_down, "V Down").changed();
+                    changed |= ui
+                        .add(
+                            egui::DragValue::new(slew_a_s)
+                                .range(0.001..=0.5)
+                                .speed(0.002)
+                                .prefix("SlewA "),
+                        )
+                        .changed();
+                    changed |= ui
+                        .add(
+                            egui::DragValue::new(slew_b_s)
+                                .range(0.001..=0.5)
+                                .speed(0.002)
+                                .prefix("SlewB "),
+                        )
+                        .changed();
+                    changed |= ui.add(egui::DragValue::new(seed).prefix("Seed ")).changed();
+                    changed |= Self::clock_controls(ui, source, rate_hz);
+                });
+                ui.horizontal_wrapped(|ui| {
+                    for (idx, val) in steps.iter_mut().enumerate() {
+                        changed |= ui
+                            .add(
+                                egui::DragValue::new(val)
+                                    .range(-2.0..=2.0)
+                                    .speed(0.02)
+                                    .prefix(format!("S{:X}:", idx)),
+                            )
+                            .changed();
+                    }
+                });
+            }
+            PatchModule::BbParallelSum {
+                mask,
+                xnor_sense,
+                threshold_v,
+                weights,
+                hot,
+                seed,
+                source,
+                rate_hz,
+            } => {
+                ui.horizontal_wrapped(|ui| {
+                    changed |= ui.add(egui::DragValue::new(mask).prefix("Mask ")).changed();
+                    changed |= ui.checkbox(xnor_sense, "XNOR").changed();
+                    changed |= ui.checkbox(hot, "HOT (6V)").changed();
+                    changed |= ui
+                        .add(
+                            egui::DragValue::new(threshold_v)
+                                .range(-5.0..=5.0)
+                                .speed(0.05)
+                                .prefix("Thr "),
+                        )
+                        .changed();
+                    changed |= ui.add(egui::DragValue::new(seed).prefix("Seed ")).changed();
+                    changed |= Self::clock_controls(ui, source, rate_hz);
+                });
+                ui.horizontal_wrapped(|ui| {
+                    for (k, w) in weights.iter_mut().enumerate() {
+                        changed |= ui
+                            .add(
+                                egui::DragValue::new(w)
+                                    .range(-1.0..=1.0)
+                                    .speed(0.02)
+                                    .prefix(format!("W{k}:")),
+                            )
+                            .changed();
+                    }
+                });
+            }
+            PatchModule::BbWheel {
+                loop_length,
+                offset,
+                stride,
+                seed,
+                source,
+                rate_hz,
+            } => {
+                ui.horizontal_wrapped(|ui| {
+                    changed |= ui
+                        .add(
+                            egui::DragValue::new(loop_length)
+                                .range(0..=24)
+                                .prefix("Loop (0=Off) "),
+                        )
+                        .changed();
+                    changed |= ui
+                        .add(egui::DragValue::new(offset).range(0..=23).prefix("Offset "))
+                        .changed();
+                    changed |= ui
+                        .add(egui::DragValue::new(stride).range(1..=3).prefix("Stride "))
+                        .changed();
+                    changed |= ui.add(egui::DragValue::new(seed).prefix("Seed ")).changed();
+                    changed |= Self::clock_controls(ui, source, rate_hz);
+                });
+            }
+            PatchModule::BbRoulette {
+                f_max_hz,
+                filter_kohm,
+                cap_scale,
+            } => {
+                ui.horizontal_wrapped(|ui| {
+                    changed |= ui
+                        .add(
+                            egui::Slider::new(f_max_hz, 1.0..=20_000.0)
+                                .logarithmic(true)
+                                .text("Range Hz"),
+                        )
+                        .changed();
+                    changed |= ui
+                        .add(egui::Slider::new(filter_kohm, 0.0..=100.0).text("Filter kΩ"))
+                        .changed();
+                    for (lbl, sc) in [("×0.1", 0.1), ("×1", 1.0), ("×10", 10.0)] {
+                        if ui
+                            .selectable_label((*cap_scale - sc).abs() < 0.01, lbl)
+                            .clicked()
+                        {
+                            *cap_scale = sc;
+                            changed = true;
+                        }
+                    }
+                });
+            }
+            PatchModule::K2000Vast {
+                preset,
+                mono,
+                portamento_keys_s,
+                gain,
+            } => {
+                ui.horizontal_wrapped(|ui| {
+                    egui::ComboBox::from_id_salt("k2000_preset")
+                        .selected_text(format!("{preset:?}"))
+                        .show_ui(ui, |ui| {
+                            for p in K2000Preset::ALL {
+                                changed |=
+                                    ui.selectable_value(preset, p, format!("{p:?}")).changed();
+                            }
+                        });
+                    changed |= ui.checkbox(mono, "Mono").changed();
+                    if *mono {
+                        changed |= ui
+                            .add(
+                                egui::Slider::new(portamento_keys_s, 1.0..=3000.0)
+                                    .logarithmic(true)
+                                    .text("Porta keys/s"),
+                            )
+                            .changed();
+                    }
+                    changed |= ui
+                        .add(egui::Slider::new(gain, 0.0..=2.0).text("Gain"))
+                        .changed();
+                });
+            }
+            PatchModule::Es5505Chip {
+                bank,
+                clock_scale,
+                cutoff,
+                loop_on,
+                gain,
+            } => {
+                ui.horizontal_wrapped(|ui| {
+                    changed |= ui
+                        .add(egui::DragValue::new(bank).range(0..=3).prefix("Bank "))
+                        .changed();
+                    changed |= ui
+                        .add(egui::Slider::new(clock_scale, 0.25..=2.0).text("Chip Clock"))
+                        .changed();
+                    changed |= ui
+                        .add(egui::Slider::new(cutoff, 0.02..=1.0).text("K1/K2 Cutoff"))
+                        .changed();
+                    changed |= ui.checkbox(loop_on, "Loop").changed();
+                    changed |= ui
+                        .add(egui::Slider::new(gain, 0.0..=3.0).text("Gain"))
+                        .changed();
+                });
+            }
+            PatchModule::PvxVoice {
+                wave_mix,
+                cutoff,
+                resonance,
+                drive,
+                bandpass,
+                decay,
+            } => {
+                ui.horizontal_wrapped(|ui| {
+                    changed |= ui
+                        .add(egui::Slider::new(wave_mix, 0.0..=1.0).text("Wave"))
+                        .changed();
+                    changed |= ui
+                        .add(egui::Slider::new(cutoff, 0.0..=1.0).text("Cutoff"))
+                        .changed();
+                    changed |= ui
+                        .add(egui::Slider::new(resonance, 0.0..=1.0).text("Reso"))
+                        .changed();
+                    changed |= ui
+                        .add(egui::Slider::new(drive, 0.0..=1.0).text("Drive"))
+                        .changed();
+                    changed |= ui.checkbox(bandpass, "Bandpass").changed();
+                    changed |= ui
+                        .add(egui::Slider::new(decay, 0.02..=1.0).text("Decay"))
+                        .changed();
+                });
+            }
+            PatchModule::GenesisPcmDac { mode } => {
+                ui.horizontal_wrapped(|ui| {
+                    if ui
+                        .selectable_label(matches!(mode, PcmMode::Bypass), "Bypass")
+                        .clicked()
+                    {
+                        *mode = PcmMode::Bypass;
+                        changed = true;
+                    }
+                    if ui
+                        .selectable_label(matches!(mode, PcmMode::Linear9), "Linear 9-bit")
+                        .clicked()
+                    {
+                        *mode = PcmMode::Linear9;
+                        changed = true;
+                    }
+                    if ui
+                        .selectable_label(matches!(mode, PcmMode::Ladder9), "NMOS Ladder 9-bit")
+                        .clicked()
+                    {
+                        *mode = PcmMode::Ladder9;
+                        changed = true;
+                    }
+                    if ui
+                        .selectable_label(matches!(mode, PcmMode::Pcm8 { .. }), "8-bit Driver PCM")
+                        .clicked()
+                    {
+                        *mode = PcmMode::Pcm8 {
+                            rate_hz: 13_300.0,
+                            jitter: 0.18,
+                            ladder: true,
+                            prefilter: true,
+                        };
+                        changed = true;
+                    }
+                    if let PcmMode::Pcm8 {
+                        rate_hz,
+                        jitter,
+                        ladder,
+                        prefilter,
+                    } = mode
+                    {
+                        changed |= ui
+                            .add(egui::Slider::new(rate_hz, 2000.0..=32000.0).text("Hz"))
+                            .changed();
+                        changed |= ui
+                            .add(egui::Slider::new(jitter, 0.0..=1.0).text("Jitter"))
+                            .changed();
+                        changed |= ui.checkbox(ladder, "Ladder").changed();
+                        changed |= ui.checkbox(prefilter, "Prefilter").changed();
+                    }
+                });
+            }
+            PatchModule::GenesisBoard { model } => {
+                ui.horizontal_wrapped(|ui| {
+                    for (m, lbl) in [
+                        (BoardModel::Raw, "Raw Bypass"),
+                        (BoardModel::Model1Va2, "Model 1 VA2 (High-Gain)"),
+                        (BoardModel::Model1Va6, "Model 1 VA6"),
+                        (BoardModel::Model2Va1, "Model 2 VA1"),
+                    ] {
+                        changed |= ui.selectable_value(model, m, lbl).changed();
+                    }
+                });
+            }
+            PatchModule::CrtSpeaker { model } => {
+                ui.horizontal_wrapped(|ui| {
+                    for (m, lbl) in [
+                        (CrtModel::Off, "Off (Bypass)"),
+                        (CrtModel::Bedroom13Inch, "13\" TV · L+R to mono (1996)"),
+                        (CrtModel::Trinitron20Inch, "20\" Stereo CRT · 22% crossfeed"),
+                    ] {
+                        changed |= ui.selectable_value(model, m, lbl).changed();
+                    }
+                });
+            }
+            PatchModule::DacStage {
+                profile,
+                clock_hold,
+                drive,
+            } => {
+                ui.horizontal_wrapped(|ui| {
+                    if ui
+                        .selectable_label(matches!(profile, ConverterProfile::Bypass), "Bypass")
+                        .clicked()
+                    {
+                        *profile = ConverterProfile::Bypass;
+                        changed = true;
+                    }
+                    if ui
+                        .selectable_label(
+                            matches!(profile, ConverterProfile::Ym3012Fp),
+                            "YM3012 10.3 FP",
+                        )
+                        .clicked()
+                    {
+                        *profile = ConverterProfile::Ym3012Fp;
+                        changed = true;
+                    }
+                    if ui
+                        .selectable_label(
+                            matches!(
+                                profile,
+                                ConverterProfile::CzProvisional {
+                                    range: CzRange::Instantaneous,
+                                    ..
+                                }
+                            ),
+                            "CZ Instant",
+                        )
+                        .clicked()
+                    {
+                        *profile = ConverterProfile::CzProvisional {
+                            range: CzRange::Instantaneous,
+                            track: 0.2,
+                        };
+                        changed = true;
+                    }
+                    if ui
+                        .selectable_label(
+                            matches!(
+                                profile,
+                                ConverterProfile::CzProvisional {
+                                    range: CzRange::Syllabic,
+                                    ..
+                                }
+                            ),
+                            "CZ Syllabic",
+                        )
+                        .clicked()
+                    {
+                        *profile = ConverterProfile::CzProvisional {
+                            range: CzRange::Syllabic,
+                            track: 0.25,
+                        };
+                        changed = true;
+                    }
+                    if ui
+                        .selectable_label(
+                            matches!(profile, ConverterProfile::LinearSigned { .. }),
+                            "Linear Bits",
+                        )
+                        .clicked()
+                    {
+                        *profile = ConverterProfile::LinearSigned { bits: 12 };
+                        changed = true;
+                    }
+                    if let ConverterProfile::LinearSigned { bits } = profile {
+                        changed |= ui
+                            .add(egui::DragValue::new(bits).range(4..=16).prefix("Bits "))
+                            .changed();
+                    }
+                    changed |= ui
+                        .add(egui::Slider::new(clock_hold, 0.0..=1.0).text("Clock Hold"))
+                        .changed();
+                    changed |= ui
+                        .add(egui::Slider::new(drive, 0.2..=4.0).text("Drive"))
+                        .changed();
+                });
+            }
+            PatchModule::OtisCapture {
+                slot,
+                beats,
+                source,
+                gain,
+                arm_latch,
+            } => {
+                ui.horizontal_wrapped(|ui| {
+                    let mut one_based = *slot + 1;
+                    if ui
+                        .add(
+                            egui::DragValue::new(&mut one_based)
+                                .range(1..=8)
+                                .prefix("Kit Slot "),
+                        )
+                        .changed()
+                    {
+                        *slot = one_based - 1;
+                        changed = true;
+                    }
+                    for &b in &[0.5_f32, 1.0, 2.0, 4.0, 8.0, 16.0] {
+                        if ui
+                            .selectable_label((*beats - b).abs() < 0.01, format!("{b}b"))
+                            .clicked()
+                        {
+                            *beats = b;
+                            changed = true;
+                        }
+                    }
+                    for (src_m, lbl) in [
+                        (OtisCaptureSource::ExternalIn, "In"),
+                        (OtisCaptureSource::KitOut, "Kit"),
+                        (OtisCaptureSource::InPlusKit, "In + Kit"),
+                    ] {
+                        changed |= ui.selectable_value(source, src_m, lbl).changed();
+                    }
+                    changed |= ui
+                        .add(egui::Slider::new(gain, 0.0..=2.0).text("Gain"))
+                        .changed();
+                    ui.add_enabled(false, egui::Button::new("Arm Loop Capture (not connected)"));
+                    let _ = arm_latch;
+                    if telemetry.otis_capture_recording {
+                        ui.monospace(format!(
+                            "REC Slot {} · {:.0}%",
+                            telemetry.otis_capture_slot + 1,
+                            telemetry.otis_capture_progress * 100.0
+                        ));
+                    }
+                });
+            }
+        }
+
+        if changed {
+            let mut next = self.graph;
+            next.nodes[ni] = def;
+            if next.compile() {
+                self.graph = next;
+                actions.graph_changed = true;
+            } else {
+                self.status_msg = format!("Invalid edit: {:?}", next.compile_error);
+            }
+        }
+    }
+
+    fn clock_controls(ui: &mut egui::Ui, source: &mut ClockSource, rate_hz: &mut f32) -> bool {
+        let mut ch = false;
+        egui::ComboBox::from_id_salt("bb_clk_src")
+            .selected_text(format!("{source:?}"))
+            .show_ui(ui, |ui| {
+                for s in [
+                    ClockSource::Auto,
+                    ClockSource::ClockJack,
+                    ClockSource::BusClk,
+                    ClockSource::Internal,
+                    ClockSource::EngineRate,
+                ] {
+                    ch |= ui.selectable_value(source, s, format!("{s:?}")).changed();
+                }
+            });
+        if matches!(*source, ClockSource::Auto | ClockSource::Internal) {
+            ch |= ui
+                .add(
+                    egui::Slider::new(rate_hz, 0.125..=2048.0)
+                        .logarithmic(true)
+                        .text("Hz"),
+                )
+                .changed();
+        }
+        ch
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn patch_settings_roundtrip_all_flagship_presets_losslessly() {
+        for (preset, mode) in [
+            (
+                PatchGraph::preset_seance_spectral_feedback(),
+                PatchLayoutMode::RightWindow,
+            ),
+            (
+                PatchGraph::preset_namagiri_k2000_phrase(),
+                PatchLayoutMode::RightSplit,
+            ),
+            (
+                PatchGraph::preset_genesis_1996_crt(),
+                PatchLayoutMode::RightWindow,
+            ),
+            (
+                PatchGraph::preset_nlc_cmos_polyrhythm(),
+                PatchLayoutMode::RightSplit,
+            ),
+        ] {
+            let saved = PatchSettings::from_graph(&preset, mode);
+            assert!(!saved.is_default());
+            assert!(saved.is_valid());
+            assert!(saved.enabled && !saved.nodes.is_empty());
+            let json = serde_json::to_string(&saved).unwrap();
+            let restored: PatchSettings = serde_json::from_str(&json).unwrap();
+            assert_eq!(saved, restored);
+            let rebuilt = restored.to_graph();
+            assert_eq!(rebuilt.node_count, preset.node_count);
+            assert_eq!(rebuilt.cable_count, preset.cable_count);
+            assert!(!rebuilt.has_combinational_cycle);
+        }
+    }
+
+    #[test]
+    fn invalid_saved_graph_is_rejected() {
+        let mut s = PatchSettings::from_graph(
+            &PatchGraph::preset_genesis_1996_crt(),
+            PatchLayoutMode::RightSplit,
+        );
+        s.nodes[1].id = s.nodes[0].id;
+        assert!(!s.is_valid());
+    }
+
+    #[test]
+    fn saved_settings_reject_unknown_enums_and_extreme_parameters() {
+        let mut graph = PatchGraph::default();
+        graph.node_count = 1;
+        graph.nodes[0].id = 1;
+        let mut settings = PatchSettings::from_graph(&graph, PatchLayoutMode::Off);
+        assert!(settings.is_valid());
+        settings.nodes[0].module = StoredModule::BbRegister {
+            seed: 0,
+            source: u8::MAX,
+            rate_hz: 8.0,
+        };
+        assert!(!settings.is_valid());
+        settings.nodes[0].module = StoredModule::BbRegister {
+            seed: 0,
+            source: 0,
+            rate_hz: f32::MAX,
+        };
+        assert!(!settings.is_valid());
+        settings.nodes[0].module = StoredModule::K2000Vast {
+            preset: u8::MAX,
+            mono: false,
+            portamento_keys_s: 40.0,
+            gain: 1.0,
+        };
+        assert!(!settings.is_valid());
+    }
+
+    #[test]
+    fn restore_disarms_unsupported_graph_and_clears_status_on_valid_load() {
+        let mut graph = PatchGraph::default();
+        graph.node_count = 1;
+        graph.nodes[0].id = 7;
+        graph.nodes[0].module = PatchModule::OtisCapture {
+            slot: 0,
+            beats: 4.0,
+            source: OtisCaptureSource::ExternalIn,
+            gain: 1.0,
+            arm_latch: 0,
+        };
+        let settings = PatchSettings::from_graph(&graph, PatchLayoutMode::RightSplit);
+        assert!(settings.is_valid());
+        let mut studio = PatchStudioUi::default();
+        studio.restore(&settings);
+        assert!(!studio.graph.enabled);
+        assert!(!studio.snapshot().enabled);
+        assert!(studio.status_msg.contains("Otis Capture"));
+        assert_eq!(studio.graph.node_count, 1);
+        let valid = PatchSettings::from_graph(
+            &PatchGraph::preset_genesis_1996_crt(),
+            PatchLayoutMode::RightSplit,
+        );
+        studio.restore(&valid);
+        assert!(studio.graph.enabled);
+        assert!(studio.status_msg.is_empty());
+    }
+
+    #[test]
+    fn inspector_bypass_click_updates_graph_and_saved_settings() {
+        fn frame(
+            ctx: &egui::Context,
+            studio: &mut PatchStudioUi,
+            events: Vec<egui::Event>,
+        ) -> (egui::FullOutput, StudioFrameActions) {
+            let mut actions = StudioFrameActions::default();
+            let output = ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1000.0, 600.0),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        studio.draw_bottom_inspector(ui, &PatchTelemetry::default(), &mut actions)
+                    });
+                },
+            );
+            (output, actions)
+        }
+        let ctx = egui::Context::default();
+        let mut studio = PatchStudioUi::default();
+        studio.graph.node_count = 1;
+        studio.graph.nodes[0].id = 1;
+        studio.selected_node = Some(1);
+        let (first, _) = frame(&ctx, &mut studio, Vec::new());
+        let pos = first
+            .shapes
+            .iter()
+            .find_map(|shape| match &shape.shape {
+                egui::epaint::Shape::Text(text) if text.galley.job.text == "Bypass" => {
+                    Some(text.pos + text.galley.size() * 0.5)
+                }
+                _ => None,
+            })
+            .expect("Bypass checkbox label");
+        for pressed in [true, false] {
+            let (_, actions) = frame(
+                &ctx,
+                &mut studio,
+                vec![
+                    egui::Event::PointerMoved(pos),
+                    egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+            );
+            if !pressed {
+                assert!(actions.graph_changed);
+            }
+        }
+        assert!(studio.graph.nodes[0].bypassed);
+        assert!(studio.snapshot().nodes[0].bypassed);
+    }
+
+    #[test]
+    fn distant_saved_node_keeps_grid_work_within_the_visible_viewport() {
+        let ctx = egui::Context::default();
+        let mut studio = PatchStudioUi::default();
+        studio.layout = PatchLayoutMode::RightSplit;
+        studio.graph.node_count = 1;
+        studio.graph.nodes[0].id = 1;
+        studio.graph.nodes[0].pos = [20_000.0, 20_000.0];
+        assert!(studio.graph.compile());
+        let mut bytebus = crate::bytebus_studio::StudioUi::default();
+        let output = ctx.run(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1440.0, 900.0),
+                )),
+                ..Default::default()
+            },
+            |ctx| {
+                let _ = studio.show(ctx, false, 120.0, &PatchTelemetry::default(), &mut bytebus);
+            },
+        );
+        assert!(
+            output.shapes.len() < 5000,
+            "{} drawn shapes",
+            output.shapes.len()
+        );
+    }
+
+    #[test]
+    fn headless_dual_screen_and_split_views_render_without_panicking() {
+        let ctx = egui::Context::default();
+        let mut studio = PatchStudioUi::default();
+        studio.graph = PatchGraph::preset_seance_spectral_feedback();
+        studio.selected_node = Some(1);
+        let mut bb_studio = crate::bytebus_studio::StudioUi::default();
+        let tel = PatchTelemetry::default();
+
+        for layout in [PatchLayoutMode::RightSplit, PatchLayoutMode::RightWindow] {
+            studio.layout = layout;
+            let _ = ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1440.0, 900.0),
+                    )),
+                    ..Default::default()
+                },
+                |ctx| {
+                    let _ = studio.show(ctx, true, 132.0, &tel, &mut bb_studio);
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        ui.label("Left Screen Tracker");
+                    });
+                },
+            );
+        }
+    }
+}

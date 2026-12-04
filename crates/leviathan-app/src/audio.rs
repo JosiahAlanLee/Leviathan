@@ -60,6 +60,7 @@ pub enum AudioCommand {
     SetOpm(crate::opm_ui::OpmSettings),
     SetJungle(crate::jungle_ui::JungleSettings),
     SetSplice(crate::splice_ui::SpliceSettings),
+    SetPatchGraph(leviathan_dsp::patchbay::PatchGraph),
     SetRackRouting(RackRouting),
     SetLanWord(Option<u8>),
     SetShaderRoute(shader_bus::Route),
@@ -162,6 +163,7 @@ pub struct AudioProject {
     opm: crate::opm_ui::OpmSettings,
     jungle: crate::jungle_ui::JungleSettings,
     splice: crate::splice_ui::SpliceSettings,
+    patch_graph: leviathan_dsp::patchbay::PatchGraph,
     routing: RackRouting,
     shader_route: shader_bus::Route,
     take: Option<Arc<Take>>,
@@ -197,6 +199,7 @@ impl AudioProject {
             opm: project.instruments.opm,
             jungle: project.instruments.jungle,
             splice: project.instruments.splice,
+            patch_graph: project.instruments.patch_studio.to_graph(),
             routing: project.instruments.routing,
             shader_route: project.instruments.shader_bus.route,
             take: project.instruments.take.clone(),
@@ -365,6 +368,7 @@ pub struct AudioTelemetry {
     /// Tempo of an incoming MIDI clock while it is followed and running.
     pub midi_clock_bpm: Option<f32>,
     pub shader: shader_bus::Status,
+    pub patch: leviathan_dsp::patchbay::PatchTelemetry,
 }
 
 #[derive(Clone, Copy)]
@@ -412,6 +416,7 @@ struct RtAudioWorker {
     echo_storage: Box<[[f32; 2]]>,
     release_tails: Box<RefCell<leviathan_dsp::ReleaseTails>>,
     splice_host: crate::splice_ui::SpliceHost,
+    patch_host: crate::patch_host::PatchHostBox,
     audition: audition::Player,
     recorder: Option<Recorder>,
     last_playing_beat: Option<f64>,
@@ -505,6 +510,7 @@ impl RtAudioWorker {
             echo_storage: vec![[0.0; 2]; echo::capacity(sample_rate as f32)].into_boxed_slice(),
             release_tails: Box::default(),
             splice_host: crate::splice_ui::SpliceHost::new(sample_rate as f32),
+            patch_host: crate::patch_host::PatchHostBox::new(sample_rate as f32),
             audition: audition::Player::default(),
             recorder: None,
             last_playing_beat: None,
@@ -570,6 +576,7 @@ impl RtAudioWorker {
                 AudioCommand::SetOpm(settings) => settings.apply(&mut self.synth),
                 AudioCommand::SetJungle(settings) => settings.apply(&mut self.synth),
                 AudioCommand::SetSplice(settings) => settings.apply(&mut self.synth),
+                AudioCommand::SetPatchGraph(graph) => { let _ = self.patch_host.set_graph(graph); }
                 AudioCommand::SetLanWord(word) => {
                     self.lan_word = word;
                     self.lan_remaining = if word.is_some() { (self.player.evaluator.config.sample_rate * 0.75) as u32 } else { 0 };
@@ -607,6 +614,7 @@ impl RtAudioWorker {
                     self.cancel_capture();
                     self.last_playing_beat = None;
                     self.synth.reset_transport_clocks();
+                    self.patch_host.reset_transport();
                     self.shader.reset_transport();
                     self.tel_divider = 255;
                 }
@@ -675,6 +683,8 @@ impl RtAudioWorker {
                     project.opm.apply(&mut self.synth);
                     project.jungle.apply(&mut self.synth);
                     project.splice.apply(&mut self.synth);
+                    self.patch_host.reset_transport();
+                    let _ = self.patch_host.set_graph(project.patch_graph);
                     self.synth.set_routing(project.routing);
                     self.shader.reset_transport();
                     self.shader.set_route(project.shader_route);
@@ -743,6 +753,7 @@ impl RtAudioWorker {
                     self.cancel_capture();
                     self.last_playing_beat = None;
                     self.synth.reset_transport_clocks();
+                    self.patch_host.reset_transport();
                     self.shader.reset_transport();
                     self.tel_divider = 255;
                 }
@@ -1049,6 +1060,9 @@ impl RtAudioWorker {
         samples.sampler_window = self.sampler_window;
         samples.release_tails = Some(&self.release_tails);
         samples.splice_storage = Some(&self.splice_host);
+        if self.patch_host.is_active() {
+            samples.patch_host = Some(&self.patch_host);
+        }
         samples.ot2_frame = shader_return.address;
         let (pair, capture) = self.synth.render_session_with_lan_word(
             &render_cv, &samples, tap, &mut self.echo_storage, self.lan_word,
@@ -1093,6 +1107,7 @@ impl RtAudioWorker {
                 kit_sounding: self.synth.kit_sounding(),
                 midi_clock_bpm: self.clock.bpm.filter(|_| self.clock.active(self.sample_clock)),
                 shader: self.shader.status(),
+                patch: self.patch_host.telemetry(),
             };
             // Carry the interval's peaks forward if the UI hasn't drained its ring yet.
             if self.tel_tx.push(telemetry).is_ok() {
@@ -1875,6 +1890,127 @@ mod tests {
             rendered.push(worker.next_stereo());
         }
         rendered
+    }
+
+    fn modular_test_project() -> Project {
+        use leviathan_core::rack_routing::LaneInput;
+        use leviathan_dsp::MachineKind;
+
+        let mut pattern = Pattern { length: 4, rate: PlaybackRate::EightX, ..Pattern::default() };
+        for lane in [0, 3] {
+            for row in 0..4 {
+                pattern.lanes[lane][row] = NoteCell {
+                    active: true, midi: 55 + row as u8, velocity: 110,
+                    gate_fraction: 0.75, ..NoteCell::default()
+                };
+            }
+        }
+        let mut project = Project {
+            bpm: 120.0, master_send: 0.0, delay_mode: Default::default(),
+            bender_params: Default::default(), lane_mix: LaneMix::default(),
+            lane_patches: leviathan_dsp::default_lane_patches(), patterns: vec![pattern],
+            selected_pattern: 0, chain: PatternChain::default(), samples: Default::default(),
+            sample_regions: Default::default(), custom_shader: None, voice_calibration: false,
+            instruments: Default::default(),
+        };
+        project.lane_patches[0] = LanePatch::for_machine(MachineKind::OtisTranswave);
+        project.lane_patches[3] = LanePatch::for_machine(MachineKind::VastFunSynth);
+        project.instruments.routing.inputs[3] = LaneInput::Lane(0);
+        project.lane_mix.channels[0].0.pan = -0.6;
+        project.lane_mix.channels[3].0.pan = 0.7;
+        project
+    }
+
+    #[test]
+    fn disabled_and_identity_graphs_preserve_legacy_routed_audio_exactly() {
+        use crate::patch_studio_ui::{PatchLayoutMode, PatchSettings};
+        use leviathan_dsp::patchbay::{PatchCable, PatchDest, PatchGraph, PatchSource};
+
+        let mut project = modular_test_project();
+        let baseline = render_test_project_live(&project, 3000, 3480);
+        assert!(baseline.iter().any(|&(l, r)| l.abs() + r.abs() > 0.01));
+        let mut graph = PatchGraph::preset_genesis_1996_crt();
+        graph.enabled = false;
+        project.instruments.patch_studio = PatchSettings::from_graph(&graph, PatchLayoutMode::Off);
+        assert_eq!(baseline, render_test_project_live(&project, 3000, 3480));
+
+        graph = PatchGraph::default();
+        graph.cable_count = 1;
+        graph.cables[0] = PatchCable {
+            source: PatchSource::LaneAudio(0), dest: PatchDest::LaneAudioReturn(0),
+        };
+        project.instruments.patch_studio = PatchSettings::from_graph(&graph, PatchLayoutMode::Off);
+        assert_eq!(baseline, render_test_project_live(&project, 3000, 3480));
+    }
+
+    #[test]
+    fn modular_live_wav_and_stems_agree_without_changing_legacy_source_taps() {
+        use crate::export::{ExportJob, ExportRequest, ExportSettings};
+        use crate::patch_studio_ui::{PatchLayoutMode, PatchSettings};
+        use crate::wav::WavEncoding;
+        use leviathan_dsp::dac::ConverterProfile;
+        use leviathan_dsp::patchbay::{PatchCable, PatchDest, PatchGraph, PatchModule, PatchSource};
+
+        let directory = std::env::temp_dir().join(format!("leviathan-modular-parity-{}", std::process::id()));
+        std::fs::create_dir_all(&directory).unwrap();
+        let mut graph = PatchGraph::default();
+        graph.node_count = 1;
+        graph.nodes[0].id = 1;
+        graph.nodes[0].module = PatchModule::DacStage {
+            profile: ConverterProfile::LinearSigned { bits: 8 }, clock_hold: 1.0, drive: 2.0,
+        };
+        graph.aux_gain = 0.25;
+        graph.cable_count = 3;
+        graph.cables[0] = PatchCable {
+            source: PatchSource::LaneAudio(0), dest: PatchDest::NodeIn { node_id: 1, port: 0 },
+        };
+        graph.cables[1] = PatchCable {
+            source: PatchSource::NodeOut { node_id: 1, port: 0 }, dest: PatchDest::LaneAudioReturn(0),
+        };
+        graph.cables[2] = PatchCable {
+            source: PatchSource::NodeOut { node_id: 1, port: 0 }, dest: PatchDest::MasterAuxReturn,
+        };
+        assert!(graph.compile());
+        let mut baseline_source_stem = Vec::new();
+        let mut baseline_return_stem = Vec::new();
+        for active in [false, true] {
+            let mut project = modular_test_project();
+            graph.enabled = active;
+            project.instruments.patch_studio = PatchSettings::from_graph(&graph, PatchLayoutMode::Off);
+            // Exercise persistence as well as direct UI edits.
+            project = crate::project::decode(&crate::project::encode(project).unwrap()).unwrap();
+            let live = render_test_project_live(&project, 3000, 3480);
+            let destination = directory.join(if active { "enabled" } else { "disabled" });
+            ExportJob::start(project, false, ExportRequest {
+                settings: ExportSettings {
+                    tail_seconds: 0.01, stems: true, encoding: WavEncoding::Float32,
+                    ..ExportSettings::default()
+                },
+                destination: destination.clone(),
+            }).unwrap().finish().unwrap();
+            let master = std::fs::read(destination.join("master.wav")).unwrap();
+            let start = master.len() - live.len() * 8;
+            assert_eq!(&master[start - 8..start - 4], b"data");
+            for (frame, expected) in master[start..].chunks_exact(8).zip(live) {
+                let left = f32::from_le_bytes(frame[..4].try_into().unwrap());
+                let right = f32::from_le_bytes(frame[4..].try_into().unwrap());
+                assert_eq!((left, right), expected, "active={active}");
+            }
+            let stem = |lane: usize| {
+                let name = std::fs::read_dir(&destination).unwrap().map(|entry| entry.unwrap().path())
+                    .find(|path| path.file_name().unwrap().to_string_lossy().starts_with(&format!("{lane}-"))).unwrap();
+                std::fs::read(name).unwrap()
+            };
+            if active {
+                // Legacy lane 3 reads lane 0 before the graph replaces lane 0's stream.
+                assert_eq!(baseline_source_stem, stem(3));
+                assert_ne!(baseline_return_stem, stem(0));
+            } else {
+                baseline_source_stem = stem(3);
+                baseline_return_stem = stem(0);
+            }
+        }
+        std::fs::remove_dir_all(directory).unwrap();
     }
 
     #[test]

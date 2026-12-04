@@ -1,0 +1,2167 @@
+// SPDX-License-Identifier: BSD-3-Clause
+//! Host-owned deterministic patch graph execution. No allocation in DSP.
+use super::*;
+use crate::bytebus_lab::{
+    byte_from_bipolar, byte_to_bipolar, byte_to_volts, eval_lookup, eval_lookup2, eval_switch,
+    AdapterNode, BusSignal, ConverterNode, Counter2Node, CounterNode, FanNode, LatticeNode,
+    NamagiriNode, ParallelSumNode, PipelineNode, RegisterNode, RouletteNode, SchmittGate,
+    WheelNode,
+};
+use crate::crt_speaker::CrtSpeaker;
+use crate::dac::{encode_ym3012_word, DacStage};
+use crate::genesis_board::GenesisBoard;
+use crate::genesis_dac::PcmDac;
+use crate::k2000::multichannel::MultiChannelPool;
+use crate::k2000::{encode_portamento_rate, K2000Controllers, K2000Program, ProgramCommon};
+use crate::sampler::{ExtendedMemory, SampleBank};
+use crate::seance::{
+    floor_f32, flush_denorm, ExpanderSpec, SeanceCoreParams, SeanceRow, MAX_ROW_EXPANDERS,
+};
+use crate::{pvx, v_oct_to_hz};
+use leviathan_core::CvFrame;
+
+/// Overrides produced by the previous graph frame, applied before the next lane pass.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct PreVoiceOverrides {
+    pub pitch_add_voct: [f32; NUM_LANES],
+    pub gate_override: [Option<bool>; NUM_LANES],
+    /// Note onset events from the owning gate rail, delayed with its level.
+    pub retrigger_mask: u8,
+    pub lane_bytebus: [Option<u8>; NUM_LANES],
+}
+
+/// Host trait borrowed by `CaptureSamples` during `SynthRack::render_mix` (zero bytes in `SynthRack`).
+pub trait PatchHost {
+    fn pre_voice(&self) -> PreVoiceOverrides;
+    fn process_frame(
+        &self,
+        cv: &CvFrame,
+        bpm: f64,
+        sample_rate: f32,
+        lane_audio: &mut [[f32; 2]; NUM_LANES],
+        kit_audio: [f32; 2],
+        sample_bank: &SampleBank,
+        extended_sampler: Option<&dyn ExtendedMemory>,
+    ) -> [f32; 2];
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+struct PortValues {
+    audio: [[f32; 2]; 4],
+    cv: [f32; 10],
+    gate: [bool; 10],
+    bus: [Option<BusSignal>; 10],
+}
+
+struct K2000SlotState {
+    pool: MultiChannelPool<24>,
+    program: K2000Program,
+    note: Option<u8>,
+}
+impl K2000SlotState {
+    fn new(rate: f32) -> Self {
+        Self {
+            pool: MultiChannelPool::new(rate),
+            program: K2000Program::default(),
+            note: None,
+        }
+    }
+    fn configure(&mut self, program: K2000Program, rate: f32) {
+        *self = Self::new(rate);
+        self.program = program;
+        let _ = self.pool.select_program(0, &program);
+    }
+}
+
+struct NodeRuntime {
+    reg: RegisterNode,
+    conv: ConverterNode,
+    adapt: AdapterNode,
+    cnt: CounterNode,
+    cnt2: Counter2Node,
+    pipe: PipelineNode,
+    fan: FanNode,
+    lat: LatticeNode,
+    psum: ParallelSumNode,
+    wheel: WheelNode,
+    roul: RouletteNode,
+    nama: NamagiriNode,
+    pvx: pvx::Voice,
+    pvx_prev_gate: bool,
+    pvx_rng: u32,
+    gendac: PcmDac,
+    genbrd: GenesisBoard,
+    dac_l: DacStage,
+    dac_r: DacStage,
+    jump_steps: u8,
+    jump_gate: SchmittGate,
+}
+
+impl Default for NodeRuntime {
+    fn default() -> Self {
+        Self {
+            reg: RegisterNode::default(),
+            conv: ConverterNode::default(),
+            adapt: AdapterNode::default(),
+            cnt: CounterNode::default(),
+            cnt2: Counter2Node::default(),
+            pipe: PipelineNode::default(),
+            fan: FanNode::default(),
+            lat: LatticeNode::default(),
+            psum: ParallelSumNode::default(),
+            wheel: WheelNode::default(),
+            roul: RouletteNode::default(),
+            nama: NamagiriNode::default(),
+            pvx: pvx::Voice::default(),
+            pvx_prev_gate: false,
+            pvx_rng: 0x1234_5678,
+            gendac: PcmDac::default(),
+            genbrd: GenesisBoard::default(),
+            dac_l: DacStage::default(),
+            dac_r: DacStage::default(),
+            jump_steps: 0,
+            jump_gate: SchmittGate::default(),
+        }
+    }
+}
+
+/// Runtime validation is stricter than the saved editor model. Unsupported
+/// nodes remain editable but an enabled graph containing one is rejected.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RuntimeError {
+    Graph,
+    UnsupportedModule(u16),
+    UnsupportedConnection(u16),
+    UnsupportedParameter(u16),
+    InvalidProgram(u16),
+    Storage,
+    UnavailableFill,
+}
+
+fn program_for(preset: K2000Preset, mono: bool, glide: f32) -> K2000Program {
+    let mut p = preset.build();
+    p.common.flags &= !(ProgramCommon::FLAG_MONOPHONIC
+        | ProgramCommon::FLAG_LEGATO
+        | ProgramCommon::FLAG_PORTAMENTO
+        | ProgramCommon::FLAG_ATTACK_PORTAMENTO);
+    if mono {
+        p.common.flags |= ProgramCommon::FLAG_MONOPHONIC | ProgramCommon::FLAG_LEGATO;
+        if glide > 0.0 {
+            p.common.flags |= ProgramCommon::FLAG_PORTAMENTO;
+            p.common.portamento_rate = encode_portamento_rate(glide);
+        }
+    }
+    p
+}
+
+/// Validate the runnable subset before changing any active state.
+pub fn validate_runtime(graph: &PatchGraph) -> Result<(), RuntimeError> {
+    let mut g = *graph;
+    if !g.compile() {
+        return Err(RuntimeError::Graph);
+    }
+    if g.is_empty() {
+        return Ok(());
+    }
+    if g.cables[..usize::from(g.cable_count)]
+        .iter()
+        .any(|c| c.source == PatchSource::TransportFill)
+    {
+        return Err(RuntimeError::UnavailableFill);
+    }
+    for node in &g.nodes[..usize::from(g.node_count)] {
+        match node.module {
+            PatchModule::OtisCapture { .. }
+            | PatchModule::Es5505Chip { .. }
+            | PatchModule::BbFan { .. } => return Err(RuntimeError::UnsupportedModule(node.id)),
+            PatchModule::BbLookup { jump_bit, .. } if jump_bit != 0 => {
+                // The current graph schema exposes a scalar gate at JUMP.
+                // Gate cables carry bit zero only; bus-bit selection requires
+                // a separate ByteBus port/publication contract.
+                return Err(RuntimeError::UnsupportedParameter(node.id));
+            }
+            PatchModule::K2000Vast {
+                preset,
+                mono,
+                portamento_keys_s,
+                ..
+            } => {
+                let p = program_for(preset, mono, portamento_keys_s);
+                // A zero-capacity pool validates exactly the host's program contract.
+                let mut check = MultiChannelPool::<0>::new(48_000.0);
+                if check.select_program(0, &p).is_err() {
+                    return Err(RuntimeError::InvalidProgram(node.id));
+                }
+            }
+            _ => {}
+        }
+        if matches!(
+            node.module,
+            PatchModule::K2000Vast { .. } | PatchModule::PvxVoice { .. }
+        ) && g.cables[..usize::from(g.cable_count)].iter().any(|c| {
+            c.dest
+                == (PatchDest::NodeIn {
+                    node_id: node.id,
+                    port: 3,
+                })
+        }) {
+            // Current reviewed instrument API is keymap-only; PVX audio input
+            // is mono. Do not silently downmix or invent an insert behavior.
+            return Err(RuntimeError::UnsupportedConnection(node.id));
+        }
+    }
+    Ok(())
+}
+
+/// All small state is preallocated. Large stereo spectral rows are supplied
+/// by the host as separate storage, allocated during stream/export setup.
+pub struct PatchState {
+    graph: PatchGraph,
+    nodes: [NodeRuntime; MAX_PATCH_NODES],
+    prev_out: [PortValues; MAX_PATCH_NODES],
+    cur_out: [PortValues; MAX_PATCH_NODES],
+    last_pre_voice: PreVoiceOverrides,
+    pub telemetry: PatchTelemetry,
+    rate: f32,
+    tracker_word: u8,
+    seance_owner: [Option<u16>; MAX_SEANCE_SLOTS],
+    k2000_owner: [Option<u16>; MAX_K2000_SLOTS],
+    crt_owner: [Option<u16>; MAX_CRT_SLOTS],
+    k2000_pool: [K2000SlotState; MAX_K2000_SLOTS],
+    crt_pool: [CrtSpeaker; MAX_CRT_SLOTS],
+}
+
+fn reconcile_owners<const N: usize>(
+    owners: &mut [Option<u16>; N],
+    next: &PatchGraph,
+    kind: fn(PatchModule) -> bool,
+) -> [bool; N] {
+    let mut reset = [false; N];
+    for i in 0..N {
+        if owners[i].is_some_and(|id| {
+            !next
+                .node_index(id)
+                .is_some_and(|j| kind(next.nodes[j].module))
+        }) {
+            owners[i] = None;
+            reset[i] = true;
+        }
+    }
+    for node in next.nodes[..usize::from(next.node_count)]
+        .iter()
+        .filter(|n| kind(n.module))
+    {
+        if owners.contains(&Some(node.id)) {
+            continue;
+        }
+        if let Some(i) = owners.iter().position(Option::is_none) {
+            owners[i] = Some(node.id);
+            reset[i] = true;
+        }
+    }
+    reset
+}
+
+impl PatchState {
+    pub fn new(rate: f32) -> Self {
+        let rate = if rate.is_finite() {
+            rate.clamp(8000.0, 384000.0)
+        } else {
+            48000.0
+        };
+        Self {
+            graph: PatchGraph::default(),
+            nodes: core::array::from_fn(|_| NodeRuntime::default()),
+            prev_out: [PortValues::default(); MAX_PATCH_NODES],
+            cur_out: [PortValues::default(); MAX_PATCH_NODES],
+            last_pre_voice: PreVoiceOverrides::default(),
+            telemetry: PatchTelemetry::default(),
+            rate,
+            tracker_word: 0,
+            seance_owner: [None; MAX_SEANCE_SLOTS],
+            k2000_owner: [None; MAX_K2000_SLOTS],
+            crt_owner: [None; MAX_CRT_SLOTS],
+            k2000_pool: core::array::from_fn(|_| K2000SlotState::new(rate)),
+            crt_pool: core::array::from_fn(|_| CrtSpeaker::default()),
+        }
+    }
+    pub fn graph(&self) -> &PatchGraph {
+        &self.graph
+    }
+    pub fn set_graph(
+        &mut self,
+        mut next: PatchGraph,
+        rows: &mut [SeanceRow],
+    ) -> Result<(), RuntimeError> {
+        validate_runtime(&next)?;
+        if rows.len() < MAX_SEANCE_SLOTS * 2 {
+            return Err(RuntimeError::Storage);
+        }
+        if !next.compile() {
+            return Err(RuntimeError::Graph);
+        }
+        // A disabled graph may contain unsupported editor nodes; retain it
+        // without allocating runtime ownership or changing tracker audio.
+        if next.is_empty() {
+            self.graph = next;
+            self.seance_owner = [None; MAX_SEANCE_SLOTS];
+            self.k2000_owner = [None; MAX_K2000_SLOTS];
+            self.crt_owner = [None; MAX_CRT_SLOTS];
+            self.reset_transport(rows);
+            return Ok(());
+        }
+        let old = self.graph;
+        let mut owners: [Option<PatchNodeDef>; MAX_PATCH_NODES] = core::array::from_fn(|i| {
+            if i < usize::from(old.node_count) && !old.is_empty() {
+                Some(old.nodes[i])
+            } else {
+                None
+            }
+        });
+        for i in 0..usize::from(next.node_count) {
+            let node = next.nodes[i];
+            let compatible = |n: PatchNodeDef| {
+                n.id == node.id
+                    && core::mem::discriminant(&n.module) == core::mem::discriminant(&node.module)
+                    && n.bypassed == node.bypassed
+            };
+            if let Some(j) = (i..MAX_PATCH_NODES).find(|&j| owners[j].is_some_and(compatible)) {
+                owners.swap(i, j);
+                self.nodes.swap(i, j);
+                self.prev_out.swap(i, j);
+                self.cur_out.swap(i, j);
+            } else {
+                // Preserve any old state required by a later node before resetting this slot.
+                let j = (i..MAX_PATCH_NODES)
+                    .find(|&j| {
+                        !owners[j].is_some_and(|o| {
+                            next.nodes[i + 1..usize::from(next.node_count)]
+                                .iter()
+                                .any(|n| {
+                                    n.id == o.id
+                                        && core::mem::discriminant(&n.module)
+                                            == core::mem::discriminant(&o.module)
+                                        && n.bypassed == o.bypassed
+                                })
+                        })
+                    })
+                    .expect("bounded graph slots");
+                owners.swap(i, j);
+                self.nodes.swap(i, j);
+                self.prev_out.swap(i, j);
+                self.cur_out.swap(i, j);
+                self.nodes[i] = NodeRuntime::default();
+                self.prev_out[i] = PortValues::default();
+                self.cur_out[i] = PortValues::default();
+            }
+            owners[i] = Some(node);
+        }
+        for i in usize::from(next.node_count)..MAX_PATCH_NODES {
+            self.prev_out[i] = PortValues::default();
+            self.cur_out[i] = PortValues::default();
+        }
+        let sr = reconcile_owners(&mut self.seance_owner, &next, |m| {
+            matches!(m, PatchModule::Seance { .. })
+        });
+        for (i, reset) in sr.into_iter().enumerate() {
+            if reset
+                || self.seance_owner[i].is_some_and(|id| {
+                    old.node_index(id).is_some_and(|j| {
+                        old.nodes[j].bypassed != next.nodes[next.node_index(id).unwrap()].bypassed
+                    })
+                })
+            {
+                rows[i * 2].reset_all();
+                rows[i * 2 + 1].reset_all();
+            }
+        }
+        let kr = reconcile_owners(&mut self.k2000_owner, &next, |m| {
+            matches!(m, PatchModule::K2000Vast { .. })
+        });
+        for (i, reset) in kr.into_iter().enumerate() {
+            if let Some(id) = self.k2000_owner[i] {
+                let node = next.nodes[next.node_index(id).unwrap()];
+                if let PatchModule::K2000Vast {
+                    preset,
+                    mono,
+                    portamento_keys_s,
+                    ..
+                } = node.module
+                {
+                    let program = program_for(preset, mono, portamento_keys_s);
+                    if reset
+                        || self.k2000_pool[i].program != program
+                        || old
+                            .node_index(id)
+                            .is_some_and(|j| old.nodes[j].bypassed != node.bypassed)
+                    {
+                        self.k2000_pool[i].configure(program, self.rate);
+                    }
+                }
+            } else if reset {
+                self.k2000_pool[i] = K2000SlotState::new(self.rate);
+            }
+        }
+        let cr = reconcile_owners(&mut self.crt_owner, &next, |m| {
+            matches!(m, PatchModule::CrtSpeaker { .. })
+        });
+        for (i, reset) in cr.into_iter().enumerate() {
+            if reset
+                || self.crt_owner[i].is_some_and(|id| {
+                    old.node_index(id).is_some_and(|j| {
+                        old.nodes[j].bypassed != next.nodes[next.node_index(id).unwrap()].bypassed
+                    })
+                })
+            {
+                self.crt_pool[i] = CrtSpeaker::default();
+            }
+        }
+        // Retain outputs for stable delayed wires; discard previous rail overrides
+        // when a graph changes its actual routing or processor configuration.
+        let same = old.enabled == next.enabled
+            && old.node_count == next.node_count
+            && old.cable_count == next.cable_count
+            && next.nodes[..usize::from(next.node_count)].iter().all(|n| {
+                old.node_index(n.id).is_some_and(|j| {
+                    old.nodes[j].module == n.module && old.nodes[j].bypassed == n.bypassed
+                })
+            })
+            && next.cables[..usize::from(next.cable_count)]
+                .iter()
+                .all(|c| old.cables[..usize::from(old.cable_count)].contains(c));
+        if !same {
+            self.last_pre_voice = PreVoiceOverrides::default();
+        }
+        self.graph = next;
+        self.telemetry = PatchTelemetry::default();
+        Ok(())
+    }
+    pub fn reset_transport(&mut self, rows: &mut [SeanceRow]) {
+        self.last_pre_voice = PreVoiceOverrides::default();
+        self.telemetry = PatchTelemetry::default();
+        self.tracker_word = 0;
+        for i in 0..MAX_PATCH_NODES {
+            self.nodes[i] = NodeRuntime::default();
+            self.prev_out[i] = PortValues::default();
+            self.cur_out[i] = PortValues::default();
+        }
+        for row in rows {
+            row.reset_all();
+        }
+        for k in &mut self.k2000_pool {
+            k.configure(k.program, self.rate);
+        }
+        for c in &mut self.crt_pool {
+            c.reset();
+        }
+    }
+
+    #[inline]
+    pub fn pre_voice(&self) -> PreVoiceOverrides {
+        if self.graph.is_empty() || self.graph.compile_error.is_some() {
+            PreVoiceOverrides::default()
+        } else {
+            self.last_pre_voice
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn step_frame(
+        &mut self,
+        cv: &CvFrame,
+        _bpm: f64,
+        sample_rate: f32,
+        lane_audio: &mut [[f32; 2]; NUM_LANES],
+        kit_audio: [f32; 2],
+        sample_bank: &SampleBank,
+        extended_sampler: Option<&dyn ExtendedMemory>,
+        rows: &mut [SeanceRow],
+    ) -> [f32; 2] {
+        if self.graph.is_empty() || self.graph.compile_error.is_some() {
+            self.last_pre_voice = PreVoiceOverrides::default();
+            return [0.0_f32; 2];
+        }
+
+        let sr = if sample_rate.is_finite() && sample_rate >= 8000.0_f32 {
+            sample_rate
+        } else {
+            48_000.0_f32
+        };
+        if rows.len() < MAX_SEANCE_SLOTS * 2 {
+            return [0.0; 2];
+        }
+        let n_nodes = usize::from(self.graph.node_count).min(MAX_PATCH_NODES);
+        let n_cables = usize::from(self.graph.cable_count).min(MAX_PATCH_CABLES);
+
+        let transport_clk_high = cv.run_v > 2.5 && cv.clock_v > 2.5_f32;
+
+        if cv.run_v > 2.5 {
+            self.tracker_word = cv.bytebus_v[..8]
+                .iter()
+                .enumerate()
+                .fold(0u8, |w, (bit, &v)| w | (u8::from(v > 5.0_f32) << bit));
+        }
+        // Stopping transport does not unplug the rail. Keep its held word and
+        // clock ownership so Auto nodes do not fall back to their oscillators.
+        let tracker_bus = Some(BusSignal::clocked(
+            self.tracker_word,
+            cv.run_v > 2.5 && cv.bytebus_v[8] > 5.0,
+        ));
+
+        self.telemetry.active_nodes = n_nodes as u8;
+        self.telemetry.otis_capture_recording = false;
+
+        for step_pos in 0..n_nodes {
+            let ni = usize::from(self.graph.exec_order[step_pos]);
+            if ni >= n_nodes {
+                continue;
+            }
+            let def = self.graph.nodes[ni];
+            let mut out = PortValues::default();
+
+            // Helper closures to read an input port on `def.id`
+            let read_audio = |port: u8,
+                              cables: &[PatchCable],
+                              cur: &[PortValues; MAX_PATCH_NODES],
+                              prev: &[PortValues; MAX_PATCH_NODES],
+                              graph: &PatchGraph|
+             -> Option<[f32; 2]> {
+                if def.module.input_ports().get(port as usize).map(|p| p.1)
+                    != Some(SignalKind::Audio)
+                {
+                    return None;
+                }
+                let mut sum = [0.0_f32; 2];
+                let mut any = false;
+                for (ci, cab) in cables[..n_cables].iter().enumerate() {
+                    if cab.dest
+                        != (PatchDest::NodeIn {
+                            node_id: def.id,
+                            port,
+                        })
+                    {
+                        continue;
+                    }
+                    any = true;
+                    let pair = match cab.source {
+                        PatchSource::LaneAudio(l) => {
+                            lane_audio.get(usize::from(l)).copied().unwrap_or_default()
+                        }
+                        PatchSource::KitAudio => kit_audio,
+                        PatchSource::NodeOut { node_id, port: sp } => {
+                            if let Some(si) = graph.node_index(node_id) {
+                                let pv = if graph.delayed_cables[ci] {
+                                    &prev[si]
+                                } else {
+                                    &cur[si]
+                                };
+                                Self::source_as_audio(&graph.nodes[si].module, pv, sp)
+                            } else {
+                                [0.0_f32; 2]
+                            }
+                        }
+                        other => {
+                            let v = Self::tracker_scalar(other, cv, transport_clk_high) * 0.2_f32;
+                            [v, v]
+                        }
+                    };
+                    sum[0] += pair[0];
+                    sum[1] += pair[1];
+                }
+                any.then_some(sum)
+            };
+
+            let read_cv = |port: u8,
+                           cables: &[PatchCable],
+                           cur: &[PortValues; MAX_PATCH_NODES],
+                           prev: &[PortValues; MAX_PATCH_NODES],
+                           graph: &PatchGraph|
+             -> Option<f32> {
+                if !matches!(
+                    def.module.input_ports().get(port as usize).map(|p| p.1),
+                    Some(SignalKind::Cv | SignalKind::Gate)
+                ) {
+                    return None;
+                }
+                let mut sum = 0.0_f32;
+                let mut any = false;
+                for (ci, cab) in cables[..n_cables].iter().enumerate() {
+                    if cab.dest
+                        != (PatchDest::NodeIn {
+                            node_id: def.id,
+                            port,
+                        })
+                    {
+                        continue;
+                    }
+                    any = true;
+                    let v = match cab.source {
+                        PatchSource::NodeOut { node_id, port: sp } => {
+                            if let Some(si) = graph.node_index(node_id) {
+                                let pv = if graph.delayed_cables[ci] {
+                                    &prev[si]
+                                } else {
+                                    &cur[si]
+                                };
+                                Self::source_as_cv(&graph.nodes[si].module, pv, sp)
+                            } else {
+                                0.0_f32
+                            }
+                        }
+                        PatchSource::LaneAudio(l) => {
+                            let p = lane_audio.get(usize::from(l)).copied().unwrap_or_default();
+                            2.5_f32 * (p[0] + p[1])
+                        }
+                        PatchSource::KitAudio => 2.5_f32 * (kit_audio[0] + kit_audio[1]),
+                        other => Self::tracker_scalar(other, cv, transport_clk_high),
+                    };
+                    sum += v;
+                }
+                any.then_some(sum)
+            };
+
+            let read_bus = |port: u8,
+                            cables: &[PatchCable],
+                            cur: &[PortValues; MAX_PATCH_NODES],
+                            prev: &[PortValues; MAX_PATCH_NODES],
+                            graph: &PatchGraph|
+             -> Option<BusSignal> {
+                if def.module.input_ports().get(port as usize).map(|p| p.1)
+                    != Some(SignalKind::ByteBus)
+                {
+                    return None;
+                }
+                for (ci, cab) in cables[..n_cables].iter().enumerate() {
+                    if cab.dest
+                        != (PatchDest::NodeIn {
+                            node_id: def.id,
+                            port,
+                        })
+                    {
+                        continue;
+                    }
+                    return match cab.source {
+                        PatchSource::TrackerByteBus => tracker_bus,
+                        PatchSource::NodeOut { node_id, port: sp } => {
+                            let si = graph.node_index(node_id)?;
+                            let pv = if graph.delayed_cables[ci] {
+                                &prev[si]
+                            } else {
+                                &cur[si]
+                            };
+                            Self::source_as_bus(&graph.nodes[si].module, pv, sp)
+                        }
+                        other => {
+                            let v = Self::tracker_scalar(other, cv, transport_clk_high);
+                            Some(BusSignal::unclocked(u8::from(v >= 1.0_f32)))
+                        }
+                    };
+                }
+                None
+            };
+
+            let in_a = read_audio(
+                0,
+                &self.graph.cables,
+                &self.cur_out,
+                &self.prev_out,
+                &self.graph,
+            );
+            let in_b = read_audio(
+                1,
+                &self.graph.cables,
+                &self.cur_out,
+                &self.prev_out,
+                &self.graph,
+            );
+            let cv0 = read_cv(
+                0,
+                &self.graph.cables,
+                &self.cur_out,
+                &self.prev_out,
+                &self.graph,
+            );
+            let cv1 = read_cv(
+                1,
+                &self.graph.cables,
+                &self.cur_out,
+                &self.prev_out,
+                &self.graph,
+            );
+            let cv2 = read_cv(
+                2,
+                &self.graph.cables,
+                &self.cur_out,
+                &self.prev_out,
+                &self.graph,
+            );
+            let cv3 = read_cv(
+                3,
+                &self.graph.cables,
+                &self.cur_out,
+                &self.prev_out,
+                &self.graph,
+            );
+            let cv4 = read_cv(
+                4,
+                &self.graph.cables,
+                &self.cur_out,
+                &self.prev_out,
+                &self.graph,
+            );
+            let cv5 = read_cv(
+                5,
+                &self.graph.cables,
+                &self.cur_out,
+                &self.prev_out,
+                &self.graph,
+            );
+            let bus0 = read_bus(
+                0,
+                &self.graph.cables,
+                &self.cur_out,
+                &self.prev_out,
+                &self.graph,
+            );
+            let bus1 = read_bus(
+                1,
+                &self.graph.cables,
+                &self.cur_out,
+                &self.prev_out,
+                &self.graph,
+            );
+            let bus2 = read_bus(
+                2,
+                &self.graph.cables,
+                &self.cur_out,
+                &self.prev_out,
+                &self.graph,
+            );
+            let bus3 = read_bus(
+                3,
+                &self.graph.cables,
+                &self.cur_out,
+                &self.prev_out,
+                &self.graph,
+            );
+            let bus4 = read_bus(
+                4,
+                &self.graph.cables,
+                &self.cur_out,
+                &self.prev_out,
+                &self.graph,
+            );
+            let bus5 = read_bus(
+                5,
+                &self.graph.cables,
+                &self.cur_out,
+                &self.prev_out,
+                &self.graph,
+            );
+
+            if def.bypassed {
+                for (port, (_, kind)) in def.module.output_ports().iter().enumerate() {
+                    match kind {
+                        SignalKind::Audio if port < out.audio.len() => {
+                            out.audio[port] = in_a.unwrap_or([0.0; 2])
+                        }
+                        SignalKind::ByteBus if port < out.bus.len() => out.bus[port] = bus0,
+                        _ => {}
+                    }
+                }
+                self.telemetry.node_bus_words[ni] = out.bus.iter().flatten().next().map(|b| b.word);
+                self.telemetry.node_rms_peak[ni] = out.audio[0][0].abs().max(out.audio[0][1].abs());
+                self.cur_out[ni] = out;
+                continue;
+            }
+
+            // A tracker note onset can retrigger while its gate stays high.
+            // Carry that event separately for directly patched LaneGate rails;
+            // node-generated gates retain their ordinary edge semantics.
+            let gate_retrigger = matches!(
+                def.module,
+                PatchModule::K2000Vast { .. } | PatchModule::PvxVoice { .. }
+            ) && self.graph.cables[..n_cables].iter().any(|cable| {
+                cable.dest
+                    == (PatchDest::NodeIn {
+                        node_id: def.id,
+                        port: 1,
+                    })
+                    && matches!(cable.source, PatchSource::LaneGate(lane)
+                            if cv.retrigger_mask & (1 << lane) != 0)
+            });
+            let rt = &mut self.nodes[ni];
+            match def.module {
+                PatchModule::Seance {
+                    size,
+                    seed,
+                    mix,
+                    slots,
+                } => {
+                    let pair_a = in_a.unwrap_or([0.0_f32; 2]);
+                    let has_b = in_b.is_some();
+                    let pair_b = in_b.unwrap_or([0.0; 2]);
+                    let reset_hi = cv2.unwrap_or(0.0_f32) >= 1.0_f32;
+                    let mask_word = bus3.map(|b| b.word);
+
+                    let mut chain = [ExpanderSpec::Bypassed; MAX_ROW_EXPANDERS];
+                    let mut chain_len = 0usize;
+                    for sc in slots {
+                        let mapped = match sc {
+                            // Keep physical slot positions stable when an
+                            // earlier expander is disabled or removed.
+                            SeanceSlotConfig::Off => ExpanderSpec::Bypassed,
+                            SeanceSlotConfig::Freeze { active, drift } => {
+                                ExpanderSpec::Freeze { active, drift }
+                            }
+                            SeanceSlotConfig::Scramble {
+                                range_semitones,
+                                hold_frames,
+                                phase_diffuse,
+                            } => ExpanderSpec::Scramble {
+                                range_semitones,
+                                hold_frames,
+                                phase_diffuse,
+                            },
+                            SeanceSlotConfig::Cross {
+                                mode,
+                                depth,
+                                smooth,
+                            } => ExpanderSpec::Cross {
+                                mode,
+                                depth,
+                                smooth,
+                            },
+                            SeanceSlotConfig::Wipe { wipe, soft } => {
+                                ExpanderSpec::Wipe { wipe, soft }
+                            }
+                            SeanceSlotConfig::Bridge {
+                                thresh_dbfs,
+                                hyst_db,
+                                slew_ms,
+                            } => ExpanderSpec::Bridge {
+                                thresh_dbfs,
+                                hyst_db,
+                                slew_ms,
+                                mask_in: mask_word,
+                            },
+                        };
+                        chain[chain_len] = mapped;
+                        chain_len += 1;
+                    }
+
+                    if let Some(i) = self.seance_owner.iter().position(|&id| id == Some(def.id)) {
+                        let mut word = 0u8;
+                        let mut clk = false;
+                        let mut present = false;
+                        for ch in 0..2 {
+                            let step = rows[i * 2 + ch].step(
+                                pair_a[ch],
+                                pair_b[ch],
+                                reset_hi,
+                                sr,
+                                SeanceCoreParams {
+                                    size,
+                                    seed,
+                                    mix,
+                                    sidechain_connected: has_b,
+                                },
+                                &chain[..chain_len],
+                            );
+                            out.audio[0][ch] = step.sample;
+                            if step.bridge_present {
+                                present = true;
+                                word |= step.bridge_word;
+                                clk |= step.bridge_clk;
+                            }
+                        }
+                        if present {
+                            out.bus[1] = Some(BusSignal::clocked(word, clk));
+                        }
+                    }
+                }
+                PatchModule::BbRegister {
+                    seed,
+                    source,
+                    rate_hz,
+                } => {
+                    let b =
+                        rt.reg
+                            .step(bus0, seed, source, rate_hz, sr, cv1, cv2.unwrap_or(0.0_f32));
+                    out.bus[0] = Some(b);
+                }
+                PatchModule::BbConverter { params } => {
+                    let sig_v = in_a.map_or(0.0_f32, |p| 2.5_f32 * (p[0] + p[1]));
+                    let (adc_bus, dac_v, _) = rt.conv.step(sig_v, bus1, cv2, params);
+                    out.bus[0] = Some(adc_bus);
+                    let a = (dac_v * 0.2_f32).clamp(-1.5_f32, 1.5_f32);
+                    out.audio[1] = [a, a];
+                }
+                PatchModule::BbAdapter {
+                    params,
+                    source,
+                    rate_hz,
+                } => {
+                    let (b, trig, bip_v, lvl_v) = rt.adapt.step(
+                        bus0,
+                        source,
+                        rate_hz,
+                        sr,
+                        cv1,
+                        cv2.unwrap_or(0.0_f32),
+                        params,
+                    );
+                    out.bus[0] = Some(b);
+                    let a = (bip_v * 0.2_f32).clamp(-1.5_f32, 1.5_f32);
+                    out.audio[1] = [a, a];
+                    out.cv[2] = lvl_v;
+                    out.gate[3] = trig != 0;
+                }
+                PatchModule::BbLookup {
+                    family,
+                    shape,
+                    phase,
+                    seed,
+                    jump_bit,
+                } => {
+                    let (_, j_edge) = rt.jump_gate.step(cv2.unwrap_or(0.0_f32));
+                    if j_edge {
+                        rt.jump_steps = rt.jump_steps.wrapping_add(1) & 63;
+                    }
+                    let addr = if let Some(b) = bus0 {
+                        b.word
+                    } else if let Some(sig) = in_b {
+                        byte_from_bipolar(0.5_f32 * (sig[0] + sig[1]))
+                    } else {
+                        0x80
+                    };
+                    let eff_shape =
+                        shape + f32::from(rt.jump_steps) + cv3.unwrap_or(0.0_f32) * 6.4_f32;
+                    let _ = jump_bit;
+                    let w = if bus0.is_some() || in_b.is_some() {
+                        eval_lookup(family, eff_shape, phase, seed, addr)
+                    } else {
+                        // An unpatched address input is neutral, independent
+                        // of the selected transfer curve, shape, or phase.
+                        0x80
+                    };
+                    let b = match bus0 {
+                        Some(src) => BusSignal {
+                            word: w,
+                            clocked: src.clocked,
+                            clk: src.clk,
+                        },
+                        None => BusSignal::unclocked(w),
+                    };
+                    out.bus[0] = Some(b);
+                    let a = byte_to_bipolar(w);
+                    out.audio[1] = [a, a];
+                }
+                PatchModule::BbLookup2 {
+                    family,
+                    shape,
+                    b_word,
+                } => {
+                    let a = bus0.map_or(0, |x| x.word);
+                    let b = bus1.map_or(b_word, |x| x.word);
+                    let eff_shape = shape + cv2.unwrap_or(0.0_f32) * 6.4_f32;
+                    let w = eval_lookup2(family, eff_shape, a, b);
+                    let sig = match bus0 {
+                        Some(src) => BusSignal {
+                            word: w,
+                            clocked: src.clocked,
+                            clk: src.clk,
+                        },
+                        None => BusSignal::unclocked(w),
+                    };
+                    out.bus[0] = Some(sig);
+                    let aud = byte_to_bipolar(w);
+                    out.audio[1] = [aud, aud];
+                }
+                PatchModule::BbSwitch {
+                    mode,
+                    sel_bit,
+                    b_word,
+                    c_word,
+                } => {
+                    let a = bus0.map_or(0, |x| x.word);
+                    let b = bus1.map_or(b_word, |x| x.word);
+                    let c = bus2.map_or(c_word, |x| x.word);
+                    let w = eval_switch(mode, sel_bit, a, b, c);
+                    let sig = match bus0 {
+                        Some(src) => BusSignal {
+                            word: w,
+                            clocked: src.clocked,
+                            clk: src.clk,
+                        },
+                        None => BusSignal::unclocked(w),
+                    };
+                    out.bus[0] = Some(sig);
+                }
+                PatchModule::BbCounter {
+                    mode,
+                    inc,
+                    modulus,
+                    seed,
+                    source,
+                    rate_hz,
+                } => {
+                    let (b, carry) = rt.cnt.step(
+                        mode,
+                        inc,
+                        modulus,
+                        seed,
+                        bus0,
+                        source,
+                        rate_hz,
+                        sr,
+                        cv1,
+                        cv2.unwrap_or(0.0_f32),
+                    );
+                    out.bus[0] = Some(b);
+                    out.gate[1] = carry;
+                }
+                PatchModule::BbCounter2 {
+                    n,
+                    d,
+                    seed,
+                    source,
+                    rate_hz,
+                } => {
+                    let (b, carry, _, _) = rt.cnt2.step(
+                        n,
+                        d,
+                        seed,
+                        bus0,
+                        source,
+                        rate_hz,
+                        sr,
+                        cv1,
+                        cv2.unwrap_or(0.0_f32),
+                    );
+                    out.bus[0] = Some(b);
+                    out.gate[1] = carry;
+                }
+                PatchModule::BbPipeline {
+                    delay,
+                    spread,
+                    loop_on,
+                    source,
+                    rate_hz,
+                } => {
+                    let lp = loop_on || cv1.unwrap_or(0.0_f32) >= 1.0_f32;
+                    let b = rt.pipe.step(
+                        bus0,
+                        delay,
+                        spread,
+                        lp,
+                        source,
+                        rate_hz,
+                        sr,
+                        cv2,
+                        cv3.unwrap_or(0.0_f32),
+                    );
+                    out.bus[0] = Some(b);
+                }
+                PatchModule::BbFan {
+                    length,
+                    count_down,
+                    seed,
+                    hold_unselected,
+                    glitch,
+                    source,
+                    rate_hz,
+                } => {
+                    let com_in = in_a.map(|p| 2.5_f32 * (p[0] + p[1]));
+                    let mux = [0.0_f32; 32];
+                    let (b, com_out, _, eoc) = rt.fan.step(
+                        com_in,
+                        &mux,
+                        bus1,
+                        length,
+                        count_down,
+                        seed,
+                        hold_unselected,
+                        glitch,
+                        source,
+                        rate_hz,
+                        sr,
+                        cv2,
+                        cv3.unwrap_or(0.0_f32),
+                    );
+                    out.bus[0] = Some(b);
+                    let a = (com_out * 0.2_f32).clamp(-1.0_f32, 1.0_f32);
+                    out.audio[1] = [a, a];
+                    out.gate[2] = eoc;
+                }
+                PatchModule::BbLattice {
+                    steps,
+                    jump_mode,
+                    dir_h_down,
+                    dir_v_down,
+                    slew_a_s,
+                    slew_b_s,
+                    seed,
+                    source,
+                    rate_hz,
+                } => {
+                    let lo = rt.lat.step(
+                        &steps,
+                        jump_mode,
+                        dir_h_down,
+                        dir_v_down,
+                        cv2.unwrap_or(0.0_f32),
+                        cv3.unwrap_or(0.0_f32),
+                        bus4,
+                        slew_a_s,
+                        slew_b_s,
+                        seed,
+                        source,
+                        rate_hz,
+                        sr,
+                        cv0,
+                        cv1,
+                        cv5.unwrap_or(0.0_f32),
+                    );
+                    out.cv[0] = lo.cv;
+                    out.cv[1] = lo.inv_cv;
+                    out.cv[2] = lo.slew_a;
+                    out.cv[3] = lo.slew_b;
+                    out.bus[4] = Some(lo.bus_out);
+                }
+                PatchModule::BbParallelSum {
+                    mask,
+                    xnor_sense,
+                    threshold_v,
+                    weights,
+                    hot,
+                    seed,
+                    source,
+                    rate_hz,
+                } => {
+                    let inj = in_a.map_or(0.0_f32, |p| 2.5_f32 * (p[0] + p[1]));
+                    let (b, cv_v, aud_v, gate) = rt.psum.step(
+                        mask,
+                        bus1,
+                        xnor_sense,
+                        inj,
+                        threshold_v,
+                        &weights,
+                        hot,
+                        seed,
+                        source,
+                        rate_hz,
+                        sr,
+                        cv2,
+                        cv3.unwrap_or(0.0_f32),
+                    );
+                    let a = (aud_v * 0.1_f32).clamp(-1.0_f32, 1.0_f32);
+                    out.audio[0] = [a, a];
+                    out.cv[1] = cv_v;
+                    out.bus[2] = Some(b);
+                    out.gate[3] = gate;
+                }
+                PatchModule::BbWheel {
+                    loop_length,
+                    offset,
+                    stride,
+                    seed,
+                    source,
+                    rate_hz,
+                } => {
+                    let wo = rt.wheel.step(
+                        loop_length,
+                        offset,
+                        stride,
+                        cv0.unwrap_or(0.0_f32),
+                        seed,
+                        source,
+                        rate_hz,
+                        sr,
+                        cv1,
+                        cv2.unwrap_or(0.0_f32),
+                    );
+                    out.bus[0] = Some(wo.loop_bus);
+                    out.bus[1] = Some(wo.free_bus);
+                    let u_aud = (wo.u_volts * 0.2_f32).clamp(-1.0_f32, 1.0_f32);
+                    out.audio[2] = [u_aud, u_aud];
+                    out.cv[3] = wo.g_volts;
+                    out.gate[4] = wo.loop_gate;
+                }
+                PatchModule::BbRoulette {
+                    f_max_hz,
+                    filter_kohm,
+                    cap_scale,
+                } => {
+                    let trk = in_a.map(|p| 2.5_f32 * (p[0] + p[1]));
+                    let ro = rt.roul.step(
+                        f_max_hz,
+                        filter_kohm,
+                        cap_scale,
+                        trk,
+                        cv1,
+                        cv2,
+                        cv3.unwrap_or(0.0_f32),
+                        cv4.unwrap_or(0.0_f32),
+                        sr,
+                    );
+                    out.bus[0] = Some(ro.lo_bus);
+                    out.bus[1] = Some(ro.hi_bus);
+                    out.bus[2] = Some(ro.result_bus);
+                    let v = ro.vco_volts * 0.12_f32;
+                    out.audio[3] = [v, v];
+                }
+                PatchModule::BbNamagiri {
+                    mut params,
+                    source,
+                    rate_hz,
+                } => {
+                    if let Some(acv) = cv3 {
+                        params.angle_turns += acv * 0.1_f32;
+                    }
+                    let no = rt.nama.step(
+                        params,
+                        bus2,
+                        source,
+                        rate_hz,
+                        sr,
+                        cv0,
+                        cv1.unwrap_or(0.0_f32),
+                    );
+                    out.cv[0] = no.v_oct;
+                    out.gate[1] = no.gate;
+                    out.cv[2] = no.vel_v;
+                    out.cv[3] = no.real_v;
+                    out.cv[4] = no.imag_v;
+                    out.cv[5] = no.phase_v;
+                    out.cv[6] = no.delta_v;
+                    out.gate[7] = no.converged;
+                    out.gate[8] = no.eoc;
+                    out.bus[9] = Some(no.bus_out);
+                }
+                PatchModule::K2000Vast { mono, gain, .. } => {
+                    if let Some(i) = self.k2000_owner.iter().position(|&id| id == Some(def.id)) {
+                        let ks = &mut self.k2000_pool[i];
+                        let gate = cv1.unwrap_or(0.0) >= 2.5;
+                        let midi =
+                            floor_f32((60.0 + cv0.unwrap_or(0.0) * 12.0).clamp(0.0, 127.0) + 0.5)
+                                as u8;
+                        let next = gate.then_some(midi);
+                        let vel = (cv2.unwrap_or(8.0) * 12.7).clamp(1.0, 127.0) as u8;
+                        let mut ctl = K2000Controllers::default();
+                        ctl.mod_wheel = (cv4.unwrap_or(0.0) * 12.7).clamp(0.0, 127.0) as u8;
+                        let _ = ks.pool.set_controllers(0, ctl);
+                        if next != ks.note || (gate && gate_retrigger) {
+                            if mono && !gate_retrigger && next.is_some() && ks.note.is_some() {
+                                // Overlapping key event retains the real MonoProgram glide lifecycle.
+                                if let Some(key) = next {
+                                    let _ = ks.pool.note_on(0, &ks.program, key, vel);
+                                }
+                                if let Some(old) = ks.note {
+                                    let _ = ks.pool.note_off(0, old, 64);
+                                }
+                            } else {
+                                if let Some(old) = ks.note {
+                                    let _ = ks.pool.note_off(0, old, 64);
+                                }
+                                if let Some(key) = next {
+                                    let _ = ks.pool.note_on(0, &ks.program, key, vel);
+                                }
+                            }
+                            ks.note = next;
+                        }
+                        let pair = ks.pool.render_frame(
+                            bus5.map(|b| b.word),
+                            Some(sample_bank),
+                            extended_sampler,
+                        );
+                        out.audio[0] = pair.map(|x| flush_denorm(x * gain.clamp(0.0, 2.0)));
+                    }
+                }
+                PatchModule::Es5505Chip { .. } => unreachable!("validated runtime"),
+                PatchModule::PvxVoice {
+                    wave_mix,
+                    cutoff,
+                    resonance,
+                    drive,
+                    bandpass,
+                    decay,
+                } => {
+                    let hz = v_oct_to_hz(cv0.unwrap_or(0.0_f32));
+                    let gate = cv1.unwrap_or(0.0_f32) >= 2.5_f32;
+                    let trig = (gate && (!rt.pvx_prev_gate || gate_retrigger))
+                        .then(|| (cv2.unwrap_or(8.0_f32) * 0.1_f32).clamp(0.05_f32, 1.0_f32));
+                    rt.pvx_prev_gate = gate;
+                    let eff_cut =
+                        (cutoff + cv4.unwrap_or(0.0_f32) * 0.1_f32).clamp(0.0_f32, 1.0_f32);
+                    let mode_drive = if bandpass {
+                        0.5_f32 + 0.5_f32 * drive.clamp(0.0_f32, 1.0_f32)
+                    } else {
+                        0.49_f32 * drive.clamp(0.0_f32, 1.0_f32)
+                    };
+                    let params = [
+                        wave_mix.clamp(0.0, 1.0),
+                        0.5_f32,
+                        0.2_f32,
+                        eff_cut,
+                        resonance.clamp(0.0, 1.0),
+                        mode_drive,
+                        0.55_f32,
+                        decay.clamp(0.0, 1.0),
+                    ];
+                    let s = rt.pvx.step(hz, sr, trig, &params, &mut rt.pvx_rng);
+                    out.audio[0] = [s, s];
+                }
+                PatchModule::GenesisPcmDac { mode } => {
+                    rt.gendac.set_mode(mode);
+                    out.audio[0] = rt.gendac.process(in_a.unwrap_or([0.0_f32; 2]), sr);
+                }
+                PatchModule::GenesisBoard { model } => {
+                    rt.genbrd.set_model(model);
+                    out.audio[0] = rt.genbrd.process(in_a.unwrap_or([0.0_f32; 2]), sr);
+                }
+                PatchModule::CrtSpeaker { model } => {
+                    if let Some(i) = self.crt_owner.iter().position(|&id| id == Some(def.id)) {
+                        let tv = &mut self.crt_pool[i];
+                        tv.set_model(model);
+                        out.audio[0] = tv.process(in_a.unwrap_or([0.0_f32; 2]), sr);
+                    } else {
+                        out.audio[0] = in_a.unwrap_or([0.0_f32; 2]);
+                    }
+                }
+                PatchModule::DacStage {
+                    profile,
+                    clock_hold,
+                    drive,
+                } => {
+                    let pair = in_a.unwrap_or([0.0_f32; 2]);
+                    let drv = drive.clamp(0.1_f32, 8.0_f32);
+                    let l = rt.dac_l.step(
+                        (pair[0] * drv).clamp(-1.0_f32, 1.0_f32),
+                        sr,
+                        profile,
+                        clock_hold,
+                    );
+                    let r = rt.dac_r.step(
+                        (pair[1] * drv).clamp(-1.0_f32, 1.0_f32),
+                        sr,
+                        profile,
+                        clock_hold,
+                    );
+                    out.audio[0] = [l, r];
+                    // Encoded high-byte tap matching DAC_STAGE_SPEC §9.4 / ADAPTER.md
+                    let mono_pcm =
+                        ((0.5_f32 * (l + r)).clamp(-1.0_f32, 0.999_96_f32) * 32_767.0_f32) as i16;
+                    let high_byte = match profile {
+                        ConverterProfile::Ym3012Fp => {
+                            if mono_pcm == 0 {
+                                0x30
+                            } else {
+                                (encode_ym3012_word(mono_pcm) >> 8) as u8
+                            }
+                        }
+                        ConverterProfile::LinearSigned { .. } => ((mono_pcm >> 8) as i8) as u8,
+                        _ => (((mono_pcm >> 8) + 128).clamp(0, 255)) as u8,
+                    };
+                    out.bus[1] = Some(BusSignal::unclocked(high_byte));
+                }
+                PatchModule::OtisCapture { .. } => unreachable!("validated runtime"),
+            }
+
+            // Record live telemetry for UI badges & glowing cables
+            let primary_bus = out.bus.iter().flatten().next().map(|b| b.word);
+            self.telemetry.node_bus_words[ni] = primary_bus;
+            let pk = out.audio[0][0].abs().max(out.audio[0][1].abs());
+            self.telemetry.node_rms_peak[ni] =
+                self.telemetry.node_rms_peak[ni] * 0.995_f32 + pk * 0.005_f32;
+
+            self.cur_out[ni] = out;
+        }
+
+        // Apply Right-Rail Destinations (`LaneAudioReturn`, `MasterAuxReturn`, and next-sample `PreVoiceOverrides`)
+        let mut next_pre = PreVoiceOverrides::default();
+        let mut lane_return_sum = [[0.0_f32; 2]; NUM_LANES];
+        let mut lane_return_active = [false; NUM_LANES];
+        let mut aux_sum = [0.0_f32; 2];
+
+        for cab in &self.graph.cables[..n_cables] {
+            match cab.dest {
+                PatchDest::NodeIn { .. } => {}
+                PatchDest::LaneAudioReturn(l) if usize::from(l) < NUM_LANES => {
+                    let li = usize::from(l);
+                    lane_return_active[li] = true;
+                    let pair = self.eval_cable_audio(
+                        cab.source,
+                        cv,
+                        transport_clk_high,
+                        lane_audio,
+                        kit_audio,
+                    );
+                    lane_return_sum[li][0] += pair[0];
+                    lane_return_sum[li][1] += pair[1];
+                }
+                PatchDest::MasterAuxReturn => {
+                    let pair = self.eval_cable_audio(
+                        cab.source,
+                        cv,
+                        transport_clk_high,
+                        lane_audio,
+                        kit_audio,
+                    );
+                    aux_sum[0] += pair[0];
+                    aux_sum[1] += pair[1];
+                }
+                PatchDest::LanePitchMod(l) if usize::from(l) < NUM_LANES => {
+                    next_pre.pitch_add_voct[usize::from(l)] +=
+                        self.eval_cable_cv(cab.source, cv, transport_clk_high);
+                }
+                PatchDest::LaneGateOverride(l) if usize::from(l) < NUM_LANES => {
+                    let g = self.eval_cable_cv(cab.source, cv, transport_clk_high) >= 1.0_f32;
+                    next_pre.gate_override[usize::from(l)] = Some(g);
+                    if g && matches!(cab.source, PatchSource::LaneGate(source)
+                        if cv.retrigger_mask & (1 << source) != 0)
+                    {
+                        next_pre.retrigger_mask |= 1 << l;
+                    }
+                }
+                PatchDest::LaneByteBus(l) if usize::from(l) < NUM_LANES => {
+                    if let Some(b) = self.eval_cable_bus(cab.source, tracker_bus) {
+                        next_pre.lane_bytebus[usize::from(l)] = Some(b.word);
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        for lane in 0..NUM_LANES {
+            if lane_return_active[lane] {
+                lane_audio[lane] = [
+                    flush_denorm(lane_return_sum[lane][0]),
+                    flush_denorm(lane_return_sum[lane][1]),
+                ];
+            }
+        }
+
+        self.prev_out = self.cur_out;
+        self.last_pre_voice = next_pre;
+        let g = self.graph.aux_gain.clamp(0.0_f32, 1.5_f32);
+        [flush_denorm(aux_sum[0] * g), flush_denorm(aux_sum[1] * g)]
+    }
+
+    fn tracker_scalar(src: PatchSource, cv: &CvFrame, clk_high: bool) -> f32 {
+        match src {
+            PatchSource::LanePitch(l) => cv.pitch_v.get(usize::from(l)).copied().unwrap_or(0.0_f32),
+            PatchSource::LaneGate(l) => cv.gate_v.get(usize::from(l)).copied().unwrap_or(0.0_f32),
+            PatchSource::LaneVel(l) => cv
+                .velocity_v
+                .get(usize::from(l))
+                .copied()
+                .unwrap_or(0.0_f32),
+            PatchSource::TransportClock => {
+                if clk_high {
+                    10.0_f32
+                } else {
+                    0.0_f32
+                }
+            }
+            PatchSource::TransportReset => cv.reset_v,
+            PatchSource::TransportRun => cv.run_v,
+            PatchSource::TransportFill => 0.0, // rejected at install; not a ByteBus bit
+            PatchSource::AutomationZ => cv.z_v,
+            PatchSource::AutomationRoll => cv.roll_v,
+            PatchSource::AutomationFeedback => cv.feedback_v,
+            _ => 0.0_f32,
+        }
+    }
+
+    fn source_as_audio(module: &PatchModule, pv: &PortValues, port: u8) -> [f32; 2] {
+        let p = usize::from(port);
+        match module.output_ports().get(p).map(|x| x.1) {
+            Some(SignalKind::Audio) => pv.audio.get(p).copied().unwrap_or([0.0_f32; 2]),
+            Some(SignalKind::Cv) => {
+                let v = pv.cv.get(p).copied().unwrap_or(0.0_f32) * 0.2_f32;
+                [v, v]
+            }
+            Some(SignalKind::Gate) => {
+                let v = if pv.gate.get(p).copied().unwrap_or(false) {
+                    0.5_f32
+                } else {
+                    0.0_f32
+                };
+                [v, v]
+            }
+            Some(SignalKind::ByteBus) => {
+                let v = pv
+                    .bus
+                    .get(p)
+                    .and_then(|b| *b)
+                    .map_or(0.0_f32, |b| byte_to_bipolar(b.word));
+                [v, v]
+            }
+            None => [0.0_f32; 2],
+        }
+    }
+
+    fn source_as_cv(module: &PatchModule, pv: &PortValues, port: u8) -> f32 {
+        let p = usize::from(port);
+        match module.output_ports().get(p).map(|x| x.1) {
+            Some(SignalKind::Cv) => pv.cv.get(p).copied().unwrap_or(0.0_f32),
+            Some(SignalKind::Gate) => {
+                if pv.gate.get(p).copied().unwrap_or(false) {
+                    10.0_f32
+                } else {
+                    0.0_f32
+                }
+            }
+            Some(SignalKind::Audio) => {
+                let pair = pv.audio.get(p).copied().unwrap_or([0.0_f32; 2]);
+                2.5_f32 * (pair[0] + pair[1])
+            }
+            Some(SignalKind::ByteBus) => pv
+                .bus
+                .get(p)
+                .and_then(|b| *b)
+                .map_or(0.0_f32, |b| byte_to_volts(b.word)),
+            None => 0.0_f32,
+        }
+    }
+
+    fn source_as_bus(module: &PatchModule, pv: &PortValues, port: u8) -> Option<BusSignal> {
+        let p = usize::from(port);
+        match module.output_ports().get(p).map(|x| x.1) {
+            Some(SignalKind::ByteBus) => pv.bus.get(p).and_then(|b| *b),
+            Some(SignalKind::Gate) => {
+                let g = pv.gate.get(p).copied().unwrap_or(false);
+                Some(BusSignal::unclocked(u8::from(g)))
+            }
+            Some(SignalKind::Cv) => {
+                let v = pv.cv.get(p).copied().unwrap_or(0.0_f32);
+                Some(BusSignal::unclocked(byte_from_bipolar(v * 0.2_f32)))
+            }
+            Some(SignalKind::Audio) => {
+                let pair = pv.audio.get(p).copied().unwrap_or([0.0_f32; 2]);
+                Some(BusSignal::unclocked(byte_from_bipolar(
+                    0.5_f32 * (pair[0] + pair[1]),
+                )))
+            }
+            None => None,
+        }
+    }
+
+    fn eval_cable_audio(
+        &self,
+        src: PatchSource,
+        cv: &CvFrame,
+        clk_high: bool,
+        lane_audio: &[[f32; 2]; NUM_LANES],
+        kit_audio: [f32; 2],
+    ) -> [f32; 2] {
+        match src {
+            PatchSource::LaneAudio(l) => {
+                lane_audio.get(usize::from(l)).copied().unwrap_or_default()
+            }
+            PatchSource::KitAudio => kit_audio,
+            PatchSource::NodeOut { node_id, port } => {
+                if let Some(si) = self.graph.node_index(node_id) {
+                    Self::source_as_audio(&self.graph.nodes[si].module, &self.cur_out[si], port)
+                } else {
+                    [0.0_f32; 2]
+                }
+            }
+            other => {
+                let v = Self::tracker_scalar(other, cv, clk_high) * 0.2_f32;
+                [v, v]
+            }
+        }
+    }
+
+    fn eval_cable_cv(&self, src: PatchSource, cv: &CvFrame, clk_high: bool) -> f32 {
+        match src {
+            PatchSource::NodeOut { node_id, port } => {
+                if let Some(si) = self.graph.node_index(node_id) {
+                    Self::source_as_cv(&self.graph.nodes[si].module, &self.cur_out[si], port)
+                } else {
+                    0.0_f32
+                }
+            }
+            other => Self::tracker_scalar(other, cv, clk_high),
+        }
+    }
+
+    fn eval_cable_bus(
+        &self,
+        src: PatchSource,
+        tracker_bus: Option<BusSignal>,
+    ) -> Option<BusSignal> {
+        match src {
+            PatchSource::TrackerByteBus => tracker_bus,
+            PatchSource::NodeOut { node_id, port } => {
+                let si = self.graph.node_index(node_id)?;
+                Self::source_as_bus(&self.graph.nodes[si].module, &self.cur_out[si], port)
+            }
+            _ => None,
+        }
+    }
+}
+
+#[cfg(test)]
+mod runtime_tests {
+    use super::*;
+    fn with_host(f: impl FnOnce(&mut PatchState, &mut [SeanceRow]) + Send + 'static) {
+        std::thread::Builder::new()
+            .stack_size(16 * 1024 * 1024)
+            .spawn(move || {
+                let mut rows: std::vec::Vec<_> = (0..MAX_SEANCE_SLOTS * 2)
+                    .map(|_| SeanceRow::default())
+                    .collect();
+                let mut state = PatchState::new(48000.0);
+                f(&mut state, &mut rows);
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+    }
+    #[test]
+    fn invalid_install_is_atomic_and_disabled_is_silent() {
+        with_host(|state, rows| {
+            let graph = PatchGraph::preset_genesis_1996_crt();
+            state.set_graph(graph, rows).unwrap();
+            let mut invalid = graph;
+            invalid.nodes[0].id = invalid.nodes[1].id;
+            assert_eq!(state.set_graph(invalid, rows), Err(RuntimeError::Graph));
+            assert_eq!(*state.graph(), graph);
+            let mut disabled = graph;
+            disabled.enabled = false;
+            state.set_graph(disabled, rows).unwrap();
+            let mut lanes = [[0.3, -0.2]; NUM_LANES];
+            assert_eq!(
+                state.step_frame(
+                    &CvFrame::default(),
+                    120.0,
+                    48000.0,
+                    &mut lanes,
+                    [0.0; 2],
+                    &SampleBank::new(),
+                    None,
+                    rows
+                ),
+                [0.0; 2]
+            );
+            assert_eq!(lanes, [[0.3, -0.2]; NUM_LANES]);
+        });
+    }
+    #[test]
+    fn stable_id_preserves_state_and_outputs_when_nodes_reorder() {
+        with_host(|state, rows| {
+            let mut g = PatchGraph::preset_genesis_1996_crt();
+            state.set_graph(g, rows).unwrap();
+            state.prev_out[0].audio[0] = [0.125, -0.5];
+            state.prev_out[1].audio[0] = [0.75, 0.125];
+            g.nodes.swap(0, 1);
+            assert!(g.compile());
+            state.set_graph(g, rows).unwrap();
+            assert_eq!(state.prev_out[1].audio[0], [0.125, -0.5]);
+            assert_eq!(state.prev_out[0].audio[0], [0.75, 0.125]);
+            let old = state.crt_owner;
+            g.nodes.swap(0, 2);
+            assert!(g.compile());
+            state.set_graph(g, rows).unwrap();
+            assert_eq!(old, state.crt_owner);
+        });
+    }
+    #[test]
+    fn direct_stereo_rail_has_no_added_gain_or_downmix() {
+        with_host(|state, rows| {
+            let mut g = PatchGraph::default();
+            g.aux_gain = 1.0;
+            g.cable_count = 1;
+            g.cables[0] = PatchCable {
+                source: PatchSource::LaneAudio(0),
+                dest: PatchDest::MasterAuxReturn,
+            };
+            state.set_graph(g, rows).unwrap();
+            let mut lanes = [[0.0; 2]; NUM_LANES];
+            lanes[0] = [0.25, -0.125];
+            let out = state.step_frame(
+                &CvFrame::default(),
+                120.0,
+                48000.0,
+                &mut lanes,
+                [0.0; 2],
+                &SampleBank::new(),
+                None,
+                rows,
+            );
+            assert_eq!(out, [0.25, -0.125]);
+        });
+    }
+    #[test]
+    fn stereo_spectral_dry_path_never_crosses_channels() {
+        with_host(|state, rows| {
+            let mut g = PatchGraph::default();
+            g.node_count = 1;
+            g.nodes[0].id = 1;
+            g.nodes[0].module = PatchModule::Seance {
+                size: FftSize::S512,
+                seed: 1,
+                mix: 0.0,
+                slots: [SeanceSlotConfig::Off; 4],
+            };
+            g.aux_gain = 1.0;
+            g.cable_count = 2;
+            g.cables[0] = PatchCable {
+                source: PatchSource::LaneAudio(0),
+                dest: PatchDest::NodeIn {
+                    node_id: 1,
+                    port: 0,
+                },
+            };
+            g.cables[1] = PatchCable {
+                source: PatchSource::NodeOut {
+                    node_id: 1,
+                    port: 0,
+                },
+                dest: PatchDest::MasterAuxReturn,
+            };
+            state.set_graph(g, rows).unwrap();
+            let bank = SampleBank::new();
+            let mut energy = 0.0;
+            for t in 0..2048 {
+                let mut lanes = [[0.0; 2]; NUM_LANES];
+                if t == 0 {
+                    lanes[0][0] = 0.5;
+                }
+                let out = state.step_frame(
+                    &CvFrame::default(),
+                    120.0,
+                    48000.0,
+                    &mut lanes,
+                    [0.0; 2],
+                    &bank,
+                    None,
+                    rows,
+                );
+                assert_eq!(out[1], 0.0);
+                energy += out[0] * out[0];
+            }
+            assert!(energy > 0.0);
+        });
+    }
+    #[test]
+    fn explicit_delayed_register_feedback_is_order_independent() {
+        with_host(|state, rows| {
+            let mut g = PatchGraph::default();
+            g.node_count = 2;
+            g.cable_count = 2;
+            for i in 0..2 {
+                g.nodes[i].id = (i + 1) as u16;
+                g.nodes[i].module = PatchModule::BbRegister {
+                    seed: (i + 1) as u8,
+                    source: ClockSource::Auto,
+                    rate_hz: 8.0,
+                };
+            }
+            g.cables[0] = PatchCable {
+                source: PatchSource::NodeOut {
+                    node_id: 1,
+                    port: 0,
+                },
+                dest: PatchDest::NodeIn {
+                    node_id: 2,
+                    port: 0,
+                },
+            };
+            g.cables[1] = PatchCable {
+                source: PatchSource::NodeOut {
+                    node_id: 2,
+                    port: 0,
+                },
+                dest: PatchDest::NodeIn {
+                    node_id: 1,
+                    port: 0,
+                },
+            };
+            state.set_graph(g, rows).unwrap();
+            assert!(state.graph().delayed_cables[0] && state.graph().delayed_cables[1]);
+            let bank = SampleBank::new();
+            let mut baseline = std::vec::Vec::new();
+            for _ in 0..32 {
+                let mut lanes = [[0.0; 2]; NUM_LANES];
+                state.step_frame(
+                    &CvFrame::default(),
+                    120.0,
+                    48000.0,
+                    &mut lanes,
+                    [0.0; 2],
+                    &bank,
+                    None,
+                    rows,
+                );
+                baseline.push(state.telemetry.node_bus_words);
+            }
+            g.nodes.swap(0, 1);
+            state.set_graph(g, rows).unwrap();
+            state.reset_transport(rows);
+            for expected in baseline {
+                let mut lanes = [[0.0; 2]; NUM_LANES];
+                state.step_frame(
+                    &CvFrame::default(),
+                    120.0,
+                    48000.0,
+                    &mut lanes,
+                    [0.0; 2],
+                    &bank,
+                    None,
+                    rows,
+                );
+                assert_eq!(state.telemetry.node_bus_words[0], expected[1]);
+                assert_eq!(state.telemetry.node_bus_words[1], expected[0]);
+            }
+        });
+    }
+    #[test]
+    fn unsupported_capture_never_silently_runs() {
+        let mut g = PatchGraph::default();
+        g.node_count = 1;
+        g.nodes[0].id = 9;
+        g.nodes[0].module = PatchModule::OtisCapture {
+            slot: 0,
+            beats: 1.0,
+            source: OtisCaptureSource::ExternalIn,
+            gain: 1.0,
+            arm_latch: 0,
+        };
+        assert_eq!(
+            validate_runtime(&g),
+            Err(RuntimeError::UnsupportedModule(9))
+        );
+        g.enabled = false;
+        assert_eq!(validate_runtime(&g), Ok(()));
+    }
+
+    #[test]
+    fn incomplete_fan_and_bus_bit_jump_are_explicitly_rejected() {
+        let mut graph = PatchGraph::default();
+        graph.node_count = 1;
+        graph.nodes[0].id = 9;
+        graph.nodes[0].module = PatchModule::BbFan {
+            length: 32,
+            count_down: false,
+            seed: 0,
+            hold_unselected: false,
+            glitch: false,
+            source: ClockSource::Auto,
+            rate_hz: 8.0,
+        };
+        assert_eq!(
+            validate_runtime(&graph),
+            Err(RuntimeError::UnsupportedModule(9))
+        );
+        graph.enabled = false;
+        assert_eq!(validate_runtime(&graph), Ok(()));
+        graph.enabled = true;
+        for jump_bit in 0..=7 {
+            graph.nodes[0].module = PatchModule::BbLookup {
+                family: crate::bytebus_lab::LookupFamily::Curve,
+                shape: 0.0,
+                phase: 0.0,
+                seed: 0,
+                jump_bit,
+            };
+            let expected = if jump_bit == 0 {
+                Ok(())
+            } else {
+                Err(RuntimeError::UnsupportedParameter(9))
+            };
+            assert_eq!(validate_runtime(&graph), expected);
+        }
+    }
+
+    #[test]
+    fn unpatched_lookup_address_is_neutral_for_every_family() {
+        with_host(|state, rows| {
+            let mut graph = PatchGraph::default();
+            graph.node_count = 1;
+            graph.nodes[0].id = 1;
+            graph.cable_count = 1;
+            graph.aux_gain = 1.0;
+            graph.cables[0] = PatchCable {
+                source: PatchSource::NodeOut {
+                    node_id: 1,
+                    port: 1,
+                },
+                dest: PatchDest::MasterAuxReturn,
+            };
+            let bank = SampleBank::new();
+            for family in crate::bytebus_lab::LookupFamily::ALL {
+                graph.nodes[0].module = PatchModule::BbLookup {
+                    family,
+                    shape: 32.0,
+                    phase: 0.25,
+                    seed: 73,
+                    jump_bit: 0,
+                };
+                state.set_graph(graph, rows).unwrap();
+                let out = state.step_frame(
+                    &CvFrame::default(),
+                    120.0,
+                    48000.0,
+                    &mut [[0.0; 2]; NUM_LANES],
+                    [0.0; 2],
+                    &bank,
+                    None,
+                    rows,
+                );
+                assert_eq!(out, [0.0; 2], "{family:?}");
+                assert_eq!(state.telemetry.node_bus_words[0], Some(0x80));
+            }
+        });
+    }
+
+    #[test]
+    fn stopped_tracker_bus_holds_clock_ownership_and_independent_clocks_continue() {
+        with_host(|state, rows| {
+            let mut graph = PatchGraph::default();
+            graph.node_count = 2;
+            for i in 0..2 {
+                graph.nodes[i].id = (i + 1) as u16;
+                graph.nodes[i].module = PatchModule::BbCounter {
+                    mode: crate::bytebus_lab::CounterRunMode::Loop,
+                    inc: 1,
+                    modulus: 256,
+                    seed: 0,
+                    source: if i == 0 {
+                        ClockSource::Auto
+                    } else {
+                        ClockSource::Internal
+                    },
+                    rate_hz: 2048.0,
+                };
+            }
+            graph.cable_count = 2;
+            graph.cables[0] = PatchCable {
+                source: PatchSource::TrackerByteBus,
+                dest: PatchDest::NodeIn {
+                    node_id: 1,
+                    port: 0,
+                },
+            };
+            graph.cables[1] = PatchCable {
+                source: PatchSource::TrackerByteBus,
+                dest: PatchDest::LaneByteBus(0),
+            };
+            state.set_graph(graph, rows).unwrap();
+            let bank = SampleBank::new();
+            let mut cv = CvFrame::default();
+            cv.run_v = 10.0;
+            cv.bytebus_v[0] = 10.0;
+            let mut step = |state: &mut PatchState, cv: &CvFrame| {
+                state.step_frame(
+                    cv,
+                    120.0,
+                    48000.0,
+                    &mut [[0.0; 2]; NUM_LANES],
+                    [0.0; 2],
+                    &bank,
+                    None,
+                    rows,
+                );
+            };
+            step(state, &cv);
+            cv.bytebus_v[8] = 10.0;
+            step(state, &cv);
+            assert_eq!(state.telemetry.node_bus_words[0], Some(1));
+
+            // The tracker emits a zero word on stop. The connected rail must
+            // remain present and hold its last running word without a clock.
+            cv = CvFrame::default();
+            for _ in 0..64 {
+                step(state, &cv);
+                assert_eq!(state.telemetry.node_bus_words[0], Some(1));
+                assert_eq!(state.pre_voice().lane_bytebus[0], Some(1));
+            }
+            assert!(state.telemetry.node_bus_words[1].unwrap() > 0);
+            cv.run_v = 10.0;
+            cv.bytebus_v[0] = 10.0;
+            step(state, &cv);
+            cv.bytebus_v[8] = 10.0;
+            step(state, &cv);
+            assert_eq!(state.telemetry.node_bus_words[0], Some(2));
+        });
+    }
+
+    #[test]
+    fn direct_tracker_gate_retriggers_k2000_at_same_pitch_without_a_low_gap() {
+        with_host(|state, rows| {
+            let mut graph = PatchGraph::default();
+            graph.node_count = 1;
+            graph.nodes[0].id = 1;
+            graph.nodes[0].module = PatchModule::K2000Vast {
+                preset: K2000Preset::GrandAndStrings,
+                mono: false,
+                portamento_keys_s: 0.0,
+                gain: 1.0,
+            };
+            graph.cable_count = 2;
+            graph.cables[0] = PatchCable {
+                source: PatchSource::LaneGate(0),
+                dest: PatchDest::NodeIn {
+                    node_id: 1,
+                    port: 1,
+                },
+            };
+            graph.cables[1] = PatchCable {
+                source: PatchSource::LanePitch(0),
+                dest: PatchDest::NodeIn {
+                    node_id: 1,
+                    port: 0,
+                },
+            };
+            state.set_graph(graph, rows).unwrap();
+            let bank = SampleBank::new();
+            let mut cv = CvFrame::default();
+            cv.gate_v[0] = 10.0;
+            let mut step = |state: &mut PatchState, cv: &CvFrame| {
+                state.step_frame(
+                    cv,
+                    120.0,
+                    48000.0,
+                    &mut [[0.0; 2]; NUM_LANES],
+                    [0.0; 2],
+                    &bank,
+                    None,
+                    rows,
+                );
+            };
+            for _ in 0..128 {
+                step(state, &cv);
+            }
+            let layers = state.k2000_pool[0].pool.active_layers();
+            assert!(layers > 0);
+            cv.retrigger_mask = 1 << 1;
+            step(state, &cv);
+            assert_eq!(state.k2000_pool[0].pool.active_layers(), layers);
+            cv.retrigger_mask = 1;
+            step(state, &cv);
+            // A fresh polyphonic event starts a new layer set while the old
+            // set releases; a held same-note gate alone starts no new voices.
+            assert!(state.k2000_pool[0].pool.active_layers() > layers);
+            assert_eq!(state.k2000_pool[0].note, Some(60));
+        });
+    }
+
+    #[test]
+    fn direct_tracker_gate_retriggers_decayed_pvx_without_a_low_gap() {
+        with_host(|state, rows| {
+            let mut graph = PatchGraph::default();
+            graph.node_count = 1;
+            graph.nodes[0].id = 1;
+            graph.nodes[0].module = PatchModule::PvxVoice {
+                wave_mix: 0.5,
+                cutoff: 0.5,
+                resonance: 0.2,
+                drive: 0.0,
+                bandpass: false,
+                decay: 0.0,
+            };
+            graph.cable_count = 2;
+            graph.aux_gain = 1.0;
+            graph.cables[0] = PatchCable {
+                source: PatchSource::LaneGate(0),
+                dest: PatchDest::NodeIn {
+                    node_id: 1,
+                    port: 1,
+                },
+            };
+            graph.cables[1] = PatchCable {
+                source: PatchSource::NodeOut {
+                    node_id: 1,
+                    port: 0,
+                },
+                dest: PatchDest::MasterAuxReturn,
+            };
+            state.set_graph(graph, rows).unwrap();
+            let bank = SampleBank::new();
+            let mut cv = CvFrame::default();
+            cv.gate_v[0] = 10.0;
+            let mut step = |state: &mut PatchState, cv: &CvFrame| {
+                state.step_frame(
+                    cv,
+                    120.0,
+                    48000.0,
+                    &mut [[0.0; 2]; NUM_LANES],
+                    [0.0; 2],
+                    &bank,
+                    None,
+                    rows,
+                )[0]
+                .abs()
+            };
+            for _ in 0..24000 {
+                step(state, &cv);
+            }
+            cv.retrigger_mask = 1 << 1;
+            assert!(step(state, &cv) < 1.0e-8);
+            cv.retrigger_mask = 1;
+            let mut peak = step(state, &cv);
+            cv.retrigger_mask = 0;
+            for _ in 0..512 {
+                peak = peak.max(step(state, &cv));
+            }
+            assert!(peak > 0.01);
+            assert_eq!(cv.gate_v[0], 10.0);
+        });
+    }
+
+    #[test]
+    fn gate_override_carries_only_its_source_event_with_the_delayed_level() {
+        with_host(|state, rows| {
+            let mut graph = PatchGraph::default();
+            graph.cable_count = 2;
+            graph.cables[0] = PatchCable {
+                source: PatchSource::LaneGate(1),
+                dest: PatchDest::LaneGateOverride(0),
+            };
+            graph.cables[1] = PatchCable {
+                source: PatchSource::TransportRun,
+                dest: PatchDest::LaneGateOverride(2),
+            };
+            state.set_graph(graph, rows).unwrap();
+            assert_eq!(state.pre_voice().retrigger_mask, 0);
+            assert_eq!(state.pre_voice().gate_override[0], None);
+            let bank = SampleBank::new();
+            let mut cv = CvFrame::default();
+            cv.run_v = 10.0;
+            cv.gate_v[1] = 10.0;
+            cv.retrigger_mask = 0b111;
+            let mut step = |state: &mut PatchState, cv: &CvFrame| {
+                state.step_frame(
+                    cv,
+                    120.0,
+                    48000.0,
+                    &mut [[0.0; 2]; NUM_LANES],
+                    [0.0; 2],
+                    &bank,
+                    None,
+                    rows,
+                );
+            };
+            step(state, &cv);
+            let pending = state.pre_voice();
+            assert_eq!(pending.gate_override[0], Some(true));
+            assert_eq!(pending.gate_override[2], Some(true));
+            assert_eq!(pending.retrigger_mask, 1);
+            // Only the source event follows its cable. A destination's own
+            // note rhythm cannot retrigger a constant run gate or another lane.
+            cv.retrigger_mask = 0b101;
+            step(state, &cv);
+            assert_eq!(state.pre_voice().retrigger_mask, 0);
+            assert_eq!(state.pre_voice().gate_override[0], Some(true));
+            cv.gate_v[1] = 0.0;
+            cv.retrigger_mask = 0b010;
+            step(state, &cv);
+            assert_eq!(state.pre_voice().gate_override[0], Some(false));
+            assert_eq!(state.pre_voice().retrigger_mask, 0);
+        });
+    }
+}
