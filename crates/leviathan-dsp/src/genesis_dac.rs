@@ -154,4 +154,168 @@ mod tests {
         }
         d.reset();assert_eq!(d.process([0.0;2],48000.0),[0.0;2]);
     }
+    #[test] fn native_default_is_linear9_and_carrier_format_matches_mode(){
+        assert_eq!(NativeDac::default(),NativeDac::Linear9);
+        assert_eq!(NativeDac::NmosLadder.carrier_format(),(5,256));
+        assert_eq!(NativeDac::Linear9.carrier_format(),(5,256));
+        assert_eq!(NativeDac::Linear14.carrier_format(),(0,8191));
+    }
+    #[test] fn ladder_code_boundaries(){
+        assert_eq!(ladder_code(-1000),-1003);
+        assert_eq!(ladder_code(-1),-4);
+        assert_eq!(ladder_code(0),4);
+        assert_eq!(ladder_code(1000),1004);
+        assert_eq!(ladder_code_ac(-1000),-1007);
+        assert_eq!(ladder_code_ac(-1),-8);
+        assert_eq!(ladder_code_ac(0),0);
+        assert_eq!(ladder_code_ac(1000),1000);
+    }
+    #[test] fn native_linear9_sums_clamped_slots_and_scales_by_one_sixth(){
+        let mut slots=[[0;2];6];
+        slots[0]=[6,-6];slots[1]=[1000,-1000];
+        let out=NativeDac::Linear9.convert(slots);
+        // Clamp(-257,256): slot0 6 + slot1 256 = 262 per ch; ch1: -6 + -257 = -263.
+        assert_eq!(out,[262*128/6,(-263)*128/6]);
+    }
+    #[test] fn native_linear14_clamps_and_shifts(){
+        let mut slots=[[0;2];6];
+        slots[0]=[8191,-8192];slots[1]=[10000,-10000];
+        let out=NativeDac::Linear14.convert(slots);
+        assert_eq!(out[0],(8191+8191)>>1);
+        assert_eq!(out[1],(-8192-8192)>>1);
+    }
+    #[test] fn native_linear14_output_bounded_by_int16(){
+        let slots=[[8191;2];6];
+        let out=NativeDac::Linear14.convert(slots);
+        assert_eq!(out,[24573;2]);
+        let slots=[[-8192;2];6];
+        let out=NativeDac::Linear14.convert(slots);
+        assert_eq!(out,[-24576;2]);
+    }
+    #[test] fn native_nmos_ladder_per_channel_is_independent(){
+        let mut slots=[[0;2];6];slots[2]=[5,-5];
+        let a=NativeDac::NmosLadder.convert(slots);
+        slots[2]=[-5,5];
+        let b=NativeDac::NmosLadder.convert(slots);
+        assert_eq!(a[0],b[1]);
+        assert_eq!(a[1],b[0]);
+    }
+    #[test] fn native_remove_idle_bias_only_affects_nmos(){
+        assert_eq!(NativeDac::NmosLadder.remove_idle_bias([1000,-1000]),[496,-1504]);
+        assert_eq!(NativeDac::Linear9.remove_idle_bias([1000,-1000]),[1000,-1000]);
+        assert_eq!(NativeDac::Linear14.remove_idle_bias([1000,-1000]),[1000,-1000]);
+    }
+    #[test] fn pcm_accessors_and_default(){
+        let d=PcmDac::default();
+        assert_eq!(d.mode(),PcmMode::Bypass);
+        let m=PcmMode::Pcm8{rate_hz:12000.0,jitter:0.5,ladder:false,prefilter:false};
+        let d=PcmDac::new(m);
+        assert_eq!(d.mode(),m);
+    }
+    #[test] fn pcm_bypass_returns_frame_unchanged_even_nonfinite(){
+        let mut d=PcmDac::default();
+        let out=d.process([f32::NAN,f32::INFINITY],f32::NAN);
+        assert!(out[0].is_nan());
+        assert!(out[1].is_infinite());
+        assert_eq!(d.process([0.25,-0.25],96000.0),[0.25,-0.25]);
+    }
+    #[test] fn pcm_linear9_scales_and_is_bounded(){
+        let mut d=PcmDac::new(PcmMode::Linear9);
+        let out=d.process([1.0,-1.0],48000.0);
+        assert!((out[0]-255.0/256.0).abs()<1e-6);
+        assert!((out[1]-(-1.0)).abs()<1e-6);
+        let mut d=PcmDac::new(PcmMode::Ladder9);
+        let out=d.process([1.0,-1.0],48000.0);
+        assert!((out[0]-255.0/263.0).abs()<1e-6);
+        assert!((out[1]-(-1.0)).abs()<1e-6);
+    }
+    #[test] fn pcm_linear9_nonfinite_input_yields_zero(){
+        let mut d=PcmDac::new(PcmMode::Linear9);
+        assert_eq!(d.process([f32::NAN,f32::INFINITY],48000.0),[0.0,0.0]);
+        let mut d=PcmDac::new(PcmMode::Ladder9);
+        assert_eq!(d.process([f32::NEG_INFINITY,f32::NAN],48000.0),[0.0,0.0]);
+    }
+    #[test] fn pcm_linear9_output_bounded_over_sweep(){
+        for mode in [PcmMode::Linear9,PcmMode::Ladder9] {
+            let mut d=PcmDac::new(mode);
+            let mut i=-100;
+            while i<=100 {
+                let x=i as f32/100.0;
+                let out=d.process([x,-x],48000.0);
+                for v in out {
+                    assert!(v.is_finite());
+                    assert!(v.abs()<=1.0);
+                }
+                i+=1;
+            }
+        }
+    }
+    #[test] fn pcm_reset_restores_fresh_state_keeping_mode(){
+        let mut d=PcmDac::new(PcmMode::Linear9);
+        d.process([0.5,0.5],48000.0);
+        d.reset();
+        assert_eq!(d.mode(),PcmMode::Linear9);
+        let mut fresh=PcmDac::new(PcmMode::Linear9);
+        assert_eq!(d.process([0.5,0.5],48000.0),fresh.process([0.5,0.5],48000.0));
+    }
+    #[test] fn pcm_set_mode_same_keeps_state_different_resets(){
+        let mut d=PcmDac::new(PcmMode::Pcm8{rate_hz:13300.0,jitter:0.3,ladder:true,prefilter:true});
+        let mut clone=d.clone();
+        for i in 0..200 {
+            let x=(i%32) as f32/32.0-0.5;
+            let a=d.process([x,-x],48000.0);
+            let b=clone.process([x,-x],48000.0);
+            assert_eq!(a,b);
+        }
+        d.set_mode(PcmMode::Pcm8{rate_hz:13300.0,jitter:0.3,ladder:true,prefilter:true});
+        let after=d.process([0.1,-0.1],48000.0);
+        let same=clone.process([0.1,-0.1],48000.0);
+        assert_eq!(after,same);
+        d.set_mode(PcmMode::Linear9);
+        let mut fresh=PcmDac::new(PcmMode::Linear9);
+        assert_eq!(d.process([0.1,-0.1],48000.0),fresh.process([0.1,-0.1],48000.0));
+    }
+    #[test] fn pcm_rate_change_resets_state(){
+        let mut d=PcmDac::new(PcmMode::Pcm8{rate_hz:13300.0,jitter:0.3,ladder:false,prefilter:true});
+        for _ in 0..50 {d.process([0.25,-0.25],48000.0);}
+        let out_at_96=d.process([0.25,-0.25],96000.0);
+        let mut fresh=PcmDac::new(PcmMode::Pcm8{rate_hz:13300.0,jitter:0.3,ladder:false,prefilter:true});
+        assert_eq!(out_at_96,fresh.process([0.25,-0.25],96000.0));
+    }
+    #[test] fn pcm8_output_bounded_finite_and_deterministic(){
+        for (prefilter,ladder) in [(false,false),(true,false),(false,true),(true,true)] {
+            let mut d=PcmDac::new(PcmMode::Pcm8{rate_hz:13300.0,jitter:0.5,ladder,prefilter});
+            let mut clone=d.clone();
+            for i in 0..500 {
+                let x=((i*7)%100) as f32/100.0-0.5;
+                let a=d.process([x,-x],48000.0);
+                let b=clone.process([x,-x],48000.0);
+                assert_eq!(a,b);
+                for v in a {
+                    assert!(v.is_finite());
+                    assert!(v.abs()<=1.0);
+                }
+            }
+        }
+    }
+    #[test] fn pcm8_nonfinite_rate_hz_and_jitter_fall_back(){
+        let mut d=PcmDac::new(PcmMode::Pcm8{rate_hz:f32::NAN,jitter:f32::INFINITY,ladder:false,prefilter:false});
+        let out=d.process([0.5,-0.5],48000.0);
+        for v in out {assert!(v.is_finite());assert!(v.abs()<=1.0);}
+    }
+    #[test] fn pcm8_zero_input_holds_zero(){
+        for prefilter in [false,true] {
+            let mut d=PcmDac::new(PcmMode::Pcm8{rate_hz:13300.0,jitter:0.0,ladder:false,prefilter});
+            for _ in 0..20 {
+                assert_eq!(d.process([0.0,0.0],48000.0),[0.0,0.0]);
+            }
+        }
+    }
+    #[test] fn pcm8_low_rate_clamped_to_floor(){
+        let mut d=PcmDac::new(PcmMode::Pcm8{rate_hz:1.0,jitter:0.0,ladder:false,prefilter:false});
+        for _ in 0..50 {
+            let out=d.process([0.25,-0.25],48000.0);
+            for v in out {assert!(v.is_finite());assert!(v.abs()<=1.0);}
+        }
+    }
 }
