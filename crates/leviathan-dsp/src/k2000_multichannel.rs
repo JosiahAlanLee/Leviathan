@@ -587,4 +587,59 @@ mod tests {
         assert_eq!(empty.note_on(1, &three(false), 60, 100).unwrap().capacity_dropped, 3);
         assert_eq!(empty.render_frame(None, None, None), [0.0; 2]);
     }
+    #[test]
+    fn new_clamps_rate_to_supported_range() {
+        assert_eq!(MultiChannelPool::<2>::new(f32::NAN).rate, 48_000.0);
+        assert_eq!(MultiChannelPool::<2>::new(f32::INFINITY).rate, 48_000.0);
+        assert_eq!(MultiChannelPool::<2>::new(1.0).rate, 8_000.0);
+        assert_eq!(MultiChannelPool::<2>::new(1_000_000.0).rate, 384_000.0);
+        assert_eq!(MultiChannelPool::<2>::new(44_100.0).rate, 44_100.0);
+    }
+    #[test]
+    fn invalid_channel_queries_return_error() {
+        let pool = MultiChannelPool::<4>::new(48_000.0);
+        assert_eq!(pool.selected_key(16), Err(ChannelError::InvalidChannel));
+        assert_eq!(pool.controllers(16), Err(ChannelError::InvalidChannel));
+        assert_eq!(pool.channel_active_layers(16), Err(ChannelError::InvalidChannel));
+    }
+    #[test]
+    fn poly_note_on_starts_default_program_layer() {
+        let mut pool = MultiChannelPool::<4>::new(48_000.0);
+        let poly = K2000Program::default();
+        let a = pool.note_on(0, &poly, 60, 100).unwrap();
+        assert_eq!(a.started, 1);
+        assert_eq!(pool.active_layers(), 1);
+        assert_eq!(pool.channel_active_layers(0).unwrap(), 1);
+    }
+    #[test]
+    fn zero_capacity_pool_reports_dropped_layers_and_silent_render() {
+        let mut pool = MultiChannelPool::<0>::new(48_000.0);
+        let poly = K2000Program::default();
+        let a = pool.note_on(0, &poly, 60, 100).unwrap();
+        assert_eq!(a.started, 0);
+        assert_eq!(a.capacity_dropped, 1);
+        assert_eq!(pool.active_layers(), 0);
+        assert_eq!(pool.render_frame(None, None, None), [0.0; 2]);
+    }
+    #[test]
+    fn render_output_is_finite_for_active_voice() {
+        let mut pool = MultiChannelPool::<4>::new(48_000.0);
+        let poly = K2000Program::default();
+        pool.note_on(0, &poly, 60, 100).unwrap();
+        let out = pool.render_frame(None, None, None);
+        assert!(out[0].is_finite() && out[1].is_finite());
+    }
+    #[test]
+    fn same_sequence_renders_deterministically() {
+        let poly = K2000Program::default();
+        let mut a = MultiChannelPool::<4>::new(48_000.0);
+        let mut b = MultiChannelPool::<4>::new(48_000.0);
+        for pool in [&mut a, &mut b] {
+            pool.note_on(0, &poly, 60, 100).unwrap();
+            pool.note_on(1, &poly, 64, 90).unwrap();
+        }
+        for _ in 0..8 {
+            assert_eq!(a.render_frame(None, None, None), b.render_frame(None, None, None));
+        }
+    }
 }
