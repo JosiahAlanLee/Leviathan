@@ -963,7 +963,7 @@ impl LeviathanApp {
         }
         if machine == MachineKind::VarSampler {
             self.jungle_ui.button(ui,lane,&self.instruments.jungle);
-            if self.instruments.jungle.grain(lane) { ui.small("Grain playback · bank/window locks active; legacy timbre macros inactive."); }
+            if self.instruments.jungle.grain(lane) && self.instruments.routing.inputs[lane] == leviathan_core::rack_routing::LaneInput::Instrument { ui.small("Grain playback · bank/window locks active; legacy timbre macros inactive."); }
         }
         if machine == MachineKind::CzPhaseDist {
             self.cz_ui.button(ui, lane, &self.instruments.cz);
@@ -1029,6 +1029,7 @@ impl LeviathanApp {
                 &mut self.lane_patches[lane],
                 self.voice_calibration,
                 !self.instruments.opm.legacy(lane),
+                self.instruments.jungle.grain(lane) && self.instruments.routing.inputs[lane] == leviathan_core::rack_routing::LaneInput::Instrument,
             ) {
                 self.send_audio(AudioCommand::SetLanePatch {
                     lane,
@@ -1043,6 +1044,7 @@ impl LeviathanApp {
             &self.lane_patches[lane],
             self.instruments.kit.lanes[lane].velocity,
             !self.instruments.opm.legacy(lane),
+            self.instruments.jungle.grain(lane) && self.instruments.routing.inputs[lane] == leviathan_core::rack_routing::LaneInput::Instrument,
         ) {
             self.record_inspector_undo_once(ui.ctx(), pattern);
             self.patterns[pattern].lanes[lane][row] = cell;
