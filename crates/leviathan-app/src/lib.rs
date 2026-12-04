@@ -5,6 +5,7 @@ mod android_orientation;
 mod audio;
 mod audition;
 mod capture;
+mod cz_ui;
 mod export;
 mod export_ui;
 mod heavy;
@@ -252,6 +253,7 @@ struct LeviathanApp {
     cursor: TrackerCursor,
     sampler_ui: SamplerBankUi,
     instruments: project::InstrumentSettings,
+    cz_ui: cz_ui::CzUi,
     capture_port: CapturePort,
     rack_panel: rack_ui::RackPanel,
     kit_ui: kit_ui::KitUi,
@@ -402,6 +404,7 @@ impl LeviathanApp {
                 oversample: project::OversampleSettings { enabled: true, ..Default::default() },
                 ..Default::default()
             },
+            cz_ui: cz_ui::CzUi::default(),
             capture_port,
             rack_panel: rack_ui::RackPanel::default(),
             kit_ui: kit_ui::KitUi::default(),
@@ -948,6 +951,9 @@ impl LeviathanApp {
             let lock = &self.patterns[pattern].lanes[lane][row].lock;
             MachineKind::from_patch_and_lock(patch, lock)
         };
+        if machine == MachineKind::CzPhaseDist {
+            self.cz_ui.button(ui, lane, &self.instruments.cz);
+        }
         if machine == MachineKind::ByteBusR2r {
             let bbus = &mut self.instruments.bbus;
             let before = *bbus;
@@ -1654,6 +1660,7 @@ impl LeviathanApp {
         self.lane_patches = project.lane_patches;
         self.voice_calibration = project.voice_calibration;
         self.instruments = project.instruments;
+        self.cz_ui.reset();
         self.rack_panel.status = "";
         self.kit_ui.status.clear();
         self.kit_sounding = [0; NUM_LANES];
@@ -2537,6 +2544,9 @@ impl eframe::App for LeviathanApp {
             }
         }
 
+        if !modal_open && self.cz_ui.draw(ctx, &mut self.instruments.cz) {
+            self.send_audio(AudioCommand::SetCz(self.instruments.cz));
+        }
         let audible = self.lane_mix.audible_mask();
         if audible != previous_audible {
             self.send_audio(AudioCommand::SetLaneAudibleMask(audible));
