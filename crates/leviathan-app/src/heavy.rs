@@ -285,7 +285,7 @@ fn validate_request(project: &Project, request: &HeavyRequest) -> io::Result<(St
             LaunchTarget::Chain => project.chain.as_slice().iter().any(|&i| native_fm_in_pattern(&project.patterns[usize::from(i)])),
         };
     if native_fm {
-        return Err(invalid("Heavy/hvcc does not yet implement native OPM FM4. Use native WAV export, change the machine, or explicitly select legacy FM4 for the Heavy target."));
+        return Err(invalid("Heavy/hvcc does not yet implement native OPM FM4 or OPZ FM4. Use native WAV export, change the machine, or explicitly select legacy FM4 for the Heavy target."));
     }
     let jungle_in_pattern = |pattern: &leviathan_core::Pattern| {
         (0..NUM_LANES).any(|lane| {

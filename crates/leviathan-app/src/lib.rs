@@ -962,7 +962,8 @@ impl LeviathanApp {
         };
         if machine == MachineKind::FourOpFm {
             self.opm_ui.button(ui,lane,&self.instruments.opm);
-            if !self.instruments.opm.legacy(lane) { ui.small("Native OPM · register patch owns the sound; legacy FM macro locks are inactive."); }
+            if self.instruments.opm.opz(lane) { ui.small("Native OPZ / TX81Z · register patch owns the sound; legacy FM macro locks are inactive."); }
+            else if !self.instruments.opm.legacy(lane) { ui.small("Native OPM · register patch owns the sound; legacy FM macro locks are inactive."); }
         }
         if machine == MachineKind::VarSampler {
             self.jungle_ui.button(ui,lane,&self.instruments.jungle);
@@ -3148,6 +3149,11 @@ mod tests {
         let output = frame(&ctx, &mut app, Vec::new());
         assert!(visible(&output, "OPM register editor…"));
         assert!(!visible(&output, "Oversample FS77, legacy FM4 and Acid · Project"));
+        app.instruments.opm.opz_lanes = 1;
+        let output = frame(&ctx, &mut app, Vec::new());
+        assert!(visible(&output, "OPZ / TX81Z register editor…"));
+        assert!(!visible(&output, "Oversample FS77, legacy FM4 and Acid · Project"));
+        app.instruments.opm.opz_lanes = 0;
         app.instruments.opm.legacy_lanes = 1;
         let output = frame(&ctx, &mut app, Vec::new());
         assert!(visible(&output, "Oversample FS77, legacy FM4 and Acid · Project"));

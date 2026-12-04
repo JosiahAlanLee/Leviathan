@@ -2145,6 +2145,19 @@ pub struct OpzChannelPatch {
     pub ops: [OpzOperatorPatch; 4],
 }
 
+impl OpzChannelPatch {
+    /// Validate raw register widths before accepting a persisted tone.
+    pub fn is_valid(&self) -> bool {
+        self.alg<=7 && self.fb<=7 && self.pms<=7 && self.ams<=3
+            && self.amd<=127 && self.pmd<=127 && self.lfo_wave<=3
+            && self.pms2<=7 && self.ams2<=3 && self.amd2<=127 && self.pmd2<=127
+            && self.lfo2_wave<=3 && self.noise_freq<=31
+            && self.ops.iter().all(|o| o.dt1<=7 && o.mul<=15 && o.fine<=15
+                && o.waveform<=7 && o.fix_range<=7 && o.fix_freq<=15 && o.tl<=127
+                && o.ks<=3 && o.ar<=31 && o.d1r<=31 && o.dt2<=3 && o.d2r<=31
+                && o.eg_shift<=3 && o.reverb_rate<=7 && o.d1l<=15 && o.rr<=15)
+    }
+}
 impl Default for OpzChannelPatch {
     fn default() -> Self {
         Tx81zCleanPreset::SubWave5Bass.patch()
