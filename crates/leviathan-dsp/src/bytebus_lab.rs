@@ -2529,4 +2529,71 @@ mod tests {
         );
         assert_eq!(o0.bus_out.word, 0x80);
     }
+
+    #[test]
+    fn byte_conversions_cover_extremes() {
+        assert_eq!(byte_to_bipolar(0x00), -1.0_f32);
+        assert_eq!(byte_to_bipolar(0x80), 0.0_f32);
+        assert!((byte_to_bipolar(0xFF) - 127.0_f32 / 128.0_f32).abs() < 1e-6_f32);
+        assert_eq!(byte_to_phase(0x00), 0.0_f32);
+        assert!((byte_to_phase(0xFF) - 255.0_f32 / 256.0_f32).abs() < 1e-6_f32);
+        assert_eq!(byte_to_level(0x00), 0.0_f32);
+        assert!((byte_to_level(0xFF) - 1.0_f32).abs() < 1e-6_f32);
+        assert!((byte_to_volts(0x80)).abs() < 1e-6_f32);
+        assert_eq!(byte_to_volts(0x00), -FULL_SCALE_VOLTS);
+        assert!((byte_to_volts(0xFF) - FULL_SCALE_VOLTS * 127.0_f32 / 128.0_f32).abs() < 1e-3_f32);
+    }
+
+    #[test]
+    fn byte_from_bipolar_clamps_and_handles_non_finite() {
+        assert_eq!(byte_from_bipolar(f32::NAN), 0x80);
+        assert_eq!(byte_from_bipolar(f32::INFINITY), 0x80);
+        assert_eq!(byte_from_bipolar(f32::NEG_INFINITY), 0x80);
+        assert_eq!(byte_from_bipolar(-2.0_f32), 0x00);
+        assert_eq!(byte_from_bipolar(2.0_f32), 0xFF);
+        assert_eq!(byte_from_bipolar(0.0_f32), 0x80);
+        // Round trip: every byte converts and back
+        for n in 0..=u8::MAX {
+            let back = byte_from_bipolar(byte_to_bipolar(n));
+            assert!((back as i32 - n as i32).abs() <= 1, "roundtrip failed for {n}");
+        }
+    }
+
+    #[test]
+    fn byte_from_volts_matches_bipolar_scale() {
+        assert_eq!(byte_from_volts(0.0_f32), 0x80);
+        assert_eq!(byte_from_volts(f32::NAN), 0x80);
+        assert_eq!(byte_from_volts(-FULL_SCALE_VOLTS), 0x00);
+        assert!((byte_from_volts(FULL_SCALE_VOLTS) as i32 - 0xFF).abs() <= 1);
+    }
+
+    #[test]
+    fn schmitt_gate_has_hysteresis_and_non_finite_reset() {
+        let mut g = SchmittGate::default();
+        // Below high threshold: not high
+        let (high, rising) = g.step(0.5_f32);
+        assert!(!high && !rising);
+        // Rising edge at >= HIGH_V
+        let (high, rising) = g.step(SCHMITT_HIGH_V);
+        assert!(high && rising);
+        // Remains high between LOW and HIGH
+        let (high, rising) = g.step(0.5_f32);
+        assert!(high && !rising);
+        // Drops below LOW
+        let (high, _) = g.step(SCHMITT_LOW_V - 0.01_f32);
+        assert!(!high);
+        // Non-finite input forces low and no rising edge
+        let (high, rising) = g.step(f32::NAN);
+        assert!(!high && !rising);
+    }
+
+    #[test]
+    fn bus_signal_constructors_are_deterministic() {
+        let a = BusSignal::unclocked(0x42);
+        let b = BusSignal::clocked(0x42, true);
+        assert_eq!(a.word, 0x42);
+        assert!(!a.clocked);
+        assert!(b.clocked && b.clk);
+        assert_eq!(BusSignal::default(), BusSignal { word: 0, clocked: true, clk: false });
+    }
 }
