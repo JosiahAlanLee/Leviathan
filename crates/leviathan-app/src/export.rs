@@ -233,6 +233,7 @@ fn render(
     rack.set_alias_grit_lanes(project.instruments.oversample.grit_lanes());
     project.instruments.cz.apply(&mut rack);
     project.instruments.opm.apply(&mut rack);
+    project.instruments.jungle.apply(&mut rack);
     rack.set_routing(project.instruments.routing);
     rack.reset_voices();
     rack.set_bender_params(project.bender_params);
