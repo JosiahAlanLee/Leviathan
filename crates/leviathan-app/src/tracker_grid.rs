@@ -1,0 +1,553 @@
+//! The lane header shares horizontal scrolling with the pattern, while rows
+//! scroll vertically beneath it. Keeping both in one horizontal coordinate
+//! system avoids a one-frame header/body offset during wheel or cursor scrolling.
+
+use super::*;
+
+fn column<R>(
+    ui: &mut egui::Ui,
+    width: f32,
+    height: f32,
+    contents: impl FnOnce(&mut egui::Ui) -> R,
+) -> R {
+    ui.allocate_ui_with_layout(
+        egui::vec2(width, height),
+        egui::Layout::left_to_right(egui::Align::Center),
+        |ui| {
+            ui.set_min_width(width);
+            contents(ui)
+        },
+    )
+    .inner
+}
+
+impl LeviathanApp {
+    pub(super) fn draw_tracker_grid(
+        &mut self,
+        ui: &mut egui::Ui,
+        selected: usize,
+        portrait: bool,
+        follow_row: Option<usize>,
+    ) {
+        let cur_lane = self.cursor.lane;
+        let cur_row = self.cursor.row;
+        let cur_col = self.cursor.column;
+        let scroll_to_cursor = std::mem::take(&mut self.cursor.moved_this_frame);
+        let sel_rect = self.cursor.active_rect();
+        let pat_len = self.patterns[selected].length;
+        let font = egui::TextStyle::Monospace.resolve(ui.style());
+        let glyph_width = ui.fonts(|fonts| fonts.glyph_width(&font, '0'));
+        let row_width = (glyph_width * 4.0 + 4.0).ceil();
+        let column_gap = if portrait {
+            4.0
+        } else {
+            ui.spacing().item_spacing.x
+        };
+        let lane_width = if portrait {
+            ((ui.available_width() - row_width - column_gap * NUM_LANES as f32) / NUM_LANES as f32)
+                .floor()
+                .max(36.0)
+        } else {
+            // Five note/marker characters (including octave -1), two velocity
+            // characters, and the two selectable labels' horizontal padding.
+            (glyph_width * 7.0 + ui.spacing().button_padding.x * 4.0 + 2.0)
+                .ceil()
+                .max(80.0)
+        };
+        let total_width = row_width + (lane_width + column_gap) * NUM_LANES as f32;
+        let row_height = if portrait {
+            30.0
+        } else {
+            ui.spacing().interact_size.y
+        };
+        let header_height = if portrait {
+            28.0
+        } else {
+            ui.text_style_height(&egui::TextStyle::Monospace)
+                + ui.spacing().item_spacing.y
+                + ui.spacing().interact_size.y
+        };
+        let active_row = self.transport_position.1;
+        ui.scope(|ui| {
+            // Each nested scroller owns just its axis. In particular, Shift+wheel
+            // must reach the horizontal parent instead of moving the row scroller.
+            ui.style_mut().always_scroll_the_only_direction = false;
+            egui::ScrollArea::horizontal()
+                .id_salt("tracker_horizontal")
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    ui.set_min_width(total_width);
+                    ui.spacing_mut().item_spacing.x = column_gap;
+                    ui.allocate_ui_with_layout(
+                        egui::vec2(total_width, header_height),
+                        egui::Layout::left_to_right(egui::Align::Center),
+                        |ui| {
+                            column(ui, row_width, header_height, |ui| ui.monospace("ROW"));
+                            for (lane, patch) in self.lane_patches.iter().enumerate() {
+                                let name = format!("{} {}", lane + 1, patch.machine.short_name());
+                                column(ui, lane_width, header_height, |ui| {
+                                    if portrait {
+                                        let button = egui::Button::new(
+                                            egui::RichText::new(&name).monospace(),
+                                        )
+                                        .truncate()
+                                        .selected(lane == cur_lane);
+                                        if ui
+                                            .add_sized([lane_width, 28.0], button)
+                                            .on_hover_text(&name)
+                                            .clicked()
+                                        {
+                                            self.cursor.select(
+                                                lane,
+                                                cur_row,
+                                                SubColumn::Note,
+                                                false,
+                                            );
+                                        }
+                                    } else {
+                                        self.lane_mix.header(ui, &name, lane);
+                                    }
+                                });
+                            }
+                        },
+                    );
+                    ui.separator();
+                    let mut horizontal_cursor_target = None;
+                    egui::ScrollArea::vertical()
+                        .id_salt("tracker_scroll")
+                        .auto_shrink([false, false])
+                        .show(ui, |ui| {
+                            ui.set_min_width(total_width);
+                            for row in 0..ROWS_PER_PATTERN {
+                                let row_rect = egui::Rect::from_min_size(
+                                    ui.next_widget_position(),
+                                    egui::vec2(total_width, row_height),
+                                );
+                                if row % 2 == 1 {
+                                    ui.painter().rect_filled(
+                                        row_rect,
+                                        2.0,
+                                        ui.visuals().faint_bg_color,
+                                    );
+                                }
+                                ui.allocate_ui_with_layout(
+                                    egui::vec2(total_width, row_height),
+                                    egui::Layout::left_to_right(egui::Align::Center),
+                                    |ui| {
+                                        let row_prefix = if self.playing
+                                            && self.latest_song.pattern == selected
+                                            && row == active_row
+                                        {
+                                            format!("> {:02X}", row)
+                                        } else {
+                                            format!("  {:02X}", row)
+                                        };
+                                        let mut row_rt =
+                                            egui::RichText::new(row_prefix).monospace();
+                                        if row >= pat_len {
+                                            row_rt =
+                                                row_rt.color(egui::Color32::from_rgb(90, 95, 105));
+                                        }
+                                        let row_label = column(ui, row_width, row_height, |ui| {
+                                            ui.label(row_rt)
+                                        });
+                                        if !scroll_to_cursor && follow_row == Some(row) {
+                                            let x = ui.clip_rect().center().x;
+                                            ui.scroll_to_rect(
+                                                egui::Rect::from_min_max(
+                                                    egui::pos2(x, row_label.rect.top()),
+                                                    egui::pos2(x, row_label.rect.bottom()),
+                                                ),
+                                                None,
+                                            );
+                                        }
+
+                                        for lane in 0..NUM_LANES {
+                                            column(ui, lane_width, row_height, |ui| {
+                                                let lane_rect = ui.max_rect();
+                                                let cell = self.patterns[selected].lanes[lane][row];
+                                                let mark = inspector_ui::step_marker(&cell);
+                                                let note_str = if cell.active {
+                                                    if cell.air {
+                                                        format!("AIR{mark}")
+                                                    } else {
+                                                        format!("{}{mark}", midi_label(cell.midi))
+                                                    }
+                                                } else {
+                                                    format!("---{mark}")
+                                                };
+                                                if portrait {
+                                                    let here = cur_lane == lane && cur_row == row;
+                                                    let tone = if row >= pat_len || !cell.active {
+                                                        egui::Color32::from_rgb(125, 130, 140)
+                                                    } else {
+                                                        egui::Color32::from_rgb(220, 235, 255)
+                                                    };
+                                                    let button = egui::Button::new(
+                                                        egui::RichText::new(note_str)
+                                                            .monospace()
+                                                            .color(tone),
+                                                    )
+                                                    .truncate()
+                                                    .selected(
+                                                        here || (sel_rect.is_multi_cell()
+                                                            && sel_rect.contains(lane, row)),
+                                                    );
+                                                    let response =
+                                                        ui.add_sized([lane_width, 30.0], button);
+                                                    if response.clicked() {
+                                                        self.cursor.select(
+                                                            lane,
+                                                            row,
+                                                            SubColumn::Note,
+                                                            ui.input(|i| i.modifiers.shift),
+                                                        );
+                                                    }
+                                                    if response.double_clicked() && row < pat_len {
+                                                        self.histories[selected]
+                                                            .record_before_edit(
+                                                                &self.patterns[selected],
+                                                            );
+                                                        let note = &mut self.patterns[selected]
+                                                            .lanes[lane][row];
+                                                        note.active = !note.active;
+                                                        let cell = *note;
+                                                        self.send_audio(AudioCommand::SetCell {
+                                                            pattern: selected,
+                                                            lane,
+                                                            row,
+                                                            cell,
+                                                        });
+                                                    }
+                                                    if here && scroll_to_cursor {
+                                                        response.scroll_to_me(None);
+                                                        horizontal_cursor_target = Some(lane_rect);
+                                                    }
+                                                    return;
+                                                }
+                                                let vel_str = if cell.active {
+                                                    format!("{:02X}", cell.velocity)
+                                                } else {
+                                                    "--".to_string()
+                                                };
+
+                                                let is_note_cur = cur_lane == lane
+                                                    && cur_row == row
+                                                    && cur_col == SubColumn::Note;
+                                                let is_vel_cur = cur_lane == lane
+                                                    && cur_row == row
+                                                    && cur_col == SubColumn::Velocity;
+                                                let in_block = sel_rect.is_multi_cell()
+                                                    && sel_rect.contains(lane, row);
+
+                                                let mut note_rt = egui::RichText::new(note_str)
+                                                    .monospace()
+                                                    .color(if in_block {
+                                                        egui::Color32::from_rgb(245, 250, 255)
+                                                    } else if row >= pat_len {
+                                                        egui::Color32::from_rgb(90, 95, 105)
+                                                    } else if cell.active {
+                                                        egui::Color32::from_rgb(220, 235, 255)
+                                                    } else {
+                                                        egui::Color32::from_rgb(125, 130, 140)
+                                                    });
+                                                let mut vel_rt = egui::RichText::new(vel_str)
+                                                    .monospace()
+                                                    .color(if in_block {
+                                                        egui::Color32::from_rgb(175, 240, 205)
+                                                    } else if row >= pat_len {
+                                                        egui::Color32::from_rgb(80, 85, 95)
+                                                    } else if cell.active {
+                                                        egui::Color32::from_rgb(130, 215, 175)
+                                                    } else {
+                                                        egui::Color32::from_rgb(105, 110, 120)
+                                                    });
+                                                if in_block {
+                                                    let block_bg =
+                                                        egui::Color32::from_rgba_unmultiplied(
+                                                            45, 105, 180, 110,
+                                                        );
+                                                    note_rt = note_rt.background_color(block_bg);
+                                                    vel_rt = vel_rt.background_color(block_bg);
+                                                }
+
+                                                ui.horizontal(|ui| {
+                                                    ui.spacing_mut().item_spacing.x = 2.0_f32;
+                                                    let shift_held =
+                                                        ui.input(|i| i.modifiers.shift);
+                                                    let r_note =
+                                                        ui.selectable_label(is_note_cur, note_rt);
+                                                    if r_note.clicked() {
+                                                        self.cursor.select(
+                                                            lane,
+                                                            row,
+                                                            SubColumn::Note,
+                                                            shift_held,
+                                                        );
+                                                    }
+                                                    if r_note.double_clicked() {
+                                                        self.histories[selected]
+                                                            .record_before_edit(
+                                                                &self.patterns[selected],
+                                                            );
+                                                        let target = &mut self.patterns[selected]
+                                                            .lanes[lane][row];
+                                                        target.active = !target.active;
+                                                        let updated = *target;
+                                                        self.send_audio(AudioCommand::SetCell {
+                                                            pattern: selected,
+                                                            lane,
+                                                            row,
+                                                            cell: updated,
+                                                        });
+                                                    }
+                                                    if is_note_cur && scroll_to_cursor {
+                                                        r_note.scroll_to_me(None);
+                                                        horizontal_cursor_target = Some(lane_rect);
+                                                    }
+
+                                                    let mut r_vel =
+                                                        ui.selectable_label(is_vel_cur, vel_rt);
+                                                    if cell.active {
+                                                        r_vel = r_vel.on_hover_ui(|ui| {
+                                                            ui.label(format!(
+                                                                "MIDI velocity {}",
+                                                                cell.velocity
+                                                            ));
+                                                            let machine =
+                                                                MachineKind::from_patch_and_lock(
+                                                                    &self.lane_patches[lane],
+                                                                    &cell.lock,
+                                                                );
+                                                            if machine == MachineKind::OtisKit {
+                                                                ui.label(format!(
+                                                                    "Kit hit gain · {}",
+                                                                    param_ui::format_kit_velocity(
+                                                                        cell.velocity,
+                                                                        self.instruments.kit.lanes
+                                                                            [lane]
+                                                                            .velocity,
+                                                                    )
+                                                                ));
+                                                            }
+                                                        });
+                                                    }
+                                                    if r_vel.clicked() {
+                                                        self.cursor.select(
+                                                            lane,
+                                                            row,
+                                                            SubColumn::Velocity,
+                                                            shift_held,
+                                                        );
+                                                    }
+                                                    if is_vel_cur && scroll_to_cursor {
+                                                        r_vel.scroll_to_me(None);
+                                                        horizontal_cursor_target = Some(lane_rect);
+                                                    }
+                                                });
+                                            });
+                                        }
+                                    },
+                                );
+                            }
+                        });
+                    // The vertical ScrollArea consumes scroll_to_me targets on
+                    // both axes. Reissue the selected cell's rectangle here so
+                    // keyboard navigation also reveals its horizontal column.
+                    if let Some(rect) = horizontal_cursor_target {
+                        ui.scroll_to_rect(rect, None);
+                    }
+                });
+        });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use egui::{Event, Modifiers, MouseWheelUnit};
+
+    fn app(ctx: &egui::Context) -> LeviathanApp {
+        let cc = eframe::CreationContext::_new_kittest(ctx.clone());
+        let mut app = LeviathanApp::with_audio(&cc, |_, _, _, _, _| Err("UI test".into()));
+        app.cursor.select(0, 0, SubColumn::Note, false);
+        app.cursor.moved_this_frame = false;
+        app
+    }
+
+    fn frame(
+        ctx: &egui::Context,
+        app: &mut LeviathanApp,
+        width: f32,
+        events: Vec<Event>,
+    ) -> egui::FullOutput {
+        ctx.run(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(width, 300.0),
+                )),
+                events,
+                ..Default::default()
+            },
+            |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    app.draw_tracker_grid(ui, 0, false, None);
+                });
+            },
+        )
+    }
+
+    fn visible_text(output: &egui::FullOutput, label: &str) -> Vec<egui::Rect> {
+        output
+            .shapes
+            .iter()
+            .filter_map(|shape| match &shape.shape {
+                egui::Shape::Text(text)
+                    if text.galley.text() == label
+                        && shape.clip_rect.contains_rect(text.visual_bounding_rect()) =>
+                {
+                    Some(text.visual_bounding_rect())
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn bounds(output: &egui::FullOutput, label: &str) -> egui::Rect {
+        *visible_text(output, label).first().unwrap_or_else(|| {
+            let matches: Vec<_> = output
+                .shapes
+                .iter()
+                .filter_map(|shape| match &shape.shape {
+                    egui::Shape::Text(text) if text.galley.text() == label => {
+                        Some((text.visual_bounding_rect(), shape.clip_rect))
+                    }
+                    _ => None,
+                })
+                .collect();
+            panic!("Missing visible {label:?}; text/clip: {matches:?}")
+        })
+    }
+
+    fn scroll(
+        ctx: &egui::Context,
+        app: &mut LeviathanApp,
+        width: f32,
+        delta: egui::Vec2,
+    ) -> egui::FullOutput {
+        let _ = frame(
+            ctx,
+            app,
+            width,
+            vec![
+                Event::PointerMoved(egui::pos2(width / 2.0, 180.0)),
+                Event::MouseWheel {
+                    unit: MouseWheelUnit::Point,
+                    delta,
+                    modifiers: Modifiers::NONE,
+                },
+            ],
+        );
+        let mut output = frame(ctx, app, width, vec![]);
+        for _ in 0..20 {
+            output = frame(ctx, app, width, vec![]);
+        }
+        output
+    }
+
+    #[test]
+    fn lane_headers_and_mute_solo_stay_visible_when_rows_scroll() {
+        let ctx = egui::Context::default();
+        let mut app = app(&ctx);
+        let _ = frame(&ctx, &mut app, 610.0, vec![]);
+        let initial = frame(&ctx, &mut app, 610.0, vec![]);
+        let first_header = bounds(&initial, "1 KICK");
+        let last_header = bounds(&initial, "6 ACID");
+        assert!(
+            last_header.right() < 610.0,
+            "All six lanes fit at laptop split width"
+        );
+        let first_row = bounds(&initial, "  00");
+        assert!(first_header.bottom() < first_row.top());
+
+        let output = scroll(&ctx, &mut app, 610.0, egui::vec2(0.0, -750.0));
+        assert_eq!(bounds(&output, "1 KICK"), first_header);
+        assert_eq!(bounds(&output, "6 ACID"), last_header);
+        assert!(
+            visible_text(&output, "  00").is_empty(),
+            "Pattern rows actually scrolled"
+        );
+        assert_eq!(visible_text(&output, "M").len(), NUM_LANES);
+        assert_eq!(visible_text(&output, "S").len(), NUM_LANES);
+
+        let mute = bounds(&output, "M").center();
+        let pointer = |pressed| Event::PointerButton {
+            pos: mute,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        let _ = frame(
+            &ctx,
+            &mut app,
+            610.0,
+            vec![Event::PointerMoved(mute), pointer(true)],
+        );
+        let _ = frame(&ctx, &mut app, 610.0, vec![pointer(false)]);
+        assert_eq!(app.lane_mix.mute_mask, 1, "Pinned mute remains interactive");
+    }
+
+    #[test]
+    fn horizontal_scroll_keeps_headers_and_note_columns_aligned() {
+        let ctx = egui::Context::default();
+        let mut app = app(&ctx);
+        let _ = frame(&ctx, &mut app, 330.0, vec![]);
+        let initial = frame(&ctx, &mut app, 330.0, vec![]);
+        let header_before = bounds(&initial, "3 SUB");
+        let note_before = bounds(&initial, "F#2 ");
+        let output = scroll(&ctx, &mut app, 330.0, egui::vec2(-150.0, 0.0));
+        let header_after = bounds(&output, "3 SUB");
+        let note_after = bounds(&output, "F#2 ");
+        assert!(header_after.left() < header_before.left() - 50.0);
+        assert!(
+            (header_before.left() - header_after.left() - (note_before.left() - note_after.left()))
+                .abs()
+                < 0.1
+        );
+        assert!(
+            (note_after.top() - note_before.top()).abs() < 0.1,
+            "Horizontal input must not move the vertical scroller"
+        );
+    }
+
+    #[test]
+    fn cursor_navigation_reveals_lower_rows_and_the_selected_lane() {
+        let ctx = egui::Context::default();
+        let mut app = app(&ctx);
+        let cell = &mut app.patterns[0].lanes[5][60];
+        cell.active = true;
+        cell.midi = 126;
+        cell.lock = SoundLock::default();
+        let label = format!(
+            "{}{}",
+            midi_label(cell.midi),
+            inspector_ui::step_marker(cell)
+        );
+        let _ = frame(&ctx, &mut app, 330.0, vec![]);
+        app.cursor.select(5, 60, SubColumn::Note, false);
+        app.cursor.moved_this_frame = true; // Keyboard navigation requests reveal; pointer selection does not.
+        let mut output = frame(&ctx, &mut app, 330.0, vec![]);
+        for _ in 0..30 {
+            output = frame(&ctx, &mut app, 330.0, vec![]);
+        }
+        let header = bounds(&output, "6 ACID");
+        let note = bounds(&output, &label);
+        assert!(header.bottom() < note.top());
+        assert!(
+            (header.left() - note.left()).abs() < 10.0,
+            "Selected lane header and note must share the horizontal offset"
+        );
+        assert_eq!((app.cursor.lane, app.cursor.row), (5, 60));
+    }
+}

@@ -18,11 +18,13 @@ pub fn draw_macro(
     }
 
     let mut slider =
-        egui::Slider::new(value, 0.0..=1.0).text(format!("P{slot} {}", machine.params[slot].name));
+        egui::Slider::new(value, 0.0..=1.0).text(machine.params[slot].name);
     if inherited.is_some() {
         slider = slider.clamping(egui::SliderClamping::Edits);
     }
-    let response = ui.add(slider);
+    let response = ui.add(slider).on_hover_text(format!(
+        "Parameter P{slot} · normalized value 0–1. Drag the value or click it for precise entry."
+    ));
     if let Some(base) = inherited {
         response
             .on_hover_text(format!("Unlocked value · {base:.3}"))

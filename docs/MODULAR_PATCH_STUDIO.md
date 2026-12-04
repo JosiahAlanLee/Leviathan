@@ -12,8 +12,17 @@ the bounded scheduler, exact latency, bypass semantics and callback measurements
 ## Workspace and project files
 
 - **F8** cycles hidden, split, and detached layouts; **Shift+F8** toggles the detached
-  patching window. Android embeds the patching surface rather than opening another
+  patching window. Both shortcuts work with either native window focused, while
+  text fields and popups retain keyboard input. Android embeds the patching surface rather than opening another
   OS viewport.
+- **Fit patch** shows the whole graph. **−/+** zoom; the percentage button restores
+  **100%**. **Focus selected** centers a selected module at a readable wiring scale.
+  Drag an empty area or scroll to pan; Ctrl+wheel or a touchpad pinch zooms.
+  Fit is an overview: use 100% or Focus selected to work with small ports.
+- Drag the horizontal separator between canvas and inspector to change their
+  heights. Parameter controls wrap within the inspector width, so selecting a
+  module does not push the tracker divider. Pan/zoom/focus and divider positions
+  are UI state; navigating the view does not change the audio graph or saved node positions.
 - The toolbar, cable canvas, module inspector, starter patches, node positions,
   bypass state, layout, and enable state are saved in version 1 of `patch_studio`.
 - Earlier projects load with an empty graph. Structural validation rejects bad

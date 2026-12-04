@@ -1350,6 +1350,24 @@ enum PendingWire {
     FromDest(PatchDest, SignalKind),
 }
 
+#[derive(Clone, Copy, Default)]
+enum CanvasAction {
+    #[default]
+    Fit,
+    None,
+    Zoom(f32),
+    ActualSize,
+    Focus,
+}
+
+#[derive(Clone, Copy)]
+struct PaletteMenuBar {
+    id: egui::Id,
+    viewport: egui::ViewportId,
+    layout: PatchLayoutMode,
+    last_pass: u64,
+}
+
 pub struct PatchStudioUi {
     pub graph: PatchGraph,
     pub layout: PatchLayoutMode,
@@ -1357,6 +1375,12 @@ pub struct PatchStudioUi {
     pending_wire: Option<PendingWire>,
     dragging_node: Option<(u16, egui::Vec2)>,
     pub status_msg: String,
+    // View navigation never enters the saved graph or the audio command stream.
+    scene_rect: egui::Rect,
+    canvas_action: CanvasAction,
+    view_scale: f32,
+    inspector_height: f32,
+    palette_menu_bar: Option<PaletteMenuBar>,
 }
 
 impl Default for PatchStudioUi {
@@ -1368,6 +1392,11 @@ impl Default for PatchStudioUi {
             pending_wire: None,
             dragging_node: None,
             status_msg: String::new(),
+            scene_rect: egui::Rect::ZERO,
+            canvas_action: CanvasAction::Fit,
+            view_scale: 1.0,
+            inspector_height: 250.0,
+            palette_menu_bar: None,
         }
     }
 }
@@ -1401,14 +1430,30 @@ impl PatchStudioUi {
         self.selected_node = (self.graph.node_count > 0).then(|| self.graph.nodes[0].id);
         self.pending_wire = None;
         self.dragging_node = None;
+        self.canvas_action = CanvasAction::Fit;
+        self.palette_menu_bar = None;
     }
 
     pub fn snapshot(&self) -> PatchSettings {
         PatchSettings::from_graph(&self.graph, self.layout)
     }
 
+    /// egui 0.31 menu bars do not appear in Memory::any_popup_open(). Only
+    /// count a palette drawn in this viewport during the current/previous
+    /// pass, so a hidden or moved workspace cannot retain shortcut capture.
+    pub fn menu_open(&self, ctx: &egui::Context) -> bool {
+        let pass = ctx.cumulative_pass_nr();
+        self.layout != PatchLayoutMode::Off && self.palette_menu_bar.is_some_and(|bar| {
+            bar.layout == self.layout
+                && bar.viewport == ctx.viewport_id()
+                && bar.last_pass <= pass
+                && pass - bar.last_pass <= 1
+                && egui::menu::BarState::load(ctx, bar.id).is_some()
+        })
+    }
+
     pub fn read_shortcut(&mut self, ctx: &egui::Context) -> bool {
-        if ctx.wants_keyboard_input() {
+        if ctx.wants_keyboard_input() || ctx.memory(|m| m.any_popup_open()) || self.menu_open(ctx) {
             return false;
         }
         if ctx.input_mut(|i| i.consume_key(egui::Modifiers::SHIFT, egui::Key::F8)) {
@@ -1504,14 +1549,20 @@ impl PatchStudioUi {
             return actions;
         }
         match self.layout {
-            PatchLayoutMode::Off => {}
+            PatchLayoutMode::Off => {
+                if let Some(bar) = self.palette_menu_bar.take() {
+                    egui::menu::BarState::default().store(ctx, bar.id);
+                }
+            }
             PatchLayoutMode::RightSplit => {
                 let screen_w = ctx.screen_rect().width();
-                let default_w = (screen_w * 0.50).clamp(460.0, 1400.0);
+                let max_w = Self::split_max_width(screen_w);
+                let min_w = 340.0_f32.min(max_w);
+                let default_w = (screen_w * 0.50).clamp(min_w, max_w);
                 egui::SidePanel::right("modular_patch_studio_split")
                     .resizable(true)
                     .default_width(default_w)
-                    .width_range(400.0..=(screen_w * 0.72).max(440.0))
+                    .width_range(min_w..=max_w)
                     .show(ctx, |ui| {
                         self.draw_studio_contents(
                             ui,
@@ -1533,8 +1584,15 @@ impl PatchStudioUi {
                         self.layout = PatchLayoutMode::Off;
                         return;
                     }
+                    self.read_shortcut(vctx);
+                    if self.layout != PatchLayoutMode::RightWindow {
+                        vctx.request_repaint_of(egui::ViewportId::ROOT);
+                        return;
+                    }
                     // Allow Space / Shift+Space inside the Right Screen window to control Tracker transport!
-                    if !vctx.wants_keyboard_input() {
+                    if !vctx.wants_keyboard_input() && !vctx.memory(|m| m.any_popup_open())
+                        && !self.menu_open(vctx)
+                    {
                         match crate::workflow_ui::TransportShortcut::read(vctx) {
                             Some(crate::workflow_ui::TransportShortcut::Toggle) => {
                                 actions.toggle_play = true
@@ -1611,6 +1669,7 @@ impl PatchStudioUi {
             return false;
         }
         self.selected_node = Some(next_id);
+        self.canvas_action = CanvasAction::Focus;
         true
     }
 
@@ -1724,55 +1783,60 @@ impl PatchStudioUi {
         bytebus_studio: &mut crate::bytebus_studio::StudioUi,
         actions: &mut StudioFrameActions,
     ) {
-        // 1. Top Studio Header & Module Palette
+        ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
+        // Keep transport in the main toolbar when docked; the second window
+        // needs its own transport because it can be on another monitor.
         ui.horizontal_wrapped(|ui| {
-            ui.strong("MODULAR PATCH STUDIO");
-            ui.colored_label(
-                egui::Color32::from_rgb(249, 199, 79),
-                "PATCH RUNTIME — supported nodes only",
-            );
-            if ui
-                .button(if playing { "⏸ Pause" } else { "▶ Play" })
-                .on_hover_text(
-                    "Transport Play/Pause (Space works in both Tracker and Patch Studio windows)",
-                )
-                .clicked()
-            {
-                actions.toggle_play = true;
+            ui.strong("PATCH STUDIO");
+            if self.layout == PatchLayoutMode::RightWindow {
+                if ui.button(if playing { "Pause" } else { "Play" })
+                    .on_hover_text("Play / pause (Space)").clicked()
+                {
+                    actions.toggle_play = true;
+                }
+                if ui.button("Reset").clicked() {
+                    actions.reset_transport = true;
+                }
+                ui.monospace(format!("{bpm:.1} BPM"));
             }
-            if ui.button("⟲ Reset").clicked() {
-                actions.reset_transport = true;
-            }
-            ui.monospace(format!("{bpm:.1} BPM"));
-            ui.separator();
             if ui.checkbox(&mut self.graph.enabled, "Active").changed() {
                 actions.graph_changed = true;
             }
-            ui.add(
-                egui::DragValue::new(&mut self.graph.aux_gain)
-                    .range(0.0..=1.5)
-                    .speed(0.01)
-                    .prefix("Aux "),
-            )
-            .changed()
-            .then(|| actions.graph_changed = true);
-            ui.separator();
-            bytebus_studio.draw(ui);
+            if ui.add(egui::DragValue::new(&mut self.graph.aux_gain)
+                .range(0.0..=1.5).speed(0.01).max_decimals(2).prefix("Aux "))
+                .on_hover_text("Master auxiliary return gain").changed()
+            {
+                actions.graph_changed = true;
+            }
             if self.layout == PatchLayoutMode::RightWindow {
-                if ui.button("Dock to Split").clicked() {
+                if ui.button("Dock").on_hover_text("Return to the tracker split").clicked() {
                     self.layout = PatchLayoutMode::RightSplit;
                 }
             } else if self.layout == PatchLayoutMode::RightSplit
                 && !cfg!(target_os = "android")
-                && ui.button("Pop Out to Right Screen").clicked()
+                && ui.button("Detach").on_hover_text("Open the patch window on another monitor (Shift+F8)").clicked()
             {
                 self.layout = PatchLayoutMode::RightWindow;
                 actions.entered_right_window = true;
             }
+            bytebus_studio.draw(ui);
         });
 
         // 2. Module Browser & 1-Click Starter Templates
         ui.horizontal_wrapped(|ui| {
+            let bar = PaletteMenuBar {
+                id: ui.id(), viewport: ui.ctx().viewport_id(), layout: self.layout,
+                last_pass: ui.ctx().cumulative_pass_nr(),
+            };
+            let continuous = self.palette_menu_bar.is_some_and(|previous| {
+                previous.id == bar.id && previous.viewport == bar.viewport
+                    && previous.layout == bar.layout && previous.last_pass <= bar.last_pass
+                    && bar.last_pass - previous.last_pass <= 1
+            });
+            if !continuous {
+                egui::menu::BarState::default().store(ui.ctx(), bar.id);
+            }
+            self.palette_menu_bar = Some(bar);
             ui.menu_button("+ Séance STFT", |ui| {
                 if ui
                     .button("Séance Core + 4 Expanders (Freeze/Scramble/Cross/Wipe/Bridge)")
@@ -2050,30 +2114,35 @@ impl PatchStudioUi {
                 {
                     self.graph = PatchGraph::preset_seance_spectral_feedback();
                     self.selected_node = Some(1);
+                    self.canvas_action = CanvasAction::Fit;
                     actions.graph_changed = true;
                     ui.close_menu();
                 }
                 if ui.button("2 · Namagiri → K2000 V.A.S.T. Phrase").clicked() {
                     self.graph = PatchGraph::preset_namagiri_k2000_phrase();
                     self.selected_node = Some(1);
+                    self.canvas_action = CanvasAction::Fit;
                     actions.graph_changed = true;
                     ui.close_menu();
                 }
                 if ui.button("3 · 1996 Bedroom Genesis + 13\" CRT").clicked() {
                     self.graph = PatchGraph::preset_genesis_1996_crt();
                     self.selected_node = Some(1);
+                    self.canvas_action = CanvasAction::Fit;
                     actions.graph_changed = true;
                     ui.close_menu();
                 }
                 if ui.button("4 · NLC Polyrhythm + PVX Ext Filter").clicked() {
                     self.graph = PatchGraph::preset_nlc_cmos_polyrhythm();
                     self.selected_node = Some(1);
+                    self.canvas_action = CanvasAction::Fit;
                     actions.graph_changed = true;
                     ui.close_menu();
                 }
                 ui.separator();
                 if ui.button("Clear Patchbay").clicked() {
                     self.graph = PatchGraph::default();
+                    self.canvas_action = CanvasAction::Fit;
                     self.selected_node = None;
                     self.pending_wire = None;
                     actions.graph_changed = true;
@@ -2081,9 +2150,6 @@ impl PatchStudioUi {
                 }
             });
 
-            if self.pending_wire.is_some() && ui.small_button("Cancel wire (Esc)").clicked() {
-                self.pending_wire = None;
-            }
             if let Some(error) = telemetry.runtime_error {
                 ui.colored_label(
                     egui::Color32::from_rgb(249, 199, 79),
@@ -2101,26 +2167,135 @@ impl PatchStudioUi {
 
         ui.separator();
 
-        // Reserve bottom space for Selected Module Inspector
-        let avail_h = ui.available_height();
-        let canvas_h = (avail_h - 195.0).max(240.0);
+        ui.horizontal_wrapped(|ui| {
+            if ui.button("Fit patch").clicked() { self.canvas_action = CanvasAction::Fit; }
+            if ui.button("−").on_hover_text("Zoom out").clicked() {
+                self.canvas_action = CanvasAction::Zoom(1.0 / 1.25);
+            }
+            if ui.button(format!("{:.0}%", self.view_scale * 100.0))
+                .on_hover_text("Restore actual size").clicked()
+            {
+                self.canvas_action = CanvasAction::ActualSize;
+            }
+            if ui.button("+").on_hover_text("Zoom in").clicked() {
+                self.canvas_action = CanvasAction::Zoom(1.25);
+            }
+            if ui.add_enabled(self.selected_node.is_some(), egui::Button::new("Focus selected"))
+                .clicked()
+            {
+                self.canvas_action = CanvasAction::Focus;
+            }
+            if ui.add_enabled(self.pending_wire.is_some(), egui::Button::new("Cancel wire"))
+                .on_hover_text("Cancel the pending connection (Esc)").clicked()
+            {
+                self.pending_wire = None;
+            }
+            ui.label("Drag to pan")
+                .on_hover_text("Ctrl + wheel or touchpad pinch zooms. Scroll also pans. Fit gives an overview; use 100% or Focus selected for readable wiring. Click ports to connect; right-click a port to disconnect.");
+        });
 
-        // 3. Interactive Visual Node + Bezier Cable Canvas
-        egui::ScrollArea::both()
-            .id_salt("patch_studio_canvas_scroll")
-            .max_height(canvas_h)
-            .show(ui, |ui| {
-                self.draw_patch_canvas(ui, telemetry, canvas_h, actions);
+        let available = (ui.available_height() - 2.0 * ui.spacing().item_spacing.y).max(0.0);
+        let divider_h = 9.0_f32.min(available * 0.1);
+        let min_canvas = 100.0_f32.min(available * 0.45);
+        let min_inspector = 80.0_f32.min(available * 0.35);
+        let max_inspector = (available - min_canvas - divider_h).max(min_inspector);
+        let inspector_h = self.inspector_height.clamp(min_inspector, max_inspector);
+        let canvas_h = (available - inspector_h - divider_h).max(0.0);
+        let width = ui.available_width();
+        let (canvas_rect, _) = ui.allocate_exact_size(egui::vec2(width, canvas_h), egui::Sense::hover());
+        let extent = self.canvas_extent();
+        self.apply_canvas_action(canvas_rect.size(), extent);
+        let mut scene_rect = self.scene_rect;
+        let mut canvas_ui = ui.new_child(egui::UiBuilder::new()
+            .id_salt("patch_canvas_view").max_rect(canvas_rect));
+        canvas_ui.set_clip_rect(canvas_rect.intersect(ui.clip_rect()));
+        egui::Scene::new().zoom_range(0.00001..=2.0).max_inner_size(extent)
+            .show(&mut canvas_ui, &mut scene_rect, |ui| {
+                self.draw_patch_canvas(ui, telemetry, extent.y, canvas_rect, actions);
             });
+        self.scene_rect = scene_rect;
+        self.view_scale = Self::view_scale_for(canvas_rect.size(), scene_rect);
 
-        ui.separator();
+        let (divider, response) = ui.allocate_exact_size(egui::vec2(width, divider_h), egui::Sense::drag());
+        let response = response.on_hover_cursor(egui::CursorIcon::ResizeVertical)
+            .on_hover_text("Drag to resize the module inspector");
+        let stroke = if response.hovered() || response.dragged() {
+            ui.visuals().widgets.hovered.fg_stroke
+        } else {
+            ui.visuals().widgets.noninteractive.bg_stroke
+        };
+        ui.painter().line_segment([divider.left_center(), divider.right_center()], stroke);
+        if response.dragged() {
+            self.inspector_height = (inspector_h - response.drag_delta().y)
+                .clamp(min_inspector, max_inspector);
+        }
 
-        // 4. Bottom Deep Parameter Inspector + Active Cable List
         egui::ScrollArea::vertical()
             .id_salt("patch_studio_inspector_scroll")
+            .max_height(inspector_h)
+            .auto_shrink([false, false])
             .show(ui, |ui| {
                 self.draw_bottom_inspector(ui, telemetry, actions);
             });
+    }
+
+    fn split_max_width(screen_width: f32) -> f32 {
+        if screen_width < 620.0 {
+            (screen_width * 0.5).max(1.0)
+        } else {
+            (screen_width - 610.0).max(340.0).min(screen_width - 280.0)
+        }
+    }
+
+    fn canvas_extent(&self) -> egui::Vec2 {
+        let mut extent = egui::vec2(1160.0_f32, 600.0_f32);
+        for node in self.graph.nodes.iter().take(usize::from(self.graph.node_count).min(MAX_PATCH_NODES)) {
+            extent.x = extent.x.max(node.pos[0] + 430.0);
+            let rows = node.module.input_ports().len().max(node.module.output_ports().len()).max(2);
+            extent.y = extent.y.max(node.pos[1] + 56.0 + rows as f32 * 20.0);
+        }
+        extent
+    }
+
+    fn node_card_rect(node: PatchNodeDef, extent: egui::Vec2) -> egui::Rect {
+        let rows = node.module.input_ports().len().max(node.module.output_ports().len()).max(2);
+        egui::Rect::from_min_size(
+            egui::pos2(node.pos[0].clamp(196.0, extent.x - 412.0), node.pos[1].max(10.0)),
+            egui::vec2(212.0, 40.0 + rows as f32 * 20.0),
+        )
+    }
+
+    fn view_scale_for(viewport: egui::Vec2, scene: egui::Rect) -> f32 {
+        (viewport / scene.size()).min_elem().clamp(0.00001, 2.0)
+    }
+
+    fn apply_canvas_action(&mut self, viewport: egui::Vec2, extent: egui::Vec2) {
+        if !self.scene_rect.is_positive() || !self.scene_rect.is_finite() {
+            self.canvas_action = CanvasAction::Fit;
+        }
+        let action = std::mem::replace(&mut self.canvas_action, CanvasAction::None);
+        let center = self.scene_rect.center();
+        match action {
+            CanvasAction::None => {}
+            CanvasAction::Fit => {
+                self.scene_rect = egui::Rect::from_min_size(egui::Pos2::ZERO, extent).expand(12.0);
+            }
+            CanvasAction::Zoom(factor) => {
+                let zoom = (Self::view_scale_for(viewport, self.scene_rect) * factor).clamp(0.00001, 2.0);
+                self.scene_rect = egui::Rect::from_center_size(center, viewport / zoom);
+            }
+            CanvasAction::ActualSize => {
+                self.scene_rect = egui::Rect::from_center_size(center, viewport);
+            }
+            CanvasAction::Focus => {
+                if let Some(index) = self.selected_node.and_then(|id| self.graph.node_index(id)) {
+                    let node = self.graph.nodes[index];
+                    let center = Self::node_card_rect(node, extent).center();
+                    let zoom = Self::view_scale_for(viewport, self.scene_rect).max(1.0);
+                    self.scene_rect = egui::Rect::from_center_size(center, viewport / zoom);
+                }
+            }
+        }
     }
 
     fn signal_color(kind: SignalKind) -> egui::Color32 {
@@ -2137,6 +2312,7 @@ impl PatchStudioUi {
         ui: &mut egui::Ui,
         telemetry: &PatchTelemetry,
         min_height: f32,
+        viewport: egui::Rect,
         actions: &mut StudioFrameActions,
     ) {
         let n_nodes = usize::from(self.graph.node_count).min(MAX_PATCH_NODES);
@@ -2157,8 +2333,9 @@ impl PatchStudioUi {
 
         // Paint only visible grid dots. Walking the entire scrollable canvas
         // makes a distant saved node monopolize the UI thread.
-        let step = 28.0_f32;
         let visible = canvas_rect.intersect(ui.clip_rect());
+        // Keep the grid bounded even when Fit includes a distant saved node.
+        let step = 28.0 * (visible.width().max(visible.height()) / (28.0 * 60.0)).ceil().max(1.0);
         if visible.is_positive() {
             let first_x = visible.left() + (canvas_rect.left() - visible.left()).rem_euclid(step);
             let first_y = visible.top() + (canvas_rect.top() - visible.top()).rem_euclid(step);
@@ -2342,15 +2519,9 @@ impl PatchStudioUi {
             let def = self.graph.nodes[ni];
             let in_ports = def.module.input_ports();
             let out_ports = def.module.output_ports();
-            let rows = in_ports.len().max(out_ports.len()).max(2);
-            let card_w = 212.0_f32;
-            let card_h = 40.0 + (rows as f32) * 20.0;
-            let card_min = egui::pos2(
-                (canvas_rect.left() + def.pos[0])
-                    .clamp(left_rail.right() + 12.0, right_rail.left() - card_w - 12.0),
-                (canvas_rect.top() + def.pos[1]).max(canvas_rect.top() + 10.0),
-            );
-            let card_rect = egui::Rect::from_min_size(card_min, egui::vec2(card_w, card_h));
+            let card_rect = Self::node_card_rect(def, canvas_rect.size())
+                .translate(canvas_rect.min.to_vec2());
+            let card_w = card_rect.width();
             let is_sel = self.selected_node == Some(def.id);
 
             let bg = if def.bypassed {
@@ -2399,7 +2570,7 @@ impl PatchStudioUi {
                 header_rect.min + egui::vec2(8.0, 13.0),
                 egui::Align2::LEFT_CENTER,
                 format!("{} #{}{}", def.module.badge(), def.id, word_badge),
-                egui::FontId::monospace(11.0),
+                egui::FontId::monospace(12.5),
                 egui::Color32::from_rgb(235, 242, 252),
             );
 
@@ -2473,6 +2644,10 @@ impl PatchStudioUi {
         // Pending live wire to cursor
         if let Some(pending) = self.pending_wire {
             if let Some(ptr) = ui.input(|i| i.pointer.hover_pos()) {
+                // Scene installs its new layer transform after this closure.
+                // Its clip rect already reflects the current pan/zoom, so use
+                // that mapping rather than last frame's layer transform.
+                let ptr = egui::emath::RectTransform::from_to(viewport, ui.clip_rect()) * ptr;
                 match pending {
                     PendingWire::FromSource(s, k) => {
                         if let Some(&(p0, _)) = source_positions.get(&src_key(s)) {
@@ -2489,13 +2664,15 @@ impl PatchStudioUi {
         }
 
         if n_nodes == 0 {
-            painter.text(
-                canvas_rect.center(),
-                egui::Align2::CENTER_CENTER,
-                "Pick a Starter Patch above or add Séance / ByteBusLab / K2000 / Genesis modules.\nClick any port to patch cables · Right-click a port to unpatch.",
-                egui::FontId::proportional(14.0),
-                egui::Color32::from_rgb(135, 148, 168),
+            let scale = self.view_scale.max(0.025);
+            let visible = ui.clip_rect().intersect(canvas_rect);
+            let text = painter.layout(
+                "Choose a starter patch above, or add a module.\nClick two ports to connect them. Drag the background to pan.".into(),
+                egui::FontId::proportional(13.0 / scale),
+                egui::Color32::from_rgb(170, 185, 205),
+                (visible.width() - 40.0 / scale).max(1.0),
             );
+            painter.galley(visible.center() - text.size() * 0.5, text, egui::Color32::WHITE);
         }
     }
 
@@ -2540,7 +2717,7 @@ impl PatchStudioUi {
         actions: &mut StudioFrameActions,
     ) {
         let col = Self::signal_color(kind);
-        let hit = egui::Rect::from_center_size(pos, egui::vec2(14.0, 14.0));
+        let hit = egui::Rect::from_center_size(pos, egui::vec2(18.0, 18.0));
         let resp = ui.interact(
             hit,
             egui::Id::new(("patch_src", format!("{src:?}"))),
@@ -2553,7 +2730,7 @@ impl PatchStudioUi {
             pos - egui::vec2(8.0, 0.0),
             egui::Align2::RIGHT_CENTER,
             label,
-            egui::FontId::monospace(9.5),
+            egui::FontId::monospace(11.0),
             egui::Color32::from_rgb(205, 214, 228),
         );
         if resp.clicked() {
@@ -2606,7 +2783,7 @@ impl PatchStudioUi {
             pos,
             egui::Align2::CENTER_CENTER,
             short,
-            egui::FontId::monospace(9.0),
+            egui::FontId::monospace(10.5),
             col,
         );
         if resp.clicked() {
@@ -2634,7 +2811,7 @@ impl PatchStudioUi {
         actions: &mut StudioFrameActions,
     ) {
         let col = Self::signal_color(kind);
-        let hit = egui::Rect::from_center_size(pos, egui::vec2(14.0, 14.0));
+        let hit = egui::Rect::from_center_size(pos, egui::vec2(18.0, 18.0));
         let resp = ui.interact(
             hit,
             egui::Id::new(("patch_dst", format!("{dst:?}"))),
@@ -2655,7 +2832,7 @@ impl PatchStudioUi {
             pos + egui::vec2(8.0, 0.0),
             egui::Align2::LEFT_CENTER,
             label,
-            egui::FontId::monospace(9.5),
+            egui::FontId::monospace(11.0),
             egui::Color32::from_rgb(205, 214, 228),
         );
         if resp.clicked() {
@@ -2750,8 +2927,7 @@ impl PatchStudioUi {
                     changed |= ui
                         .add(egui::DragValue::new(seed).range(0..=999).prefix("Seed "))
                         .changed();
-                    changed |= ui
-                        .add(egui::Slider::new(mix, 0.0..=1.0).text("Dry/Wet"))
+                    changed |= Self::parameter_slider(ui, egui::Slider::new(mix, 0.0..=1.0).text("Dry/Wet"))
                         .changed();
                 });
                 let latency = size.latency_samples();
@@ -2819,27 +2995,27 @@ impl PatchStudioUi {
                             SeanceSlotConfig::Off => {}
                             SeanceSlotConfig::Freeze { active, drift } => {
                                 changed |= ui.checkbox(active, "Hold").changed();
-                                changed |= ui.add(egui::Slider::new(drift, 0.0..=1.0).text("Drift")).changed();
+                                changed |= Self::parameter_slider(ui, egui::Slider::new(drift, 0.0..=1.0).text("Drift")).changed();
                             }
                             SeanceSlotConfig::Scramble { range_semitones, hold_frames, phase_diffuse } => {
-                                changed |= ui.add(egui::Slider::new(range_semitones, 0.0..=12.0).text("Range st")).changed();
-                                changed |= ui.add(egui::DragValue::new(hold_frames).range(1..=64).prefix("Hold ")).changed();
-                                changed |= ui.add(egui::Slider::new(phase_diffuse, 0.0..=1.0).text("Phase")).changed();
+                                changed |= Self::parameter_slider(ui, egui::Slider::new(range_semitones, 0.0..=12.0).text("Range st")).changed();
+                                changed |= ui.add(egui::DragValue::new(hold_frames).range(1..=64).prefix("Hold ").suffix(" frames")).changed();
+                                changed |= Self::parameter_slider(ui, egui::Slider::new(phase_diffuse, 0.0..=1.0).text("Phase diffuse")).changed();
                             }
                             SeanceSlotConfig::Cross { mode, depth, smooth } => {
                                 changed |= ui.selectable_value(mode, CrossMode::Multiply, "Mult").changed();
                                 changed |= ui.selectable_value(mode, CrossMode::Morph, "Morph").changed();
-                                changed |= ui.add(egui::Slider::new(depth, 0.0..=1.0).text("Depth")).changed();
-                                changed |= ui.add(egui::Slider::new(smooth, 0.0..=1.0).text("Smooth")).changed();
+                                changed |= Self::parameter_slider(ui, egui::Slider::new(depth, 0.0..=1.0).text("Depth")).changed();
+                                changed |= Self::parameter_slider(ui, egui::Slider::new(smooth, 0.0..=1.0).text("Smooth")).changed();
                             }
                             SeanceSlotConfig::Wipe { wipe, soft } => {
-                                changed |= ui.add(egui::Slider::new(wipe, -1.0..=1.0).text("Wipe")).changed();
-                                changed |= ui.add(egui::Slider::new(soft, 0.0..=1.0).text("Soft")).changed();
+                                changed |= Self::parameter_slider(ui, egui::Slider::new(wipe, -1.0..=1.0).text("Wipe")).changed();
+                                changed |= Self::parameter_slider(ui, egui::Slider::new(soft, 0.0..=1.0).text("Soft")).changed();
                             }
                             SeanceSlotConfig::Bridge { thresh_dbfs, hyst_db, slew_ms } => {
-                                changed |= ui.add(egui::Slider::new(thresh_dbfs, -72.0..=0.0).text("Thresh dB")).changed();
-                                changed |= ui.add(egui::Slider::new(hyst_db, 0.0..=24.0).text("Hyst dB")).changed();
-                                changed |= ui.add(egui::Slider::new(slew_ms, 0.0..=250.0).text("Slew ms")).changed();
+                                changed |= Self::parameter_slider(ui, egui::Slider::new(thresh_dbfs, -72.0..=0.0).text("Threshold dB")).changed();
+                                changed |= Self::parameter_slider(ui, egui::Slider::new(hyst_db, 0.0..=24.0).text("Hysteresis dB")).changed();
+                                changed |= Self::parameter_slider(ui, egui::Slider::new(slew_ms, 0.0..=250.0).text("Slew ms")).changed();
                             }
                         }
                     });
@@ -2854,12 +3030,9 @@ impl PatchStudioUi {
                 rate_hz,
             } => {
                 ui.horizontal_wrapped(|ui| {
-                    changed |= ui
-                        .add(egui::Slider::new(&mut params.radius, 0.0..=0.97).text("Radius |q|"))
+                    changed |= Self::parameter_slider(ui, egui::Slider::new(&mut params.radius, 0.0..=0.97).text("Radius |q|"))
                         .changed();
-                    changed |= ui
-                        .add(
-                            egui::Slider::new(&mut params.angle_turns, 0.0..=1.0)
+                    changed |= Self::parameter_slider(ui, egui::Slider::new(&mut params.angle_turns, 0.0..=1.0)
                                 .text("Angle (turns)"),
                         )
                         .changed();
@@ -2886,8 +3059,7 @@ impl PatchStudioUi {
                                 .prefix("Span st "),
                         )
                         .changed();
-                    changed |= ui
-                        .add(egui::Slider::new(&mut params.thresh, 0.0..=1.0).text("Thresh"))
+                    changed |= Self::parameter_slider(ui, egui::Slider::new(&mut params.thresh, 0.0..=1.0).text("Thresh"))
                         .changed();
                     changed |= Self::clock_controls(ui, source, rate_hz);
                 });
@@ -2907,11 +3079,9 @@ impl PatchStudioUi {
                                 changed |= ui.selectable_value(family, f, f.label()).changed();
                             }
                         });
-                    changed |= ui
-                        .add(egui::Slider::new(shape, 0.0..=63.99).text("Shape"))
+                    changed |= Self::parameter_slider(ui, egui::Slider::new(shape, 0.0..=63.99).text("Shape"))
                         .changed();
-                    changed |= ui
-                        .add(egui::Slider::new(phase, -1.0..=1.0).text("Phase"))
+                    changed |= Self::parameter_slider(ui, egui::Slider::new(phase, -1.0..=1.0).text("Phase diffuse"))
                         .changed();
                     changed |= ui.add(egui::DragValue::new(seed).prefix("Seed ")).changed();
                     if *jump_bit != 0 && ui.button("Use Jump bit 0").clicked() {
@@ -2934,8 +3104,7 @@ impl PatchStudioUi {
                     ] {
                         changed |= ui.selectable_value(family, f, name).changed();
                     }
-                    changed |= ui
-                        .add(egui::Slider::new(shape, 0.0..=63.99).text("Shape"))
+                    changed |= Self::parameter_slider(ui, egui::Slider::new(shape, 0.0..=63.99).text("Shape"))
                         .changed();
                     changed |= ui
                         .add(egui::DragValue::new(b_word).prefix("B Word "))
@@ -2958,11 +3127,9 @@ impl PatchStudioUi {
                     changed |= ui
                         .checkbox(&mut params.clocked_adc, "Clocked S&H")
                         .changed();
-                    changed |= ui
-                        .add(egui::Slider::new(&mut params.adc_gain, -4.0..=4.0).text("ADC Gain"))
+                    changed |= Self::parameter_slider(ui, egui::Slider::new(&mut params.adc_gain, -4.0..=4.0).text("ADC Gain"))
                         .changed();
-                    changed |= ui
-                        .add(egui::Slider::new(&mut params.dac_gain, -4.0..=4.0).text("DAC Gain"))
+                    changed |= Self::parameter_slider(ui, egui::Slider::new(&mut params.dac_gain, -4.0..=4.0).text("DAC Gain"))
                         .changed();
                 });
             }
@@ -3223,15 +3390,12 @@ impl PatchStudioUi {
                 cap_scale,
             } => {
                 ui.horizontal_wrapped(|ui| {
-                    changed |= ui
-                        .add(
-                            egui::Slider::new(f_max_hz, 1.0..=20_000.0)
+                    changed |= Self::parameter_slider(ui, egui::Slider::new(f_max_hz, 1.0..=20_000.0)
                                 .logarithmic(true)
                                 .text("Range Hz"),
                         )
                         .changed();
-                    changed |= ui
-                        .add(egui::Slider::new(filter_kohm, 0.0..=100.0).text("Filter kΩ"))
+                    changed |= Self::parameter_slider(ui, egui::Slider::new(filter_kohm, 0.0..=100.0).text("Filter kΩ"))
                         .changed();
                     for (lbl, sc) in [("×0.1", 0.1), ("×1", 1.0), ("×10", 10.0)] {
                         if ui
@@ -3261,16 +3425,13 @@ impl PatchStudioUi {
                         });
                     changed |= ui.checkbox(mono, "Mono").changed();
                     if *mono {
-                        changed |= ui
-                            .add(
-                                egui::Slider::new(portamento_keys_s, 1.0..=3000.0)
+                        changed |= Self::parameter_slider(ui, egui::Slider::new(portamento_keys_s, 1.0..=3000.0)
                                     .logarithmic(true)
                                     .text("Porta keys/s"),
                             )
                             .changed();
                     }
-                    changed |= ui
-                        .add(egui::Slider::new(gain, 0.0..=2.0).text("Gain"))
+                    changed |= Self::parameter_slider(ui, egui::Slider::new(gain, 0.0..=2.0).text("Gain"))
                         .changed();
                 });
             }
@@ -3285,15 +3446,12 @@ impl PatchStudioUi {
                     changed |= ui
                         .add(egui::DragValue::new(bank).range(0..=3).prefix("Bank "))
                         .changed();
-                    changed |= ui
-                        .add(egui::Slider::new(clock_scale, 0.25..=2.0).text("Chip Clock"))
+                    changed |= Self::parameter_slider(ui, egui::Slider::new(clock_scale, 0.25..=2.0).text("Chip Clock"))
                         .changed();
-                    changed |= ui
-                        .add(egui::Slider::new(cutoff, 0.02..=1.0).text("K1/K2 Cutoff"))
+                    changed |= Self::parameter_slider(ui, egui::Slider::new(cutoff, 0.02..=1.0).text("K1/K2 Cutoff"))
                         .changed();
                     changed |= ui.checkbox(loop_on, "Loop").changed();
-                    changed |= ui
-                        .add(egui::Slider::new(gain, 0.0..=3.0).text("Gain"))
+                    changed |= Self::parameter_slider(ui, egui::Slider::new(gain, 0.0..=3.0).text("Gain"))
                         .changed();
                 });
             }
@@ -3306,21 +3464,16 @@ impl PatchStudioUi {
                 decay,
             } => {
                 ui.horizontal_wrapped(|ui| {
-                    changed |= ui
-                        .add(egui::Slider::new(wave_mix, 0.0..=1.0).text("Wave"))
+                    changed |= Self::parameter_slider(ui, egui::Slider::new(wave_mix, 0.0..=1.0).text("Wave"))
                         .changed();
-                    changed |= ui
-                        .add(egui::Slider::new(cutoff, 0.0..=1.0).text("Cutoff"))
+                    changed |= Self::parameter_slider(ui, egui::Slider::new(cutoff, 0.0..=1.0).text("Cutoff"))
                         .changed();
-                    changed |= ui
-                        .add(egui::Slider::new(resonance, 0.0..=1.0).text("Reso"))
+                    changed |= Self::parameter_slider(ui, egui::Slider::new(resonance, 0.0..=1.0).text("Reso"))
                         .changed();
-                    changed |= ui
-                        .add(egui::Slider::new(drive, 0.0..=1.0).text("Drive"))
+                    changed |= Self::parameter_slider(ui, egui::Slider::new(drive, 0.0..=1.0).text("Drive"))
                         .changed();
                     changed |= ui.checkbox(bandpass, "Bandpass").changed();
-                    changed |= ui
-                        .add(egui::Slider::new(decay, 0.02..=1.0).text("Decay"))
+                    changed |= Self::parameter_slider(ui, egui::Slider::new(decay, 0.02..=1.0).text("Decay"))
                         .changed();
                 });
             }
@@ -3366,11 +3519,9 @@ impl PatchStudioUi {
                         prefilter,
                     } = mode
                     {
-                        changed |= ui
-                            .add(egui::Slider::new(rate_hz, 2000.0..=32000.0).text("Hz"))
+                        changed |= Self::parameter_slider(ui, egui::Slider::new(rate_hz, 2000.0..=32000.0).text("Hz"))
                             .changed();
-                        changed |= ui
-                            .add(egui::Slider::new(jitter, 0.0..=1.0).text("Jitter"))
+                        changed |= Self::parameter_slider(ui, egui::Slider::new(jitter, 0.0..=1.0).text("Jitter"))
                             .changed();
                         changed |= ui.checkbox(ladder, "Ladder").changed();
                         changed |= ui.checkbox(prefilter, "Prefilter").changed();
@@ -3476,11 +3627,9 @@ impl PatchStudioUi {
                             .add(egui::DragValue::new(bits).range(4..=16).prefix("Bits "))
                             .changed();
                     }
-                    changed |= ui
-                        .add(egui::Slider::new(clock_hold, 0.0..=1.0).text("Clock Hold"))
+                    changed |= Self::parameter_slider(ui, egui::Slider::new(clock_hold, 0.0..=1.0).text("Clock Hold"))
                         .changed();
-                    changed |= ui
-                        .add(egui::Slider::new(drive, 0.2..=4.0).text("Drive"))
+                    changed |= Self::parameter_slider(ui, egui::Slider::new(drive, 0.2..=4.0).text("Drive"))
                         .changed();
                 });
             }
@@ -3520,8 +3669,7 @@ impl PatchStudioUi {
                     ] {
                         changed |= ui.selectable_value(source, src_m, lbl).changed();
                     }
-                    changed |= ui
-                        .add(egui::Slider::new(gain, 0.0..=2.0).text("Gain"))
+                    changed |= Self::parameter_slider(ui, egui::Slider::new(gain, 0.0..=2.0).text("Gain"))
                         .changed();
                     ui.add_enabled(false, egui::Button::new("Arm Loop Capture (not connected)"));
                     let _ = arm_latch;
@@ -3548,6 +3696,21 @@ impl PatchStudioUi {
         }
     }
 
+    // Reserve a whole control before laying out its nested horizontal slider.
+    // Without this, Slider discovers its label/value width after the wrapping
+    // row has placed it and can force the entire split panel to grow.
+    fn parameter_slider(ui: &mut egui::Ui, slider: egui::Slider<'_>) -> egui::Response {
+        let width = ui.max_rect().width().min(280.0).max(1.0);
+        ui.allocate_ui_with_layout(
+            egui::vec2(width, ui.spacing().interact_size.y),
+            egui::Layout::left_to_right(egui::Align::Center),
+            |ui| {
+                ui.spacing_mut().slider_width = (width - 175.0).clamp(40.0, 105.0);
+                ui.add(slider)
+            },
+        ).inner
+    }
+
     fn clock_controls(ui: &mut egui::Ui, source: &mut ClockSource, rate_hz: &mut f32) -> bool {
         let mut ch = false;
         egui::ComboBox::from_id_salt("bb_clk_src")
@@ -3564,9 +3727,7 @@ impl PatchStudioUi {
                 }
             });
         if matches!(*source, ClockSource::Auto | ClockSource::Internal) {
-            ch |= ui
-                .add(
-                    egui::Slider::new(rate_hz, 0.125..=2048.0)
+            ch |= Self::parameter_slider(ui, egui::Slider::new(rate_hz, 0.125..=2048.0)
                         .logarithmic(true)
                         .text("Hz"),
                 )
@@ -3579,6 +3740,242 @@ impl PatchStudioUi {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn studio_frame(
+        ctx: &egui::Context,
+        studio: &mut PatchStudioUi,
+        size: egui::Vec2,
+        events: Vec<egui::Event>,
+    ) -> (egui::FullOutput, StudioFrameActions, f32) {
+        let mut actions = StudioFrameActions::default();
+        let mut tracker_width = 0.0;
+        let output = ctx.run(egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+            events,
+            ..Default::default()
+        }, |ctx| {
+            if studio.layout != PatchLayoutMode::RightWindow {
+                studio.read_shortcut(ctx);
+            }
+            actions = studio.show(ctx, false, 120.0, &PatchTelemetry::default(),
+                &mut crate::bytebus_studio::StudioUi::default());
+            tracker_width = ctx.available_rect().width();
+            egui::CentralPanel::default().show(ctx, |ui| { ui.label("Tracker"); });
+        });
+        (output, actions, tracker_width)
+    }
+
+    fn pointer(pos: egui::Pos2, pressed: bool) -> Vec<egui::Event> {
+        vec![egui::Event::PointerMoved(pos), egui::Event::PointerButton {
+            pos, button: egui::PointerButton::Primary, pressed,
+            modifiers: egui::Modifiers::NONE,
+        }]
+    }
+
+    fn label_rect(output: &egui::FullOutput, label: &str) -> egui::Rect {
+        output.shapes.iter().find_map(|shape| match &shape.shape {
+            egui::Shape::Text(text) if text.galley.job.text == label => {
+                Some(egui::Rect::from_min_size(text.pos, text.galley.size()))
+            }
+            _ => None,
+        }).unwrap_or_else(|| panic!("missing label {label}"))
+    }
+
+    #[test]
+    fn selecting_modules_preserves_split_width_and_tracker_budget() {
+        for width in [800.0, 1024.0, 1280.0, 1920.0] {
+            let ctx = egui::Context::default();
+            let mut studio = PatchStudioUi { layout: PatchLayoutMode::RightSplit, ..Default::default() };
+            let size = egui::vec2(width, 840.0);
+            let mut baseline = 0.0;
+            for _ in 0..3 {
+                baseline = studio_frame(&ctx, &mut studio, size, Vec::new()).2;
+            }
+            for graph in [
+                PatchGraph::preset_seance_spectral_feedback(),
+                PatchGraph::preset_namagiri_k2000_phrase(),
+                PatchGraph::preset_genesis_1996_crt(),
+                PatchGraph::preset_nlc_cmos_polyrhythm(),
+            ] {
+                studio.graph = graph;
+                for index in 0..usize::from(graph.node_count) {
+                    studio.selected_node = Some(graph.nodes[index].id);
+                    for _ in 0..3 {
+                        let (_, actions, tracker_width) = studio_frame(&ctx, &mut studio, size, Vec::new());
+                        assert!(!actions.graph_changed, "render changed node {}", graph.nodes[index].id);
+                        assert!((baseline - tracker_width).abs() < 1.0,
+                            "width={width}, module={:?}, before={baseline}, after={tracker_width}", graph.nodes[index].module);
+                        if width >= 1024.0 {
+                            assert!(tracker_width >= 609.0, "tracker width {tracker_width}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn canvas_navigation_is_view_only_and_fit_contains_the_patch() {
+        let ctx = egui::Context::default();
+        let mut studio = PatchStudioUi {
+            layout: PatchLayoutMode::RightSplit,
+            graph: PatchGraph::preset_seance_spectral_feedback(),
+            selected_node: Some(1),
+            ..Default::default()
+        };
+        let saved = studio.snapshot();
+        let size = egui::vec2(1280.0, 840.0);
+        for action in [CanvasAction::Fit, CanvasAction::Zoom(1.25), CanvasAction::ActualSize, CanvasAction::Focus, CanvasAction::Fit] {
+            studio.canvas_action = action;
+            let (_, actions, _) = studio_frame(&ctx, &mut studio, size, Vec::new());
+            assert!(!actions.graph_changed);
+            assert_eq!(studio.snapshot(), saved);
+            assert!(studio.scene_rect.is_finite() && studio.scene_rect.is_positive());
+        }
+        let bounds = egui::Rect::from_min_size(egui::Pos2::ZERO, studio.canvas_extent());
+        assert!(studio.scene_rect.contains_rect(bounds));
+    }
+
+    #[test]
+    fn zoomed_canvas_keeps_port_hits_wire_preview_and_node_drag_aligned() {
+        let ctx = egui::Context::default();
+        let mut studio = PatchStudioUi { layout: PatchLayoutMode::RightSplit, ..Default::default() };
+        studio.graph.node_count = 1;
+        studio.graph.nodes[0].id = 1;
+        studio.graph.nodes[0].pos = [260.0, 100.0];
+        studio.graph.nodes[0].module = PatchModule::Seance {
+            size: FftSize::S2048, seed: 0, mix: 1.0,
+            slots: [SeanceSlotConfig::Off; 4],
+        };
+        let size = egui::vec2(1280.0, 840.0);
+        let mut output = studio_frame(&ctx, &mut studio, size, Vec::new()).0;
+        for _ in 0..3 { output = studio_frame(&ctx, &mut studio, size, Vec::new()).0; }
+        assert!(studio.view_scale < 0.7);
+
+        // Connect a tracker source to the module using the rendered positions.
+        let source = label_rect(&output, "A").center();
+        for down in [true, false] { studio_frame(&ctx, &mut studio, size, pointer(source, down)); }
+        assert_eq!(studio.pending_wire, Some(PendingWire::FromSource(PatchSource::LaneAudio(0), SignalKind::Audio)));
+        let label = label_rect(&output, "In A");
+        let dest = egui::pos2(label.left() - 8.0 * studio.view_scale, label.center().y);
+        let (preview, _, _) = studio_frame(&ctx, &mut studio, size, vec![egui::Event::PointerMoved(dest)]);
+        let end = preview.shapes.iter().rev().find_map(|shape| match &shape.shape {
+            egui::Shape::CubicBezier(curve) => Some(curve.points[3]),
+            _ => None,
+        }).expect("pending cable preview");
+        assert!((end - dest).length() < 0.5, "wire ended at {end:?}, cursor {dest:?}");
+        for down in [true, false] { studio_frame(&ctx, &mut studio, size, pointer(dest, down)); }
+        assert_eq!(studio.graph.cable_count, 1);
+        assert_eq!(studio.graph.cables[0].dest, PatchDest::NodeIn { node_id: 1, port: 0 });
+
+        let output = studio_frame(&ctx, &mut studio, size, Vec::new()).0;
+        let header = label_rect(&output, "SEANCE #1").center();
+        let old_position = studio.graph.nodes[0].pos;
+        let old_view = studio.scene_rect;
+        let zoom = studio.view_scale;
+        studio_frame(&ctx, &mut studio, size, pointer(header, true));
+        let moved = header + egui::vec2(36.0, 12.0);
+        let (_, actions, _) = studio_frame(&ctx, &mut studio, size, vec![egui::Event::PointerMoved(moved)]);
+        assert!(actions.graph_changed);
+        studio_frame(&ctx, &mut studio, size, pointer(moved, false));
+        assert!((studio.graph.nodes[0].pos[0] - old_position[0] - 36.0 / zoom).abs() < 1.0);
+        assert!((studio.graph.nodes[0].pos[1] - old_position[1] - 12.0 / zoom).abs() < 1.0);
+        assert_eq!(studio.scene_rect, old_view, "node drag must not also pan the view");
+    }
+
+    #[test]
+    fn detached_view_accepts_transport_and_layout_shortcuts() {
+        let key = |key, modifiers| egui::Event::Key {
+            key, physical_key: None, pressed: true, repeat: false, modifiers,
+        };
+        for modifiers in [egui::Modifiers::NONE, egui::Modifiers::SHIFT] {
+            let ctx = egui::Context::default();
+            let mut studio = PatchStudioUi { layout: PatchLayoutMode::RightWindow, ..Default::default() };
+            let size = egui::vec2(1280.0, 840.0);
+            studio_frame(&ctx, &mut studio, size, Vec::new());
+            let (_, transport, _) = studio_frame(&ctx, &mut studio, size, vec![key(egui::Key::Space, modifiers)]);
+            if modifiers.shift { assert!(transport.play_from_cursor); } else { assert!(transport.toggle_play); }
+            studio_frame(&ctx, &mut studio, size, vec![key(egui::Key::F8, modifiers)]);
+            assert_eq!(studio.layout, PatchLayoutMode::Off);
+        }
+    }
+
+    fn tap_key(key: egui::Key, modifiers: egui::Modifiers) -> Vec<egui::Event> {
+        [true, false].into_iter().map(|pressed| egui::Event::Key {
+            key, physical_key: None, pressed, repeat: false, modifiers,
+        }).collect()
+    }
+
+    fn open_starter_menu(ctx: &egui::Context, studio: &mut PatchStudioUi, size: egui::Vec2) {
+        let mut output = studio_frame(ctx, studio, size, Vec::new()).0;
+        for _ in 0..3 { output = studio_frame(ctx, studio, size, Vec::new()).0; }
+        let button = label_rect(&output, "Starter Patches").center();
+        for down in [true, false] { studio_frame(ctx, studio, size, pointer(button, down)); }
+        let output = studio_frame(ctx, studio, size, Vec::new()).0;
+        label_rect(&output, "1 · OTIS × Séance Spectral Byte Feedback");
+    }
+
+    #[test]
+    fn palette_menu_captures_layout_and_detached_transport_shortcuts_until_closed() {
+        let size = egui::vec2(1280.0, 840.0);
+        for layout in [PatchLayoutMode::RightSplit, PatchLayoutMode::RightWindow] {
+            for modifiers in [egui::Modifiers::NONE, egui::Modifiers::SHIFT] {
+                let ctx = egui::Context::default();
+                let mut studio = PatchStudioUi { layout, ..Default::default() };
+                open_starter_menu(&ctx, &mut studio, size);
+                // These two generic focus queries miss egui 0.31 menu bars.
+                assert!(!ctx.wants_keyboard_input());
+                assert!(!ctx.memory(|m| m.any_popup_open()));
+                for key in [egui::Key::F8, egui::Key::Space] {
+                    let (output, actions, _) = studio_frame(&ctx, &mut studio, size, tap_key(key, modifiers));
+                    assert_eq!(studio.layout, layout, "{key:?} escaped the palette menu");
+                    assert!(!actions.toggle_play && !actions.play_from_cursor);
+                    assert!(!actions.graph_changed);
+                    label_rect(&output, "1 · OTIS × Séance Spectral Byte Feedback");
+                }
+                studio_frame(&ctx, &mut studio, size, tap_key(egui::Key::Escape, egui::Modifiers::NONE));
+                if layout == PatchLayoutMode::RightWindow {
+                    let (_, actions, _) = studio_frame(&ctx, &mut studio, size, tap_key(egui::Key::Space, modifiers));
+                    assert_eq!(actions.toggle_play, !modifiers.shift);
+                    assert_eq!(actions.play_from_cursor, modifiers.shift);
+                }
+                studio_frame(&ctx, &mut studio, size, tap_key(egui::Key::F8, modifiers));
+                assert_eq!(studio.layout, if layout == PatchLayoutMode::RightWindow {
+                    PatchLayoutMode::Off
+                } else {
+                    PatchLayoutMode::RightWindow
+                });
+            }
+        }
+    }
+
+    #[test]
+    fn hidden_or_stale_palette_does_not_reopen_or_capture_shortcuts() {
+        let ctx = egui::Context::default();
+        let size = egui::vec2(1280.0, 840.0);
+        let mut studio = PatchStudioUi { layout: PatchLayoutMode::RightSplit, ..Default::default() };
+        open_starter_menu(&ctx, &mut studio, size);
+        studio.layout = PatchLayoutMode::Off;
+        studio_frame(&ctx, &mut studio, size, Vec::new());
+        studio.layout = PatchLayoutMode::RightSplit;
+        studio_frame(&ctx, &mut studio, size, tap_key(egui::Key::F8, egui::Modifiers::NONE));
+        assert_eq!(studio.layout, PatchLayoutMode::RightWindow);
+
+        studio.layout = PatchLayoutMode::RightSplit;
+        open_starter_menu(&ctx, &mut studio, size);
+        // A modal can omit the entire workspace for several frames.
+        for _ in 0..3 {
+            let _ = ctx.run(egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+                ..Default::default()
+            }, |ctx| { egui::CentralPanel::default().show(ctx, |ui| { ui.label("Modal workspace"); }); });
+        }
+        let output = studio_frame(&ctx, &mut studio, size, Vec::new()).0;
+        assert!(!output.shapes.iter().any(|shape| matches!(&shape.shape,
+            egui::Shape::Text(text) if text.galley.job.text == "1 · OTIS × Séance Spectral Byte Feedback")));
+        studio_frame(&ctx, &mut studio, size, tap_key(egui::Key::F8, egui::Modifiers::NONE));
+        assert_eq!(studio.layout, PatchLayoutMode::RightWindow);
+    }
 
     #[test]
     fn patch_settings_roundtrip_all_flagship_presets_losslessly() {

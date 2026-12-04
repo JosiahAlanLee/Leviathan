@@ -32,6 +32,7 @@ struct FileDialog {
 pub struct ProjectUi {
     current: Option<PathBuf>,
     dialog: Option<FileDialog>,
+    menu_bar_id: Option<egui::Id>,
     status: String,
     failed: bool,
 }
@@ -60,6 +61,7 @@ impl ProjectUi {
     ) -> Option<ProjectAction> {
         let mut action = None;
         ui.horizontal_wrapped(|ui| {
+            self.menu_bar_id = Some(ui.id());
             let modals_clear =
                 self.dialog.is_none() && !export.dialog_open() && !heavy.dialog_open();
             let (open, save_as, save) = if modals_clear {
@@ -73,12 +75,18 @@ impl ProjectUi {
             } else {
                 (false, false, false)
             };
-            let open_clicked = ui.button("Open…").on_hover_text("Ctrl/Cmd+O").clicked();
+            ui.strong("LEVIATHAN");
+            let mut open_clicked = false;
+            let mut save_as_clicked = false;
+            ui.menu_button("File", |ui| {
+                open_clicked = ui.button("Open…").on_hover_text("Ctrl/Cmd+O").clicked();
+                save_as_clicked = ui.button("Save As…")
+                    .on_hover_text("Ctrl/Cmd+Shift+S").clicked();
+                if open_clicked || save_as_clicked {
+                    ui.close_menu();
+                }
+            });
             let save_clicked = ui.button("Save").on_hover_text("Ctrl/Cmd+S").clicked();
-            let save_as_clicked = ui
-                .button("Save As…")
-                .on_hover_text("Ctrl/Cmd+Shift+S")
-                .clicked();
             if open || open_clicked {
                 self.choose(FileOperation::Open);
             } else if save_as || save_as_clicked {
@@ -90,6 +98,14 @@ impl ProjectUi {
                     self.choose(FileOperation::Save);
                 }
             }
+            ui.separator();
+            let name = self.current.as_ref()
+                .and_then(|path| path.file_name())
+                .map(|name| name.to_string_lossy())
+                .unwrap_or_else(|| "Untitled session".into());
+            ui.label(name);
+            ui.separator();
+            // Job progress and completion/errors stay visible without opening File.
             let available = self.dialog.is_none() && !export.dialog_open() && !heavy.dialog_open();
             export.toolbar(ui, available);
             heavy.toolbar(ui, available);
@@ -106,6 +122,10 @@ impl ProjectUi {
 
     pub fn dialog_open(&self) -> bool {
         self.dialog.is_some()
+    }
+
+    pub fn menu_open(&self, ctx: &egui::Context) -> bool {
+        self.menu_bar_id.is_some_and(|id| egui::menu::BarState::load(ctx, id).is_some())
     }
 
     pub fn show_dialog(&mut self, ctx: &egui::Context) -> Option<ProjectAction> {

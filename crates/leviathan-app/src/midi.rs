@@ -437,8 +437,13 @@ impl MidiControls {
         if let Some(error) = &self.error {
             ui.colored_label(ui.visuals().error_fg_color, error);
         }
+        self.request_repaint(ui.ctx());
+    }
+
+    /// Keep UI recording responsive while the device menu is closed.
+    pub fn request_repaint(&self, ctx: &egui::Context) {
         if self.active.is_some() {
-            ui.ctx().request_repaint_after(Duration::from_millis(10));
+            ctx.request_repaint_after(Duration::from_millis(10));
         }
     }
 

@@ -42,10 +42,12 @@ mod tablet_ui;
 #[cfg(any(target_os = "android", test))]
 mod system_bars;
 mod tracker_edit;
+mod tracker_grid;
 mod tracker_keys;
 mod visual_sampler;
 mod wav;
 mod workflow_ui;
+mod ui_style;
 
 use std::sync::Arc;
 
@@ -212,6 +214,7 @@ struct LeviathanApp {
     selected_pattern: usize,
     chain: PatternChain,
     project_ui: ProjectUi,
+    menu_bar_ids: [Option<egui::Id>; 3],
     export_ui: ExportUi,
     heavy_ui: HeavyExportUi,
     gen_ui: GenUi,
@@ -319,6 +322,7 @@ impl LeviathanApp {
             Recorder,
         ) -> Result<(cpal::Stream, String), String>,
     ) -> Self {
+        ui_style::configure(&cc.egui_ctx);
         let viewport = FeedbackViewport::new(cc);
 
         let initial_pattern = starter_electro_pattern();
@@ -355,6 +359,7 @@ impl LeviathanApp {
             selected_pattern: 0,
             chain: PatternChain::default(),
             project_ui: ProjectUi::default(),
+            menu_bar_ids: [None; 3],
             export_ui: ExportUi::default(),
             heavy_ui: HeavyExportUi::default(),
             gen_ui: GenUi::default(),
@@ -1933,8 +1938,13 @@ impl eframe::App for LeviathanApp {
         let selected = self.selected_pattern;
         let previous_audible = self.lane_mix.audible_mask();
         let previous_channels = self.lane_mix.channels;
-        let editor_has_keys =
-            !modal_open && !ctx.wants_keyboard_input() && !ctx.memory(|m| m.any_popup_open());
+        // egui 0.31 menus keep their own BarState, separate from Memory::popup.
+        let menu_open = self.project_ui.menu_open(ctx)
+            || self.patch_studio_ui.menu_open(ctx)
+            || self.menu_bar_ids.iter().flatten()
+                .any(|id| egui::menu::BarState::load(ctx, *id).is_some());
+        let editor_has_keys = !modal_open && !menu_open
+            && !ctx.wants_keyboard_input() && !ctx.memory(|m| m.any_popup_open());
         if editor_has_keys {
             self.deck.read_shortcuts(ctx);
             if self.patch_studio_ui.read_shortcut(ctx) {
@@ -2025,12 +2035,11 @@ impl eframe::App for LeviathanApp {
 
         egui::TopBottomPanel::top("transport_bar").show(ctx, |ui| {
             ui.horizontal_wrapped(|ui| {
-                ui.heading("LEVIATHAN");
+                self.menu_bar_ids[0] = Some(ui.id());
                 #[cfg(target_os = "android")]
                 if self._audio_stream.is_none() && ui.button("Enable audio").clicked() {
                     self.start_diagnostic_audio();
                 }
-                ui.separator();
                 let (label, tip) = if self.playing {
                     ("Pause", "Pause transport at its current position (Space)")
                 } else {
@@ -2067,13 +2076,30 @@ impl eframe::App for LeviathanApp {
                 }
                 ui.separator();
                 let follow = self.midi.follow_clock;
-                self.midi.draw(ui);
+                let midi_label = if self.midi.record_armed { "MIDI · REC" } else { "MIDI" };
+                ui.menu_button(midi_label, |ui| self.midi.draw(ui));
                 if self.midi.follow_clock != follow {
                     let follow = self.midi.follow_clock;
                     self.send_audio(AudioCommand::SetMidiClockFollow(follow));
                 }
+                self.midi.request_repaint(ctx);
                 ui.separator();
-                ui.small(&self.audio_status);
+                let audio_ready = self._audio_stream.is_some();
+                let (label, color) = if audio_ready {
+                    ("Audio ready", ui.visuals().text_color())
+                } else {
+                    ("Audio unavailable", ui.visuals().warn_fg_color)
+                };
+                ui.menu_button(egui::RichText::new(label).color(color), |ui| {
+                    ui.set_max_width(360.0);
+                    ui.label(&self.audio_status);
+                    if !audio_ready {
+                        ui.separator();
+                        ui.label("The transport display can run without an audio output.");
+                    }
+                }).response.on_hover_text(&self.audio_status);
+                ui.separator();
+                self.master_meters.draw(ui, now);
             });
         });
 
@@ -2081,26 +2107,23 @@ impl eframe::App for LeviathanApp {
         let selected = self.selected_pattern;
         egui::TopBottomPanel::top("telemetry").show(ctx, |ui| {
             ui.horizontal_wrapped(|ui| {
-                workflow_ui::transport_status(
+                self.menu_bar_ids[1] = Some(ui.id());
+                // Optional Chain/Queued labels must not change later menu IDs.
+                ui.scope(|ui| workflow_ui::transport_status(
                     ui,
                     selected,
                     self.latest_song,
                     self.playing,
                     self.transport_position,
-                );
-                ui.separator();
-                self.master_meters.draw(ui, now);
+                ));
                 ui.separator();
                 ui.horizontal(|ui| {
                     workflow_ui::bytebus_status(ui, &self.latest_cv, self.routed_byte)
                 });
                 ui.separator();
-                self.sound_link.draw_controls(ui);
+                ui.menu_button(self.sound_link.menu_label(), |ui| self.sound_link.draw_controls(ui));
                 self.bytebus_lan.draw(ui);
                 self.bytebus_studio.draw(ui);
-                if self.patch_studio_ui.draw_toolbar_controls(ui) {
-                    self.deck = Deck::Grid;
-                }
                 ui.separator();
                 if let Some(preview) = preview {
                     if ui
@@ -2130,7 +2153,12 @@ impl eframe::App for LeviathanApp {
 
         egui::TopBottomPanel::top("deck_bar").show(ctx, |ui| {
             ui.horizontal_wrapped(|ui| {
+                self.menu_bar_ids[2] = Some(ui.id());
                 self.deck.draw_tabs(ui);
+                ui.separator();
+                if self.patch_studio_ui.draw_toolbar_controls(ui) {
+                    self.deck = Deck::Grid;
+                }
                 #[cfg(target_os = "android")]
                 if let Some(orientation) = &self.android_orientation {
                     ui.separator();
@@ -2177,16 +2205,29 @@ impl eframe::App for LeviathanApp {
 
         #[cfg(any(target_os = "android", test))]
         if landscape_rails {
-            egui::TopBottomPanel::bottom("landscape_thumb_rails").show(ctx, |ui| {
-                ui.add_enabled_ui(!modal_open, |ui| self.draw_landscape_rails(ui, selected));
-            });
+            let rail_height = 48.0
+                + egui::Frame::side_top_panel(&ctx.style()).inner_margin.sum().y;
+            egui::TopBottomPanel::bottom("landscape_thumb_rails")
+                .min_height(rail_height)
+                .show(ctx, |ui| {
+                    ui.add_enabled_ui(!modal_open, |ui| self.draw_landscape_rails(ui, selected));
+                });
         }
 
         #[cfg(any(target_os = "android", test))]
         if portrait && !waveform_deck {
-            egui::TopBottomPanel::bottom("portrait_note_keys").show(ctx, |ui| {
-                ui.add_enabled_ui(!modal_open, |ui| self.draw_touch_notes(ui, selected, true));
-            });
+            // Reserve the octave row and both note rows on the first frame;
+            // the bottom panel's one-row default would clip the keyboard until
+            // a later sizing pass. Insets are already applied to the context.
+            let style = ctx.style();
+            let keyboard_height = 36.0 + 2.0 * 44.0
+                + 2.0 * style.spacing.item_spacing.y
+                + egui::Frame::side_top_panel(&style).inner_margin.sum().y;
+            egui::TopBottomPanel::bottom("portrait_note_keys")
+                .min_height(keyboard_height)
+                .show(ctx, |ui| {
+                    ui.add_enabled_ui(!modal_open, |ui| self.draw_touch_notes(ui, selected, true));
+                });
         }
 
         if !modal_open {
@@ -2222,8 +2263,12 @@ impl eframe::App for LeviathanApp {
 
         let mut song_action = None;
         if self.deck != Deck::Grid && !waveform_deck {
+            let workspace = ctx.available_rect();
+            let drawer = !touch_layout
+                && (self.patch_studio_ui.layout == patch_studio_ui::PatchLayoutMode::RightSplit
+                    || workspace.width() < 950.0);
             let draw_deck = |ui: &mut egui::Ui| {
-                let scroll = if portrait {
+                let scroll = if portrait || drawer {
                     egui::ScrollArea::both()
                 } else {
                     egui::ScrollArea::vertical()
@@ -2258,9 +2303,22 @@ impl eframe::App for LeviathanApp {
                     });
             };
             if portrait {
-                let height = (screen.height() * 0.24).clamp(100.0, 270.0);
+                // Touch keys and safe-area insets have already reserved their
+                // space. Keep the tracker header and rows visible above this deck.
+                let max_height = (ctx.available_rect().height() - 260.0).max(80.0);
+                let height = (screen.height() * 0.24).clamp(100.0, 270.0).min(max_height);
                 egui::TopBottomPanel::bottom("portrait_workflow_deck")
                     .exact_height(height)
+                    .show(ctx, draw_deck);
+            } else if drawer {
+                // The patch panel already owns the right side. Keep context
+                // controls below the tracker instead of reserving a third column.
+                let max_height = (workspace.height() - 170.0).max(100.0);
+                let height = (workspace.height() * 0.34).clamp(140.0, 250.0).min(max_height);
+                egui::TopBottomPanel::bottom("tracker_context_drawer")
+                    .resizable(true)
+                    .default_height(height)
+                    .height_range(100.0..=max_height)
                     .show(ctx, draw_deck);
             } else {
                 let width = (screen.width() * 0.35).clamp(320.0, 420.0);
@@ -2395,218 +2453,7 @@ impl eframe::App for LeviathanApp {
             });
             ui.separator();
 
-            let cur_lane = self.cursor.lane;
-            let cur_row = self.cursor.row;
-            let cur_col = self.cursor.column;
-            let scroll_to_cursor = std::mem::take(&mut self.cursor.moved_this_frame);
-            let sel_rect = self.cursor.active_rect();
-            let pat_len = self.patterns[selected].length;
-
-            let lane_width = ((ui.available_width() - 36.0
-                - ui.spacing().item_spacing.x * NUM_LANES as f32) / NUM_LANES as f32)
-                .max(36.0).floor();
-            egui::ScrollArea::both().id_salt("tracker_scroll").show(ui, |ui| {
-                egui::Grid::new("score_v3_grid")
-                    .striped(true)
-                    .min_col_width(if portrait { 0.0 } else { 75.0 })
-                    .show(ui, |ui| {
-                        ui.monospace("ROW");
-                        for (lane, patch) in self.lane_patches.iter().enumerate() {
-                            let name = format!("{} {}", lane + 1, patch.machine.short_name());
-                            if portrait {
-                                let button = egui::Button::new(egui::RichText::new(&name).monospace())
-                                    .truncate().selected(lane == cur_lane);
-                                if ui.add_sized([lane_width, 28.0], button)
-                                    .on_hover_text(&name).clicked()
-                                {
-                                    self.cursor.select(lane, cur_row, SubColumn::Note, false);
-                                }
-                            } else {
-                                self.lane_mix.header(ui, &name, lane);
-                            }
-                        }
-                        ui.end_row();
-
-                        let active_row = self.transport_position.1;
-                        for row in 0..ROWS_PER_PATTERN {
-                            let row_prefix = if self.playing
-                                && self.latest_song.pattern == selected
-                                && row == active_row
-                            {
-                                format!("> {:02X}", row)
-                            } else {
-                                format!("  {:02X}", row)
-                            };
-                            let mut row_rt = egui::RichText::new(row_prefix).monospace();
-                            if row >= pat_len {
-                                row_rt = row_rt.color(egui::Color32::from_rgb(90, 95, 105));
-                            }
-                            let row_label = ui.label(row_rt);
-                            if !scroll_to_cursor && follow_row == Some(row) {
-                                let x = ui.clip_rect().center().x;
-                                ui.scroll_to_rect(
-                                    egui::Rect::from_min_max(
-                                        egui::pos2(x, row_label.rect.top()),
-                                        egui::pos2(x, row_label.rect.bottom()),
-                                    ),
-                                    None,
-                                );
-                            }
-
-                            for lane in 0..NUM_LANES {
-                                let cell = self.patterns[selected].lanes[lane][row];
-                                let mark = inspector_ui::step_marker(&cell);
-                                let note_str = if cell.active {
-                                    if cell.air {
-                                        format!("AIR{mark}")
-                                    } else {
-                                        format!("{}{mark}", midi_label(cell.midi))
-                                    }
-                                } else {
-                                    format!("---{mark}")
-                                };
-                                if portrait {
-                                    let here = cur_lane == lane && cur_row == row;
-                                    let tone = if row >= pat_len || !cell.active {
-                                        egui::Color32::from_rgb(125, 130, 140)
-                                    } else {
-                                        egui::Color32::from_rgb(220, 235, 255)
-                                    };
-                                    let button = egui::Button::new(
-                                        egui::RichText::new(note_str).monospace().color(tone),
-                                    ).truncate().selected(here || (sel_rect.is_multi_cell()
-                                        && sel_rect.contains(lane, row)));
-                                    let response = ui.add_sized([lane_width, 30.0], button);
-                                    if response.clicked() {
-                                        self.cursor.select(lane, row, SubColumn::Note,
-                                            ui.input(|i| i.modifiers.shift));
-                                    }
-                                    if response.double_clicked() && row < pat_len {
-                                        self.histories[selected]
-                                            .record_before_edit(&self.patterns[selected]);
-                                        let note = &mut self.patterns[selected].lanes[lane][row];
-                                        note.active = !note.active;
-                                        let cell = *note;
-                                        self.send_audio(AudioCommand::SetCell {
-                                            pattern: selected, lane, row, cell,
-                                        });
-                                    }
-                                    if here && scroll_to_cursor {
-                                        response.scroll_to_me(None);
-                                    }
-                                    continue;
-                                }
-                                let vel_str = if cell.active {
-                                    format!("{:02X}", cell.velocity)
-                                } else {
-                                    "--".to_string()
-                                };
-
-                                let is_note_cur = cur_lane == lane
-                                    && cur_row == row
-                                    && cur_col == SubColumn::Note;
-                                let is_vel_cur = cur_lane == lane
-                                    && cur_row == row
-                                    && cur_col == SubColumn::Velocity;
-                                let in_block =
-                                    sel_rect.is_multi_cell() && sel_rect.contains(lane, row);
-
-                                let mut note_rt = egui::RichText::new(note_str)
-                                    .monospace()
-                                    .color(if in_block {
-                                        egui::Color32::from_rgb(245, 250, 255)
-                                    } else if row >= pat_len {
-                                        egui::Color32::from_rgb(90, 95, 105)
-                                    } else if cell.active {
-                                        egui::Color32::from_rgb(220, 235, 255)
-                                    } else {
-                                        egui::Color32::from_rgb(125, 130, 140)
-                                    });
-                                let mut vel_rt = egui::RichText::new(vel_str)
-                                    .monospace()
-                                    .color(if in_block {
-                                        egui::Color32::from_rgb(175, 240, 205)
-                                    } else if row >= pat_len {
-                                        egui::Color32::from_rgb(80, 85, 95)
-                                    } else if cell.active {
-                                        egui::Color32::from_rgb(130, 215, 175)
-                                    } else {
-                                        egui::Color32::from_rgb(105, 110, 120)
-                                    });
-                                if in_block {
-                                    let block_bg = egui::Color32::from_rgba_unmultiplied(
-                                        45, 105, 180, 110,
-                                    );
-                                    note_rt = note_rt.background_color(block_bg);
-                                    vel_rt = vel_rt.background_color(block_bg);
-                                }
-
-                                ui.horizontal(|ui| {
-                                    ui.spacing_mut().item_spacing.x = 2.0_f32;
-                                    let shift_held = ui.input(|i| i.modifiers.shift);
-                                    let r_note = ui.selectable_label(is_note_cur, note_rt);
-                                    if r_note.clicked() {
-                                        self.cursor.select(
-                                            lane,
-                                            row,
-                                            SubColumn::Note,
-                                            shift_held,
-                                        );
-                                    }
-                                    if r_note.double_clicked() {
-                                        self.histories[selected]
-                                            .record_before_edit(&self.patterns[selected]);
-                                        let target =
-                                            &mut self.patterns[selected].lanes[lane][row];
-                                        target.active = !target.active;
-                                        let updated = *target;
-                                        self.send_audio(AudioCommand::SetCell {
-                                            pattern: selected,
-                                            lane,
-                                            row,
-                                            cell: updated,
-                                        });
-                                    }
-                                    if is_note_cur && scroll_to_cursor {
-                                        r_note.scroll_to_me(None);
-                                    }
-
-                                    let mut r_vel = ui.selectable_label(is_vel_cur, vel_rt);
-                                    if cell.active {
-                                        r_vel = r_vel.on_hover_ui(|ui| {
-                                            ui.label(format!("MIDI velocity {}", cell.velocity));
-                                            let machine = MachineKind::from_patch_and_lock(
-                                                &self.lane_patches[lane],
-                                                &cell.lock,
-                                            );
-                                            if machine == MachineKind::OtisKit {
-                                                ui.label(format!(
-                                                    "Kit hit gain · {}",
-                                                    param_ui::format_kit_velocity(
-                                                        cell.velocity,
-                                                        self.instruments.kit.lanes[lane].velocity,
-                                                    )
-                                                ));
-                                            }
-                                        });
-                                    }
-                                    if r_vel.clicked() {
-                                        self.cursor.select(
-                                            lane,
-                                            row,
-                                            SubColumn::Velocity,
-                                            shift_held,
-                                        );
-                                    }
-                                    if is_vel_cur && scroll_to_cursor {
-                                        r_vel.scroll_to_me(None);
-                                    }
-                                });
-                            }
-                            ui.end_row();
-                        }
-                    });
-            });
+            self.draw_tracker_grid(ui, selected, portrait, follow_row);
             midi_file
         });
         if let Some(action) = tracker.inner {
@@ -2826,6 +2673,7 @@ pub fn run_desktop() -> eframe::Result<()> {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([1280.0, 840.0])
+            .with_min_inner_size([640.0, 480.0])
             .with_drag_and_drop(true),
         ..eframe::NativeOptions::default()
     };
@@ -2945,6 +2793,44 @@ mod tests {
         LeviathanApp::with_audio(&cc, |_, _, _, _, _| Err("Offline test clock".to_string()))
     }
 
+    #[test]
+    fn context_drawer_preserves_tracker_columns_with_split_and_narrow_windows() {
+        for (size, split) in [
+            (egui::vec2(1280.0, 840.0), true),
+            (egui::vec2(1024.0, 768.0), true),
+            (egui::vec2(800.0, 600.0), false),
+        ] {
+            for (deck, inspector_label) in [(Deck::Voice, "Step Lock"), (Deck::Mixer, "Lane Mixer")] {
+                let ctx = egui::Context::default();
+                let mut app = offline_app(&ctx);
+                app.deck = deck;
+                if split {
+                    app.patch_studio_ui.layout = patch_studio_ui::PatchLayoutMode::RightSplit;
+                }
+                for _ in 0..3 {
+                    frame_at(&ctx, &mut app, size, Vec::new());
+                }
+                let output = frame_at(&ctx, &mut app, size, Vec::new());
+                let visible_text = |label: &str| {
+                    output.shapes.iter().find_map(|shape| match &shape.shape {
+                        egui::Shape::Text(text) if text.galley.text() == label => {
+                            let rect = text.visual_bounding_rect();
+                            assert!(shape.clip_rect.contains_rect(rect), "{label} clipped at {size:?}, {deck:?}");
+                            Some(rect)
+                        }
+                        _ => None,
+                    }).unwrap_or_else(|| panic!("Missing {label} at {size:?}, {deck:?}"))
+                };
+                let first = visible_text(&format!("1 {}", app.lane_patches[0].machine.short_name()));
+                let last = visible_text(&format!("6 {}", app.lane_patches[5].machine.short_name()));
+                let inspector = visible_text(inspector_label);
+                assert!(first.right() < last.left());
+                assert!((first.top() - last.top()).abs() < 1.0);
+                assert!(inspector.top() > last.bottom() + 80.0, "Inspector must be below the tracker");
+            }
+        }
+    }
+
     fn click_text(ctx: &egui::Context, app: &mut LeviathanApp, label: &str) {
         let output = frame(ctx, app, Vec::new());
         let position = output
@@ -2965,6 +2851,74 @@ mod tests {
         };
         frame(ctx, app, vec![Event::PointerMoved(position), pointer(true)]);
         frame(ctx, app, vec![pointer(false)]);
+    }
+
+    #[test]
+    fn audio_status_details_open_on_click_without_hover() {
+        let ctx = egui::Context::default();
+        let mut app = offline_app(&ctx);
+        click_text(&ctx, &mut app, "Audio unavailable");
+        let output = frame(&ctx, &mut app, Vec::new());
+        // Menus have separate state from Memory::popup in egui 0.31. Check
+        // their visible contents, including text that exists only in this menu.
+        for label in ["Offline test clock", "The transport display can run without an audio output."] {
+            assert!(output.shapes.iter().any(|shape| matches!(&shape.shape,
+                egui::Shape::Text(text) if text.galley.text() == label
+                    && shape.clip_rect.contains_rect(text.visual_bounding_rect()))), "Missing {label}");
+        }
+    }
+
+    #[test]
+    fn open_toolbar_menus_block_workspace_and_transport_shortcuts() {
+        use patch_studio_ui::PatchLayoutMode;
+        for label in ["File", "MIDI", "Audio unavailable", "SoundLink", "Patchbay"] {
+            let ctx = egui::Context::default();
+            let mut app = offline_app(&ctx);
+            click_text(&ctx, &mut app, label);
+            for (shortcut, modifiers) in [
+                (Key::F8, Modifiers::NONE),
+                (Key::F8, Modifiers::SHIFT),
+                (Key::Space, Modifiers::NONE),
+                (Key::Space, Modifiers::SHIFT),
+                (Key::F3, Modifiers::NONE),
+            ] {
+                frame(&ctx, &mut app, tap(shortcut, modifiers));
+                assert_eq!(app.patch_studio_ui.layout, PatchLayoutMode::Off, "{label}");
+                assert_eq!(app.deck, Deck::Voice, "{label}");
+                assert!(!app.playing, "{label} allowed {shortcut:?}");
+            }
+            frame(&ctx, &mut app, tap(Key::Escape, Modifiers::NONE));
+            frame(&ctx, &mut app, tap(Key::F8, Modifiers::NONE));
+            assert_eq!(app.patch_studio_ui.layout, PatchLayoutMode::RightSplit, "{label}");
+            frame(&ctx, &mut app, tap(Key::Space, Modifiers::NONE));
+            assert!(app.playing, "Transport should resume accepting keys after {label} closes");
+        }
+    }
+
+    #[test]
+    fn soundlink_menu_stays_visible_when_transport_status_changes() {
+        let ctx = egui::Context::default();
+        let mut app = offline_app(&ctx);
+        app.offline_player = None;
+        click_text(&ctx, &mut app, "SoundLink");
+        for (chain, queued) in [
+            (Some(0), None),
+            (Some(0), Some(LaunchTarget::Pattern(0))),
+            (None, Some(LaunchTarget::Chain)),
+            (None, None),
+        ] {
+            app.latest_song.chain_entry = chain;
+            app.latest_song.queued = queued;
+            let output = frame(&ctx, &mut app, tap(Key::F8, Modifiers::NONE));
+            assert!(output.shapes.iter().any(|shape| matches!(&shape.shape,
+                egui::Shape::Text(text) if text.galley.text() == "LINK"
+                    && shape.clip_rect.contains_rect(text.visual_bounding_rect()))),
+                "SoundLink disappeared for chain={chain:?}, queued={queued:?}");
+            assert_eq!(app.patch_studio_ui.layout, patch_studio_ui::PatchLayoutMode::Off);
+        }
+        frame(&ctx, &mut app, tap(Key::Escape, Modifiers::NONE));
+        frame(&ctx, &mut app, tap(Key::F8, Modifiers::NONE));
+        assert_eq!(app.patch_studio_ui.layout, patch_studio_ui::PatchLayoutMode::RightSplit);
     }
 
     #[test]

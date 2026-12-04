@@ -259,6 +259,16 @@ impl SoundLinkBridge {
         }
     }
 
+    pub fn menu_label(&self) -> &'static str {
+        if self.last_error.is_some() {
+            "SoundLink · Error"
+        } else if self.enabled {
+            "SoundLink · On"
+        } else {
+            "SoundLink"
+        }
+    }
+
     pub fn draw_controls(&mut self, ui: &mut egui::Ui) {
         let hover = match &self.last_error {
             Some(err) => format!("SoundLink UDP error: {err}"),
@@ -294,6 +304,9 @@ impl SoundLinkBridge {
             .changed()
         {
             self.port = port_val;
+        }
+        if let Some(error) = &self.last_error {
+            ui.colored_label(ui.visuals().error_fg_color, error);
         }
     }
 }
