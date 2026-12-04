@@ -304,6 +304,9 @@ fn validate_request(project: &Project, request: &HeavyRequest) -> io::Result<(St
     if jungle {
         return Err(invalid("Heavy/hvcc does not yet implement Jungle grain/converter/filter settings. Use native WAV export or reset the sampler settings explicitly."));
     }
+    if project.instruments.splice.any_enabled() {
+        return Err(invalid("Heavy/hvcc does not yet implement the live pitch splice insert. Use native WAV export or explicitly disable the insert for the Heavy target."));
+    }
     if request.settings.compile_c && locate_hvcc(request.settings.hvcc_path.as_deref()).is_none() {
         return Err(invalid(
             "hvcc compiler not found; install hvcc or set LEVIATHAN_HVCC, or export Pure Data patches only",
