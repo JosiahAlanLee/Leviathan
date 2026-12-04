@@ -1812,4 +1812,97 @@ mod tests {
         assert_eq!(down.chip.voices[5].pitch, up.chip.voices[0].pitch);
         assert_eq!(down.chip.voices[0].pitch, up.chip.voices[5].pitch);
     }
+
+    #[test]
+    fn env_rate_is_non_decreasing_and_zero_is_minimum() {
+        assert_eq!(env_rate(0), 8);
+        assert!(env_rate(0x7f) > env_rate(0));
+        for r in 1..=0x7f_u8 {
+            assert!(env_rate(r) >= env_rate(r - 1));
+        }
+        assert_eq!(env_rate(0xff), env_rate(0x7f)); // masked to 7 bits
+    }
+
+    #[test]
+    fn env_target_masks_and_pitch_shift_are_applied() {
+        assert_eq!(env_target(0xff, 16, false), 0x7f_u32 << 16);
+        assert_eq!(env_target(0xff, 16, true), (0x3f_u32 << 16) << DCO_UNIT_SHIFT);
+        assert_eq!(env_target(0x40, 0, true), 0);
+        assert_eq!(env_target(0x40, 0, false), 0x40_u32);
+    }
+
+    #[test]
+    fn hz_to_pitch_reg_is_safe_for_out_of_range_frequencies() {
+        assert_eq!(hz_to_pitch_reg(0.0), 1);
+        assert_eq!(hz_to_pitch_reg(-10.0), 1);
+        assert_eq!(hz_to_pitch_reg(f32::NAN), 1);
+        assert_eq!(hz_to_pitch_reg(1.0e6), 1);
+        let reg = hz_to_pitch_reg(442.0);
+        assert!(reg >= 1);
+    }
+
+    #[test]
+    fn linear_to_dca_level_clamps_extremes_and_is_monotonic() {
+        assert_eq!(linear_to_dca_level(0.0), 0);
+        assert_eq!(linear_to_dca_level(-1.0), 0);
+        assert_eq!(linear_to_dca_level(f32::NAN), 0);
+        assert_eq!(linear_to_dca_level(1.0), 127);
+        assert_eq!(linear_to_dca_level(2.5), 127);
+        let mut prev = 0u8;
+        for i in 1..=100 {
+            let gain = i as f32 / 100.0;
+            let lvl = linear_to_dca_level(gain);
+            assert!(lvl >= 1 && lvl <= 127);
+            assert!(lvl >= prev);
+            prev = lvl;
+        }
+    }
+
+    #[test]
+    fn czpd_wave_and_window_cycles_mod_8_and_matches_known_entries() {
+        for i in 0..8 {
+            assert_eq!(czpd_wave_and_window(i), czpd_wave_and_window(i + 8));
+        }
+        assert_eq!(czpd_wave_and_window(0), (0, 0));
+        assert_eq!(czpd_wave_and_window(5), (6, 1));
+        assert_eq!(czpd_wave_and_window(6), (6, 2));
+        assert_eq!(czpd_wave_and_window(7), (6, 3));
+    }
+
+    #[test]
+    fn voice_step_is_finite_and_deterministic_for_same_inputs() {
+        let params = [0.06, 0.50, 0.72, 0.34, 0.08, 0.28, 0.0, 0.50];
+        let mut a = CzChipVoice::new();
+        let mut b = CzChipVoice::new();
+        let mut rng_a = 1234u32;
+        let mut rng_b = 1234u32;
+        for i in 0..256 {
+            let trig = (i == 0).then_some(0.9);
+            let out_a = a.step(220.0, 48_000.0, true, trig, &params, &mut rng_a, false);
+            let out_b = b.step(220.0, 48_000.0, true, trig, &params, &mut rng_b, false);
+            assert!(out_a.is_finite());
+            assert_eq!(out_a, out_b);
+        }
+    }
+
+    #[test]
+    fn voice_reset_restores_initial_behaviour() {
+        let params = [0.06, 0.50, 0.72, 0.34, 0.08, 0.28, 0.0, 0.50];
+        let mut reset_voice = CzChipVoice::new();
+        let mut fresh = CzChipVoice::new();
+        let mut rng_r = 55u32;
+        let mut rng_f = 55u32;
+        for i in 0..64 {
+            let trig = (i == 0).then_some(0.9);
+            reset_voice.step(220.0, 48_000.0, true, trig, &params, &mut rng_r, false);
+        }
+        reset_voice.reset();
+        rng_r = 55u32;
+        for i in 0..128 {
+            let trig = (i == 0).then_some(0.9);
+            let out_r = reset_voice.step(220.0, 48_000.0, true, trig, &params, &mut rng_r, false);
+            let out_f = fresh.step(220.0, 48_000.0, true, trig, &params, &mut rng_f, false);
+            assert_eq!(out_r, out_f);
+        }
+    }
 }
