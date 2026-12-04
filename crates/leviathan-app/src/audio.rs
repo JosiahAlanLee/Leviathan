@@ -59,6 +59,7 @@ pub enum AudioCommand {
     SetCz(crate::cz_ui::CzSettings),
     SetOpm(crate::opm_ui::OpmSettings),
     SetJungle(crate::jungle_ui::JungleSettings),
+    SetSplice(crate::splice_ui::SpliceSettings),
     SetRackRouting(RackRouting),
     SetLanWord(Option<u8>),
     SetShaderRoute(shader_bus::Route),
@@ -160,6 +161,7 @@ pub struct AudioProject {
     cz: crate::cz_ui::CzSettings,
     opm: crate::opm_ui::OpmSettings,
     jungle: crate::jungle_ui::JungleSettings,
+    splice: crate::splice_ui::SpliceSettings,
     routing: RackRouting,
     shader_route: shader_bus::Route,
     take: Option<Arc<Take>>,
@@ -194,6 +196,7 @@ impl AudioProject {
             cz: project.instruments.cz,
             opm: project.instruments.opm,
             jungle: project.instruments.jungle,
+            splice: project.instruments.splice,
             routing: project.instruments.routing,
             shader_route: project.instruments.shader_bus.route,
             take: project.instruments.take.clone(),
@@ -408,6 +411,7 @@ struct RtAudioWorker {
     sampler_window: SamplerWindow,
     echo_storage: Box<[[f32; 2]]>,
     release_tails: Box<RefCell<leviathan_dsp::ReleaseTails>>,
+    splice_host: crate::splice_ui::SpliceHost,
     audition: audition::Player,
     recorder: Option<Recorder>,
     last_playing_beat: Option<f64>,
@@ -500,6 +504,7 @@ impl RtAudioWorker {
             sampler_window: SamplerWindow::Off,
             echo_storage: vec![[0.0; 2]; echo::capacity(sample_rate as f32)].into_boxed_slice(),
             release_tails: Box::default(),
+            splice_host: crate::splice_ui::SpliceHost::new(sample_rate as f32),
             audition: audition::Player::default(),
             recorder: None,
             last_playing_beat: None,
@@ -564,6 +569,7 @@ impl RtAudioWorker {
                 AudioCommand::SetCz(settings) => settings.apply(&mut self.synth),
                 AudioCommand::SetOpm(settings) => settings.apply(&mut self.synth),
                 AudioCommand::SetJungle(settings) => settings.apply(&mut self.synth),
+                AudioCommand::SetSplice(settings) => settings.apply(&mut self.synth),
                 AudioCommand::SetLanWord(word) => {
                     self.lan_word = word;
                     self.lan_remaining = if word.is_some() { (self.player.evaluator.config.sample_rate * 0.75) as u32 } else { 0 };
@@ -668,6 +674,7 @@ impl RtAudioWorker {
                     project.cz.apply(&mut self.synth);
                     project.opm.apply(&mut self.synth);
                     project.jungle.apply(&mut self.synth);
+                    project.splice.apply(&mut self.synth);
                     self.synth.set_routing(project.routing);
                     self.shader.reset_transport();
                     self.shader.set_route(project.shader_route);
@@ -1041,6 +1048,7 @@ impl RtAudioWorker {
         samples.extended_sampler = self.extended_sampler.as_deref().filter(|sampler| sampler.enabled).map(|sampler| sampler as _);
         samples.sampler_window = self.sampler_window;
         samples.release_tails = Some(&self.release_tails);
+        samples.splice_storage = Some(&self.splice_host);
         samples.ot2_frame = shader_return.address;
         let (pair, capture) = self.synth.render_session_with_lan_word(
             &render_cv, &samples, tap, &mut self.echo_storage, self.lan_word,
