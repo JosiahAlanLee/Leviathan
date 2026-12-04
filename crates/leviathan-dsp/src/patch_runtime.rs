@@ -2164,4 +2164,51 @@ mod runtime_tests {
             assert_eq!(state.pre_voice().retrigger_mask, 0);
         });
     }
+
+    #[test]
+    fn empty_graph_step_is_silent_and_deterministic() {
+        with_host(|state, rows| {
+            let out = state.step_frame(
+                &CvFrame::default(),
+                120.0,
+                48000.0,
+                &mut [[0.0; 2]; NUM_LANES],
+                [0.0; 2],
+                &SampleBank::new(),
+                None,
+                rows,
+            );
+            assert_eq!(out, [0.0; 2]);
+            assert_eq!(state.pre_voice().retrigger_mask, 0);
+            for o in state.pre_voice().gate_override {
+                assert_eq!(o, None);
+            }
+        });
+    }
+
+    #[test]
+    fn set_graph_rejects_short_rows_storage() {
+        with_host(|state, rows| {
+            let graph = PatchGraph::preset_genesis_1996_crt();
+            let short: &mut [SeanceRow] = &mut rows[..1];
+            assert_eq!(state.set_graph(graph, short), Err(RuntimeError::Storage));
+        });
+    }
+
+    #[test]
+    fn step_frame_with_nonfinite_rate_stays_finite() {
+        with_host(|state, rows| {
+            let out = state.step_frame(
+                &CvFrame::default(),
+                120.0,
+                f32::NAN,
+                &mut [[0.0; 2]; NUM_LANES],
+                [0.0; 2],
+                &SampleBank::new(),
+                None,
+                rows,
+            );
+            assert!(out[0].is_finite() && out[1].is_finite());
+        });
+    }
 }
