@@ -79,6 +79,7 @@ impl ChannelGlobals{
         if !first.valid()||specs.any(|x|x!=first){return Err(AllocationError::InvalidGlobals);}
         Ok(Some(Self::new(first)))
     }
+    pub(super) fn same_definition(&self, other: &Self) -> bool { self.spec == other.spec }
     fn new(spec:GlobalSpec)->Self{
         let mut state=K2000GlobalState{rng:0xa5a5_5a5a,..Default::default()};
         state.lfo2.reset(spec.lfo);
