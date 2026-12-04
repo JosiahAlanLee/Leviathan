@@ -9,6 +9,7 @@ mod cz_ui;
 mod opm_ui;
 mod jungle_ui;
 mod splice_ui;
+mod perc_ui;
 mod patch_studio_ui;
 mod patch_host;
 mod export;
@@ -265,6 +266,7 @@ struct LeviathanApp {
     opm_ui: opm_ui::OpmUi,
     jungle_ui: jungle_ui::JungleUi,
     splice_ui: splice_ui::SpliceUi,
+    perc_ui: perc_ui::PercUi,
     patch_studio_ui: patch_studio_ui::PatchStudioUi,
     latest_patch_tel: leviathan_dsp::patchbay::PatchTelemetry,
     capture_port: CapturePort,
@@ -423,6 +425,7 @@ impl LeviathanApp {
             opm_ui: opm_ui::OpmUi::default(),
             jungle_ui: jungle_ui::JungleUi::default(),
             splice_ui: splice_ui::SpliceUi::default(),
+            perc_ui: perc_ui::PercUi::default(),
             patch_studio_ui: patch_studio_ui::PatchStudioUi::default(),
             latest_patch_tel: Default::default(),
             capture_port,
@@ -983,6 +986,12 @@ impl LeviathanApp {
         if machine == MachineKind::CzPhaseDist {
             self.cz_ui.button(ui, lane, &self.instruments.cz);
         }
+        if machine == MachineKind::ElectroPerc {
+            self.perc_ui.button(ui, lane, &self.instruments.perc);
+            if let Some(summary) = self.instruments.perc.active_summary(lane) {
+                ui.small(summary);
+            }
+        }
         if machine == MachineKind::ByteBusR2r {
             let bbus = &mut self.instruments.bbus;
             let before = *bbus;
@@ -1045,6 +1054,7 @@ impl LeviathanApp {
                 self.voice_calibration,
                 !self.instruments.opm.legacy(lane),
                 self.instruments.jungle.grain(lane) && self.instruments.routing.inputs[lane] == leviathan_core::rack_routing::LaneInput::Instrument,
+                self.instruments.perc.lanes[lane].engine,
             ) {
                 self.send_audio(AudioCommand::SetLanePatch {
                     lane,
@@ -1060,6 +1070,7 @@ impl LeviathanApp {
             self.instruments.kit.lanes[lane].velocity,
             !self.instruments.opm.legacy(lane),
             self.instruments.jungle.grain(lane) && self.instruments.routing.inputs[lane] == leviathan_core::rack_routing::LaneInput::Instrument,
+            self.instruments.perc.lanes[lane].engine,
         ) {
             self.record_inspector_undo_once(ui.ctx(), pattern);
             self.patterns[pattern].lanes[lane][row] = cell;
@@ -1704,6 +1715,7 @@ impl LeviathanApp {
         self.opm_ui.reset();
         self.jungle_ui.reset();
         self.splice_ui.reset();
+        self.perc_ui.reset();
         self.rack_panel.status = "";
         self.kit_ui.status.clear();
         self.kit_sounding = [0; NUM_LANES];
@@ -2470,6 +2482,9 @@ impl eframe::App for LeviathanApp {
 
         if !modal_open && self.splice_ui.draw(ctx, &mut self.instruments.splice) {
             self.send_audio(AudioCommand::SetSplice(self.instruments.splice));
+        }
+        if !modal_open && self.perc_ui.draw(ctx, &mut self.instruments.perc) {
+            self.send_audio(AudioCommand::SetPerc(self.instruments.perc));
         }
         if !modal_open && self.jungle_ui.draw(ctx, &mut self.instruments.jungle) {
             self.send_audio(AudioCommand::SetJungle(self.instruments.jungle));
@@ -3755,4 +3770,42 @@ mod tests {
         assert_eq!((saved.nodes.len(),saved.cables.len()),(3,4));
         assert!(saved.is_valid());
     }
+
+    #[test]
+    fn bessel_membrane_and_beater_impulse_roundtrip_and_export_distinct_drums() {
+        let ctx = egui::Context::default();
+        let mut app = offline_app(&ctx);
+        app.lane_patches[0] = LanePatch::for_machine(MachineKind::ElectroPerc);
+        app.lane_patches[1] = LanePatch::for_machine(MachineKind::ElectroPerc);
+        app.instruments.perc.test_bessel(0, leviathan_dsp::bessel_membrane::MembranePreset::TightFieldSnare);
+        app.instruments.perc.test_beater(1, leviathan_dsp::beater_impulse::BeaterPreset::IndustrialAnvil);
+
+        app.cursor.select(0, 0, SubColumn::Note, false);
+        let _ = frame(&ctx, &mut app, tap(Key::F2, Modifiers::NONE));
+        click_text(&ctx, &mut app, "Percussion: Bessel membrane…");
+        let ui_out = frame(&ctx, &mut app, Vec::new());
+        assert!(ui_out.shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text().contains("Tension glide"))));
+
+        let encoded = project::encode(app.project_snapshot()).expect("encodes percussion project");
+        let mut decoded = project::decode(&encoded).expect("decodes percussion project");
+        assert_eq!(decoded.instruments.perc.lanes[0].engine, perc_ui::Engine::BesselMembrane);
+        assert_eq!(decoded.instruments.perc.lanes[1].engine, perc_ui::Engine::BeaterImpulse);
+
+        decoded.patterns[0].length = 8;
+        let mut classic = project::decode(&encoded).unwrap();
+        classic.patterns[0].length = 8;
+        classic.instruments.perc = perc_ui::PercSettings::default();
+
+        let tmp = std::env::temp_dir().join(format!("lev_perc_exp_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+        let p_new = tmp.join("new_drums.wav");
+        let p_old = tmp.join("classic_drums.wav");
+        let settings = export::ExportSettings { tail_seconds: 0.05, ..export::ExportSettings::default() };
+        export::ExportJob::start(decoded, false, export::ExportRequest { settings, destination: p_new.clone() }).unwrap().finish().unwrap();
+        export::ExportJob::start(classic, false, export::ExportRequest { settings, destination: p_old.clone() }).unwrap().finish().unwrap();
+        assert_ne!(std::fs::read(&p_new).unwrap(), std::fs::read(&p_old).unwrap());
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
 }

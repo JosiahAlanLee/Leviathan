@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: BSD-3-Clause
 //! Host-owned deterministic patch graph execution. No allocation in DSP.
 use super::*;
+use crate::beater_impulse::{BeaterAlgebra, BeaterVoice};
+use crate::bessel_membrane::MembraneVoice;
 use crate::bytebus_lab::{
     byte_from_bipolar, byte_to_bipolar, byte_to_volts, eval_lookup, eval_lookup2, eval_switch,
     AdapterNode, BusSignal, ConverterNode, Counter2Node, CounterNode, FanNode, LatticeNode,
@@ -95,6 +97,9 @@ struct NodeRuntime {
     dac_r: DacStage,
     jump_steps: u8,
     jump_gate: SchmittGate,
+    beater: BeaterVoice,
+    beater_trig: SchmittGate,
+    membrane_trig: SchmittGate,
 }
 
 impl Default for NodeRuntime {
@@ -121,6 +126,9 @@ impl Default for NodeRuntime {
             dac_r: DacStage::default(),
             jump_steps: 0,
             jump_gate: SchmittGate::default(),
+            beater: BeaterVoice::default(),
+            beater_trig: SchmittGate::default(),
+            membrane_trig: SchmittGate::default(),
         }
     }
 }
@@ -227,8 +235,10 @@ pub struct PatchState {
     seance_owner: [Option<u16>; MAX_SEANCE_SLOTS],
     k2000_owner: [Option<u16>; MAX_K2000_SLOTS],
     crt_owner: [Option<u16>; MAX_CRT_SLOTS],
+    membrane_owner: [Option<u16>; MAX_MEMBRANE_SLOTS],
     k2000_pool: [K2000SlotState; MAX_K2000_SLOTS],
     crt_pool: [CrtSpeaker; MAX_CRT_SLOTS],
+    membrane_pool: [MembraneVoice; MAX_MEMBRANE_SLOTS],
 }
 
 fn reconcile_owners<const N: usize>(
@@ -292,8 +302,10 @@ impl PatchState {
             seance_owner: [None; MAX_SEANCE_SLOTS],
             k2000_owner: [None; MAX_K2000_SLOTS],
             crt_owner: [None; MAX_CRT_SLOTS],
+            membrane_owner: [None; MAX_MEMBRANE_SLOTS],
             k2000_pool: core::array::from_fn(|_| K2000SlotState::new(rate)),
             crt_pool: core::array::from_fn(|_| CrtSpeaker::default()),
+            membrane_pool: core::array::from_fn(|_| MembraneVoice::default()),
         }
     }
     pub fn graph(&self) -> &PatchGraph {
@@ -318,6 +330,7 @@ impl PatchState {
             self.seance_owner = [None; MAX_SEANCE_SLOTS];
             self.k2000_owner = [None; MAX_K2000_SLOTS];
             self.crt_owner = [None; MAX_CRT_SLOTS];
+            self.membrane_owner = [None; MAX_MEMBRANE_SLOTS];
             self.reset_transport(rows);
             return Ok(());
         }
@@ -412,6 +425,20 @@ impl PatchState {
                 self.crt_pool[i] = CrtSpeaker::default();
             }
         }
+        let mr = reconcile_owners(&mut self.membrane_owner, &next, |m| {
+            matches!(m, PatchModule::BesselMembrane { .. })
+        });
+        for (i, reset) in mr.into_iter().enumerate() {
+            if reset
+                || self.membrane_owner[i].is_some_and(|id| {
+                    old.node_index(id).is_some_and(|j| {
+                        old.nodes[j].bypassed != next.nodes[next.node_index(id).unwrap()].bypassed
+                    })
+                })
+            {
+                self.membrane_pool[i].reset();
+            }
+        }
         // Retain outputs for stable delayed wires; discard previous rail overrides
         // when a graph changes its actual routing or processor configuration.
         let same = old.enabled == next.enabled
@@ -455,6 +482,9 @@ impl PatchState {
         }
         for c in &mut self.crt_pool {
             c.reset();
+        }
+        for membrane in &mut self.membrane_pool {
+            membrane.reset();
         }
     }
 
@@ -781,17 +811,19 @@ impl PatchState {
             // A tracker note onset can retrigger while its gate stays high.
             // Carry that event separately for directly patched LaneGate rails;
             // node-generated gates retain their ordinary edge semantics.
-            let gate_retrigger = matches!(
-                def.module,
-                PatchModule::K2000Vast { .. } | PatchModule::PvxVoice { .. }
-            ) && self.graph.cables[..n_cables].iter().any(|cable| {
-                cable.dest
-                    == (PatchDest::NodeIn {
-                        node_id: def.id,
-                        port: 1,
-                    })
-                    && matches!(cable.source, PatchSource::LaneGate(lane)
+            let trigger_port = match def.module {
+                PatchModule::K2000Vast { .. }
+                | PatchModule::PvxVoice { .. }
+                | PatchModule::BesselMembrane { .. } => Some(1),
+                PatchModule::BeaterImpulse { .. } => Some(0),
+                _ => None,
+            };
+            let gate_retrigger = trigger_port.is_some_and(|port| {
+                self.graph.cables[..n_cables].iter().any(|cable| {
+                    cable.dest == (PatchDest::NodeIn { node_id: def.id, port })
+                        && matches!(cable.source, PatchSource::LaneGate(lane)
                             if cv.retrigger_mask & (1 << lane) != 0)
+                })
             });
             let rt = &mut self.nodes[ni];
             match def.module {
@@ -1377,6 +1409,46 @@ impl PatchState {
                     };
                     out.bus[1] = Some(BusSignal::unclocked(high_byte));
                 }
+                PatchModule::BesselMembrane { base_hz, mut params } => {
+                    // Excitation is a mono force. Pickup placement is explicit:
+                    // center is the left output and rim is the right output.
+                    let excite = in_a.map_or(0.0, |pair| 0.5 * (pair[0] + pair[1]));
+                    let (gate, edge) = rt.membrane_trig.step(cv1.unwrap_or(0.0));
+                    let trigger = (edge || (gate && gate_retrigger))
+                        .then(|| (cv1.unwrap_or(8.0) * 0.1).clamp(0.15, 1.25));
+                    let hz = (base_hz * (v_oct_to_hz(cv2.unwrap_or(0.0)) / 261.625_58))
+                        .clamp(22.0, 1800.0);
+                    if let Some(radius) = cv3 {
+                        params.strike_radius = (params.strike_radius + radius * 0.1).clamp(0.0, 0.95);
+                    }
+                    if let Some(air) = cv4 {
+                        params.air_cavity = (params.air_cavity + air * 0.1).clamp(0.0, 1.0);
+                        params.tension_glide = (params.tension_glide + air * 0.08).clamp(0.0, 1.0);
+                    }
+                    if let Some(i) = self.membrane_owner.iter().position(|&id| id == Some(def.id)) {
+                        let [center, rim] = self.membrane_pool[i].step_stereo(hz, sr, trigger, excite, &params);
+                        out.audio[0] = [center, rim];
+                        out.audio[1] = [center, center];
+                        out.audio[2] = [rim, rim];
+                    }
+                }
+                PatchModule::BeaterImpulse { base_hz, mut params } => {
+                    let (gate, edge) = rt.beater_trig.step(cv0.unwrap_or(0.0));
+                    let velocity = cv2.map_or(1.0, |v| (v * 0.1).clamp(0.1, 1.35));
+                    let trigger = (edge || (gate && gate_retrigger)).then_some(velocity);
+                    let hz = (base_hz * (v_oct_to_hz(cv1.unwrap_or(0.0)) / 261.625_58))
+                        .clamp(24.0, 3200.0);
+                    if let Some(index) = cv2 {
+                        params.alg_index = (params.alg_index + (index - 5.0) * 0.08).clamp(0.0, 1.0);
+                    }
+                    if let Some(algebra) = cv3 {
+                        let slot = ((algebra.clamp(0.0, 9.99) * 0.6) as usize).min(5);
+                        params.algebra = BeaterAlgebra::ALL[slot];
+                    }
+                    let (drum, click) = rt.beater.step_pair(hz, sr, trigger, bus4.map(|bus| bus.word), &params);
+                    out.audio[0] = [drum, drum];
+                    out.audio[1] = [click, click];
+                }
                 PatchModule::OtisCapture { .. } => unreachable!("validated runtime"),
             }
 
@@ -1663,6 +1735,254 @@ mod runtime_tests {
             .unwrap()
             .join()
             .unwrap();
+    }
+
+    fn percussion_graph(module: PatchModule, trigger_port: u8) -> PatchGraph {
+        let mut graph = PatchGraph::default();
+        graph.aux_gain = 1.0;
+        graph.node_count = 1;
+        graph.nodes[0].id = 1;
+        graph.nodes[0].module = module;
+        graph.cables[0] = PatchCable {
+            source: PatchSource::LaneGate(0),
+            dest: PatchDest::NodeIn { node_id: 1, port: trigger_port },
+        };
+        graph.cables[1] = PatchCable {
+            source: PatchSource::NodeOut { node_id: 1, port: 0 },
+            dest: PatchDest::MasterAuxReturn,
+        };
+        graph.cable_count = 2;
+        graph
+    }
+
+    #[test]
+    fn percussion_direct_tracker_retriggers_match_explicit_hits_and_pickup_channels() {
+        with_host(|state, rows| {
+            let bank = SampleBank::new();
+            let mut lanes = [[0.0; 2]; NUM_LANES];
+            for is_membrane in [true, false] {
+                let membrane_params = MembranePreset::TightFieldSnare.params();
+                let beater_params = BeaterPreset::SubPunchClick.params();
+                let module = if is_membrane {
+                    PatchModule::BesselMembrane { base_hz: 110.0, params: membrane_params }
+                } else {
+                    PatchModule::BeaterImpulse { base_hz: 132.0, params: beater_params }
+                };
+                for direct_lane in [true, false] {
+                    let mut graph = percussion_graph(module, u8::from(is_membrane));
+                    if !direct_lane {
+                        graph.cables[0].source = PatchSource::TransportRun;
+                    }
+                    state.set_graph(graph, rows).unwrap();
+                    state.reset_transport(rows);
+                    let mut membrane = MembraneVoice::default();
+                    let mut beater = BeaterVoice::default();
+                    let mut cv = CvFrame::default();
+                    cv.gate_v[0] = 10.0;
+                    cv.run_v = 10.0;
+                    let mut energy = 0.0_f32;
+                    for t in 0..512 {
+                        // The other lane's onset must not retrigger this module.
+                        cv.retrigger_mask = if t == 64 { 2 } else if t == 128 { 1 } else { 0 };
+                        let trigger = (t == 0 || (direct_lane && t == 128)).then_some(1.0);
+                        let expected = if is_membrane {
+                            membrane.step_stereo(110.0, 48000.0, trigger, 0.0, &membrane_params)
+                        } else {
+                            [beater.step(132.0, 48000.0, trigger, None, &beater_params); 2]
+                        };
+                        let actual = state.step_frame(&cv, 120.0, 48000.0, &mut lanes,
+                            [0.0; 2], &bank, None, rows);
+                        assert_eq!(actual, expected, "membrane={is_membrane}, direct={direct_lane}, frame={t}");
+                        if is_membrane {
+                            assert_eq!(state.cur_out[0].audio[1], [actual[0]; 2]);
+                            assert_eq!(state.cur_out[0].audio[2], [actual[1]; 2]);
+                        }
+                        energy += actual[0] * actual[0] + actual[1] * actual[1];
+                    }
+                    assert!(energy > 0.001);
+                }
+            }
+        });
+    }
+
+    #[test]
+    fn membrane_ringing_state_follows_id_through_reorder_bypass_remove_and_reuse() {
+        with_host(|state, rows| {
+            let params = MembranePreset::HollowCenterFrame.params();
+            let module = |base_hz| PatchModule::BesselMembrane { base_hz, params };
+            let mut graph = percussion_graph(module(91.0), 1);
+            graph.node_count = 2;
+            graph.nodes[1] = PatchNodeDef { id: 2, pos: [200.0, 0.0], bypassed: false, module: module(173.0) };
+            graph.cables[2] = PatchCable {
+                source: PatchSource::LaneGate(1),
+                dest: PatchDest::NodeIn { node_id: 2, port: 1 },
+            };
+            graph.cable_count = 3;
+            state.set_graph(graph, rows).unwrap();
+            let owner_two = state.membrane_owner.iter().position(|&id| id == Some(2)).unwrap();
+            let mut reference_two = MembraneVoice::default();
+            let mut cv = CvFrame::default();
+            let bank = SampleBank::new();
+            let mut lanes = [[0.0; 2]; NUM_LANES];
+            for t in 0..768 {
+                if t == 128 {
+                    graph.nodes.swap(0, 1);
+                    state.set_graph(graph, rows).unwrap();
+                }
+                if t == 256 {
+                    graph.nodes[graph.node_index(1).unwrap()].bypassed = true;
+                    state.set_graph(graph, rows).unwrap();
+                }
+                if t == 384 {
+                    graph.nodes[0] = graph.nodes[graph.node_index(2).unwrap()];
+                    graph.node_count = 1;
+                    graph.cables[0] = graph.cables[2];
+                    graph.cable_count = 1;
+                    state.set_graph(graph, rows).unwrap();
+                }
+                if t == 512 {
+                    graph.nodes[1] = PatchNodeDef { id: 3, pos: [400.0, 0.0], bypassed: false, module: module(91.0) };
+                    graph.node_count = 2;
+                    state.set_graph(graph, rows).unwrap();
+                }
+                assert_eq!(state.membrane_owner[owner_two], Some(2));
+                cv.gate_v[0] = if t < 16 { 10.0 } else { 0.0 };
+                cv.gate_v[1] = cv.gate_v[0];
+                let expected = reference_two.step_stereo(173.0, 48000.0,
+                    (t == 0).then_some(1.0), 0.0, &params);
+                state.step_frame(&cv, 120.0, 48000.0, &mut lanes, [0.0; 2], &bank, None, rows);
+                let index = state.graph.node_index(2).unwrap();
+                assert_eq!(state.cur_out[index].audio[0], expected, "frame {t}");
+                if let Some(index) = state.graph.node_index(3) {
+                    assert_eq!(state.cur_out[index].audio[0], [0.0; 2], "new ID inherited an old tail");
+                }
+            }
+        });
+    }
+
+    #[test]
+    fn percussion_cv_bytebus_and_excitation_ports_reach_their_models() {
+        with_host(|state, rows| {
+            let bank = SampleBank::new();
+            let mut lanes = [[0.0; 2]; NUM_LANES];
+            let mut cv = CvFrame::default();
+            cv.run_v = 10.0;
+            cv.gate_v[0] = 10.0;
+            cv.pitch_v[1] = 1.0;
+            cv.velocity_v[2] = 3.0;
+            cv.z_v = 2.0;
+            let params = MembraneParams { strike_radius: 0.2, air_cavity: 0.1,
+                tension_glide: 0.2, sympathetic_gain: 0.5, ..MembraneParams::default() };
+            let mut graph = percussion_graph(PatchModule::BesselMembrane { base_hz: 110.0, params }, 1);
+            for (index, source, port) in [
+                (2, PatchSource::LanePitch(1), 2),
+                (3, PatchSource::LaneVel(2), 3),
+                (4, PatchSource::AutomationZ, 4),
+                (5, PatchSource::LaneAudio(5), 0),
+            ] {
+                graph.cables[index] = PatchCable { source, dest: PatchDest::NodeIn { node_id: 1, port } };
+            }
+            graph.cable_count = 6;
+            state.set_graph(graph, rows).unwrap();
+            let expected_params = MembraneParams { strike_radius: 0.5, air_cavity: 0.3,
+                tension_glide: 0.36, ..params };
+            let mut reference = MembraneVoice::default();
+            for t in 0..256 {
+                lanes[5] = if t < 4 { [0.25, -0.125] } else { [0.0; 2] };
+                let expected = reference.step_stereo(220.0, 48000.0, (t == 0).then_some(1.0),
+                    0.5 * (lanes[5][0] + lanes[5][1]), &expected_params);
+                let actual = state.step_frame(&cv, 120.0, 48000.0, &mut lanes, [0.0; 2], &bank, None, rows);
+                for ch in 0..2 { assert!((actual[ch] - expected[ch]).abs() < 1e-5, "membrane CV frame {t}"); }
+            }
+
+            let params = BeaterParams::default();
+            let mut graph = percussion_graph(PatchModule::BeaterImpulse { base_hz: 132.0, params }, 0);
+            for (index, source, port) in [
+                (2, PatchSource::LanePitch(1), 1),
+                (3, PatchSource::LaneVel(2), 2),
+                (4, PatchSource::AutomationZ, 3),
+                (5, PatchSource::TrackerByteBus, 4),
+            ] {
+                graph.cables[index] = PatchCable { source, dest: PatchDest::NodeIn { node_id: 1, port } };
+            }
+            graph.cable_count = 6;
+            state.set_graph(graph, rows).unwrap();
+            cv.pitch_v[1] = -1.0;
+            cv.velocity_v[2] = 7.5;
+            cv.z_v = 6.0;
+            for bit in 0..8 { cv.bytebus_v[bit] = if 0xa5 & (1 << bit) != 0 { 10.0 } else { 0.0 }; }
+            let expected_params = BeaterParams { algebra: BeaterAlgebra::XorPhaseByte,
+                alg_index: params.alg_index + 0.2, ..params };
+            let mut reference = BeaterVoice::default();
+            for t in 0..256 {
+                let (drum, click) = reference.step_pair(66.0, 48000.0, (t == 0).then_some(0.75),
+                    Some(0xa5), &expected_params);
+                let actual = state.step_frame(&cv, 120.0, 48000.0, &mut lanes, [0.0; 2], &bank, None, rows);
+                for value in actual { assert!((value - drum).abs() < 1e-5, "beater CV frame {t}"); }
+                for value in state.cur_out[0].audio[1] { assert!((value - click).abs() < 1e-5, "click output frame {t}"); }
+            }
+        });
+    }
+
+    #[test]
+    fn percussion_transport_reset_clears_tails_and_membrane_bypass_preserves_dry_stereo() {
+        with_host(|state, rows| {
+            let bank = SampleBank::new();
+            let mut lanes = [[0.0; 2]; NUM_LANES];
+            let mut cv = CvFrame::default();
+            for (module, port) in [
+                (PatchModule::BesselMembrane { base_hz: 110.0, params: MembraneParams::default() }, 1),
+                (PatchModule::BeaterImpulse { base_hz: 132.0, params: BeaterParams::default() }, 0),
+            ] {
+                state.set_graph(percussion_graph(module, port), rows).unwrap();
+                cv.gate_v[0] = 10.0;
+                for _ in 0..128 {
+                    state.step_frame(&cv, 120.0, 48000.0, &mut lanes, [0.0; 2], &bank, None, rows);
+                }
+                state.reset_transport(rows);
+                cv.gate_v[0] = 0.0;
+                for _ in 0..64 {
+                    assert_eq!(state.step_frame(&cv, 120.0, 48000.0, &mut lanes,
+                        [0.0; 2], &bank, None, rows), [0.0; 2]);
+                }
+            }
+            let mut graph = percussion_graph(PatchModule::BesselMembrane {
+                base_hz: 110.0, params: MembraneParams::default()
+            }, 1);
+            graph.nodes[0].bypassed = true;
+            graph.cables[0] = PatchCable {
+                source: PatchSource::LaneAudio(3),
+                dest: PatchDest::NodeIn { node_id: 1, port: 0 },
+            };
+            state.set_graph(graph, rows).unwrap();
+            lanes[3] = [0.375, -0.125];
+            assert_eq!(state.step_frame(&cv, 120.0, 48000.0, &mut lanes,
+                [0.0; 2], &bank, None, rows), lanes[3]);
+        });
+    }
+
+    #[test]
+    fn beater_click_excites_membrane_through_preset_audio_cable() {
+        with_host(|state, rows| {
+            state.set_graph(PatchGraph::preset_beater_bessel_sympathetic_rig(), rows).unwrap();
+            let bank = SampleBank::new();
+            let mut lanes = [[0.0; 2]; NUM_LANES];
+            let mut cv = CvFrame::default();
+            cv.run_v = 10.0;
+            cv.bytebus_v[0] = 10.0;
+            let mut energy = [0.0_f32; 2];
+            for t in 0..2048 {
+                cv.gate_v[0] = if t < 32 { 10.0 } else { 0.0 };
+                // No membrane gate: all excitation must come from Click Spike.
+                let pair = state.step_frame(&cv, 120.0, 48000.0, &mut lanes,
+                    [0.0; 2], &bank, None, rows);
+                for ch in 0..2 {
+                    assert!(pair[ch].is_finite());
+                    energy[ch] += pair[ch] * pair[ch];
+                }
+            }
+            assert!(energy.into_iter().all(|e| e > 0.0001), "{energy:?}");
+        });
     }
     #[test]
     fn invalid_install_is_atomic_and_disabled_is_silent() {

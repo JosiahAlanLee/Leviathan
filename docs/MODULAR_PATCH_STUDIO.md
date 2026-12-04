@@ -2,7 +2,7 @@
 
 This integration combines the supplied editor and runtime archives in one change.
 It retains the tracker on the left and a patching workspace on the right, with a
-shared graph runtime for live audio and native WAV export. The editor contains 24
+shared graph runtime for live audio and native WAV export. The editor contains 26
 saved module variants; runtime admission explicitly limits which can execute.
 This remains a review candidate, with the measured spectral callback budget and
 other open gates recorded in [the review](MODULAR_STUDIO_REVIEW.md).
@@ -55,6 +55,9 @@ explicit processor choices, described in their inspectors:
 - The CRT 13-inch model averages stereo to mono; the CRT 20-inch model deliberately
   crossfeeds 22 percent of each channel into the other.
 - DAC-stage audio stays stereo, while its separate Word output encodes `(L+R)/2`.
+- Bessel Membrane explicitly outputs its center pickup on the left and rim pickup
+  on the right. Its separate Center/Rim outputs are dual mono; the Excite input
+  averages `(L+R)/2`. Beater audio and its separate transient output are dual mono.
 
 Pitch, gate, gate-retrigger and lane ByteBus overrides are applied one sample after
 the graph produces them. A gate override owns its retrigger events, so the original
@@ -73,12 +76,15 @@ on stop. Explicit internal clocks continue independently.
 
 K2000 graph instruments reuse the reviewed `MultiChannelPool<24>` and its mono/poly
 lifecycle. PVX, Genesis DAC/board, CRT, and DAC-stage nodes reuse the existing
-processors. ByteBusLab nodes remain behavioral candidates separate from the
+processors. Bessel Membrane and Beater Impulse add native modal/transient
+percussion and the Beater → Bessel starter patch. Up to four full membranes are
+admitted, including bypassed nodes; state belongs to stable node IDs. See
+[the percussion review](PERCUSSION_REVIEW.md) for controls and limits. ByteBusLab nodes remain behavioral candidates separate from the
 tracker's native Register/Counter/BBUS implementations. No hardware or complete
 Rack reference equivalence is claimed.
 
 The host creates two K2000 pools, two CRT slots, and two stereo spectral slots
-(four independent mono rows) during setup. Node edits reuse that storage. The
+(four independent mono rows), plus four full membrane voices during setup. Node edits reuse that storage. The
 isolated allocation probe and its limits are documented in the review.
 
 Native WAV export uses the same host/runtime as live audio. Lane stems include

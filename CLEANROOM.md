@@ -54,3 +54,27 @@ The submitted BSD-3-Clause implementation states that it was derived from publis
 - `crates/leviathan-dsp/src/seance.rs` is a submitted `#![no_std]` Rust implementation stated to be derived from the `BSD-3-Clause` behavioral specifications in `JosiahAlanLee/DSP_Emulation/vcv/seance/docs/{MANUAL,BYTE_BUS}.md` and published phase-vocoder literature (Flanagan & Golden; Laroche & Dolson).
 - `crates/leviathan-dsp/src/bytebus_lab.rs` and `crates/leviathan-dsp/src/patchbay.rs` are submitted `#![no_std]` Rust implementations stated to be derived from the `BSD-3-Clause` behavioral specifications in `JosiahAlanLee/DSP_Emulation/docs/{BYTE_BUS_SPEC,NLC_BUS_SPEC,DAC_STAGE_SPEC}.md`, `vcv/bytebus/docs/*.md`, `vcv/otislab/docs/CAPTURE.md`, and `vcv/pvx/README.md`, plus Ramanujan's published 1913 continued-fraction recurrence.
 - The submission states that no source code is copied or translated from `AGPL-3.0` (`hydrapy`, `machinemodule`, `monomodule`, `vcv/adapter`) or `GPL-3.0` (`VCV Rack` SDK). Hardware parity has not been established.
+
+## Bessel-inspired membrane and Beater transient percussion
+
+The supplied `apply_leviathan_bessel_beater_percussion.py` contains BSD-3-Clause
+Rust implementations for `bessel_membrane.rs` and `beater_impulse.rs`. The
+submission states that it uses mathematical descriptions and original synthesis
+code, without proprietary, GPL or AGPL source inputs. This review ports those
+submitted Rust modules to the current tracker/graph architecture and corrects
+state lifecycle, sample-rate scaling, validation and UI behavior; no Rack source
+code is imported.
+
+The membrane is a modal synthesis approximation using selected circular-membrane
+Bessel roots, authored mode weights, heuristic tension/cavity controls, a snare
+noise path and a delayed shell feedback network. It is not a complete wave-equation
+solver or a calibrated acoustic model. Its two full-model outputs are authored
+center/rim pickup mixtures, not measurements of a physical instrument. Bounded
+and decaying regression outputs are not a proof of passivity for every possible
+control signal.
+
+The Beater uses six deterministic phase-reset transient formulas and two body
+resonators. Presets are authored synthesis settings. No hardware, acoustic or
+external plug-in parity is asserted for either engine. See
+[the percussion review](docs/PERCUSSION_REVIEW.md) for the concrete behavior,
+corrections and verification scope.

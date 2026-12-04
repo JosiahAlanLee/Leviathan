@@ -71,6 +71,7 @@ pub struct InstrumentSettings {
     pub opm: crate::opm_ui::OpmSettings,
     pub jungle: crate::jungle_ui::JungleSettings,
     pub splice: crate::splice_ui::SpliceSettings,
+    pub perc: crate::perc_ui::PercSettings,
     pub patch_studio: crate::patch_studio_ui::PatchSettings,
     pub shader_bus: shader_bus::Patch,
     pub extended_sampler: Option<Arc<ExtendedSampler>>,
@@ -289,6 +290,8 @@ struct InstrumentFile {
     jungle: crate::jungle_ui::JungleSettings,
     #[serde(skip_serializing_if = "crate::splice_ui::SpliceSettings::is_default")]
     splice: crate::splice_ui::SpliceSettings,
+    #[serde(skip_serializing_if = "crate::perc_ui::PercSettings::is_default")]
+    perc: crate::perc_ui::PercSettings,
     #[serde(skip_serializing_if = "crate::patch_studio_ui::PatchSettings::is_default")]
     patch_studio: crate::patch_studio_ui::PatchSettings,
     #[serde(skip_serializing_if = "shader_bus::Patch::is_default")]
@@ -319,6 +322,7 @@ impl InstrumentFile {
             && self.opm.is_default()
             && self.jungle.is_default()
             && self.splice.is_default()
+            && self.perc.is_default()
             && self.patch_studio.is_default()
             && self.shader_bus.is_default()
             && self.extended_sampler.is_none()
@@ -784,6 +788,7 @@ impl ProjectFile {
         if !self.instruments.opm.is_valid() { return Err("Invalid OPM settings".into()); }
         if !self.instruments.jungle.is_valid() { return Err("Invalid Jungle settings".into()); }
         if !self.instruments.splice.is_valid() { return Err("Invalid live splice settings".into()); }
+        if !self.instruments.perc.is_valid() { return Err("Invalid percussion model settings".into()); }
         if !self.instruments.patch_studio.is_valid() { return Err("Invalid modular patchbay settings".into()); }
         let echo = self.instruments.echo;
         if !echo.is_valid() { return Err("Invalid BEND Echo or ESP settings".into()); }
@@ -866,6 +871,7 @@ impl ProjectFile {
                 opm: self.instruments.opm,
                 jungle: self.instruments.jungle,
                 splice: self.instruments.splice,
+                perc: self.instruments.perc,
                 patch_studio: self.instruments.patch_studio,
                 shader_bus: self.instruments.shader_bus,
                 extended_sampler: self.instruments.extended_sampler.map(ExtendedSamplerFile::decode).transpose()?,
@@ -980,6 +986,7 @@ pub fn encode(project: Project) -> Result<Vec<u8>, String> {
     if !project.instruments.opm.is_valid() { return Err("Invalid OPM settings".into()); }
     if !project.instruments.jungle.is_valid() { return Err("Invalid Jungle settings".into()); }
     if !project.instruments.splice.is_valid() { return Err("Invalid live splice settings".into()); }
+    if !project.instruments.perc.is_valid() { return Err("Invalid percussion model settings".into()); }
     if !project
         .instruments
         .shader_bus
@@ -1030,6 +1037,7 @@ pub fn encode(project: Project) -> Result<Vec<u8>, String> {
             opm: project.instruments.opm,
             jungle: project.instruments.jungle,
             splice: project.instruments.splice,
+            perc: project.instruments.perc,
             patch_studio: project.instruments.patch_studio,
             shader_bus: project.instruments.shader_bus,
             extended_sampler: project.instruments.extended_sampler.as_deref().map(ExtendedSamplerFile::from),

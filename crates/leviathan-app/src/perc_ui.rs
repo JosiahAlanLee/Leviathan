@@ -1,0 +1,588 @@
+// SPDX-License-Identifier: BSD-3-Clause
+//! Persistent PERC backends and shared lane/modular percussion editors.
+
+use core::f32::consts::TAU;
+
+use eframe::egui;
+use leviathan_core::NUM_LANES;
+use leviathan_dsp::beater_impulse::{BeaterAlgebra, BeaterParams, BeaterPreset};
+use leviathan_dsp::bessel_membrane::{MembraneParams, MembranePreset};
+use leviathan_dsp::{MachineKind, MachineSpec, PercLaneMode, SynthRack};
+use serde::{Deserialize, Serialize};
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Engine {
+    #[default]
+    Classic,
+    BesselMembrane,
+    BeaterImpulse,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StoredAlgebra {
+    #[default]
+    SplitWindowWarp,
+    PureChowning,
+    FoldedImpulse,
+    XorPhaseByte,
+    CrossRingSync,
+    DualSpikeFracture,
+}
+
+impl From<BeaterAlgebra> for StoredAlgebra {
+    fn from(a: BeaterAlgebra) -> Self {
+        match a {
+            BeaterAlgebra::SplitWindowWarp => Self::SplitWindowWarp,
+            BeaterAlgebra::PureChowning => Self::PureChowning,
+            BeaterAlgebra::FoldedImpulse => Self::FoldedImpulse,
+            BeaterAlgebra::XorPhaseByte => Self::XorPhaseByte,
+            BeaterAlgebra::CrossRingSync => Self::CrossRingSync,
+            BeaterAlgebra::DualSpikeFracture => Self::DualSpikeFracture,
+        }
+    }
+}
+
+impl From<StoredAlgebra> for BeaterAlgebra {
+    fn from(s: StoredAlgebra) -> Self {
+        match s {
+            StoredAlgebra::SplitWindowWarp => Self::SplitWindowWarp,
+            StoredAlgebra::PureChowning => Self::PureChowning,
+            StoredAlgebra::FoldedImpulse => Self::FoldedImpulse,
+            StoredAlgebra::XorPhaseByte => Self::XorPhaseByte,
+            StoredAlgebra::CrossRingSync => Self::CrossRingSync,
+            StoredAlgebra::DualSpikeFracture => Self::DualSpikeFracture,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct StoredMembrane {
+    pub decay: f32,
+    pub strike_radius: f32,
+    pub strike_azimuth: f32,
+    pub tension_glide: f32,
+    pub snare_wire: f32,
+    pub shell_mix: f32,
+    pub shell_depth: f32,
+    pub shell_reflect: f32,
+    pub air_cavity: f32,
+    pub beater_hardness: f32,
+    pub rim_asymmetry: f32,
+    pub sympathetic_gain: f32,
+}
+
+impl Default for StoredMembrane {
+    fn default() -> Self {
+        Self::from(MembraneParams::default())
+    }
+}
+
+impl From<MembraneParams> for StoredMembrane {
+    fn from(p: MembraneParams) -> Self {
+        Self {
+            decay: p.decay,
+            strike_radius: p.strike_radius,
+            strike_azimuth: p.strike_azimuth,
+            tension_glide: p.tension_glide,
+            snare_wire: p.snare_wire,
+            shell_mix: p.shell_mix,
+            shell_depth: p.shell_depth,
+            shell_reflect: p.shell_reflect,
+            air_cavity: p.air_cavity,
+            beater_hardness: p.beater_hardness,
+            rim_asymmetry: p.rim_asymmetry,
+            sympathetic_gain: p.sympathetic_gain,
+        }
+    }
+}
+
+impl From<StoredMembrane> for MembraneParams {
+    fn from(s: StoredMembrane) -> Self {
+        Self {
+            decay: s.decay,
+            strike_radius: s.strike_radius,
+            strike_azimuth: s.strike_azimuth,
+            tension_glide: s.tension_glide,
+            snare_wire: s.snare_wire,
+            shell_mix: s.shell_mix,
+            shell_depth: s.shell_depth,
+            shell_reflect: s.shell_reflect,
+            air_cavity: s.air_cavity,
+            beater_hardness: s.beater_hardness,
+            rim_asymmetry: s.rim_asymmetry,
+            sympathetic_gain: s.sympathetic_gain,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct StoredBeater {
+    pub algebra: StoredAlgebra,
+    pub body_decay: f32,
+    pub click_window: f32,
+    pub alg_index: f32,
+    pub mod_ratio: f32,
+    pub pitch_sweep: f32,
+    pub click_mix: f32,
+    pub body_character: f32,
+    pub feedback: f32,
+    pub byte_mask: u8,
+}
+
+impl Default for StoredBeater {
+    fn default() -> Self {
+        Self::from(BeaterParams::default())
+    }
+}
+
+impl From<BeaterParams> for StoredBeater {
+    fn from(p: BeaterParams) -> Self {
+        Self {
+            algebra: p.algebra.into(),
+            body_decay: p.body_decay,
+            click_window: p.click_window,
+            alg_index: p.alg_index,
+            mod_ratio: p.mod_ratio,
+            pitch_sweep: p.pitch_sweep,
+            click_mix: p.click_mix,
+            body_character: p.body_character,
+            feedback: p.feedback,
+            byte_mask: p.byte_mask,
+        }
+    }
+}
+
+impl From<StoredBeater> for BeaterParams {
+    fn from(s: StoredBeater) -> Self {
+        Self {
+            algebra: s.algebra.into(),
+            body_decay: s.body_decay,
+            click_window: s.click_window,
+            alg_index: s.alg_index,
+            mod_ratio: s.mod_ratio,
+            pitch_sweep: s.pitch_sweep,
+            click_mix: s.click_mix,
+            body_character: s.body_character,
+            feedback: s.feedback,
+            byte_mask: s.byte_mask,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct LanePercSettings {
+    pub engine: Engine,
+    pub macro_depth: f32,
+    pub membrane: StoredMembrane,
+    pub beater: StoredBeater,
+}
+
+impl Default for LanePercSettings {
+    fn default() -> Self {
+        Self {
+            engine: Engine::Classic,
+            macro_depth: 0.75,
+            membrane: StoredMembrane::default(),
+            beater: StoredBeater::default(),
+        }
+    }
+}
+
+impl LanePercSettings {
+    pub fn runtime(self) -> PercLaneMode {
+        match self.engine {
+            Engine::Classic => PercLaneMode::Classic,
+            Engine::BesselMembrane => PercLaneMode::BesselMembrane {
+                params: self.membrane.into(),
+                macro_depth: self.macro_depth,
+            },
+            Engine::BeaterImpulse => PercLaneMode::BeaterImpulse {
+                params: self.beater.into(),
+                macro_depth: self.macro_depth,
+            },
+        }
+    }
+
+    pub fn is_valid(self) -> bool {
+        self.macro_depth.is_finite()
+            && (0.0..=1.0).contains(&self.macro_depth)
+            && MembraneParams::from(self.membrane).is_valid()
+            && BeaterParams::from(self.beater).is_valid()
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PercSettings {
+    pub version: u8,
+    pub lanes: [LanePercSettings; NUM_LANES],
+}
+
+impl Default for PercSettings {
+    fn default() -> Self {
+        Self {
+            version: 1,
+            lanes: [LanePercSettings::default(); NUM_LANES],
+        }
+    }
+}
+
+impl PercSettings {
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+
+    pub fn is_valid(&self) -> bool {
+        self.version == 1 && self.lanes.iter().all(|l| l.is_valid())
+    }
+
+    pub fn active_summary(&self, lane: usize) -> Option<&'static str> {
+        match self.lanes.get(lane)?.engine {
+            Engine::Classic => None,
+            Engine::BesselMembrane => Some(
+                "Bessel membrane · macro knobs and step locks offset the stored model. Compact mono lane voice; separate center/rim pickups are available in Modular Studio.",
+            ),
+            Engine::BeaterImpulse => Some(
+                "Beater impulse · macro knobs and step locks offset the stored model. Feedback is inactive in Hard Sync.",
+            ),
+        }
+    }
+
+    pub fn apply(self, rack: &mut SynthRack) {
+        for (lane, cfg) in self.lanes.into_iter().enumerate() {
+            rack.set_perc_lane_mode(lane, cfg.runtime());
+        }
+    }
+
+    #[cfg(test)]
+    pub fn test_bessel(&mut self, lane: usize, preset: MembranePreset) {
+        self.lanes[lane] = LanePercSettings {
+            engine: Engine::BesselMembrane,
+            macro_depth: 0.80,
+            membrane: preset.params().into(),
+            ..LanePercSettings::default()
+        };
+    }
+
+    #[cfg(test)]
+    pub fn test_beater(&mut self, lane: usize, preset: BeaterPreset) {
+        self.lanes[lane] = LanePercSettings {
+            engine: Engine::BeaterImpulse,
+            macro_depth: 0.80,
+            beater: preset.params().into(),
+            ..LanePercSettings::default()
+        };
+    }
+}
+
+/// Keep machine IDs/default macro values stable while naming the selected PERC backend.
+pub fn macro_spec(machine: MachineKind, engine: Engine) -> MachineSpec {
+    let mut spec = *machine.spec();
+    if machine == MachineKind::ElectroPerc {
+        let names = match engine {
+            Engine::Classic => return spec,
+            Engine::BesselMembrane => [
+                "Decay", "Strike radius", "Air cavity", "Snare", "Rim asymmetry",
+                "Hardness", "Shell mix", "Tension glide",
+            ],
+            Engine::BeaterImpulse => [
+                "Body decay", "Algebra", "C:M ratio", "Click mix", "Body character",
+                "Algebra index", "Feedback", "Pitch sweep",
+            ],
+        };
+        for (param, name) in spec.params.iter_mut().zip(names) {
+            param.name = name;
+        }
+    }
+    spec
+}
+
+#[derive(Default)]
+pub struct PercUi {
+    open: bool,
+    lane: usize,
+    draft: LanePercSettings,
+}
+
+impl PercUi {
+    pub fn reset(&mut self) {
+        *self = Self::default();
+    }
+
+    pub fn button(&mut self, ui: &mut egui::Ui, lane: usize, settings: &PercSettings) {
+        let Some(stored) = settings.lanes.get(lane) else { return; };
+        let label = match stored.engine {
+            Engine::Classic => "Percussion model…",
+            Engine::BesselMembrane => "Percussion: Bessel membrane…",
+            Engine::BeaterImpulse => "Percussion: Beater impulse…",
+        };
+        if ui.button(label).clicked() {
+            if !self.open || self.lane != lane {
+                self.lane = lane;
+                self.draft = *stored;
+            }
+            self.open = true;
+        }
+    }
+
+    pub fn draw(&mut self, ctx: &egui::Context, settings: &mut PercSettings) -> bool {
+        if !self.open { return false; }
+        let lane = self.lane.min(NUM_LANES - 1);
+        let mut open = self.open;
+        let mut committed = false;
+        egui::Window::new(format!("Percussion · Lane {}", lane + 1))
+            .open(&mut open)
+            .resizable(true)
+            .default_width(520.0)
+            .default_height(580.0)
+            .min_width(240.0)
+            .show(ctx, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    for (engine, label) in [
+                        (Engine::Classic, "Classic"),
+                        (Engine::BesselMembrane, "Bessel membrane"),
+                        (Engine::BeaterImpulse, "Beater impulse"),
+                    ] {
+                        ui.selectable_value(&mut self.draft.engine, engine, label);
+                    }
+                });
+                ui.separator();
+                // Keep Apply/Revert visible while the model controls scroll on small screens.
+                let height = (ui.available_height() - 42.0).max(100.0);
+                egui::ScrollArea::vertical().max_height(height).show(ui, |ui| {
+                    match self.draft.engine {
+                        Engine::Classic => {
+                            ui.label("The original four-mode ElectroPerc voice. Existing projects select this model by default.");
+                        }
+                        Engine::BesselMembrane => {
+                            ui.label("Compact eight-mode membrane with snare and shell color. This lane voice is mono before the mixer pan.");
+                            draw_membrane_editor(ui, &mut self.draft.membrane, &mut self.draft.macro_depth, true);
+                        }
+                        Engine::BeaterImpulse => {
+                            ui.label("A phase-reset transient drives a two-mode resonant body. This lane voice is mono before the mixer pan.");
+                            draw_beater_editor(ui, &mut self.draft.beater, &mut self.draft.macro_depth, true);
+                        }
+                    }
+                });
+                ui.separator();
+                ui.horizontal_wrapped(|ui| {
+                    if ui.add_enabled(self.draft.is_valid(), egui::Button::new("Apply to lane")).clicked() {
+                        settings.lanes[lane] = self.draft;
+                        committed = true;
+                    }
+                    if ui.button("Revert").clicked() { self.draft = settings.lanes[lane]; }
+                    ui.small("Edits take effect when applied.");
+                });
+            });
+        self.open = open;
+        committed
+    }
+}
+
+// Labels above sliders prevent a long label from expanding a narrow inspector.
+fn control(ui: &mut egui::Ui, label: &str, value: &mut f32, range: core::ops::RangeInclusive<f32>) {
+    ui.push_id(label, |ui| {
+        ui.add(egui::Label::new(label).wrap());
+        ui.scope(|ui| {
+            ui.spacing_mut().slider_width = (ui.available_width() - 72.0).clamp(32.0, 220.0);
+            ui.add(egui::Slider::new(value, range).clamping(egui::SliderClamping::Edits));
+        });
+    });
+}
+
+fn strike_pad(ui: &mut egui::Ui, m: &mut StoredMembrane) {
+    ui.label("Strike position");
+    let side = ui.available_width().min(148.0);
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(side, side), egui::Sense::click_and_drag());
+    let center = rect.center();
+    let radius = side * 0.46;
+    if (response.clicked() || response.dragged()) && radius > 4.0 {
+        if let Some(pos) = response.interact_pointer_pos() {
+            let delta = pos - center;
+            m.strike_radius = (delta.length() / radius).clamp(0.0, 0.95);
+            m.strike_azimuth = (delta.y.atan2(delta.x) / TAU).rem_euclid(1.0);
+        }
+    }
+    response.on_hover_text("Drag to choose where the beater strikes. The inner ring marks the (0,2) mode's nodal circle; this is a modal approximation.");
+    let painter = ui.painter_at(rect);
+    painter.circle_filled(center, radius, egui::Color32::from_rgb(28, 32, 38));
+    painter.circle_stroke(center, radius, egui::Stroke::new(2.0_f32, egui::Color32::from_rgb(135, 160, 190)));
+    painter.circle_stroke(center, radius * 0.435_65, egui::Stroke::new(1.0_f32, egui::Color32::from_rgba_unmultiplied(120, 210, 190, 95)));
+    let angle = m.strike_azimuth * TAU;
+    let hit = center + egui::vec2(angle.cos(), angle.sin()) * (m.strike_radius * radius);
+    painter.line_segment([center, hit], egui::Stroke::new(1.0_f32, egui::Color32::from_rgba_unmultiplied(245, 185, 90, 140)));
+    painter.circle_filled(hit, 5.0, egui::Color32::from_rgb(250, 185, 75));
+    control(ui, "Strike radius", &mut m.strike_radius, 0.0..=0.95);
+    control(ui, "Strike angle · turns", &mut m.strike_azimuth, 0.0..=1.0);
+}
+
+fn membrane_controls(ui: &mut egui::Ui, m: &mut StoredMembrane) {
+    for (label, value) in [
+        ("Decay", &mut m.decay),
+        ("Tension glide", &mut m.tension_glide),
+        ("Air cavity", &mut m.air_cavity),
+        ("Beater hardness", &mut m.beater_hardness),
+        ("Rim asymmetry", &mut m.rim_asymmetry),
+        ("Snare wires", &mut m.snare_wire),
+        ("Shell mix", &mut m.shell_mix),
+        ("Shell depth", &mut m.shell_depth),
+    ] {
+        control(ui, label, value, 0.0..=1.0);
+    }
+    control(ui, "Shell reflection", &mut m.shell_reflect, -0.92..=0.92);
+}
+
+pub fn draw_membrane_editor(
+    ui: &mut egui::Ui,
+    m: &mut StoredMembrane,
+    macro_depth: &mut f32,
+    show_macro_depth: bool,
+) -> bool {
+    let before = (*m, *macro_depth);
+    ui.horizontal_wrapped(|ui| {
+        ui.label("Presets");
+        for preset in MembranePreset::ALL {
+            if ui.small_button(preset.label()).clicked() { *m = preset.params().into(); }
+        }
+    });
+    if ui.available_width() >= 480.0 {
+        ui.columns(2, |cols| {
+            strike_pad(&mut cols[0], m);
+            membrane_controls(&mut cols[1], m);
+        });
+    } else {
+        strike_pad(ui, m);
+        membrane_controls(ui, m);
+    }
+    if show_macro_depth {
+        control(ui, "Macro depth · lane knobs and step locks", macro_depth, 0.0..=1.0);
+    } else {
+        control(ui, "Sympathetic input gain", &mut m.sympathetic_gain, 0.0..=1.0);
+    }
+    (*m, *macro_depth) != before
+}
+
+pub fn draw_beater_editor(
+    ui: &mut egui::Ui,
+    b: &mut StoredBeater,
+    macro_depth: &mut f32,
+    show_macro_depth: bool,
+) -> bool {
+    let before = (*b, *macro_depth);
+    ui.horizontal_wrapped(|ui| {
+        ui.label("Presets");
+        for preset in BeaterPreset::ALL {
+            if ui.small_button(preset.label()).clicked() { *b = preset.params().into(); }
+        }
+    });
+    ui.horizontal_wrapped(|ui| {
+        ui.label("Algebra");
+        for algebra in BeaterAlgebra::ALL {
+            ui.selectable_value(&mut b.algebra, algebra.into(), algebra.label());
+        }
+    });
+    control(ui, "Click decay", &mut b.click_window, 0.0..=1.0);
+    let click_ms = BeaterParams::from(*b).click_decay_seconds() * 1000.0;
+    ui.small(format!("{click_ms:.2} ms time constant; the transient decays beyond this time."));
+    control(ui, "Algebra index", &mut b.alg_index, 0.0..=1.0);
+    control(ui, "C:M ratio", &mut b.mod_ratio, 0.0..=1.0);
+    ui.add_enabled_ui(b.algebra != StoredAlgebra::CrossRingSync, |ui| {
+        control(ui, "Feedback", &mut b.feedback, 0.0..=1.0);
+    }).response.on_hover_text("Hard Sync uses the raw modulator phase, so Feedback has no effect in that algebra.");
+    for (label, value) in [
+        ("Pitch sweep", &mut b.pitch_sweep),
+        ("Body decay", &mut b.body_decay),
+        ("Body character", &mut b.body_character),
+        ("Click/body mix", &mut b.click_mix),
+    ] {
+        control(ui, label, value, 0.0..=1.0);
+    }
+    if b.algebra == StoredAlgebra::XorPhaseByte {
+        ui.horizontal_wrapped(|ui| {
+            ui.label("XOR mask");
+            ui.add(egui::DragValue::new(&mut b.byte_mask).hexadecimal(2, false, true).prefix("0x"));
+        });
+    }
+    if show_macro_depth {
+        control(ui, "Macro depth · lane knobs and step locks", macro_depth, 0.0..=1.0);
+    }
+    (*b, *macro_depth) != before
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn old_settings_default_to_classic_and_new_settings_round_trip() {
+        let old: PercSettings = serde_json::from_str("{}").unwrap();
+        assert!(old.is_default());
+        assert!(old.is_valid());
+        let mut settings = old;
+        settings.test_bessel(0, MembranePreset::TightFieldSnare);
+        settings.test_beater(1, BeaterPreset::XorGlitchTick);
+        let saved = serde_json::to_string(&settings).unwrap();
+        assert_eq!(serde_json::from_str::<PercSettings>(&saved).unwrap(), settings);
+        for invalid in [f32::NAN, f32::INFINITY, -0.1, 1.1] {
+            let mut bad = settings;
+            bad.lanes[0].macro_depth = invalid;
+            assert!(!bad.is_valid());
+            let mut bad = settings;
+            bad.lanes[1].beater.feedback = invalid;
+            assert!(!bad.is_valid());
+        }
+        settings.version = 2;
+        assert!(!settings.is_valid());
+    }
+
+    #[test]
+    fn macro_labels_follow_percussion_engine_without_changing_defaults() {
+        for engine in [Engine::Classic, Engine::BesselMembrane, Engine::BeaterImpulse] {
+            let spec = macro_spec(MachineKind::ElectroPerc, engine);
+            assert_eq!(spec.default_params(), MachineKind::ElectroPerc.spec().default_params());
+            assert_eq!(macro_spec(MachineKind::AcidLead, engine), *MachineKind::AcidLead.spec());
+        }
+        assert_eq!(macro_spec(MachineKind::ElectroPerc, Engine::BesselMembrane).params[1].name, "Strike radius");
+        assert_eq!(macro_spec(MachineKind::ElectroPerc, Engine::BeaterImpulse).params[1].name, "Algebra");
+    }
+
+    #[test]
+    fn percussion_editors_fit_narrow_panes_without_changing_stored_values() {
+        for width in [280.0, 368.0, 548.0] {
+            for membrane in [true, false] {
+                let ctx = egui::Context::default();
+                let mut m: StoredMembrane = MembranePreset::TightFieldSnare.params().into();
+                m.strike_radius = 0.95;
+                m.strike_azimuth = 1.0;
+                m.shell_reflect = -0.92;
+                let mut b: StoredBeater = BeaterPreset::XorGlitchTick.params().into();
+                b.feedback = 1.0;
+                let mut depth = 0.85;
+                let before = (m, b, depth);
+                for _ in 0..2 {
+                    let _ = ctx.run(egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, 1600.0))),
+                        ..Default::default()
+                    }, |ctx| {
+                        egui::CentralPanel::default().show(ctx, |ui| {
+                            let right = ui.max_rect().right();
+                            let changed = if membrane {
+                                draw_membrane_editor(ui, &mut m, &mut depth, true)
+                            } else {
+                                draw_beater_editor(ui, &mut b, &mut depth, true)
+                            };
+                            assert!(!changed);
+                            assert!(ui.min_rect().right() <= right + 1.0, "width={width}, membrane={membrane}: {:?}", ui.min_rect());
+                        });
+                    });
+                }
+                assert_eq!((m, b, depth), before);
+            }
+        }
+    }
+}

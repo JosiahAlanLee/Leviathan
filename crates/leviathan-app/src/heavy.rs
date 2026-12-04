@@ -304,6 +304,35 @@ fn validate_request(project: &Project, request: &HeavyRequest) -> io::Result<(St
     if jungle {
         return Err(invalid("Heavy/hvcc does not yet implement Jungle grain/converter/filter settings. Use native WAV export or reset the sampler settings explicitly."));
     }
+    // Heavy's PERC generator implements Classic only. Stored model settings
+    // on other machines are dormant unless an exported step selects PERC.
+    let modeled_perc_in_pattern = |pattern: &Pattern| {
+        (0..NUM_LANES).any(|lane| {
+            project.instruments.perc.lanes[lane].engine != crate::perc_ui::Engine::Classic
+                && pattern.lanes[lane]
+                    .iter()
+                    .take(pattern.length)
+                    .any(|cell| {
+                        cell.active
+                            && MachineKind::from_patch_and_lock(
+                                &project.lane_patches[lane],
+                                &cell.lock,
+                            ) == MachineKind::ElectroPerc
+                    })
+        })
+    };
+    let modeled_perc = (0..NUM_LANES).any(|lane| {
+        project.instruments.perc.lanes[lane].engine != crate::perc_ui::Engine::Classic
+            && project.lane_patches[lane].machine == MachineKind::ElectroPerc
+    }) || match target {
+        LaunchTarget::Pattern(i) => modeled_perc_in_pattern(&project.patterns[i]),
+        LaunchTarget::Chain => project.chain.as_slice().iter().any(|&i| {
+            modeled_perc_in_pattern(&project.patterns[usize::from(i)])
+        }),
+    };
+    if modeled_perc {
+        return Err(invalid("Heavy/hvcc does not yet implement Bessel Membrane or Beater Impulse PERC. Use native WAV export or explicitly select the Classic PERC engine for the Heavy target."));
+    }
     if project.instruments.splice.any_enabled() {
         return Err(invalid("Heavy/hvcc does not yet implement the live pitch splice insert. Use native WAV export or explicitly disable the insert for the Heavy target."));
     }
@@ -5365,6 +5394,147 @@ mod tests {
             assert_eq!(report.lanes.len(), NUM_LANES);
             assert!(dest.join("nr_score.pd").is_file());
         }
+    }
+
+    #[test]
+    fn heavy_rejects_new_perc_lane_engines_before_creating_output() {
+        use crate::perc_ui::Engine;
+
+        let stage = StagingDirectory::new(&std::env::temp_dir().join("leviathan-heavy-perc-lanes"))
+            .unwrap();
+        for engine in [Engine::BesselMembrane, Engine::BeaterImpulse] {
+            let mut project = sample_project();
+            project.lane_patches[0] = LanePatch::for_machine(MachineKind::ElectroPerc);
+            project.instruments.perc.lanes[0].engine = engine;
+            // Lane defaults are exported even when their current pattern is empty.
+            project.patterns[0].lanes[0].fill(NoteCell::default());
+            let output_parent = stage.path.join(format!("{engine:?}"));
+            let request = HeavyRequest {
+                settings: HeavySettings::default(),
+                destination: output_parent.join("score"),
+            };
+
+            let err = export_heavy_bundle(&project, false, &request).unwrap_err();
+            assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
+            let message = err.to_string();
+            for required in ["Bessel Membrane", "Beater Impulse", "native WAV", "Classic PERC"] {
+                assert!(message.contains(required), "{message}");
+            }
+            assert!(!output_parent.exists());
+
+            let err = HeavyExportJob::start(project, false, request).err().unwrap();
+            assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
+            assert!(err.to_string().contains("Classic PERC"), "{err}");
+            assert!(!output_parent.exists());
+        }
+    }
+
+    #[test]
+    fn heavy_rejects_new_perc_step_overrides_in_selected_pattern_and_chain() {
+        use crate::perc_ui::Engine;
+
+        let stage = StagingDirectory::new(&std::env::temp_dir().join("leviathan-heavy-perc-steps"))
+            .unwrap();
+        for engine in [Engine::BesselMembrane, Engine::BeaterImpulse] {
+            let mut project = sample_project();
+            project.instruments.perc.lanes[3].engine = engine;
+            project.patterns[1].lanes[3][0] = NoteCell {
+                active: true,
+                // Heavy evaluates FILL and probability live; this must be rejected
+                // even when the current export does not audition the event.
+                fill: FillCondition::WhenFill,
+                probability: 50,
+                lock: SoundLock {
+                    machine: MachineKind::ElectroPerc as i16,
+                    ..SoundLock::default()
+                },
+                ..NoteCell::default()
+            };
+            let output_parent = stage.path.join(format!("{engine:?}"));
+            let mut request = HeavyRequest {
+                settings: HeavySettings::default(),
+                destination: output_parent.join("score"),
+            };
+            // Pattern 0 does not use the stored engine; pattern 1 does.
+            assert!(validate_request(&project, &request).is_ok());
+            project.selected_pattern = 1;
+            let err = export_heavy_bundle(&project, false, &request).unwrap_err();
+            assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
+            assert!(err.to_string().contains("Classic PERC"), "{err}");
+            assert!(!output_parent.exists());
+
+            project.selected_pattern = 0;
+            request.settings.source = ExportSource::Chain;
+            let err = export_heavy_bundle(&project, false, &request).unwrap_err();
+            assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
+            assert!(err.to_string().contains("Classic PERC"), "{err}");
+            assert!(!output_parent.exists());
+        }
+    }
+
+    #[test]
+    fn heavy_allows_dormant_perc_engines_and_inactive_or_unplayed_locks() {
+        use crate::perc_ui::Engine;
+
+        let stage = StagingDirectory::new(&std::env::temp_dir().join("leviathan-heavy-perc-dormant"))
+            .unwrap();
+        for engine in [Engine::BesselMembrane, Engine::BeaterImpulse] {
+            let mut project = sample_project();
+            project.instruments.perc.lanes[0].engine = engine;
+            let perc_cell = NoteCell {
+                active: true,
+                lock: SoundLock {
+                    machine: MachineKind::ElectroPerc as i16,
+                    ..SoundLock::default()
+                },
+                ..NoteCell::default()
+            };
+            project.patterns[0].lanes[0][1] = NoteCell {
+                active: false,
+                ..perc_cell
+            };
+            let unplayed_row = project.patterns[0].length;
+            project.patterns[0].lanes[0][unplayed_row] = perc_cell;
+            project.patterns[1].lanes[0][0] = perc_cell;
+            // A different lane may still play Classic PERC.
+            project.patterns[0].lanes[2][1] = perc_cell;
+            let mut request = HeavyRequest {
+                settings: HeavySettings::default(),
+                destination: stage.path.join(format!("{engine:?}")),
+            };
+            assert!(validate_request(&project, &request).is_ok());
+
+            project.chain = PatternChain::default();
+            project.chain.push(0);
+            request.settings.source = ExportSource::Chain;
+            let report = export_heavy_bundle(&project, false, &request).unwrap();
+            assert_eq!(report.source, "chain");
+            assert!(report.lanes[2].active_machines.contains(&MachineKind::ElectroPerc.slug()));
+            assert!(request.destination.join("nr_score.pd").is_file());
+        }
+    }
+
+    #[test]
+    fn heavy_allows_explicit_classic_perc_with_saved_model_settings() {
+        use crate::perc_ui::Engine;
+
+        let stage = StagingDirectory::new(&std::env::temp_dir().join("leviathan-heavy-perc-classic"))
+            .unwrap();
+        let mut project = sample_project();
+        project.lane_patches[0] = LanePatch::for_machine(MachineKind::ElectroPerc);
+        let settings = &mut project.instruments.perc.lanes[0];
+        settings.engine = Engine::Classic;
+        settings.macro_depth = 0.42;
+        settings.membrane.strike_radius = 0.87;
+        settings.beater.feedback = 0.93;
+        let request = HeavyRequest {
+            settings: HeavySettings::default(),
+            destination: stage.path.join("classic"),
+        };
+
+        let report = export_heavy_bundle(&project, false, &request).unwrap();
+        assert_eq!(report.lanes[0].base_machine, MachineKind::ElectroPerc.slug());
+        assert!(request.destination.join("nr_score.pd").is_file());
     }
 
     #[test]

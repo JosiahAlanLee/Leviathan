@@ -25,6 +25,7 @@ use leviathan_dsp::patchbay::{
 };
 use leviathan_dsp::seance::{CrossMode, FftSize, MAX_FREEZE_SLOTS};
 use serde::{Deserialize, Serialize};
+use crate::perc_ui::{draw_beater_editor, draw_membrane_editor, StoredBeater, StoredMembrane};
 
 pub(crate) fn describe_runtime_error(graph: &PatchGraph, error: &RuntimeError) -> String {
     let node_name = |id| {
@@ -476,6 +477,14 @@ pub enum StoredModule {
         source: u8,
         gain: f32,
     },
+    BesselMembrane {
+        base_hz: f32,
+        params: StoredMembrane,
+    },
+    BeaterImpulse {
+        base_hz: f32,
+        params: StoredBeater,
+    },
 }
 
 fn enc_clk(s: ClockSource) -> u8 {
@@ -878,6 +887,14 @@ impl From<PatchModule> for StoredModule {
                 source: source as u8,
                 gain,
             },
+            PatchModule::BesselMembrane { base_hz, params } => Self::BesselMembrane {
+                base_hz,
+                params: params.into(),
+            },
+            PatchModule::BeaterImpulse { base_hz, params } => Self::BeaterImpulse {
+                base_hz,
+                params: params.into(),
+            },
         }
     }
 }
@@ -1259,6 +1276,16 @@ impl From<StoredModule> for PatchModule {
                 },
                 gain,
                 arm_latch: 0,
+            },
+            // Preserve stored values so validation rejects malformed patches
+            // instead of silently changing their sound during conversion.
+            StoredModule::BesselMembrane { base_hz, params } => Self::BesselMembrane {
+                base_hz,
+                params: params.into(),
+            },
+            StoredModule::BeaterImpulse { base_hz, params } => Self::BeaterImpulse {
+                base_hz,
+                params: params.into(),
             },
         }
     }
@@ -2077,6 +2104,23 @@ impl PatchStudioUi {
                 }
             });
 
+            ui.menu_button("+ Membrane / Transient Drums", |ui| {
+                if ui.button("Bessel Modal Membrane + Shell").clicked() {
+                    actions.graph_changed |= self.add_module(PatchModule::BesselMembrane {
+                        base_hz: 110.0,
+                        params: leviathan_dsp::bessel_membrane::MembranePreset::TightFieldSnare.params(),
+                    });
+                    ui.close_menu();
+                }
+                if ui.button("Beater-Algebra Transient Impulse").clicked() {
+                    actions.graph_changed |= self.add_module(PatchModule::BeaterImpulse {
+                        base_hz: 132.0,
+                        params: leviathan_dsp::beater_impulse::BeaterPreset::SubPunchClick.params(),
+                    });
+                    ui.close_menu();
+                }
+            });
+
             ui.menu_button("+ Genesis / DAC Stage", |ui| {
                 if ui.button("Genesis Host PCM DAC (8/9-Bit)").clicked() {
                     actions.graph_changed |= self.add_module(PatchModule::GenesisPcmDac {
@@ -2135,6 +2179,14 @@ impl PatchStudioUi {
                 if ui.button("4 · NLC Polyrhythm + PVX Ext Filter").clicked() {
                     self.graph = PatchGraph::preset_nlc_cmos_polyrhythm();
                     self.selected_node = Some(1);
+                    self.canvas_action = CanvasAction::Fit;
+                    actions.graph_changed = true;
+                    ui.close_menu();
+                }
+                if ui.button("5 · Beater → Bessel Sympathetic Drum Rig").clicked() {
+                    self.graph = PatchGraph::preset_beater_bessel_sympathetic_rig();
+                    self.selected_node = Some(3);
+                    self.pending_wire = None;
                     self.canvas_action = CanvasAction::Fit;
                     actions.graph_changed = true;
                     ui.close_menu();
@@ -2894,6 +2946,13 @@ impl PatchStudioUi {
             }
             PatchModule::DacStage { .. } => {
                 ui.small("Audio output preserves stereo. The Word output encodes the (L+R)/2 mono average.");
+            }
+            PatchModule::BesselMembrane { .. } => {
+                ui.small("Center pickup is left; rim pickup is right. Separate pickup outputs are mono on both channels. Excite In uses (L+R)/2 as a mono force.");
+                ui.small("Modal approximation; acoustic and hardware parity have not been established. Up to four membrane modules, including bypassed modules.");
+            }
+            PatchModule::BeaterImpulse { .. } => {
+                ui.small("Drum Out and Click Spike are mono on both channels. Vel / Idx controls both strike velocity and algebra index.");
             }
             PatchModule::CrtSpeaker {
                 model: CrtModel::Bedroom13Inch,
@@ -3682,6 +3741,26 @@ impl PatchStudioUi {
                     }
                 });
             }
+            PatchModule::BesselMembrane { base_hz, params } => {
+                changed |= Self::parameter_slider(ui, egui::Slider::new(base_hz, 22.0..=1800.0)
+                    .logarithmic(true).clamping(egui::SliderClamping::Edits).text("Base Hz")).changed();
+                let mut stored = StoredMembrane::from(*params);
+                let mut unused_depth = 0.0;
+                if draw_membrane_editor(ui, &mut stored, &mut unused_depth, false) {
+                    *params = stored.into();
+                    changed = true;
+                }
+            }
+            PatchModule::BeaterImpulse { base_hz, params } => {
+                changed |= Self::parameter_slider(ui, egui::Slider::new(base_hz, 24.0..=3200.0)
+                    .logarithmic(true).clamping(egui::SliderClamping::Edits).text("Base Hz")).changed();
+                let mut stored = StoredBeater::from(*params);
+                let mut unused_depth = 0.0;
+                if draw_beater_editor(ui, &mut stored, &mut unused_depth, false) {
+                    *params = stored.into();
+                    changed = true;
+                }
+            }
         }
 
         if changed {
@@ -3796,6 +3875,7 @@ mod tests {
                 PatchGraph::preset_namagiri_k2000_phrase(),
                 PatchGraph::preset_genesis_1996_crt(),
                 PatchGraph::preset_nlc_cmos_polyrhythm(),
+                PatchGraph::preset_beater_bessel_sympathetic_rig(),
             ] {
                 studio.graph = graph;
                 for index in 0..usize::from(graph.node_count) {
@@ -3996,6 +4076,10 @@ mod tests {
                 PatchGraph::preset_nlc_cmos_polyrhythm(),
                 PatchLayoutMode::RightSplit,
             ),
+            (
+                PatchGraph::preset_beater_bessel_sympathetic_rig(),
+                PatchLayoutMode::RightWindow,
+            ),
         ] {
             let saved = PatchSettings::from_graph(&preset, mode);
             assert!(!saved.is_default());
@@ -4005,9 +4089,62 @@ mod tests {
             let restored: PatchSettings = serde_json::from_str(&json).unwrap();
             assert_eq!(saved, restored);
             let rebuilt = restored.to_graph();
+            assert_eq!(rebuilt.nodes[..usize::from(rebuilt.node_count)], preset.nodes[..usize::from(preset.node_count)]);
+            assert_eq!(rebuilt.cables[..usize::from(rebuilt.cable_count)], preset.cables[..usize::from(preset.cable_count)]);
             assert_eq!(rebuilt.node_count, preset.node_count);
             assert_eq!(rebuilt.cable_count, preset.cable_count);
             assert!(!rebuilt.has_combinational_cycle);
+        }
+    }
+
+    #[test]
+    fn percussion_stored_parameters_reject_invalid_values_without_sanitizing() {
+        let graph = PatchGraph::preset_beater_bessel_sympathetic_rig();
+        let original = PatchSettings::from_graph(&graph, PatchLayoutMode::RightSplit);
+        for invalid in [f32::NAN, f32::INFINITY, 1800.1, 21.9] {
+            let mut settings = original.clone();
+            let StoredModule::BesselMembrane { base_hz, .. } = &mut settings.nodes[2].module else { panic!("membrane preset") };
+            *base_hz = invalid;
+            assert!(!settings.is_valid());
+            assert!(settings.to_graph().compile_error.is_some());
+        }
+        let mut settings = original.clone();
+        let StoredModule::BeaterImpulse { params, .. } = &mut settings.nodes[0].module else { panic!("beater preset") };
+        params.feedback = -0.1;
+        assert!(!settings.is_valid());
+        let mut settings = original;
+        let StoredModule::BesselMembrane { params, .. } = &mut settings.nodes[2].module else { panic!("membrane preset") };
+        params.shell_reflect = f32::NAN;
+        assert!(!settings.is_valid());
+    }
+
+    #[test]
+    fn percussion_inspector_preserves_valid_pitch_extremes_and_discloses_pickup_stereo() {
+        for width in [800.0, 1280.0] {
+            for module in [
+                PatchModule::BesselMembrane { base_hz: 22.0, params: Default::default() },
+                PatchModule::BesselMembrane { base_hz: 1800.0, params: Default::default() },
+                PatchModule::BeaterImpulse { base_hz: 24.0, params: Default::default() },
+                PatchModule::BeaterImpulse { base_hz: 3200.0, params: Default::default() },
+            ] {
+                let ctx = egui::Context::default();
+                let mut studio = PatchStudioUi { layout: PatchLayoutMode::RightSplit, ..Default::default() };
+                studio.graph.node_count = 1;
+                studio.graph.nodes[0].id = 1;
+                studio.graph.nodes[0].module = module;
+                studio.selected_node = Some(1);
+                assert!(studio.graph.compile());
+                for _ in 0..3 {
+                    let (output, actions, _) = studio_frame(&ctx, &mut studio, egui::vec2(width, 840.0), Vec::new());
+                    assert!(!actions.graph_changed);
+                    assert_eq!(studio.graph.nodes[0].module, module);
+                    assert!(studio.snapshot().is_valid());
+                    if matches!(module, PatchModule::BesselMembrane { .. }) {
+                        assert!(output.shapes.iter().any(|shape| matches!(&shape.shape,
+                            egui::Shape::Text(text) if text.galley.job.text.contains("Center pickup is left; rim pickup is right"))));
+                    }
+                }
+            }
         }
     }
 

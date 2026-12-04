@@ -2,6 +2,8 @@
 //! Modular Patch Studio data model and deterministic graph compiler.
 //! The runtime consumes compiled delayed_cables flags explicitly; execution
 //! order never implicitly selects which feedback cable receives a delay.
+use crate::beater_impulse::{BeaterParams, BeaterPreset};
+use crate::bessel_membrane::{MembraneParams, MembranePreset};
 use crate::bytebus_lab::{
     AdapterParams, ClockSource, ConverterParams, CounterRunMode, LatticeJumpMode, Lookup2Family,
     LookupFamily, NamagiriParams, SwitchMode,
@@ -20,6 +22,8 @@ pub const MAX_SEANCE_SLOTS: usize = 2;
 pub const MAX_K2000_SLOTS: usize = 2;
 pub const MAX_ES5505_SLOTS: usize = 2;
 pub const MAX_CRT_SLOTS: usize = 2;
+/// Bypassed membranes retain a slot so state stays tied to a stable node ID.
+pub const MAX_MEMBRANE_SLOTS: usize = 4;
 /// Bounded editor coordinates keep saved layouts renderable on every host.
 pub const MAX_PATCH_POSITION: f32 = 1_000_000.0;
 /// Maximum frames recorded by `OtisCapture` on the host before slot commit (`8` beats at 120 BPM @ 48k = 192,000 frames).
@@ -268,6 +272,15 @@ pub enum PatchModule {
         gain: f32,
         arm_latch: u32, // incremented by UI button to trigger one-shot arm
     },
+    /// Modal membrane approximation with separate center and rim pickups.
+    BesselMembrane {
+        base_hz: f32,
+        params: MembraneParams,
+    },
+    BeaterImpulse {
+        base_hz: f32,
+        params: BeaterParams,
+    },
 }
 
 impl PatchModule {
@@ -443,6 +456,8 @@ impl PatchModule {
             OtisCapture {
                 beats, gain, slot, ..
             } => slot < 8 && range(beats, 0.5, 16.0) && range(gain, 0.0, 2.0),
+            BesselMembrane { base_hz, params } => range(base_hz, 22.0, 1800.0) && params.is_valid(),
+            BeaterImpulse { base_hz, params } => range(base_hz, 24.0, 3200.0) && params.is_valid(),
             GenesisPcmDac { .. } | GenesisBoard { .. } | CrtSpeaker { .. } => true,
         }
     }
@@ -472,6 +487,8 @@ impl PatchModule {
             Self::CrtSpeaker { .. } => "CRTTV",
             Self::DacStage { .. } => "DACSTG",
             Self::OtisCapture { .. } => "OTCAP",
+            Self::BesselMembrane { .. } => "BESSEL",
+            Self::BeaterImpulse { .. } => "BEATER",
         }
     }
 
@@ -501,6 +518,8 @@ impl PatchModule {
             Self::CrtSpeaker { .. } => "CRT TV Speaker (13\"/20\")",
             Self::DacStage { .. } => "DAC Stage (YM/CZ/Linear)",
             Self::OtisCapture { .. } => "Otis Capture (Kit Looper)",
+            Self::BesselMembrane { .. } => "Bessel Modal Membrane + Shell",
+            Self::BeaterImpulse { .. } => "Beater-Algebra Transient Impulse",
         }
     }
 
@@ -646,6 +665,20 @@ impl PatchModule {
                 ("Arm", SignalKind::Gate),
                 ("Clock", SignalKind::Gate),
             ],
+            Self::BesselMembrane { .. } => &[
+                ("Excite In", SignalKind::Audio),
+                ("Trig", SignalKind::Gate),
+                ("V/Oct", SignalKind::Cv),
+                ("Strike R", SignalKind::Cv),
+                ("Air / Glide", SignalKind::Cv),
+            ],
+            Self::BeaterImpulse { .. } => &[
+                ("Trig", SignalKind::Gate),
+                ("V/Oct", SignalKind::Cv),
+                ("Vel / Idx", SignalKind::Cv),
+                ("Algebra CV", SignalKind::Cv),
+                ("ByteBus", SignalKind::ByteBus),
+            ],
         }
     }
 
@@ -730,6 +763,15 @@ impl PatchModule {
                 ("Word (L+R)/2", SignalKind::ByteBus),
             ],
             Self::OtisCapture { .. } => &[("Rec", SignalKind::Gate), ("Done", SignalKind::Gate)],
+            Self::BesselMembrane { .. } => &[
+                ("Center L / Rim R", SignalKind::Audio),
+                ("Center", SignalKind::Audio),
+                ("Rim", SignalKind::Audio),
+            ],
+            Self::BeaterImpulse { .. } => &[
+                ("Drum Out", SignalKind::Audio),
+                ("Click Spike", SignalKind::Audio),
+            ],
         }
     }
 }
@@ -909,6 +951,7 @@ impl PatchGraph {
             (1, MAX_K2000_SLOTS),
             (2, MAX_ES5505_SLOTS),
             (3, MAX_CRT_SLOTS),
+            (4, MAX_MEMBRANE_SLOTS),
         ] {
             let count = self.nodes[..n]
                 .iter()
@@ -916,7 +959,8 @@ impl PatchGraph {
                     0 => matches!(node.module, PatchModule::Seance { .. }),
                     1 => matches!(node.module, PatchModule::K2000Vast { .. }),
                     2 => matches!(node.module, PatchModule::Es5505Chip { .. }),
-                    _ => matches!(node.module, PatchModule::CrtSpeaker { .. }),
+                    3 => matches!(node.module, PatchModule::CrtSpeaker { .. }),
+                    _ => matches!(node.module, PatchModule::BesselMembrane { .. }),
                 })
                 .count();
             if count > limit {
@@ -1313,6 +1357,56 @@ impl PatchGraph {
         g
     }
 
+    /// Preset 5: `Beater -> Bessel Sympathetic Drum Rig`
+    pub fn preset_beater_bessel_sympathetic_rig() -> Self {
+        let mut g = Self::default();
+        g.aux_gain = 0.92;
+        g.nodes[0] = PatchNodeDef {
+            id: 1,
+            pos: [220.0, 90.0],
+            bypassed: false,
+            module: PatchModule::BeaterImpulse {
+                base_hz: 132.0,
+                params: BeaterPreset::XorGlitchTick.params(),
+            },
+        };
+        g.nodes[1] = PatchNodeDef {
+            id: 2,
+            pos: [220.0, 310.0],
+            bypassed: false,
+            module: PatchModule::BbNamagiri {
+                params: NamagiriParams {
+                    radius: 0.72,
+                    angle_turns: 0.19,
+                    depth: 10,
+                    ..NamagiriParams::default()
+                },
+                source: ClockSource::Auto,
+                rate_hz: 8.0,
+            },
+        };
+        g.nodes[2] = PatchNodeDef {
+            id: 3,
+            pos: [540.0, 160.0],
+            bypassed: false,
+            module: PatchModule::BesselMembrane {
+                base_hz: 98.0,
+                params: MembranePreset::SympatheticResonator.params(),
+            },
+        };
+        g.node_count = 3;
+        g.cables[0] = PatchCable { source: PatchSource::LaneGate(0), dest: PatchDest::NodeIn { node_id: 1, port: 0 } };
+        g.cables[1] = PatchCable { source: PatchSource::TrackerByteBus, dest: PatchDest::NodeIn { node_id: 1, port: 4 } };
+        g.cables[2] = PatchCable { source: PatchSource::TransportClock, dest: PatchDest::NodeIn { node_id: 2, port: 0 } };
+        g.cables[3] = PatchCable { source: PatchSource::NodeOut { node_id: 1, port: 1 }, dest: PatchDest::NodeIn { node_id: 3, port: 0 } };
+        g.cables[4] = PatchCable { source: PatchSource::LaneGate(5), dest: PatchDest::NodeIn { node_id: 3, port: 1 } };
+        g.cables[5] = PatchCable { source: PatchSource::NodeOut { node_id: 2, port: 0 }, dest: PatchDest::NodeIn { node_id: 3, port: 3 } };
+        g.cables[6] = PatchCable { source: PatchSource::NodeOut { node_id: 3, port: 0 }, dest: PatchDest::MasterAuxReturn };
+        g.cable_count = 7;
+        g.compile();
+        g
+    }
+
     /// Preset 4: `NLC CMOS Polyrhythm` (`Counter2 N/D -> Lattice 4x4 + Wheel 24-bit -> ParallelSum FIR -> PVX Ext Filter -> Master Aux`).
     pub fn preset_nlc_cmos_polyrhythm() -> Self {
         let mut g = Self::default();
@@ -1569,6 +1663,53 @@ mod tests {
     }
 
     #[test]
+    fn percussion_capacity_and_parameters_are_admitted_before_render() {
+        let mut graph = PatchGraph::default();
+        let membrane = PatchModule::BesselMembrane {
+            base_hz: 1800.0,
+            params: MembraneParams::default(),
+        };
+        for i in 0..=MAX_MEMBRANE_SLOTS {
+            graph.nodes[i].id = i as u16 + 1;
+            graph.nodes[i].module = membrane;
+        }
+        graph.node_count = MAX_MEMBRANE_SLOTS as u8;
+        assert!(graph.compile());
+        graph.node_count += 1;
+        assert!(!graph.compile());
+        assert_eq!(graph.compile_error, Some(GraphError::ProcessorCapacity));
+        // Bypass cannot claim a fifth slot and later silently drop its voice.
+        graph.nodes[MAX_MEMBRANE_SLOTS].bypassed = true;
+        assert!(!graph.compile());
+        assert_eq!(graph.compile_error, Some(GraphError::ProcessorCapacity));
+
+        graph.node_count = 1;
+        for module in [
+            PatchModule::BesselMembrane { base_hz: 22.0, params: MembraneParams::default() },
+            membrane,
+            PatchModule::BeaterImpulse { base_hz: 24.0, params: BeaterParams::default() },
+            PatchModule::BeaterImpulse { base_hz: 3200.0, params: BeaterParams::default() },
+        ] {
+            graph.nodes[0].module = module;
+            assert!(graph.compile());
+        }
+        for module in [
+            PatchModule::BesselMembrane { base_hz: f32::NAN, params: MembraneParams::default() },
+            PatchModule::BesselMembrane { base_hz: 110.0, params: MembraneParams {
+                sympathetic_gain: f32::INFINITY, ..MembraneParams::default()
+            } },
+            PatchModule::BeaterImpulse { base_hz: 3200.1, params: BeaterParams::default() },
+            PatchModule::BeaterImpulse { base_hz: 132.0, params: BeaterParams {
+                feedback: -0.1, ..BeaterParams::default()
+            } },
+        ] {
+            graph.nodes[0].module = module;
+            assert!(!graph.compile());
+            assert_eq!(graph.compile_error, Some(GraphError::Parameter));
+        }
+    }
+
+    #[test]
     fn parameter_bounds_and_freeze_capacity_are_validated_before_render() {
         let mut graph = PatchGraph::default();
         graph.node_count = 1;
@@ -1729,6 +1870,7 @@ mod tests {
             PatchGraph::preset_seance_spectral_feedback(),
             PatchGraph::preset_genesis_1996_crt(),
             PatchGraph::preset_nlc_cmos_polyrhythm(),
+            PatchGraph::preset_beater_bessel_sympathetic_rig(),
         ] {
             assert!(g.compile());
             let n = g.node_count as usize;
