@@ -382,6 +382,34 @@ impl ByteBusCounter {
     }
 }
 
+// The two chip backends are mutually exclusive; do not allocate both per lane.
+#[derive(Clone, Debug)]
+enum CzBackend {
+    Macro(upd933::CzChipVoice),
+    Tone(cz_env::CzChipVoice),
+}
+impl CzBackend {
+    fn new() -> Self { Self::Macro(upd933::CzChipVoice::new()) }
+    fn tone(&self) -> Option<cz_env::CzTonePatch> {
+        match self { Self::Tone(v) => v.custom_tone(), Self::Macro(_) => None }
+    }
+    fn set_tone(&mut self, tone: Option<cz_env::CzTonePatch>) {
+        if self.tone() == tone { return; }
+        *self = match tone {
+            Some(t) => { let mut v = cz_env::CzChipVoice::new(); v.set_custom_tone(Some(t)); Self::Tone(v) }
+            None => Self::new(),
+        };
+    }
+    fn reset(&mut self) {
+        match self { Self::Tone(v) => v.reset(), Self::Macro(v) => v.reset() }
+    }
+    fn step(&mut self, hz:f32, rate:f32, gate:bool, trigger:Option<f32>, params:&[f32;8], rng:&mut u32, calibrated:bool) -> f32 {
+        match self {
+            Self::Tone(v) => v.step(hz,rate,gate,trigger,params,rng,calibrated),
+            Self::Macro(v) => v.step(hz,rate,gate,trigger,params,rng,calibrated),
+        }
+    }
+}
 #[derive(Clone, Debug)]
 struct VoiceState {
     phase: f32,
@@ -400,8 +428,7 @@ struct VoiceState {
     capture: captured::Playback,
     capture_gain: f32,
     cz: cz::Voice,
-    cz_chip_voice: upd933::CzChipVoice,
-    cz_tone_voice: cz_env::CzChipVoice,
+    cz_chip_voice: CzBackend,
     cz_chip_dac_stage: dac::DacStage,
     cz_chip_dac: dac::ConverterProfile,
     cz_chip: bool,
@@ -446,8 +473,7 @@ impl Default for VoiceState {
             capture: captured::Playback::default(),
             capture_gain: 0.0,
             cz: cz::Voice::default(),
-            cz_chip_voice: upd933::CzChipVoice::new(),
-            cz_tone_voice: cz_env::CzChipVoice::new(),
+            cz_chip_voice: CzBackend::new(),
             cz_chip_dac_stage: dac::DacStage::default(),
             cz_chip_dac: dac::ConverterProfile::Bypass,
             cz_chip: false,
@@ -485,7 +511,6 @@ impl VoiceState {
         self.capture_gain = 0.0;
         self.cz = cz::Voice::default();
         self.cz_chip_voice.reset();
-        self.cz_tone_voice.reset();
         self.cz_chip_dac_stage = dac::DacStage::default();
         self.pvx = pvx::Voice::default();
         self.vast.reset();
@@ -556,11 +581,7 @@ impl VoiceState {
             return match active {
                 MachineKind::CzPhaseDist => {
                     if self.cz_chip {
-                        let raw = if self.cz_tone_voice.custom_tone().is_some() {
-                            self.cz_tone_voice.step(hz, sample_rate, gate, trigger, &params, &mut self.rng, calibrated)
-                        } else {
-                            self.cz_chip_voice.step(hz, sample_rate, gate, trigger, &params, &mut self.rng, calibrated)
-                        };
+                        let raw = self.cz_chip_voice.step(hz, sample_rate, gate, trigger, &params, &mut self.rng, calibrated);
                         if self.cz_chip_dac == dac::ConverterProfile::Bypass {
                             raw
                         } else {
@@ -1004,7 +1025,6 @@ pub struct SynthRack {
     alias_grit_lanes: u8,
     cz_chip_lanes: u8,
     cz_chip_dac: dac::ConverterProfile,
-    cz_lane_tones: [Option<cz_env::CzTonePatch>; NUM_LANES],
     otis_warm_tables: bool,
     routing: RackRouting,
     render_order: [usize; NUM_LANES],
@@ -1042,7 +1062,6 @@ impl SynthRack {
             alias_grit_lanes: 0,
             cz_chip_lanes: 0,
             cz_chip_dac: dac::ConverterProfile::Bypass,
-            cz_lane_tones: [None; NUM_LANES],
             otis_warm_tables: true,
             routing: RackRouting::default(),
             render_order: core::array::from_fn(|lane| lane),
@@ -1092,7 +1111,9 @@ impl SynthRack {
     }
 
     pub fn reset_voices(&mut self) {
+        let tones = self.voices.each_ref().map(|v| v.cz_chip_voice.tone());
         self.voices = Self::fresh_voices(self.audible_mask, self.channels);
+        for (voice,tone) in self.voices.iter_mut().zip(tones) { voice.cz_chip_voice.set_tone(tone); }
         self.apply_lane_flags();
         self.counter = ByteBusCounter::default();
         self.sweep_state = Default::default();
@@ -1242,13 +1263,18 @@ impl SynthRack {
     /// Selecting a tone enables chip mode and retriggers an active held CZ note.
     pub fn set_cz_lane_tone(&mut self, lane: usize, tone: Option<cz_env::CzTonePatch>) {
         if lane >= NUM_LANES { return; }
-        self.cz_lane_tones[lane] = tone;
+        let voice = &mut self.voices[lane];
+        if voice.cz_chip_voice.tone() != tone {
+            voice.cz_chip_voice.set_tone(tone);
+            voice.cz_chip_dac_stage = dac::DacStage::default();
+            if voice.active_machine == Some(MachineKind::CzPhaseDist) { voice.prev_gate = false; }
+        }
         if tone.is_some() { self.cz_chip_lanes |= 1 << lane; }
         self.apply_lane_flags();
     }
 
     pub fn cz_lane_tone(&self, lane: usize) -> Option<cz_env::CzTonePatch> {
-        self.cz_lane_tones.get(lane).copied().flatten()
+        self.voices.get(lane).and_then(|voice| voice.cz_chip_voice.tone())
     }
 
     pub fn load_cz_lane_sysex(&mut self, lane: usize, sysex: &[u8]) -> Result<(), cz_env::CzSysexError> {
@@ -1269,20 +1295,11 @@ impl SynthRack {
             if voice.cz_chip != cz_chip {
                 voice.cz = cz::Voice::default();
                 voice.cz_chip_voice.reset();
-                voice.cz_tone_voice.reset();
                 voice.cz_chip_dac_stage = dac::DacStage::default();
                 voice.cz_chip = cz_chip;
                 if voice.active_machine == Some(MachineKind::CzPhaseDist) {
                     // The destination voice has no velocity/envelope yet.
                     // Force a fresh trigger if the gate is still high.
-                    voice.prev_gate = false;
-                }
-            }
-            if voice.cz_tone_voice.custom_tone() != self.cz_lane_tones[lane] {
-                voice.cz_tone_voice.set_custom_tone(self.cz_lane_tones[lane]);
-                voice.cz_chip_voice.reset();
-                voice.cz_chip_dac_stage = dac::DacStage::default();
-                if cz_chip && voice.active_machine == Some(MachineKind::CzPhaseDist) {
                     voice.prev_gate = false;
                 }
             }
@@ -2300,7 +2317,7 @@ mod tests {
         assert!(!rack.voices[0].prev_gate);
         assert_eq!(rack.cz_lane_tone(0), Some(tone));
         rack.reset_voices();
-        assert_eq!(rack.voices[0].cz_tone_voice.custom_tone(), Some(tone));
+        assert_eq!(rack.voices[0].cz_chip_voice.tone(), Some(tone));
         rack.voices[0].active_machine = Some(MachineKind::CzPhaseDist);
         rack.voices[0].prev_gate = true;
         rack.set_cz_lane_tone(0, None);
