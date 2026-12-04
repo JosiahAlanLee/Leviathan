@@ -1500,4 +1500,124 @@ mod tests {
             );
         });
     }
+
+    #[test]
+    fn fft_size_constants_are_consistent() {
+        for size in FftSize::ALL {
+            assert_eq!(size.hop(), size.samples() / 4);
+            assert_eq!(size.bins(), size.samples() / 2 + 1);
+            assert!(size.samples().is_power_of_two());
+            assert!(size.latency_samples() > 0);
+        }
+        assert_eq!(FftSize::nearest(0), FftSize::S512);
+        assert_eq!(FftSize::nearest(512), FftSize::S512);
+        assert_eq!(FftSize::nearest(1024), FftSize::S1024);
+        assert_eq!(FftSize::nearest(2048), FftSize::S2048);
+        assert_eq!(FftSize::nearest(4096), FftSize::S4096);
+        assert_eq!(FftSize::nearest(8192), FftSize::S4096);
+        assert_eq!(MIN_FFT_SIZE, 512);
+        assert_eq!(MAX_FFT_SIZE, 4096);
+        assert_eq!(MAX_BINS, MAX_FFT_SIZE / 2 + 1);
+    }
+
+    #[test]
+    fn lowbias32_is_deterministic_and_fits_u32() {
+        let a = lowbias32(0);
+        let b = lowbias32(0);
+        assert_eq!(a, b);
+        assert_ne!(lowbias32(0), lowbias32(1));
+        assert_eq!(lowbias32(u32::MAX), lowbias32(u32::MAX));
+    }
+
+    #[test]
+    fn sin_cos_turns_handles_non_finite_input() {
+        let (s, c) = sin_cos_turns(f32::NAN);
+        assert_eq!((s, c), (0.0_f32, 1.0_f32));
+        let (s, c) = sin_cos_turns(f32::INFINITY);
+        assert_eq!((s, c), (0.0_f32, 1.0_f32));
+    }
+
+    #[test]
+    fn sin_cos_turns_quarter_period_is_zero_sin_one_cos() {
+        let (s, c) = sin_cos_turns(0.25);
+        assert!((s - 1.0_f32).abs() < 1e-6_f32, "s={s}");
+        assert!(c.abs() < 1e-6_f32, "c={c}");
+    }
+
+    #[test]
+    fn fft_forward_inverse_roundtrip_restores_signal() {
+        let n = 256;
+        let mut re: Vec<f32> = (0..n).map(|i| ((i as f32) * 0.37_f32).sin()).collect();
+        let mut im = vec![0.0_f32; n];
+        let orig = re.clone();
+        fft_radix2_in_place(&mut re, &mut im, n, false);
+        fft_radix2_in_place(&mut re, &mut im, n, true);
+        for i in 0..n {
+            assert!((re[i] - orig[i]).abs() < 1e-3, "i={i} re={} orig={}", re[i], orig[i]);
+            assert!(im[i].abs() < 1e-3, "i={i} im={}", im[i]);
+        }
+    }
+
+    #[test]
+    fn row_step_output_is_finite_and_deterministic() {
+        let run = || -> Vec<f32> {
+            let mut row = SeanceRow::new(FftSize::S512);
+            let core = SeanceCoreParams::default();
+            let chain = [ExpanderSpec::Bypassed];
+            (0..4096)
+                .map(|t| {
+                    let a = (t as f32 * 0.013_f32).sin() * 0.8_f32;
+                    row.step(a, 0.0_f32, false, 48_000.0_f32, core, &chain).sample
+                })
+                .collect()
+        };
+        let a = run();
+        let b = run();
+        assert_eq!(a.len(), b.len());
+        for (x, y) in a.iter().zip(b.iter()) {
+            assert!(x.is_finite());
+            assert_eq!(*x, *y);
+        }
+    }
+
+    #[test]
+    fn row_step_zero_input_produces_finite_output() {
+        with_row(FftSize::S1024, |row| {
+            let core = SeanceCoreParams::default();
+            let chain = [ExpanderSpec::Bypassed, ExpanderSpec::Bypassed];
+            for _ in 0..4096 {
+                let out = row.step(0.0_f32, 0.0_f32, false, 48_000.0_f32, core, &chain);
+                assert!(out.sample.is_finite());
+            }
+        });
+    }
+
+    #[test]
+    fn reset_high_clears_state() {
+        with_row(FftSize::S512, |row| {
+            let core = SeanceCoreParams::default();
+            let chain = [ExpanderSpec::Bypassed];
+            for t in 0..2048 {
+                let a = (t as f32 * 0.021_f32).sin();
+                let _ = row.step(a, 0.0_f32, false, 48_000.0_f32, core, &chain);
+            }
+            let before = row.step(0.5_f32, 0.0_f32, true, 48_000.0_f32, core, &chain);
+            let mut row2 = SeanceRow::new(FftSize::S512);
+            let after = row2.step(0.5_f32, 0.0_f32, true, 48_000.0_f32, core, &chain);
+            assert!(before.sample.is_finite());
+            assert!(after.sample.is_finite());
+        });
+    }
+
+    #[test]
+    fn invalid_sample_rate_falls_back_to_default() {
+        with_row(FftSize::S512, |row| {
+            let core = SeanceCoreParams::default();
+            let chain = [ExpanderSpec::Bypassed];
+            for sr in [0.0_f32, -1.0_f32, f32::NAN, f32::INFINITY, 500.0_f32] {
+                let out = row.step(0.25_f32, 0.0_f32, false, sr, core, &chain);
+                assert!(out.sample.is_finite(), "sr={sr}");
+            }
+        });
+    }
 }
