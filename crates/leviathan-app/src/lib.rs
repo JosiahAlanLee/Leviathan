@@ -985,7 +985,7 @@ impl LeviathanApp {
             let before = *oversample;
             ui.horizontal_wrapped(|ui| {
                 ui.checkbox(&mut oversample.enabled, "Oversample FS77, legacy FM4 and Acid · Project")
-                    .on_hover_text("Run FS77 and the 4-Op FM operators at four times the output rate and band-limit Acid's saw, so high notes and deep modulation stop folding back as low, inharmonic tones. Off keeps every lane at the original single rate, as in projects made before this option.");
+                    .on_hover_text("Run FS77 and the legacy 4-Op FM operators at four times the output rate and band-limit Acid's saw, so high notes and deep modulation stop folding back as low, inharmonic tones. Off keeps every lane at the original single rate, as in projects made before this option.");
                 if oversample.enabled {
                     ui.checkbox(&mut oversample.grit[lane], format!("FM and Acid grit · Lane {}", lane + 1))
                         .on_hover_text("Keep this lane at the original single rate, with its aliasing.");
@@ -1021,6 +1021,7 @@ impl LeviathanApp {
                 lane,
                 &mut self.lane_patches[lane],
                 self.voice_calibration,
+                !self.instruments.opm.legacy(lane),
             ) {
                 self.send_audio(AudioCommand::SetLanePatch {
                     lane,
@@ -1034,6 +1035,7 @@ impl LeviathanApp {
             self.patterns[pattern].lanes[lane][row],
             &self.lane_patches[lane],
             self.instruments.kit.lanes[lane].velocity,
+            !self.instruments.opm.legacy(lane),
         ) {
             self.record_inspector_undo_once(ui.ctx(), pattern);
             self.patterns[pattern].lanes[lane][row] = cell;
