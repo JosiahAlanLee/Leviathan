@@ -3236,6 +3236,8 @@ mod tests {
             opm.alg = round as u8 % 8;
             opm.ops[1].tl = 8 + round as u8;
             instruments.opm.patches[3] = Some(opm.into());
+            // Exercise persistent Jungle settings, including dormant lane configuration.
+            instruments.jungle.test_cyclic(5);
             instruments.note_gates.enabled = coin();
             let kit_lane = &mut instruments.kit.lanes[4];
             kit_lane.raw_output = coin();
@@ -3387,8 +3389,9 @@ mod tests {
             MachineKind::Fs77FormantFm,
             MachineKind::FourOpFm,
             MachineKind::OtisKit,
-            MachineKind::AcidLead,
+            MachineKind::VarSampler,
         ];
+        project.instruments.jungle.test_cyclic(5);
         project.patterns[0] = Pattern { length: 16, ..Pattern::default() };
         for (lane, machine) in machines.into_iter().enumerate() {
             project.lane_patches[lane] = LanePatch::for_machine_with_calibration(machine);
