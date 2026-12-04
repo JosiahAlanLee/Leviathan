@@ -1745,8 +1745,11 @@ mod tests {
 
     #[test]
     fn original_voices_release_at_gate_off_with_one_shot_available() {
-        let render = |machine, gate_frames, release_lanes| {
+        let render = |machine, gate_frames, release_lanes, legacy_fm| {
             let mut rack = SynthRack::new(48_000.0);
+            if legacy_fm {
+                rack.set_fm_lane_config(0, true, ym2151::OpmChannelPatch::default());
+            }
             rack.set_note_release_lanes(release_lanes);
             let mut cv = CvFrame::default();
             cv.gate_v[0] = 10.0;
@@ -1780,14 +1783,25 @@ mod tests {
             MachineKind::AcidLead,
             MachineKind::ChordStab,
         ] {
-            let short = render(machine, 600, ALL_LANES_AUDIBLE);
-            let held = render(machine, 5_400, ALL_LANES_AUDIBLE);
-            let one_shot = render(machine, 600, ALL_LANES_AUDIBLE & !1);
-            assert_eq!(short[..600], held[..600], "{machine:?}");
-            assert_eq!(held, one_shot, "{machine:?}");
+            let short = render(machine, 600, ALL_LANES_AUDIBLE, true);
+            let held = render(machine, 5_400, ALL_LANES_AUDIBLE, true);
+            let one_shot = render(machine, 600, ALL_LANES_AUDIBLE & !1, true);
+            assert!(short[..600] == held[..600], "{machine:?}: attack changed");
+            assert!(held == one_shot, "{machine:?}: legacy one-shot changed");
             assert!(tail_energy(&held) > 0.01, "{machine:?}");
             assert!(tail_energy(&short) < 1e-5 * tail_energy(&held), "{machine:?}");
         }
+
+        // Native OPM always honors key-off and its register-programmed RR.
+        // The legacy one-shot switch must not suppress that release.
+        let machine = MachineKind::FourOpFm;
+        let short = render(machine, 600, ALL_LANES_AUDIBLE, false);
+        let held = render(machine, 5_400, ALL_LANES_AUDIBLE, false);
+        let one_shot = render(machine, 600, ALL_LANES_AUDIBLE & !1, false);
+        assert!(short[..600] == held[..600], "OPM attack changed");
+        assert!(short == one_shot, "legacy gate policy altered native OPM");
+        assert!(tail_energy(&held) > 0.01, "OPM held note inaudible");
+        assert!(tail_energy(&short) < tail_energy(&held), "OPM key-off did not reduce tail energy");
     }
 
     #[test]
