@@ -6323,4 +6323,107 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn wrap_bipolar_wraps_into_range_and_handles_non_finite() {
+        assert_eq!(wrap_bipolar(f32::NAN), 0.0);
+        assert_eq!(wrap_bipolar(f32::INFINITY), 0.0);
+        assert_eq!(wrap_bipolar(f32::NEG_INFINITY), 0.0);
+        for i in 0..=200 {
+            let x = i as f32 * 0.05 - 5.0;
+            let y = wrap_bipolar(x);
+            assert!(y.is_finite() && (-1.0..=1.0).contains(&y), "x={x} y={y}");
+        }
+        assert!((wrap_bipolar(0.5) - 0.5).abs() < 1e-6);
+        assert!((wrap_bipolar(1.0) - (-1.0)).abs() < 1e-6);
+    }
+
+    #[test]
+    fn exp2_fast_matches_reference_and_clamps_extremes() {
+        assert_eq!(exp2_fast(f32::NAN), 1.0);
+        assert_eq!(exp2_fast(f32::INFINITY), 1.0);
+        assert_eq!(exp2_fast(f32::NEG_INFINITY), 1.0);
+        for i in -32..=32 {
+            let x = i as f32 * 0.5;
+            let ref_val = 2.0_f32.powf(x);
+            assert!((exp2_fast(x) - ref_val).abs() < 2.0e-2 * ref_val.max(1.0), "x={x}");
+        }
+        assert!(exp2_fast(100.0).is_finite() && exp2_fast(100.0) > 0.0);
+        assert!(exp2_fast(-100.0).is_finite() && exp2_fast(-100.0) > 0.0);
+    }
+
+    #[test]
+    fn cents_and_midi_hz_are_consistent_and_finite() {
+        assert!((cents_to_ratio(0.0) - 1.0).abs() < 1e-6);
+        assert!((cents_to_ratio(1200.0) - 2.0).abs() < 2e-2);
+        assert!((midi_key_to_hz(0.0) - 261.625_58).abs() < 1.0);
+        assert!(midi_key_to_hz(f32::NAN).is_finite());
+        assert!(midi_key_to_hz(1000.0).is_finite());
+        assert!(midi_key_to_hz(-1000.0).is_finite());
+    }
+
+    #[test]
+    fn db_to_linear_zero_below_floor_and_unity_at_zero() {
+        assert_eq!(db_to_linear(-200.0), 0.0);
+        assert_eq!(db_to_linear(-96.0), 0.0);
+        assert!((db_to_linear(0.0) - 1.0).abs() < 2e-2);
+        assert!(db_to_linear(6.0) > 1.0);
+        assert!(db_to_linear(48.0).is_finite() && db_to_linear(48.0) > 0.0);
+        let nan = db_to_linear(f32::NAN);
+        assert!(nan.is_finite() || nan == 0.0);
+    }
+
+    #[test]
+    fn env_time_encode_decode_roundtrip_and_endpoints() {
+        assert_eq!(decode_env_time_seconds(0), 0.0);
+        assert!((decode_env_time_seconds(1) - 0.001).abs() < 1e-9);
+        for code in 0..=255_u8 {
+            let t = decode_env_time_seconds(code);
+            assert!(t.is_finite() && t >= 0.0 && t <= 60.0 + 1e-3, "code={code} t={t}");
+        }
+        assert_eq!(encode_env_time_ms(0), 0);
+        assert_eq!(encode_env_time_ms(1), 1);
+        assert_eq!(encode_env_time_ms(20), 20);
+        let code = encode_env_time_ms(1000);
+        assert!(decode_env_time_seconds(code) > 0.0);
+        let c = encode_env_time_ms(60_000);
+        let t = decode_env_time_seconds(c);
+        assert!(t.is_finite() && t > 0.0);
+        let mut prev = 0.0_f32;
+        for code in 0..=255_u8 {
+            let t = decode_env_time_seconds(code);
+            assert!(t >= prev - 1e-6, "code={code}");
+            prev = t;
+        }
+    }
+
+    #[test]
+    fn lfo_rate_encode_decode_range() {
+        assert_eq!(encode_lfo_rate_hz(0.0), 0);
+        assert_eq!(encode_lfo_rate_hz(f32::NAN), 0);
+        assert_eq!(encode_lfo_rate_hz(f32::NEG_INFINITY), 0);
+        for code in 0..=255_u8 {
+            let hz = decode_lfo_rate_hz(code);
+            assert!(hz.is_finite() && hz >= 0.0 && hz <= 25.0 + 1e-3, "code={code} hz={hz}");
+        }
+        let c = encode_lfo_rate_hz(1.0);
+        let hz = decode_lfo_rate_hz(c);
+        assert!((hz - 1.0).abs() < 0.5, "hz={hz}");
+    }
+
+    #[test]
+    fn algorithm_category_helpers_are_bounded() {
+        for alg in 1..=31_u8 {
+            assert_eq!(algorithm_is_hard_sync(alg), alg >= 26 && alg <= 31);
+        }
+        assert!(algorithm_is_split_output(2));
+        assert!(!algorithm_is_split_output(1));
+        assert!(!algorithm_is_split_output(32));
+    }
+
+    #[test]
+    fn program_default_is_constructible() {
+        let p = K2000Program::default();
+        let _ = p.is_valid();
+    }
 }
