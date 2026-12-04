@@ -1349,7 +1349,7 @@ impl SynthRack {
 
     /// Default FM4 is native OPM. Explicit legacy mode is only for old sessions.
     pub fn set_fm_lane_config(&mut self, lane: usize, legacy: bool, patch: ym2151::OpmChannelPatch) {
-        if lane >= NUM_LANES { return; }
+        if lane >= NUM_LANES || !patch.is_valid() { return; }
         let voice = &mut self.voices[lane];
         let changed = voice.legacy_fm != legacy || voice.cz_chip_voice.opm_patch() != patch;
         if !changed { return; }
@@ -1359,7 +1359,7 @@ impl SynthRack {
         if voice.active_machine == Some(MachineKind::FourOpFm) {
             voice.reset_synthesis();
         }
-        self.spill_epoch = self.spill_epoch.wrapping_add(1);
+        // Separately allocated release tails keep their captured configuration.
     }
 
     pub fn fm_lane_patch(&self, lane:usize) -> Option<ym2151::OpmChannelPatch> {
