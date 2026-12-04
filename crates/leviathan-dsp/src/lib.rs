@@ -9,6 +9,7 @@ pub mod dac;
 pub mod upd933;
 pub mod es5505;
 pub mod fm;
+pub mod ym2151;
 pub mod esp;
 pub mod echo;
 mod fs77;
