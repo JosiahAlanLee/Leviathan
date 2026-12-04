@@ -296,9 +296,12 @@ impl VisualSampler {
         ui.heading("Waveform editor");
         #[cfg(not(target_os = "android"))]
         ui.horizontal_wrapped(|ui| {
-            ui.label("WAV path or drop a WAV here");
-            let response = ui.text_edit_singleline(&mut self.path);
-            if ui.button("Open WAV").clicked()
+            ui.label("WAV file");
+            let width = (ui.available_width() - 105.0).clamp(120.0, 420.0);
+            let response = ui.add(egui::TextEdit::singleline(&mut self.path)
+                .hint_text("/path/to/sample.wav")
+                .desired_width(width));
+            if ui.add_enabled(!self.path.trim().is_empty(), egui::Button::new("Open WAV")).clicked()
                 || (response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)))
             {
                 if !self.path.trim().is_empty() {
@@ -314,6 +317,44 @@ impl VisualSampler {
             ui.label(&self.status);
         }
         let Some(source) = &self.source else {
+            let hovering_wav = ui.input(|i| i.raw.hovered_files.iter().any(|file| {
+                file.path.as_ref().is_some_and(|path| path.extension()
+                    .is_some_and(|extension| extension.eq_ignore_ascii_case("wav")))
+            }));
+            let stroke = if hovering_wav {
+                ui.visuals().selection.stroke
+            } else {
+                ui.visuals().widgets.noninteractive.bg_stroke
+            };
+            ui.add_space(12.0);
+            egui::Frame::new()
+                .fill(ui.visuals().faint_bg_color)
+                .stroke(stroke)
+                .corner_radius(8.0)
+                .inner_margin(20.0)
+                .show(ui, |ui| {
+                    ui.set_min_width(ui.available_width());
+                    ui.set_min_height(160.0);
+                    ui.vertical_centered(|ui| {
+                        ui.add_space(22.0);
+                        if self.pending.is_some() {
+                            ui.spinner();
+                            ui.strong("Opening your sample…");
+                        } else {
+                            #[cfg(not(target_os = "android"))]
+                            ui.heading("Drop a WAV to begin");
+                            #[cfg(target_os = "android")]
+                            ui.heading("Open a WAV to begin");
+                            ui.add_space(8.0);
+                            #[cfg(not(target_os = "android"))]
+                            ui.label("Drop a WAV into this editor, or enter its path above.");
+                            #[cfg(target_os = "android")]
+                            ui.label("Use Open WAV from Files to choose a sample.");
+                            ui.add_space(12.0);
+                            ui.label("Set the trim range, add split markers, then send the slices to OtisKit.");
+                        }
+                    });
+                });
             return actions;
         };
         let source_name = source.sample.name.clone();
@@ -360,14 +401,19 @@ impl VisualSampler {
                 }
             }
         });
-        self.draw_wave(ui, length);
-        ui.monospace(format!(
-            "Trim {}..{} · Cursor {} · {:.3} s",
-            self.start,
-            self.end,
-            self.head,
-            self.head as f64 / f64::from(rate)
-        ));
+        self.draw_wave(ui, length, rate);
+        ui.horizontal_wrapped(|ui| {
+            let seconds = |frame| frame as f64 / f64::from(rate);
+            ui.strong("Trim");
+            ui.monospace(format!("{:.3}–{:.3} s", seconds(self.start), seconds(self.end)))
+                .on_hover_text(format!("Frames {}..{} · {} frames", self.start, self.end, self.end - self.start));
+            ui.label(format!("({:.3} s)", seconds(self.end - self.start)));
+            ui.separator();
+            ui.label("Cursor");
+            ui.monospace(format!("{:.3} s", seconds(self.head)))
+                .on_hover_text(format!("Frame {}", self.head));
+        });
+        ui.small("Click to place the cursor · drag a marker to trim or split · drag the waveform to pan");
         ui.horizontal_wrapped(|ui| {
             if ui.button("Add split at cursor").clicked() {
                 self.status = self.add_split().err().unwrap_or("").into();
@@ -452,7 +498,7 @@ impl VisualSampler {
         actions
     }
 
-    fn draw_wave(&mut self, ui: &mut egui::Ui, length: usize) {
+    fn draw_wave(&mut self, ui: &mut egui::Ui, length: usize, rate: u32) {
         let (rect, response) = ui.allocate_exact_size(
             egui::vec2(ui.available_width().max(1.0), 155.0),
             egui::Sense::click_and_drag(),
@@ -513,14 +559,48 @@ impl VisualSampler {
         };
         draw_line(x_at(self.head), egui::Color32::WHITE, 1.0);
         for marker in markers.clone() {
+            let selected = Some(marker) == self.marker;
+            let color = if selected { egui::Color32::GOLD } else { egui::Color32::LIGHT_BLUE };
+            let x = x_at(self.marker_position(marker));
             draw_line(
-                x_at(self.marker_position(marker)),
-                if Some(marker) == self.marker {
-                    egui::Color32::GOLD
-                } else {
-                    egui::Color32::LIGHT_BLUE
-                },
+                x,
+                color,
                 2.0,
+            );
+            if x >= rect.left() && x <= rect.right() {
+                let inset = (rect.width() * 0.5).min(4.0);
+                let (label, anchor) = match marker {
+                    Marker::Start => ("Start".into(), egui::Align2::LEFT_TOP),
+                    Marker::End => ("End".into(), egui::Align2::RIGHT_TOP),
+                    Marker::Split(i) => (format!("{}", i + 1), egui::Align2::CENTER_TOP),
+                };
+                painter.text(
+                    egui::pos2(x.clamp(rect.left() + inset, rect.right() - inset), rect.top() + 4.0),
+                    anchor,
+                    label,
+                    egui::FontId::proportional(12.0),
+                    color,
+                );
+            }
+        }
+        let (axis, _) = ui.allocate_exact_size(egui::vec2(rect.width(), 18.0), egui::Sense::hover());
+        let ticks = (rect.width() / 140.0).floor().clamp(1.0, 8.0) as usize;
+        for tick in 0..=ticks {
+            let fraction = tick as f32 / ticks as f32;
+            let frame = window.start as f64 + window.len() as f64 * f64::from(fraction);
+            let anchor = if tick == 0 {
+                egui::Align2::LEFT_CENTER
+            } else if tick == ticks {
+                egui::Align2::RIGHT_CENTER
+            } else {
+                egui::Align2::CENTER_CENTER
+            };
+            ui.painter().text(
+                egui::pos2(axis.left() + axis.width() * fraction, axis.center().y),
+                anchor,
+                format!("{:.3} s", frame / f64::from(rate)),
+                egui::FontId::monospace(11.0),
+                ui.visuals().text_color(),
             );
         }
         if let Some(pos) = response.interact_pointer_pos() {

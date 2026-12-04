@@ -1,14 +1,34 @@
 # Leviathan UI Specification
 
-**Status** · v0.2, November 14, 2026
+**Status** · v0.3, December 4, 2026
 
 **Provenance** · Claude drafted v0.1 from Josiah and Gemini's design session. This revision checks the proposal against the Wave 7 implementation and records the first desktop workflow pass. [Wave 7 baseline](https://github.com/JosiahAlanLee/Leviathan/commit/1641232e44256feed0bbd6bd20cde543163b2aad)
 
 ## Desktop workflow
 
-Leviathan targets one laptop screen with integrated graphics for songwriting and performance, with an optional external projector. The audio callback owns transport while audio is available. The UI and feedback surface consume telemetry without blocking the callback. Leviathan runs independently of Rack.
+Leviathan supports one laptop screen and a desktop arrangement with the tracker on the left and a patching window on a second monitor. The audio callback owns transport while audio is available. The UI and feedback surface consume telemetry without blocking the callback. Leviathan runs independently of Rack.
 
 The tracker remains visible while working in a context deck. The deck and the Voice / Trig subtab stay selected when the cursor moves. The top controls stay in view while either the grid or a deck scrolls.
+
+The lane names and mute/solo controls stay above the vertically scrolling rows.
+They share horizontal scrolling with their note/velocity columns. With split
+patching open, Voice, Mixer, Routing, and the other context decks use a resizable
+drawer below the tracker. A narrow desktop window also uses that drawer. The split
+reserves space for all six desktop lanes at 1024 pixels and wider; smaller windows
+can scroll the tracker horizontally. Selecting a patch module preserves the divider.
+
+**File** contains Open and Save As; Save and export progress remain in the session
+bar. **MIDI** opens device, recording, and clock controls, with an armed REC indicator
+on the closed menu. MIDI UI polling continues while the menu is closed. Audio status
+is a button: click or tap it for the device/rate or complete error text. SoundLink
+configuration lives in its menu, whose label retains active/error status.
+
+Mixer level and sends display percentages (100% level is unity); pan displays L/C/R.
+Enter percentages, a directional pan such as `L 25%`, or append `x` for a precise raw
+value, such as `0.82462x`. Opening and dismissing a rounded field preserves its exact
+stored float. Voice macro labels lead with the parameter name; the tooltip retains
+its P0–P7 identifier and normalized 0–1 convention. These are display/entry changes;
+the stored values and stereo pan law are unchanged.
 
 | Key | Deck | Controls in this pass |
 |---|---|---|
@@ -19,6 +39,7 @@ The tracker remains visible while working in a context deck. The deck and the Vo
 | F5 | Samples | Beat-synced lane or BEND capture, the four VarSampler banks, the eight-slot OtisKit editor and REWORK |
 | F6 | Scene | Live feedback, existing WGSL load and hot reload, audio scope and row automation for Z, Roll, Feedback and ByteBus |
 | F7 | Song | Edit, cue or queue the existing chain. Shows the active entry, each pattern's duration, and its starting beat in the chain |
+| F8 / Shift+F8 | Patch Studio | Cycle hidden/split/detached, or toggle the detached window; available from both native windows |
 
 The telemetry strip shows the edit pattern, transport pattern, row and beat, active chain entry and queued launch, stereo peaks and clipping, the tracker ByteBus word and clock, the held Register/Lookup word when available, the SoundLink controls, capture status and the feedback thumbnail. Clicking the thumbnail opens Scene. Compile jobs, bridge offset and MIDI controller feedback can appear here once the corresponding features exist.
 
@@ -45,7 +66,12 @@ The [Wave 8 roadmap](../ROADMAP.md#wave-8-t32t35--otiskit-seeded-rework-and-spoo
 | Routing | The deck shows the lane patch, the selected step's machine, the lane-wide input and the shared capture and ByteBus controls. Choose a lane source for a VAST patch or step lock. A patch matrix with separate audio and clocked ByteBus sections remains a UI prototype | Trace a take into SMPL, OTIS, OT2 and VAST, plus a lane into VAST on a step lock. Trace the raw tracker word through Register and Lookup to BBUS, OtisKit or the frame clock |
 | Samples | The Capture and Banks tab preserves the stereo take workflow. The OtisKit tab captures directly into the selected slot and marks playing slots for the current lane. The eight-row editor shows Tune, Decay, Level, Filter, Start and Reverse. REWORK provides a waveform comparison and monitor audition before committing PCM | Capture to a named target, audition and replace it, and observe armed, recording and processing states. Check that a stale REWORK result leaves the newer sample intact and that save/reopen restores the committed PCM |
 
-Prototype a “Slice take to Kit” action after slot addressing and region ownership are defined. Derive waveforms from peaks cached per sample generation, and add a frame-grid overlay for OTIS/OT2 where it helps select transwave regions. Keep the full-resolution PCM on the host side of the publication boundary.
+The Waveform view has a WAV drop empty state, labeled trim/split markers, a time
+ruler, and trim/cursor readouts in seconds with exact frames on hover. Its existing
+split-to-kit workflow remains in the central editor; Capture and Banks and OtisKit
+remain context views beside or below the tracker. Derive waveforms from peaks cached
+per sample generation and keep full-resolution PCM on the host side of the
+publication boundary.
 
 Version 2 saves the kit and stereo take as base64 signed 16-bit PCM with frame counts and source rates. The project cap stays at 8 MiB. An automated check saves, reloads and exports a project with a full kit, stereo take, four banks and sixteen patterns. The loader also accepts v1 numeric capture PCM. A 128-pattern × 128-row expansion of the *Trace Current* fixture alone takes about 21 MiB as expanded v1 JSON. Set a storage and migration budget before expanding the grid.
 

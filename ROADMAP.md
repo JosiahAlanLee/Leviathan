@@ -450,13 +450,28 @@ The original spectral burst concern and device-validation limits are recorded in
 
 ### Séance bounded processing and latency follow-up
 
-**Status: IN REVIEW**, based on `e397ba8`, branch `feat/seance-bounded-processing`.
+**Status: MERGED** in `5d5b994` (PR #126), based on `e397ba8`.
 Slice spectral frame work across the existing 64-sample deadline, preserve exact
 stereo audio latency, retain delayed dry output and warm state through bypass,
 and compare native callback timing with the merged serial baseline. The detailed
 behavior, regression coverage and resource evidence are in
 [Séance processing and latency review](docs/SEANCE_PROCESSING_REVIEW.md).
 No new keyboard shortcuts or `AudioCommand` variants are introduced.
+
+### Desktop workspace and presentation pass
+
+**Status: IN REVIEW**, based on `d775651`, branch `feat/ui-workspace-polish`.
+Implementation commit: `77e8bdd` (workspace and presentation changes; 914 tests pass locally).
+Coordinate split patching with a context drawer below the tracker, keep lane
+headers and mute/solo fixed during vertical scrolling, and constrain module
+inspectors to the chosen split width. Add patch fit/zoom/focus navigation and an
+adjustable canvas/inspector separator. Improve shared typography, device status,
+mixer value formatting, and waveform import/trim guidance.
+
+F8 / Shift+F8 now work in either native window; patch navigation supports background
+drag/scroll and Ctrl+wheel/pinch zoom. No `AudioCommand` variants are added. The
+implemented behavior and verification scope are recorded in
+[the workspace review](docs/UI_WORKSPACE_REVIEW.md).
 
 ## External Elektron Engines
 
