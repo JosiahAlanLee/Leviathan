@@ -71,4 +71,106 @@ mod tests{
         t.set_model(CrtModel::Off);assert_eq!(t.process([1.4,-0.2],48000.0),[1.4,-0.2]);
         t.set_model(CrtModel::Trinitron20Inch);assert_eq!(t.process([0.0;2],48000.0),[0.0;2]);
     }
+    #[test]fn off_model_is_passthrough_for_any_rate(){
+        let mut t=CrtSpeaker::new(CrtModel::Off);
+        for rate in [0.0,8000.0,48000.0,384000.0,f32::NAN,f32::INFINITY]{
+            let out=t.process([1.7,-2.3],rate);
+            assert_eq!(out,[1.7,-2.3]);
+        }
+    }
+    #[test]fn outputs_stay_finite_and_bounded_across_rates(){
+        for model in [CrtModel::Bedroom13Inch,CrtModel::Trinitron20Inch]{
+            for rate in [0.0,8000.0,44100.0,48000.0,192000.0,384000.0,f32::NAN,f32::INFINITY]{
+                let mut t=CrtSpeaker::new(model);
+                for i in 0..200{
+                    let x=(i as f32*0.17).sin();
+                    let out=t.process([x,-x],rate);
+                    assert!(out.iter().all(|v|v.is_finite()),"rate={rate} i={i} out={out:?}");
+                    assert!(out.iter().all(|v|v.abs()<=1.0),"rate={rate} i={i} out={out:?}");
+                }
+            }
+        }
+    }
+    #[test]fn non_finite_inputs_are_sanitized(){
+        for model in [CrtModel::Bedroom13Inch,CrtModel::Trinitron20Inch]{
+            let mut t=CrtSpeaker::new(model);
+            let out=t.process([f32::NAN,f32::INFINITY],48000.0);
+            assert!(out.iter().all(|v|v.is_finite()));
+            let out=t.process([f32::NEG_INFINITY,f32::NAN],48000.0);
+            assert!(out.iter().all(|v|v.is_finite()));
+        }
+    }
+    #[test]fn out_of_range_inputs_are_clamped_to_same_as_clamped_input(){
+        for model in [CrtModel::Bedroom13Inch,CrtModel::Trinitron20Inch]{
+            let mut a=CrtSpeaker::new(model);let mut b=CrtSpeaker::new(model);
+            let (out_a,out_b)=(a.process([1.0e30,-1.0e30],48000.0),b.process([8.0,-8.0],48000.0));
+            assert_eq!(out_a,out_b);
+        }
+    }
+    #[test]fn same_model_and_inputs_are_deterministic(){
+        let mut a=CrtSpeaker::new(CrtModel::Trinitron20Inch);
+        let mut b=CrtSpeaker::new(CrtModel::Trinitron20Inch);
+        for i in 0..500{
+            let x=(i as f32*0.11).sin();
+            assert_eq!(a.process([x,-x],48000.0),b.process([x,-x],48000.0));
+        }
+    }
+    #[test]fn reset_restores_fresh_state(){
+        let mut fresh=CrtSpeaker::new(CrtModel::Trinitron20Inch);
+        let mut used=CrtSpeaker::new(CrtModel::Trinitron20Inch);
+        for i in 0..300{let x=(i as f32*0.13).sin();used.process([x,-x],48000.0);}
+        used.reset();
+        for i in 0..300{
+            let x=(i as f32*0.13).sin();
+            assert_eq!(used.process([x,-x],48000.0),fresh.process([x,-x],48000.0));
+        }
+    }
+    #[test]fn rate_change_resets_state(){
+        let mut a=CrtSpeaker::new(CrtModel::Bedroom13Inch);
+        let mut fresh=CrtSpeaker::new(CrtModel::Bedroom13Inch);
+        for i in 0..200{let x=(i as f32*0.07).sin();a.process([x,-x],48000.0);}
+        let changed=a.process([0.3,0.3],96000.0);
+        let fresh_out=fresh.process([0.3,0.3],96000.0);
+        assert_eq!(changed,fresh_out);
+    }
+    #[test]fn model_getter_reflects_set_model(){
+        let mut t=CrtSpeaker::new(CrtModel::Off);
+        assert_eq!(t.model(),CrtModel::Off);
+        t.set_model(CrtModel::Bedroom13Inch);
+        assert_eq!(t.model(),CrtModel::Bedroom13Inch);
+        t.set_model(CrtModel::Trinitron20Inch);
+        assert_eq!(t.model(),CrtModel::Trinitron20Inch);
+    }
+    #[test]fn same_model_set_preserves_state(){
+        let mut a=CrtSpeaker::new(CrtModel::Trinitron20Inch);
+        let mut b=a.clone();
+        for i in 0..50{let x=(i as f32*0.19).sin();a.process([x,-x],48000.0);b.process([x,-x],48000.0);}
+        a.set_model(CrtModel::Trinitron20Inch);
+        assert_eq!(a.process([0.4,0.1],48000.0),b.process([0.4,0.1],48000.0));
+    }
+    #[test]fn reflection_state_persists_across_calls(){
+        let mut t=CrtSpeaker::new(CrtModel::Trinitron20Inch);
+        let mut outputs=Vec::new();
+        for _ in 0..100{outputs.push(t.process([0.5,0.5],48000.0));}
+        let all_equal=outputs.windows(2).all(|w|w[0]==w[1]);
+        assert!(!all_equal);
+    }
+    #[test]fn mono_model_output_is_identical_on_both_channels(){
+        let mut t=CrtSpeaker::new(CrtModel::Bedroom13Inch);
+        for i in 0..500{
+            let x=(i as f32*0.23).sin();
+            let out=t.process([x,-x],44100.0);
+            assert_eq!(out[0],out[1]);
+        }
+    }
+    #[test]fn stereo_model_outputs_differ_for_unbalanced_input(){
+        let mut t=CrtSpeaker::new(CrtModel::Trinitron20Inch);
+        let mut saw_difference=false;
+        for i in 0..100{
+            let x=(i as f32*0.29).sin();
+            let out=t.process([x,0.0],48000.0);
+            if out[0]!=out[1]{saw_difference=true;}
+        }
+        assert!(saw_difference);
+    }
 }
