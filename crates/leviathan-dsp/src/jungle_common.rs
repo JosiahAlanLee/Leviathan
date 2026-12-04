@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BSD-3-Clause
+// Copyright (c) 2026 Josiah Lee and Leviathan contributors.
+
 //! Shared bounded arithmetic for standalone Jungle processors.
 pub(crate) fn rate(v:f32)->f32{finite(v,48000.0,8000.0,384000.0)}
 pub(crate) fn finite(v:f32,default:f32,lo:f32,hi:f32)->f32{

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BSD-3-Clause
+// Copyright (c) 2026 Josiah Lee and Leviathan contributors.
+
 //! Allocation-free sample-backed cyclic and quadrature grain playback.
 //! Adapted from the submitted Jungle.rs prototype. These are deliberately
 //! artifact-producing algorithms, not transparent stretching or measured ROM

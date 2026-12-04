@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BSD-3-Clause
+// Copyright (c) 2026 Josiah Lee and Leviathan contributors.
+
 //! H3000-inspired live dual-delay pitch splicing. No stored sample is needed.
 //! A caller-provided stereo ring is allocated outside the audio callback.
 //! This is a time-domain approximation, not an H3000 ROM reproduction.

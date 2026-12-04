@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BSD-3-Clause
+// Copyright (c) 2026 Josiah Lee and Leviathan contributors.
+
 //! Independent sampler-style converters. The S950 clock/DNL are nominal
 //! approximations from the submitted patch, not measured hardware values.
 use crate::jungle_common::{finite,rate};

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BSD-3-Clause
+// Copyright (c) 2026 Josiah Lee and Leviathan contributors.
+
 //! Independent six-pole Butterworth tracking filter. The nominal MF6-50
 //! topology follows the submitted model, not measured S950 circuitry.
 use crate::{jungle_common::{finite,rate,sample},jungle_converter::{ClockTracking,tracking_ratio},voice::{approach,sine,cosine,StateVariable}};
