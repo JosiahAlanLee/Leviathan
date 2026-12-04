@@ -34,6 +34,8 @@ pub mod otis_kit;
 mod oversample;
 mod otis_twin;
 mod perc;
+pub mod bessel_membrane;
+pub mod beater_impulse;
 mod polyphase;
 mod pvx;
 pub mod rework;
@@ -496,6 +498,128 @@ impl ChipBackend {
         }
     }
 }
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum PercLaneMode {
+    #[default]
+    Classic,
+    BesselMembrane {
+        params: bessel_membrane::MembraneParams,
+        macro_depth: f32,
+    },
+    BeaterImpulse {
+        params: beater_impulse::BeaterParams,
+        macro_depth: f32,
+    },
+}
+
+impl PercLaneMode {
+    pub fn sanitized(self) -> Self {
+        let clean_depth = |d: f32| if d.is_finite() { d.clamp(0.0, 1.0) } else { 0.75 };
+        match self {
+            Self::Classic => Self::Classic,
+            Self::BesselMembrane { params, macro_depth } => Self::BesselMembrane {
+                params: params.sanitized(),
+                macro_depth: clean_depth(macro_depth),
+            },
+            Self::BeaterImpulse { params, macro_depth } => Self::BeaterImpulse {
+                params: params.sanitized(),
+                macro_depth: clean_depth(macro_depth),
+            },
+        }
+    }
+
+    pub fn is_valid(&self) -> bool {
+        *self == self.sanitized()
+    }
+}
+
+#[derive(Clone, Debug)]
+enum PercBackend {
+    Classic(perc::Voice),
+    Bessel(bessel_membrane::CompactMembraneVoice),
+    Beater(beater_impulse::BeaterVoice),
+}
+
+impl Default for PercBackend {
+    fn default() -> Self {
+        Self::Classic(perc::Voice::default())
+    }
+}
+
+impl PercBackend {
+    fn reset_for_mode(&mut self, mode: PercLaneMode) {
+        *self = match mode {
+            PercLaneMode::Classic => Self::Classic(perc::Voice::default()),
+            PercLaneMode::BesselMembrane { .. } => {
+                Self::Bessel(bessel_membrane::CompactMembraneVoice::default())
+            }
+            PercLaneMode::BeaterImpulse { .. } => {
+                Self::Beater(beater_impulse::BeaterVoice::default())
+            }
+        };
+    }
+
+    #[inline]
+    fn step(
+        &mut self,
+        mode: PercLaneMode,
+        hz: f32,
+        sample_rate: f32,
+        trigger: Option<f32>,
+        bus_word: Option<u8>,
+        params: &[f32; leviathan_core::SOUND_PARAMS],
+        rng: &mut u32,
+    ) -> f32 {
+        let defaults = MachineKind::ElectroPerc.spec().default_params();
+        match mode {
+            PercLaneMode::Classic => {
+                if !matches!(self, Self::Classic(_)) {
+                    *self = Self::Classic(perc::Voice::default());
+                }
+                let Self::Classic(v) = self else { unreachable!() };
+                v.step(hz, sample_rate, trigger, params, rng)
+            }
+            PercLaneMode::BesselMembrane { params: base, macro_depth } => {
+                if !matches!(self, Self::Bessel(_)) {
+                    *self = Self::Bessel(bessel_membrane::CompactMembraneVoice::default());
+                }
+                let Self::Bessel(v) = self else { unreachable!() };
+                let d = macro_depth.clamp(0.0, 1.0);
+                let mut p = base;
+                p.decay = (p.decay + (params[0] - defaults[0]) * d).clamp(0.0, 1.0);
+                p.strike_radius = (p.strike_radius + (params[1] - defaults[1]) * d * 0.92).clamp(0.0, 0.95);
+                p.air_cavity = (p.air_cavity + (params[2] - defaults[2]) * d).clamp(0.0, 1.0);
+                p.snare_wire = (p.snare_wire + (params[3] - defaults[3]) * d).clamp(0.0, 1.0);
+                p.rim_asymmetry = (p.rim_asymmetry + (params[4] - defaults[4]) * d).clamp(0.0, 1.0);
+                p.beater_hardness = (p.beater_hardness + (params[5] - defaults[5]) * d).clamp(0.0, 1.0);
+                p.shell_mix = (p.shell_mix + (params[6] - defaults[6]) * d).clamp(0.0, 1.0);
+                p.tension_glide = (p.tension_glide + (params[7] - defaults[7]) * d).clamp(0.0, 1.0);
+                v.step(hz, sample_rate, trigger, &p, rng)
+            }
+            PercLaneMode::BeaterImpulse { params: base, macro_depth } => {
+                if !matches!(self, Self::Beater(_)) {
+                    *self = Self::Beater(beater_impulse::BeaterVoice::default());
+                }
+                let Self::Beater(v) = self else { unreachable!() };
+                let d = macro_depth.clamp(0.0, 1.0);
+                let mut p = base;
+                p.body_decay = (p.body_decay + (params[0] - defaults[0]) * d).clamp(0.0, 1.0);
+                if d > 0.05 && (params[1] - defaults[1]).abs() > 0.08 {
+                    let slot = ((params[1].clamp(0.0, 0.999) * 6.0) as usize).min(5);
+                    p.algebra = beater_impulse::BeaterAlgebra::ALL[slot];
+                }
+                p.mod_ratio = (p.mod_ratio + (params[2] - defaults[2]) * d).clamp(0.0, 1.0);
+                p.click_mix = (p.click_mix + (params[3] - defaults[3]) * d).clamp(0.0, 1.0);
+                p.body_character = (p.body_character + (params[4] - defaults[4]) * d).clamp(0.0, 1.0);
+                p.alg_index = (p.alg_index + (params[5] - defaults[5]) * d).clamp(0.0, 1.0);
+                p.feedback = (p.feedback + (params[6] - defaults[6]) * d).clamp(0.0, 1.0);
+                p.pitch_sweep = (p.pitch_sweep + (params[7] - defaults[7]) * d).clamp(0.0, 1.0);
+                v.step(hz, sample_rate, trigger, bus_word, &p)
+            }
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 struct VoiceState {
     phase: f32,
@@ -525,7 +649,8 @@ struct VoiceState {
     pvx: pvx::Voice,
     vast: vast::Voice,
     vast_k26: vast_k26::Voice,
-    perc: perc::Voice,
+    perc: PercBackend,
+    perc_mode: PercLaneMode,
     west: west::Voice,
     otis: otis::Voice,
     otis_twin: otis_twin::TwinVoice,
@@ -574,7 +699,8 @@ impl Default for VoiceState {
             pvx: pvx::Voice::default(),
             vast: vast::Voice::default(),
             vast_k26: vast_k26::Voice::default(),
-            perc: perc::Voice::default(),
+            perc: PercBackend::default(),
+            perc_mode: PercLaneMode::Classic,
             west: west::Voice::default(),
             otis: otis::Voice::default(),
             otis_twin: otis_twin::TwinVoice::default(),
@@ -609,7 +735,7 @@ impl VoiceState {
         self.pvx = pvx::Voice::default();
         self.vast.reset();
         self.vast_k26.reset();
-        self.perc = perc::Voice::default();
+        self.perc.reset_for_mode(self.perc_mode);
         self.west = west::Voice::default();
         self.otis = otis::Voice::default();
         self.otis_twin = otis_twin::TwinVoice::default();
@@ -713,7 +839,7 @@ impl VoiceState {
                 MachineKind::VastFunSynth => self.vast.step(hz, sample_rate, trigger, &params),
                 MachineKind::VastTriple => self.vast_k26.step(hz, sample_rate, gate, trigger, &params),
                 MachineKind::ElectroPerc => {
-                    self.perc.step(hz, sample_rate, trigger, &params, &mut self.rng)
+                    self.perc.step(self.perc_mode, hz, sample_rate, trigger, bus_word, &params, &mut self.rng)
                 }
                 MachineKind::WestCoastLpg => self.west.step(hz, sample_rate, gate, trigger, &params),
                 MachineKind::OtisTranswave => {
@@ -1162,7 +1288,9 @@ pub struct SynthRack {
 }
 
 // Leave stack headroom for worker initialization and Windows test threads.
-const _: () = assert!(core::mem::size_of::<SynthRack>() < 262_144);
+// Rate-scaled compact membrane delay storage brings the rack to 262,256 bytes
+// on 64-bit targets; keep a bounded 258 KiB budget instead of reducing its rate range.
+const _: () = assert!(core::mem::size_of::<SynthRack>() < 264_192);
 
 impl SynthRack {
     pub fn new(sample_rate: f32) -> Self {
@@ -1241,11 +1369,13 @@ impl SynthRack {
     }
 
     pub fn reset_voices(&mut self) {
-        let configs = self.voices.each_ref().map(|v| (v.cz_chip_voice.tone(),v.cz_chip_voice.opm_patch(),v.jungle,v.opz_patch));
+        let configs = self.voices.each_ref().map(|v| (v.cz_chip_voice.tone(),v.cz_chip_voice.opm_patch(),v.jungle,v.opz_patch,v.perc_mode));
         self.voices = Self::fresh_voices(self.audible_mask, self.channels);
-        for (voice,(tone,opm,jungle,opz)) in self.voices.iter_mut().zip(configs) {
+        for (voice,(tone,opm,jungle,opz,perc_mode)) in self.voices.iter_mut().zip(configs) {
             voice.jungle = jungle;
             voice.opz_patch = opz;
+            voice.perc_mode = perc_mode;
+            voice.perc.reset_for_mode(perc_mode);
             voice.cz_chip_voice.set_tone(tone);
             voice.cz_chip_voice.set_opm_patch(opm);
         }
@@ -1493,6 +1623,29 @@ impl SynthRack {
 
     pub fn fm_lane_patch(&self, lane:usize) -> Option<ym2151::OpmChannelPatch> {
         self.voices.get(lane).map(|v| v.cz_chip_voice.opm_patch())
+    }
+
+    pub fn set_perc_lane_mode(&mut self, lane: usize, mode: PercLaneMode) -> bool {
+        if lane >= NUM_LANES || !mode.is_valid() {
+            return false;
+        }
+        let clean = mode.sanitized();
+        let voice = &mut self.voices[lane];
+        if voice.perc_mode != clean {
+            let mode_disc_changed = core::mem::discriminant(&voice.perc_mode) != core::mem::discriminant(&clean);
+            voice.perc_mode = clean;
+            if mode_disc_changed {
+                voice.perc.reset_for_mode(clean);
+                if voice.active_machine == Some(MachineKind::ElectroPerc) {
+                    voice.prev_gate = false;
+                }
+            }
+        }
+        true
+    }
+
+    pub fn perc_lane_mode(&self, lane: usize) -> Option<PercLaneMode> {
+        self.voices.get(lane).map(|v| v.perc_mode)
     }
 
     pub fn legacy_fm_lanes(&self) -> u8 { self.legacy_fm_lanes }
@@ -2966,4 +3119,97 @@ mod tests {
         assert_eq!(rack.voices[0].env, 0.0);
         assert_eq!(rack.voices[0].pitch_env, 0.0);
     }
+
+    #[test]
+    fn percussion_step_locks_apply_only_with_macro_depth_and_reset_deterministically() {
+        for mut mode in [
+            PercLaneMode::BesselMembrane { params: bessel_membrane::MembranePreset::TightFieldSnare.params(), macro_depth: 0.8 },
+            PercLaneMode::BeaterImpulse { params: beater_impulse::BeaterPreset::SubPunchClick.params(), macro_depth: 0.8 },
+        ] {
+            let mut rack = SynthRack::new(48_000.0);
+            rack.set_lane_patch(0, LanePatch::for_machine(MachineKind::ElectroPerc));
+            assert!(rack.set_perc_lane_mode(0, mode));
+            let mut render = |locked| {
+                rack.reset_voices();
+                let mut cv = CvFrame::default();
+                cv.gate_v[0] = 10.0;
+                cv.velocity_v[0] = 8.0;
+                if locked {
+                    cv.locks[0].mask = 1 << 5;
+                    cv.locks[0].values[5] = 0.0;
+                }
+                let mut out = [0.0; 512];
+                let mut stems = [[0.0; 2]; NUM_LANES];
+                for sample in &mut out {
+                    rack.render_stereo_with_stems(&cv, &mut stems);
+                    *sample = stems[0][0];
+                }
+                out
+            };
+            let base = render(false);
+            assert_eq!(base, render(false));
+            assert_ne!(base, render(true));
+            match &mut mode {
+                PercLaneMode::BesselMembrane { macro_depth, .. } | PercLaneMode::BeaterImpulse { macro_depth, .. } => *macro_depth = 0.0,
+                PercLaneMode::Classic => unreachable!(),
+            }
+            assert!(rack.set_perc_lane_mode(0, mode));
+            let mut outputs = [[0.0; 512]; 2];
+            for (locked, output) in outputs.iter_mut().enumerate() {
+                rack.reset_voices();
+                let mut cv = CvFrame::default();
+                cv.gate_v[0] = 10.0;
+                cv.velocity_v[0] = 8.0;
+                cv.locks[0].mask = if locked == 1 { 1 << 5 } else { 0 };
+                cv.locks[0].values[5] = 0.0;
+                let mut stems = [[0.0; 2]; NUM_LANES];
+                for sample in output {
+                    rack.render_stereo_with_stems(&cv, &mut stems);
+                    *sample = stems[0][0];
+                }
+            }
+            assert_eq!(outputs[0], outputs[1]);
+        }
+    }
+
+    #[test]
+    fn perc_lane_bessel_and_beater_modes_retain_across_resets_and_switch_while_gated() {
+        let mut rack = SynthRack::new(48_000.0);
+        rack.set_lane_patch(0, LanePatch::for_machine(MachineKind::ElectroPerc));
+        let bessel = PercLaneMode::BesselMembrane {
+            params: bessel_membrane::MembranePreset::TightFieldSnare.params(),
+            macro_depth: 0.85,
+        };
+        let beater = PercLaneMode::BeaterImpulse {
+            params: beater_impulse::BeaterPreset::XorGlitchTick.params(),
+            macro_depth: 0.85,
+        };
+        assert!(rack.set_perc_lane_mode(0, bessel));
+        assert!(!rack.set_perc_lane_mode(NUM_LANES, bessel));
+        rack.reset_voices();
+        assert_eq!(rack.perc_lane_mode(0), Some(bessel));
+
+        let mut cv = CvFrame::default();
+        cv.gate_v[0] = 10.0;
+        cv.velocity_v[0] = 10.0;
+        cv.pitch_v[0] = -0.5;
+        let mut stems = [[0.0_f32; 2]; NUM_LANES];
+        let mut e_bessel = 0.0_f32;
+        for _ in 0..1024 {
+            rack.render_stereo_with_stems(&cv, &mut stems);
+            assert!(stems[0][0].is_finite() && stems[0][1].is_finite());
+            e_bessel += stems[0][0] * stems[0][0];
+        }
+        assert!(e_bessel > 0.01, "e_bessel={e_bessel}");
+
+        assert!(rack.set_perc_lane_mode(0, beater));
+        let mut e_beater = 0.0_f32;
+        for _ in 0..1024 {
+            rack.render_stereo_with_stems(&cv, &mut stems);
+            assert!(stems[0][0].is_finite() && stems[0][1].is_finite());
+            e_beater += stems[0][0] * stems[0][0];
+        }
+        assert!(e_beater > 0.1 && (e_bessel - e_beater).abs() > 0.005);
+    }
+
 }

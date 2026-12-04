@@ -473,6 +473,21 @@ drag/scroll and Ctrl+wheel/pinch zoom. No `AudioCommand` variants are added. The
 implemented behavior and verification scope are recorded in
 [the workspace review](docs/UI_WORKSPACE_REVIEW.md).
 
+### Bessel membrane and Beater percussion
+
+**Status: IN REVIEW**, based on `e7f9966`, branch `feat/bessel-beater-percussion`.
+Implementation commit: [`3d73031`](https://github.com/JosiahAlanLee/Leviathan/commit/3d730313a4807502cc67a418332586856ba8e0e0).
+Add persistent Bessel membrane and Beater impulse backends to PERC lanes, plus
+full membrane/transient Modular Studio nodes and a coupled starter patch. Correct
+rate-dependent body gain, stale snare/rebound state, shell timing and slot ownership;
+make pickup stereo and Heavy export limits explicit. Local core/DSP no_std checks,
+all-target build and 956 Rust tests pass without compiler warnings. Reproducible
+listening demos, allocation/timing probes and measured limits are documented in
+[the percussion review](docs/PERCUSSION_REVIEW.md).
+
+New control message: `AudioCommand::SetPerc`. No new keyboard shortcuts; existing
+Voice / Trig and F8 / Shift+F8 workflows apply.
+
 ## External Elektron Engines
 
 Keep Machinemodule and Monomodule in their external AGPL Rack plugins with user-supplied OS images. DrumLab is retired. [Adapter license boundary](https://github.com/JosiahAlanLee/DSP_Emulation/blob/a369a4a16898068be769622231241722dc674e0f/vcv/adapter/README.md#the-license-boundary) · [Gorgon preview manifest](https://github.com/JosiahAlanLee/Gorgon/blob/22b8d4f0d61e5955deae42f726d57a763b0d8968/docs/PREVIEW_RELEASE.md)
