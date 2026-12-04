@@ -1835,4 +1835,58 @@ mod tests {
         assert_eq!(resampler.ratio, core.exact_sample_rate_hz() / 44_100.0);
         assert!(resampler.dc_pole < pole);
     }
+
+    #[test]
+    fn new_clamps_master_clock_to_documented_bounds() {
+        assert_eq!(Es5505Core::new(0).master_clock_hz(), 512);
+        assert_eq!(Es5505Core::new(32_000_000).master_clock_hz(), 32_000_000);
+        assert_eq!(Es5505Core::new(u32::MAX).master_clock_hz(), 32_000_000);
+    }
+
+    #[test]
+    fn default_core_uses_full_voice_count_and_documented_rate_formula() {
+        let core = Es5505Core::new(4_000_000);
+        assert_eq!(core.active_voices_reg(), 31);
+        assert_eq!(core.active_voice_count(), 32);
+        assert_eq!(core.exact_sample_rate_hz(), 4_000_000.0 / (16.0 * 32.0));
+        assert!(core.sample_rate_hz() > 0);
+    }
+
+    #[test]
+    fn tick_chip_is_deterministic_for_identical_state() {
+        let memory = Memory(|_, _| 0_i16);
+        let mut a = Es5505Core::default();
+        let mut b = Es5505Core::default();
+        voice(&mut a, 0, [0, Q], 0, UNITY_FC, 0);
+        voice(&mut b, 0, [0, Q], 0, UNITY_FC, 0);
+        for _ in 0..8 {
+            let out_a = a.tick_chip(&memory, &mut NoIrq);
+            let out_b = b.tick_chip(&memory, &mut NoIrq);
+            assert_eq!(out_a, out_b);
+        }
+    }
+
+    #[test]
+    fn resampler_invalid_host_rate_preserves_phase() {
+        let memory = Memory(|_, _| 0_i16);
+        let mut core = Es5505Core::default();
+        voice(&mut core, 0, [0, Q], 0, UNITY_FC, 0);
+        let mut resampler = ActResampler::new(HOST);
+        let _ = resampler.step_frame(&mut core, &memory, &mut NoIrq);
+        let phase = resampler.phase;
+        resampler.set_host_rate(f32::NAN);
+        assert_eq!(resampler.phase, phase);
+    }
+
+    #[test]
+    fn tick_chip_empty_memory_output_is_finite_and_reproducible() {
+        let memory = Memory(|_, _| 0_i16);
+        let mut core = Es5505Core::default();
+        voice(&mut core, 0, [0, Q], 0, UNITY_FC, 0);
+        let out1 = core.tick_chip(&memory, &mut NoIrq);
+        let mut core2 = Es5505Core::default();
+        voice(&mut core2, 0, [0, Q], 0, UNITY_FC, 0);
+        let out2 = core2.tick_chip(&memory, &mut NoIrq);
+        assert_eq!(out1, out2);
+    }
 }
