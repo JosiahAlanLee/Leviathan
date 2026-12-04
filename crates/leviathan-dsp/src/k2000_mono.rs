@@ -179,4 +179,90 @@ mod tests{
         frames(&mut m,1);
         assert_eq!(m.voice.global.lfo2_out,m.globals.as_ref().unwrap().state.lfo2_out);
     }
+    #[test]
+    fn new_rejects_non_monophonic_program(){
+        let mut p=program(0);
+        p.common.flags&=!ProgramCommon::FLAG_MONOPHONIC;
+        assert_eq!(MonoProgram::new(p,48000.0).unwrap_err(),AllocationError::UnsupportedCommon);
+    }
+    #[test]
+    fn note_on_and_note_off_reject_out_of_range(){
+        let mut m=MonoProgram::new(program(0),48000.0).unwrap();
+        assert_eq!(m.note_on(128,64),Err(AllocationError::InvalidNote));
+        assert_eq!(m.note_on(64,128),Err(AllocationError::InvalidNote));
+        assert_eq!(m.note_off(128,64),Err(AllocationError::InvalidNote));
+        assert_eq!(m.note_off(64,128),Err(AllocationError::InvalidNote));
+        assert_eq!(m.held_keys(),0);
+        assert_eq!(m.selected_key(),None);
+    }
+    #[test]
+    fn releasing_all_keys_releases_the_voice(){
+        let mut m=MonoProgram::new(program(0),48000.0).unwrap();
+        m.note_on(60,100).unwrap();frames(&mut m,48);
+        assert!(m.held_keys()>0);
+        m.note_off(60,64).unwrap();
+        assert_eq!(m.held_keys(),0);
+        assert_eq!(m.selected_key(),None);
+        assert!(m.render_frame(None,None,None).iter().all(|v|v.is_finite()));
+    }
+    #[test]
+    fn reset_clears_keys_and_silences(){
+        let mut m=MonoProgram::new(program(0),48000.0).unwrap();
+        m.note_on(60,100).unwrap();frames(&mut m,48);
+        assert!(m.held_keys()>0);
+        m.panic();
+        assert_eq!(m.held_keys(),0);
+        assert_eq!(m.selected_key(),None);
+        assert_eq!(m.active_layers(),0);
+        assert_eq!(m.layer_pitch(0),None);
+        assert!(m.render_frame(None,None,None).iter().all(|v|v.is_finite()));
+    }
+    #[test]
+    fn duplicate_note_on_moves_key_to_newest_position(){
+        let mut m=MonoProgram::new(program(0),48000.0).unwrap();
+        m.note_on(60,100).unwrap();
+        m.note_on(67,100).unwrap();
+        m.note_on(60,110).unwrap();
+        assert_eq!(m.held_keys(),2);
+        assert_eq!(m.selected_key(),Some(60));
+        m.note_off(60,64).unwrap();
+        assert_eq!(m.selected_key(),Some(67));
+    }
+    #[test]
+    fn note_on_with_zero_velocity_releases(){
+        let mut m=MonoProgram::new(program(0),48000.0).unwrap();
+        m.note_on(60,100).unwrap();frames(&mut m,16);
+        m.note_on(60,0).unwrap();
+        assert_eq!(m.held_keys(),0);
+        assert_eq!(m.selected_key(),None);
+    }
+    #[test]
+    fn determinism_same_inputs_same_output(){
+        let mut a=MonoProgram::new(program(0),48000.0).unwrap();
+        let mut b=MonoProgram::new(program(0),48000.0).unwrap();
+        a.note_on(60,100).unwrap();b.note_on(60,100).unwrap();
+        for _ in 0..128{
+            let p=a.render_frame(None,None,None);
+            let q=b.render_frame(None,None,None);
+            assert_eq!(p,q);
+        }
+    }
+    #[test]
+    fn non_finite_rate_falls_back_and_renders_finite(){
+        let mut m=MonoProgram::new(program(0),f32::NAN).unwrap();
+        m.note_on(60,100).unwrap();
+        assert!(m.render_frame(None,None,None).iter().all(|v|v.is_finite()));
+        let mut m2=MonoProgram::new(program(0),1.0).unwrap();
+        m2.note_on(60,100).unwrap();
+        assert!(m2.render_frame(None,None,None).iter().all(|v|v.is_finite()));
+    }
+    #[test]
+    fn release_and_retrigger_resets_voice(){
+        let mut m=MonoProgram::new(program(0),48000.0).unwrap();
+        m.note_on(60,100).unwrap();frames(&mut m,48);
+        m.note_off(60,64).unwrap();frames(&mut m,480);
+        m.note_on(60,100).unwrap();
+        assert_eq!(m.held_keys(),1);
+        assert!(m.render_frame(None,None,None).iter().all(|v|v.is_finite()));
+    }
 }
