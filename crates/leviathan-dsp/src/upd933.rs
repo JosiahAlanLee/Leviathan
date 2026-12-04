@@ -320,6 +320,44 @@ fn sinc_phase_row(phase: usize, host_rate: f32) -> &'static [i16; SINC_TAPS] {
 // NEC/Casio uPD933 Register & Hardware Core
 // ============================================================================
 
+/// Identifies which of the three per-voice hardware envelopes asserted an IRQ.
+#[repr(u8)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Upd933IrqEnv {
+    Dco = 0,
+    Dcw = 1,
+    Dca = 2,
+}
+
+/// Decodes a status byte returned by `Upd933Core::read_byte()` (`CS == 0`)
+/// using the hardware unary prefix encoding:
+/// - `DCA`: `0000_vvv1` (`1 | (v << 1)`)
+/// - `DCW`: `000v_vv10` (`2 | (v << 2)`)
+/// - `DCO`: `00vv_v100` (`4 | (v << 3)`)
+#[inline]
+pub const fn decode_irq_status(status: u8) -> Option<(Upd933IrqEnv, usize)> {
+    if status == 0 || (status & 0xc0) != 0 {
+        return None;
+    }
+    if (status & 1) != 0 {
+        if (status & 0xf0) != 0 {
+            None
+        } else {
+            Some((Upd933IrqEnv::Dca, ((status >> 1) & 7) as usize))
+        }
+    } else if (status & 2) != 0 {
+        if (status & 0xe0) != 0 {
+            None
+        } else {
+            Some((Upd933IrqEnv::Dcw, ((status >> 2) & 7) as usize))
+        }
+    } else if (status & 4) != 0 {
+        Some((Upd933IrqEnv::Dco, ((status >> 3) & 7) as usize))
+    } else {
+        None
+    }
+}
+
 /// Converts a 7-bit uPD933 envelope rate byte (`0..=127`) into the 32-bit
 /// per-sample envelope delta: `(8 | (r & 7)) << (r >> 3)`.
 #[inline]
@@ -351,6 +389,7 @@ pub const fn mod_reg_for_even_voice(even_voice: usize) -> u8 {
 /// Callback notified whenever the uPD933 `RQ` interrupt output line changes.
 pub trait Upd933IrqCallback {
     fn on_irq_change(&mut self, state: u8);
+    fn on_irq_service(&mut self, _chip: &mut Upd933Core) {}
 }
 
 /// Zero-sized no-op IRQ sink for callers polling `rq_r()` or running without IRQs.
@@ -433,6 +472,9 @@ impl Upd933Env {
         if remaining % self.rate != 0 {
             samples = samples.saturating_add(1);
         }
+        // A target already equal to current still latches its IRQ in update().
+        // Do not signal a pending interrupt before that sample has executed.
+        samples = samples.max(1);
         if samples < *min_samples {
             *min_samples = samples;
         }
@@ -606,6 +648,11 @@ impl Upd933Core {
         self.update_irq(cb);
     }
 
+    /// CS framing inside a service callback, without borrowing the callback twice.
+    pub fn cs_set_line(&mut self, state: u8) {
+        self.cs_w(state, &mut NoopUpd933Irq);
+    }
+
     /// Drives active-low Interrupt Disable (`ID`: `0` = disabled, `1` = enabled).
     #[inline]
     pub fn id_w<C: Upd933IrqCallback>(&mut self, state: u8, cb: &mut C) {
@@ -636,7 +683,7 @@ impl Upd933Core {
     #[inline]
     pub fn write_reg(&mut self, reg: u8, value: u16) -> bool {
         let ok = self.decode_register_write(reg, value);
-        if self.cs != 0 {
+        if self.cs != 0 && matches!(reg >> 3, 0x00 | 0x02 | 0x04) {
             let mut noop = NoopUpd933Irq;
             self.update_pending_irq();
             self.update_irq(&mut noop);
@@ -921,6 +968,11 @@ impl Upd933Core {
             }
         }
 
+        if self.irq_state != 0 {
+            cb.on_irq_service(self);
+            if self.irq_state == 0 { cb.on_irq_change(0); }
+        }
+
         if sum < -32_768 {
             -32_768
         } else if sum > 32_767 {
@@ -1128,6 +1180,31 @@ pub fn fast_log2_f32(x: f32) -> f32 {
     (exp as f32) + 2.885_390_08 * poly
 }
 
+/// Fast `#![no_std]` IEEE-754 `2^x` accurate to `< 1.5e-5` relative error.
+#[inline]
+pub fn fast_exp2_f32(x: f32) -> f32 {
+    let clamped = if x < -60.0 {
+        -60.0
+    } else if x > 60.0 {
+        60.0
+    } else {
+        x
+    };
+    let mut i = clamped as i32;
+    if clamped < 0.0 && (i as f32) != clamped {
+        i -= 1;
+    }
+    let f = clamped - (i as f32);
+    let t = f * 0.693_147_18;
+    let exp_t = 1.0
+        + t * (1.0
+            + t * (0.5
+                + t * (0.166_666_67
+                    + t * (0.041_666_668 + t * (0.008_333_334 + t * 0.001_388_888_9)))));
+    let pow2_i = f32::from_bits(((i + 127) as u32) << 23);
+    pow2_i * exp_t
+}
+
 /// Converts frequency in Hz to the uPD933 `7.9` fixed-point semitone register
 /// (`0x60..=0x67`), referenced to hardware note `62` = `442.0 Hz` at `40 kHz`.
 #[inline]
@@ -1167,6 +1244,36 @@ pub fn linear_to_dca_level(gain: f32) -> u8 {
         level as u8
     }
 }
+
+/// Binary-searches the monotonic 7-bit uPD933 rate table (`0..=127`) for the
+/// hardware rate closest to `wanted_step_per_sample`.
+#[inline]
+pub fn rate_code_for_step(wanted: u32) -> u8 {
+    if wanted >= 491_520 {
+        return 127;
+    }
+    if wanted <= 8 {
+        return 0;
+    }
+    let mut lo: u8 = 0;
+    let mut hi: u8 = 127;
+    while lo + 1 < hi {
+        let mid = (lo + hi) >> 1;
+        if env_rate(mid) <= wanted {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    let diff_lo = wanted.saturating_sub(env_rate(lo));
+    let diff_hi = env_rate(hi).saturating_sub(wanted);
+    if diff_hi < diff_lo {
+        hi
+    } else {
+        lo
+    }
+}
+
 
 /// Binary-searches the monotonic 7-bit uPD933 rate table (`0..=127`) for the
 /// hardware rate closest to `delta / (seconds * 40_000.0)`.
@@ -1238,6 +1345,11 @@ impl CzSincResampler {
     #[inline]
     pub fn reset(&mut self) {
         *self = Self::NEW;
+    }
+
+    #[inline]
+    pub(crate) fn history_empty(&self) -> bool {
+        self.ring.iter().all(|&sample| sample == 0)
     }
 
     #[inline]
@@ -1654,6 +1766,24 @@ mod tests {
             self.edges += 1;
             self.last = state;
         }
+    }
+
+    #[test]
+    fn irq_decoder_all_sources_and_zero_delta_timing() {
+        for v in 0..VOICE_COUNT {
+            assert_eq!(decode_irq_status(1 | ((v as u8) << 1)), Some((Upd933IrqEnv::Dca,v)));
+            assert_eq!(decode_irq_status(2 | ((v as u8) << 2)), Some((Upd933IrqEnv::Dcw,v)));
+            assert_eq!(decode_irq_status(4 | ((v as u8) << 3)), Some((Upd933IrqEnv::Dco,v)));
+        }
+        assert_eq!(decode_irq_status(0),None);
+        assert_eq!(decode_irq_status(0xff),None);
+        let mut chip=Upd933Core::default();
+        chip.write_reg(0,0x7f00);
+        assert_eq!(chip.rq_r(),0);
+        chip.tick_sample();
+        assert_eq!(chip.rq_r(),1);
+        chip.cs_set_line(0);
+        assert_eq!(chip.read_byte(),1);
     }
 
     #[test]

@@ -311,14 +311,23 @@ mod tests {
             let proj_file = temp.join("test.leviathan.json");
             crate::project::save(&proj_file, app.project_snapshot()).unwrap();
             let out_dir = temp.join("nr_cli_test");
-            let handled = crate::try_run_cli([
+            let args = [
                 "--export-heavy".to_string(),
                 proj_file.to_string_lossy().into_owned(),
                 out_dir.to_string_lossy().into_owned(),
                 "--name".to_string(),
                 "cli_test".to_string(),
-            ])
-            .unwrap();
+            ];
+            // Native OPM cannot be represented by the legacy Heavy generator.
+            let error = crate::try_run_cli(args.clone()).unwrap_err();
+            assert!(error.contains("Heavy/hvcc does not yet implement native OPM FM4"), "{error}");
+            assert!(!out_dir.exists(), "rejected export must not create output");
+            // The explicit compatibility choice must still support the full
+            // CLI export path; never silently change a native project.
+            let mut project = app.project_snapshot();
+            project.instruments.opm.legacy_lanes = ((1u16 << leviathan_core::NUM_LANES) - 1) as u8;
+            crate::project::save(&proj_file, project).unwrap();
+            let handled = crate::try_run_cli(args).unwrap();
             assert!(handled);
             assert!(out_dir.join("nr_score.pd").is_file());
             assert!(out_dir.join("uzdoom_manifest.json").is_file());

@@ -56,6 +56,8 @@ pub enum AudioCommand {
     SetBbus(BbusSettings),
     SetOtis(OtisSettings),
     SetOversample(OversampleSettings),
+    SetCz(crate::cz_ui::CzSettings),
+    SetOpm(crate::opm_ui::OpmSettings),
     SetRackRouting(RackRouting),
     SetLanWord(Option<u8>),
     SetShaderRoute(shader_bus::Route),
@@ -154,6 +156,8 @@ pub struct AudioProject {
     bbus: BbusSettings,
     otis: OtisSettings,
     oversample: OversampleSettings,
+    cz: crate::cz_ui::CzSettings,
+    opm: crate::opm_ui::OpmSettings,
     routing: RackRouting,
     shader_route: shader_bus::Route,
     take: Option<Arc<Take>>,
@@ -185,6 +189,8 @@ impl AudioProject {
             bbus: project.instruments.bbus,
             otis: project.instruments.otis,
             oversample: project.instruments.oversample,
+            cz: project.instruments.cz,
+            opm: project.instruments.opm,
             routing: project.instruments.routing,
             shader_route: project.instruments.shader_bus.route,
             take: project.instruments.take.clone(),
@@ -552,6 +558,8 @@ impl RtAudioWorker {
                 AudioCommand::SetBbus(bbus) => self.synth.set_bbus_grit_lanes(bbus.grit_lanes()),
                 AudioCommand::SetOtis(otis) => self.synth.set_otis_warm_tables(otis.warm_tables),
                 AudioCommand::SetOversample(o) => self.synth.set_alias_grit_lanes(o.grit_lanes()),
+                AudioCommand::SetCz(settings) => settings.apply(&mut self.synth),
+                AudioCommand::SetOpm(settings) => settings.apply(&mut self.synth),
                 AudioCommand::SetLanWord(word) => {
                     self.lan_word = word;
                     self.lan_remaining = if word.is_some() { (self.player.evaluator.config.sample_rate * 0.75) as u32 } else { 0 };
@@ -653,6 +661,8 @@ impl RtAudioWorker {
                     self.synth.set_bbus_grit_lanes(project.bbus.grit_lanes());
                     self.synth.set_otis_warm_tables(project.otis.warm_tables);
                     self.synth.set_alias_grit_lanes(project.oversample.grit_lanes());
+                    project.cz.apply(&mut self.synth);
+                    project.opm.apply(&mut self.synth);
                     self.synth.set_routing(project.routing);
                     self.shader.reset_transport();
                     self.shader.set_route(project.shader_route);
@@ -2244,6 +2254,8 @@ mod tests {
             voice_calibration: false,
             instruments: Default::default(),
         };
+        // The old calibration/lock contract is tested explicitly in legacy mode.
+        project.instruments.opm.legacy_lanes = 1;
         let legacy = render_test_project_live(&project, 1_500, 1_980);
 
         let dir = std::env::temp_dir().join(format!("leviathan-calibration-{}", std::process::id()));
@@ -3215,6 +3227,10 @@ mod tests {
             instruments.otis.warm_tables = coin();
             instruments.oversample.enabled = coin();
             instruments.oversample.grit[2] = coin();
+            let mut opm = leviathan_dsp::ym2151::OpmChannelPatch::default();
+            opm.alg = round as u8 % 8;
+            opm.ops[1].tl = 8 + round as u8;
+            instruments.opm.patches[3] = Some(opm.into());
             instruments.note_gates.enabled = coin();
             let kit_lane = &mut instruments.kit.lanes[4];
             kit_lane.raw_output = coin();
@@ -3384,6 +3400,9 @@ mod tests {
             }
         }
         project.instruments.kit.load_factory();
+        let mut opm = leviathan_dsp::ym2151::OpmChannelPatch::default();
+        opm.alg = 5; opm.fb = 4; opm.ops[1].tl = 15; opm.ops[3].rr = 10;
+        project.instruments.opm.patches[3] = Some(opm.into());
         project.instruments.echo = echo::Params { echo_mix: 0.4, feedback: 0.5, ..echo::Params::default() };
         project.bender_params.feedback = 0.4;
         project

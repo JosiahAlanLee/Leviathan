@@ -7,6 +7,7 @@ mod captured;
 mod cz;
 pub mod dac;
 pub mod upd933;
+pub mod cz_env;
 pub mod es5505;
 pub mod fm;
 pub mod ym2151;
@@ -388,6 +389,73 @@ impl ByteBusCounter {
     }
 }
 
+// A lane renders only one chip at a time. Keep the inactive instrument's
+// patch, not its running oscillator state. ReleaseTails clones the active
+// variant into its separately preallocated storage.
+#[derive(Clone, Debug)]
+enum ChipBackend {
+    Macro(upd933::CzChipVoice, ym2151::OpmChannelPatch),
+    Tone(cz_env::CzChipVoice, ym2151::OpmChannelPatch),
+    Opm(ym2151::FmChipVoice, Option<cz_env::CzTonePatch>),
+}
+impl ChipBackend {
+    fn new() -> Self { Self::Macro(upd933::CzChipVoice::new(), ym2151::OpmChannelPatch::default()) }
+    fn tone(&self) -> Option<cz_env::CzTonePatch> {
+        match self { Self::Tone(v, _) => v.custom_tone(), Self::Macro(..) => None, Self::Opm(_, tone) => *tone }
+    }
+    fn opm_patch(&self) -> ym2151::OpmChannelPatch {
+        match self { Self::Macro(_, p) | Self::Tone(_, p) => *p, Self::Opm(v, _) => v.patch().unwrap_or_default() }
+    }
+    fn set_tone(&mut self, tone: Option<cz_env::CzTonePatch>) {
+        if self.tone() == tone { return; }
+        if let Self::Opm(_, saved) = self { *saved = tone; return; }
+        let patch = self.opm_patch();
+        *self = match tone {
+            Some(t) => { let mut v = cz_env::CzChipVoice::new(); v.set_custom_tone(Some(t)); Self::Tone(v, patch) }
+            None => Self::Macro(upd933::CzChipVoice::new(), patch),
+        };
+    }
+    fn set_opm_patch(&mut self, patch: ym2151::OpmChannelPatch) {
+        if self.opm_patch() == patch { return; }
+        match self {
+            Self::Macro(_, p) | Self::Tone(_, p) => *p = patch,
+            Self::Opm(v, _) => { v.set_patch(Some(patch)); v.reset(); }
+        }
+    }
+    fn reset(&mut self) {
+        match self { Self::Tone(v, _) => v.reset(), Self::Macro(v, _) => v.reset(), Self::Opm(v, _) => v.reset() }
+    }
+    fn reset_cz(&mut self) {
+        match self { Self::Tone(v, _) => v.reset(), Self::Macro(v, _) => v.reset(), Self::Opm(..) => {} }
+    }
+    fn step_cz(&mut self, hz:f32, rate:f32, gate:bool, trigger:Option<f32>, params:&[f32;8], rng:&mut u32, calibrated:bool) -> f32 {
+        if matches!(self, Self::Opm(..)) {
+            let tone = self.tone();
+            let patch = self.opm_patch();
+            *self = Self::Macro(upd933::CzChipVoice::new(), patch);
+            self.set_tone(tone);
+        }
+        match self {
+            Self::Tone(v, _) => v.step(hz,rate,gate,trigger,params,rng,calibrated),
+            Self::Macro(v, _) => v.step(hz,rate,gate,trigger,params,rng,calibrated),
+            Self::Opm(..) => unreachable!(),
+        }
+    }
+    fn step_opm(&mut self, hz:f32, rate:f32, gate:bool, trigger:Option<f32>) -> f32 {
+        if !matches!(self, Self::Opm(..)) {
+            let tone = self.tone();
+            let mut voice = ym2151::FmChipVoice::new();
+            voice.set_patch(Some(self.opm_patch()));
+            *self = Self::Opm(voice, tone);
+        }
+        match self {
+            // Explicit register patch owns the timbre; neither old macro
+            // voicing nor the legacy one-shot gate policy is applied.
+            Self::Opm(v, _) => v.step(hz,rate,gate,trigger,&SoundLock::default(),false,true),
+            _ => unreachable!(),
+        }
+    }
+}
 #[derive(Clone, Debug)]
 struct VoiceState {
     phase: f32,
@@ -406,7 +474,8 @@ struct VoiceState {
     capture: captured::Playback,
     capture_gain: f32,
     cz: cz::Voice,
-    cz_chip_voice: upd933::CzChipVoice,
+    cz_chip_voice: ChipBackend,
+    legacy_fm: bool,
     cz_chip_dac_stage: dac::DacStage,
     cz_chip_dac: dac::ConverterProfile,
     cz_chip: bool,
@@ -451,7 +520,8 @@ impl Default for VoiceState {
             capture: captured::Playback::default(),
             capture_gain: 0.0,
             cz: cz::Voice::default(),
-            cz_chip_voice: upd933::CzChipVoice::new(),
+            cz_chip_voice: ChipBackend::new(),
+            legacy_fm: false,
             cz_chip_dac_stage: dac::DacStage::default(),
             cz_chip_dac: dac::ConverterProfile::Bypass,
             cz_chip: false,
@@ -529,7 +599,8 @@ impl VoiceState {
         let previous = self.active_machine;
         if gate
             && previous != Some(machine)
-            && (machine.is_expansion() || previous.is_some_and(MachineKind::is_expansion))
+            && (machine.is_expansion() || previous.is_some_and(MachineKind::is_expansion)
+                || (!self.legacy_fm && (machine == MachineKind::FourOpFm || previous == Some(MachineKind::FourOpFm))))
         {
             self.reset_synthesis();
             attack = true;
@@ -542,6 +613,13 @@ impl VoiceState {
             self.active_machine = Some(machine);
             self.note_pitch = pitch;
             self.note_lock = *raw_lock;
+        }
+        if !self.legacy_fm && self.active_machine == Some(MachineKind::FourOpFm) {
+            // Native OPM owns its amplitude envelope, DAC and reconstruction.
+            // Preserve the last note through release; no legacy SVF, gain trim
+            // or fourfold oversampling. The rack mixer still owns stereo pan.
+            let trigger = attack.then(|| if velocity.is_finite() { (velocity / 10.0).clamp(0.0,1.0) } else { 0.0 });
+            return self.cz_chip_voice.step_opm(v_oct_to_hz(self.note_pitch), sample_rate, gate, trigger);
         }
         if let Some(active) = self.active_machine.filter(|machine| machine.is_expansion()) {
             let hz = voice::pitch_hz(self.note_pitch);
@@ -559,9 +637,7 @@ impl VoiceState {
             return match active {
                 MachineKind::CzPhaseDist => {
                     if self.cz_chip {
-                        let raw = self.cz_chip_voice.step(
-                            hz, sample_rate, gate, trigger, &params, &mut self.rng, calibrated,
-                        );
+                        let raw = self.cz_chip_voice.step_cz(hz, sample_rate, gate, trigger, &params, &mut self.rng, calibrated);
                         if self.cz_chip_dac == dac::ConverterProfile::Bypass {
                             raw
                         } else {
@@ -1004,6 +1080,7 @@ pub struct SynthRack {
     bbus_grit_lanes: u8,
     alias_grit_lanes: u8,
     cz_chip_lanes: u8,
+    legacy_fm_lanes: u8,
     cz_chip_dac: dac::ConverterProfile,
     otis_warm_tables: bool,
     routing: RackRouting,
@@ -1041,6 +1118,7 @@ impl SynthRack {
             bbus_grit_lanes: 0,
             alias_grit_lanes: 0,
             cz_chip_lanes: 0,
+            legacy_fm_lanes: 0,
             cz_chip_dac: dac::ConverterProfile::Bypass,
             otis_warm_tables: true,
             routing: RackRouting::default(),
@@ -1091,7 +1169,12 @@ impl SynthRack {
     }
 
     pub fn reset_voices(&mut self) {
+        let configs = self.voices.each_ref().map(|v| (v.cz_chip_voice.tone(),v.cz_chip_voice.opm_patch()));
         self.voices = Self::fresh_voices(self.audible_mask, self.channels);
+        for (voice,(tone,opm)) in self.voices.iter_mut().zip(configs) {
+            voice.cz_chip_voice.set_tone(tone);
+            voice.cz_chip_voice.set_opm_patch(opm);
+        }
         self.apply_lane_flags();
         self.counter = ByteBusCounter::default();
         self.sweep_state = Default::default();
@@ -1236,8 +1319,64 @@ impl SynthRack {
         self.cz_chip_dac
     }
 
+    /// Select an explicit eight-stage tone. None restores the reviewed macro chip voice.
+    /// A tone is retained across voice resets, but is not serialized by the rack.
+    /// Selecting a tone enables chip mode and retriggers an active held CZ note.
+    pub fn set_cz_lane_tone(&mut self, lane: usize, tone: Option<cz_env::CzTonePatch>) {
+        if lane >= NUM_LANES { return; }
+        let enabled = tone.is_some() || self.cz_chip_lanes & (1 << lane) != 0;
+        self.set_cz_lane_config(lane, enabled, tone);
+    }
+
+    /// Install the tone and chip flag together, without temporarily switching
+    /// disabled lanes to chip mode during a project or editor update.
+    pub fn set_cz_lane_config(&mut self, lane: usize, enabled: bool, tone: Option<cz_env::CzTonePatch>) {
+        if lane >= NUM_LANES { return; }
+        let voice = &mut self.voices[lane];
+        if voice.cz_chip_voice.tone() != tone {
+            voice.cz_chip_voice.set_tone(tone);
+            voice.cz_chip_dac_stage = dac::DacStage::default();
+            if voice.cz_chip && voice.active_machine == Some(MachineKind::CzPhaseDist) { voice.prev_gate = false; }
+        }
+        if enabled { self.cz_chip_lanes |= 1 << lane; } else { self.cz_chip_lanes &= !(1 << lane); }
+        self.apply_lane_flags();
+    }
+
+    pub fn cz_lane_tone(&self, lane: usize) -> Option<cz_env::CzTonePatch> {
+        self.voices.get(lane).and_then(|voice| voice.cz_chip_voice.tone())
+    }
+
+    pub fn load_cz_lane_sysex(&mut self, lane: usize, sysex: &[u8]) -> Result<(), cz_env::CzSysexError> {
+        if lane >= NUM_LANES { return Err(cz_env::CzSysexError::InvalidLane); }
+        let tone = cz_env::CzTonePatch::from_sysex(sysex)?;
+        self.set_cz_lane_tone(lane, Some(tone));
+        Ok(())
+    }
+
+    /// Default FM4 is native OPM. Explicit legacy mode is only for old sessions.
+    pub fn set_fm_lane_config(&mut self, lane: usize, legacy: bool, patch: ym2151::OpmChannelPatch) {
+        if lane >= NUM_LANES || !patch.is_valid() { return; }
+        let voice = &mut self.voices[lane];
+        let changed = voice.legacy_fm != legacy || voice.cz_chip_voice.opm_patch() != patch;
+        if !changed { return; }
+        voice.cz_chip_voice.set_opm_patch(patch);
+        if legacy { self.legacy_fm_lanes |= 1 << lane; } else { self.legacy_fm_lanes &= !(1 << lane); }
+        voice.legacy_fm = legacy;
+        if voice.active_machine == Some(MachineKind::FourOpFm) {
+            voice.reset_synthesis();
+        }
+        // Separately allocated release tails keep their captured configuration.
+    }
+
+    pub fn fm_lane_patch(&self, lane:usize) -> Option<ym2151::OpmChannelPatch> {
+        self.voices.get(lane).map(|v| v.cz_chip_voice.opm_patch())
+    }
+
+    pub fn legacy_fm_lanes(&self) -> u8 { self.legacy_fm_lanes }
+
     fn apply_lane_flags(&mut self) {
         for (lane, voice) in self.voices.iter_mut().enumerate() {
+            voice.legacy_fm = self.legacy_fm_lanes & (1 << lane) != 0;
             let oversample = self.alias_grit_lanes & (1 << lane) == 0;
             if voice.oversample != oversample {
                 voice.decimator = oversample::Decimator4::default();
@@ -1246,7 +1385,7 @@ impl SynthRack {
             let cz_chip = self.cz_chip_lanes & (1 << lane) != 0;
             if voice.cz_chip != cz_chip {
                 voice.cz = cz::Voice::default();
-                voice.cz_chip_voice.reset();
+                voice.cz_chip_voice.reset_cz();
                 voice.cz_chip_dac_stage = dac::DacStage::default();
                 voice.cz_chip = cz_chip;
                 if voice.active_machine == Some(MachineKind::CzPhaseDist) {
@@ -1612,8 +1751,11 @@ mod tests {
 
     #[test]
     fn original_voices_release_at_gate_off_with_one_shot_available() {
-        let render = |machine, gate_frames, release_lanes| {
+        let render = |machine, gate_frames, release_lanes, legacy_fm| {
             let mut rack = SynthRack::new(48_000.0);
+            if legacy_fm {
+                rack.set_fm_lane_config(0, true, ym2151::OpmChannelPatch::default());
+            }
             rack.set_note_release_lanes(release_lanes);
             let mut cv = CvFrame::default();
             cv.gate_v[0] = 10.0;
@@ -1647,14 +1789,25 @@ mod tests {
             MachineKind::AcidLead,
             MachineKind::ChordStab,
         ] {
-            let short = render(machine, 600, ALL_LANES_AUDIBLE);
-            let held = render(machine, 5_400, ALL_LANES_AUDIBLE);
-            let one_shot = render(machine, 600, ALL_LANES_AUDIBLE & !1);
-            assert_eq!(short[..600], held[..600], "{machine:?}");
-            assert_eq!(held, one_shot, "{machine:?}");
+            let short = render(machine, 600, ALL_LANES_AUDIBLE, true);
+            let held = render(machine, 5_400, ALL_LANES_AUDIBLE, true);
+            let one_shot = render(machine, 600, ALL_LANES_AUDIBLE & !1, true);
+            assert!(short[..600] == held[..600], "{machine:?}: attack changed");
+            assert!(held == one_shot, "{machine:?}: legacy one-shot changed");
             assert!(tail_energy(&held) > 0.01, "{machine:?}");
             assert!(tail_energy(&short) < 1e-5 * tail_energy(&held), "{machine:?}");
         }
+
+        // Native OPM always honors key-off and its register-programmed RR.
+        // The legacy one-shot switch must not suppress that release.
+        let machine = MachineKind::FourOpFm;
+        let short = render(machine, 600, ALL_LANES_AUDIBLE, false);
+        let held = render(machine, 5_400, ALL_LANES_AUDIBLE, false);
+        let one_shot = render(machine, 600, ALL_LANES_AUDIBLE & !1, false);
+        assert!(short[..600] == held[..600], "OPM attack changed");
+        assert!(short == one_shot, "legacy gate policy altered native OPM");
+        assert!(tail_energy(&held) > 0.01, "OPM held note inaudible");
+        assert!(tail_energy(&short) < tail_energy(&held), "OPM key-off did not reduce tail energy");
     }
 
     #[test]
@@ -2008,12 +2161,45 @@ mod tests {
         assert_eq!(seq, [1, 2, 1, 0, 1]);
     }
     #[test]
+    fn native_fm4_retains_register_patch_across_resets_and_cz_switches() {
+        let mut rack = SynthRack::new(48_000.0);
+        let mut patch = ym2151::OpmChannelPatch::default();
+        patch.alg = 7;
+        patch.ops[0].tl = 12;
+        let tone = cz_env::CzTonePatch::default();
+        rack.set_fm_lane_config(0,false,patch);
+        rack.set_cz_lane_config(0,true,Some(tone));
+        rack.reset_voices();
+        assert_eq!(rack.fm_lane_patch(0),Some(patch));
+        assert_eq!(rack.cz_lane_tone(0),Some(tone));
+        assert_eq!(rack.legacy_fm_lanes(),0);
+        let mut cv = CvFrame::default();
+        cv.gate_v[0]=10.0; cv.velocity_v[0]=10.0;
+        rack.set_lane_patch(0,LanePatch::for_machine(MachineKind::FourOpFm));
+        let mut energy=0.0;
+        for _ in 0..1024 {
+            let (l,r)=rack.render_stereo(&cv);
+            assert!(l.is_finite() && r.is_finite());
+            energy += l.abs()+r.abs();
+        }
+        assert!(energy>0.1);
+        assert!(matches!(&rack.voices[0].cz_chip_voice,ChipBackend::Opm(..)));
+        assert_eq!(rack.cz_lane_tone(0),Some(tone));
+        rack.set_lane_patch(0,LanePatch::for_machine(MachineKind::CzPhaseDist));
+        rack.render_stereo(&cv);
+        assert!(matches!(&rack.voices[0].cz_chip_voice,ChipBackend::Tone(..)));
+        assert_eq!(rack.fm_lane_patch(0),Some(patch));
+    }
+
+    #[test]
     fn dual_lanes_same_machine_render_independent_base_patches() {
         let mut rack = SynthRack::new(48_000.0);
         let mut patch_a = LanePatch::for_machine(MachineKind::FourOpFm);
         patch_a.params[1] = 0.05;
         let mut patch_b = LanePatch::for_machine(MachineKind::FourOpFm);
         patch_b.params[1] = 0.95;
+        // This historical test exercises the legacy macro backend explicitly.
+        for lane in 0..2 { rack.set_fm_lane_config(lane,true,ym2151::OpmChannelPatch::default()); }
         rack.set_lane_patch(0, patch_a);
         rack.set_lane_patch(1, patch_b);
 
@@ -2259,6 +2445,27 @@ mod tests {
     }
 
     #[test]
+    fn explicit_cz_tones_rearm_held_gates_and_survive_rack_reset() {
+        let mut rack = SynthRack::new(48_000.0);
+        rack.voices[0].active_machine = Some(MachineKind::CzPhaseDist);
+        rack.voices[0].prev_gate = true;
+        let tone = cz_env::CzTonePatch::preset(cz_env::CzPreset::StepArpWaveSeq);
+        rack.set_cz_lane_tone(0, Some(tone));
+        assert_eq!(rack.cz_chip_lanes() & 1, 1);
+        assert!(!rack.voices[0].prev_gate);
+        assert_eq!(rack.cz_lane_tone(0), Some(tone));
+        rack.reset_voices();
+        assert_eq!(rack.voices[0].cz_chip_voice.tone(), Some(tone));
+        rack.voices[0].active_machine = Some(MachineKind::CzPhaseDist);
+        rack.voices[0].prev_gate = true;
+        rack.set_cz_lane_tone(0, None);
+        assert!(!rack.voices[0].prev_gate);
+        assert_eq!(rack.cz_chip_lanes() & 1, 1);
+        assert_eq!(rack.cz_lane_tone(0), None);
+        assert_eq!(rack.load_cz_lane_sysex(NUM_LANES, &[]), Err(cz_env::CzSysexError::InvalidLane));
+    }
+
+    #[test]
     fn cz_chip_toggle_rearms_a_held_cz_gate_only() {
         let mut rack = SynthRack::new(48_000.0);
         rack.voices[0].active_machine = Some(MachineKind::CzPhaseDist);
@@ -2338,6 +2545,7 @@ mod tests {
         };
         for machine in [MachineKind::Fs77FormantFm, MachineKind::FourOpFm] {
             let mut rack = SynthRack::new(48_000.0);
+            if machine == MachineKind::FourOpFm { rack.set_fm_lane_config(0,true,ym2151::OpmChannelPatch::default()); }
             let mut patch = LanePatch::for_machine(machine);
             patch.params[0] = 0.0;
             rack.set_lane_patch(0, patch);

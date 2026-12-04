@@ -5,6 +5,8 @@ mod android_orientation;
 mod audio;
 mod audition;
 mod capture;
+mod cz_ui;
+mod opm_ui;
 mod export;
 mod export_ui;
 mod heavy;
@@ -252,6 +254,8 @@ struct LeviathanApp {
     cursor: TrackerCursor,
     sampler_ui: SamplerBankUi,
     instruments: project::InstrumentSettings,
+    cz_ui: cz_ui::CzUi,
+    opm_ui: opm_ui::OpmUi,
     capture_port: CapturePort,
     rack_panel: rack_ui::RackPanel,
     kit_ui: kit_ui::KitUi,
@@ -402,6 +406,8 @@ impl LeviathanApp {
                 oversample: project::OversampleSettings { enabled: true, ..Default::default() },
                 ..Default::default()
             },
+            cz_ui: cz_ui::CzUi::default(),
+            opm_ui: opm_ui::OpmUi::default(),
             capture_port,
             rack_panel: rack_ui::RackPanel::default(),
             kit_ui: kit_ui::KitUi::default(),
@@ -948,6 +954,13 @@ impl LeviathanApp {
             let lock = &self.patterns[pattern].lanes[lane][row].lock;
             MachineKind::from_patch_and_lock(patch, lock)
         };
+        if machine == MachineKind::FourOpFm {
+            self.opm_ui.button(ui,lane,&self.instruments.opm);
+            if !self.instruments.opm.legacy(lane) { ui.small("Native OPM · register patch owns the sound; legacy FM macro locks are inactive."); }
+        }
+        if machine == MachineKind::CzPhaseDist {
+            self.cz_ui.button(ui, lane, &self.instruments.cz);
+        }
         if machine == MachineKind::ByteBusR2r {
             let bbus = &mut self.instruments.bbus;
             let before = *bbus;
@@ -966,13 +979,13 @@ impl LeviathanApp {
         }
         if matches!(
             machine,
-            MachineKind::Fs77FormantFm | MachineKind::FourOpFm | MachineKind::AcidLead
-        ) {
+            MachineKind::Fs77FormantFm | MachineKind::AcidLead
+        ) || (machine == MachineKind::FourOpFm && self.instruments.opm.legacy(lane)) {
             let oversample = &mut self.instruments.oversample;
             let before = *oversample;
             ui.horizontal_wrapped(|ui| {
-                ui.checkbox(&mut oversample.enabled, "Oversample FM and Acid · Project")
-                    .on_hover_text("Run FS77 and the 4-Op FM operators at four times the output rate and band-limit Acid's saw, so high notes and deep modulation stop folding back as low, inharmonic tones. Off keeps every lane at the original single rate, as in projects made before this option.");
+                ui.checkbox(&mut oversample.enabled, "Oversample FS77, legacy FM4 and Acid · Project")
+                    .on_hover_text("Run FS77 and the legacy 4-Op FM operators at four times the output rate and band-limit Acid's saw, so high notes and deep modulation stop folding back as low, inharmonic tones. Off keeps every lane at the original single rate, as in projects made before this option.");
                 if oversample.enabled {
                     ui.checkbox(&mut oversample.grit[lane], format!("FM and Acid grit · Lane {}", lane + 1))
                         .on_hover_text("Keep this lane at the original single rate, with its aliasing.");
@@ -1008,6 +1021,7 @@ impl LeviathanApp {
                 lane,
                 &mut self.lane_patches[lane],
                 self.voice_calibration,
+                !self.instruments.opm.legacy(lane),
             ) {
                 self.send_audio(AudioCommand::SetLanePatch {
                     lane,
@@ -1021,6 +1035,7 @@ impl LeviathanApp {
             self.patterns[pattern].lanes[lane][row],
             &self.lane_patches[lane],
             self.instruments.kit.lanes[lane].velocity,
+            !self.instruments.opm.legacy(lane),
         ) {
             self.record_inspector_undo_once(ui.ctx(), pattern);
             self.patterns[pattern].lanes[lane][row] = cell;
@@ -1654,6 +1669,8 @@ impl LeviathanApp {
         self.lane_patches = project.lane_patches;
         self.voice_calibration = project.voice_calibration;
         self.instruments = project.instruments;
+        self.cz_ui.reset();
+        self.opm_ui.reset();
         self.rack_panel.status = "";
         self.kit_ui.status.clear();
         self.kit_sounding = [0; NUM_LANES];
@@ -2537,6 +2554,12 @@ impl eframe::App for LeviathanApp {
             }
         }
 
+        if !modal_open && self.opm_ui.draw(ctx, &mut self.instruments.opm) {
+            self.send_audio(AudioCommand::SetOpm(self.instruments.opm));
+        }
+        if !modal_open && self.cz_ui.draw(ctx, &mut self.instruments.cz) {
+            self.send_audio(AudioCommand::SetCz(self.instruments.cz));
+        }
         let audible = self.lane_mix.audible_mask();
         if audible != previous_audible {
             self.send_audio(AudioCommand::SetLaneAudibleMask(audible));
@@ -3081,7 +3104,7 @@ mod tests {
             ),
             (
                 MachineKind::Fs77FormantFm,
-                "Oversample FM and Acid · Project",
+                "Oversample FS77, legacy FM4 and Acid · Project",
                 Some("FM and Acid grit · Lane 1"),
             ),
         ] {
@@ -3094,9 +3117,20 @@ mod tests {
         }
         click_text(&ctx, &mut app, "FM and Acid grit · Lane 1");
         assert_eq!(app.instruments.oversample.grit_lanes(), 1);
+
+        // Native FM4 owns its reconstruction; the old oversampling
+        // controls apply only to an explicitly selected legacy FM4 lane.
+        app.patterns[0].lanes[0][0].lock.machine = MachineKind::FourOpFm as i16;
+        let output = frame(&ctx, &mut app, Vec::new());
+        assert!(visible(&output, "OPM register editor…"));
+        assert!(!visible(&output, "Oversample FS77, legacy FM4 and Acid · Project"));
+        app.instruments.opm.legacy_lanes = 1;
+        let output = frame(&ctx, &mut app, Vec::new());
+        assert!(visible(&output, "Oversample FS77, legacy FM4 and Acid · Project"));
+        assert!(visible(&output, "FM and Acid grit · Lane 1"));
         click_text(&ctx, &mut app, "Lane Patch");
         let output = frame(&ctx, &mut app, Vec::new());
-        assert!(!visible(&output, "Oversample FM and Acid · Project"));
+        assert!(!visible(&output, "Oversample FS77, legacy FM4 and Acid · Project"));
         assert_eq!(app.lane_patches[0].machine, MachineKind::KickDrum);
     }
 

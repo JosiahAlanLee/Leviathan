@@ -231,6 +231,8 @@ fn render(
     rack.set_bbus_grit_lanes(project.instruments.bbus.grit_lanes());
     rack.set_otis_warm_tables(project.instruments.otis.warm_tables);
     rack.set_alias_grit_lanes(project.instruments.oversample.grit_lanes());
+    project.instruments.cz.apply(&mut rack);
+    project.instruments.opm.apply(&mut rack);
     rack.set_routing(project.instruments.routing);
     rack.reset_voices();
     rack.set_bender_params(project.bender_params);
@@ -888,6 +890,8 @@ mod tests {
         fixture.lane_mix.channels[4].0.fx_send = 0.5;
         fixture.bender_params.shift_norm = 0.613;
 
+        // This golden deliberately exercises the historical FM4 implementation.
+        fixture.instruments.opm.legacy_lanes = ((1u16 << NUM_LANES)-1) as u8;
         // FNV-1a of stereo PCM rendered at 48 kHz by Wave 7 commit 1641232.
         let reference = [
             ("0-kick.wav", 0xb1a9_2c2f_f309_9701),

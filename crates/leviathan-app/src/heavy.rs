@@ -268,6 +268,25 @@ fn validate_request(project: &Project, request: &HeavyRequest) -> io::Result<(St
             }
         }
     }
+    // The current Pure Data generator implements the old float FM4, not
+    // the integer OPM chip. Do not silently substitute it for a native voice.
+    let native_fm_in_pattern = |pattern: &leviathan_core::Pattern| {
+        (0..NUM_LANES).any(|lane| {
+            !project.instruments.opm.legacy(lane)
+                && pattern.lanes[lane].iter().take(pattern.length as usize).any(|cell| {
+                    cell.active && MachineKind::from_patch_and_lock(&project.lane_patches[lane], &cell.lock) == MachineKind::FourOpFm
+                })
+        })
+    };
+    let native_fm = (0..NUM_LANES).any(|lane| !project.instruments.opm.legacy(lane)
+        && project.lane_patches[lane].machine == MachineKind::FourOpFm)
+        || match target {
+            LaunchTarget::Pattern(i) => native_fm_in_pattern(&project.patterns[i]),
+            LaunchTarget::Chain => project.chain.as_slice().iter().any(|&i| native_fm_in_pattern(&project.patterns[usize::from(i)])),
+        };
+    if native_fm {
+        return Err(invalid("Heavy/hvcc does not yet implement native OPM FM4. Use native WAV export, change the machine, or explicitly select legacy FM4 for the Heavy target."));
+    }
     if request.settings.compile_c && locate_hvcc(request.settings.hvcc_path.as_deref()).is_none() {
         return Err(invalid(
             "hvcc compiler not found; install hvcc or set LEVIATHAN_HVCC, or export Pure Data patches only",
@@ -755,6 +774,8 @@ fn measure_reference_loudness(
     rack.set_bbus_grit_lanes(project.instruments.bbus.grit_lanes());
     rack.set_otis_warm_tables(project.instruments.otis.warm_tables);
     rack.set_alias_grit_lanes(project.instruments.oversample.grit_lanes());
+    project.instruments.cz.apply(&mut rack);
+    project.instruments.opm.apply(&mut rack);
     rack.set_routing(project.instruments.routing);
     rack.reset_voices();
     rack.set_bender_params(project.bender_params);
@@ -5184,7 +5205,12 @@ mod tests {
             sample_regions: Default::default(),
             custom_shader: None,
             voice_calibration: true,
-            instruments: Default::default(),
+            instruments: {
+                let mut instruments = crate::project::InstrumentSettings::default();
+                // Existing Heavy fixtures exercise its historical Pd generator.
+                instruments.opm.legacy_lanes = ((1u16 << NUM_LANES)-1) as u8;
+                instruments
+            },
         }
     }
 
