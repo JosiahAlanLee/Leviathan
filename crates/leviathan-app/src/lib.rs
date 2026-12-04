@@ -1950,6 +1950,9 @@ impl eframe::App for LeviathanApp {
                     }
                     #[cfg(target_os = "android")]
                     {
+                        let modal_open = self.project_ui.dialog_open()
+                            || self.export_ui.dialog_open()
+                            || self.heavy_ui.dialog_open();
                         let active = self.touch_fill.draw(ui, !modal_open);
                         self.set_fill(active);
                     }
