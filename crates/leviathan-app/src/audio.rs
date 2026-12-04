@@ -3389,7 +3389,7 @@ mod tests {
             MachineKind::Fs77FormantFm,
             MachineKind::FourOpFm,
             MachineKind::OtisKit,
-            MachineKind::VarSampler,
+            MachineKind::AcidLead,
         ];
         project.instruments.jungle.test_cyclic(5);
         project.patterns[0] = Pattern { length: 16, ..Pattern::default() };
@@ -3403,6 +3403,11 @@ mod tests {
                     midi: 45 + ((row * 7 + lane * 5) % 24) as u8,
                     velocity: 90 + (row as u8 % 4) * 9,
                     gate_fraction: if row % 2 == 0 { 0.5 } else { 1.0 },
+                    // Exercise the optional bank source as a machine lock
+                    // while retaining the original AcidLead coverage.
+                    lock: if lane == 5 && row % 2 == 0 {
+                        SoundLock { machine: MachineKind::VarSampler as i16, ..SoundLock::default() }
+                    } else { SoundLock::default() },
                     ..NoteCell::default()
                 };
             }
