@@ -8,6 +8,7 @@ mod capture;
 mod cz_ui;
 mod opm_ui;
 mod jungle_ui;
+mod splice_ui;
 mod export;
 mod export_ui;
 mod heavy;
@@ -258,6 +259,7 @@ struct LeviathanApp {
     cz_ui: cz_ui::CzUi,
     opm_ui: opm_ui::OpmUi,
     jungle_ui: jungle_ui::JungleUi,
+    splice_ui: splice_ui::SpliceUi,
     capture_port: CapturePort,
     rack_panel: rack_ui::RackPanel,
     kit_ui: kit_ui::KitUi,
@@ -411,6 +413,7 @@ impl LeviathanApp {
             cz_ui: cz_ui::CzUi::default(),
             opm_ui: opm_ui::OpmUi::default(),
             jungle_ui: jungle_ui::JungleUi::default(),
+            splice_ui: splice_ui::SpliceUi::default(),
             capture_port,
             rack_panel: rack_ui::RackPanel::default(),
             kit_ui: kit_ui::KitUi::default(),
@@ -1059,6 +1062,10 @@ impl LeviathanApp {
 
     fn draw_mixer_deck(&mut self, ui: &mut egui::Ui) {
         mixer_ui::draw(ui, &mut self.lane_mix, &self.lane_patches);
+        ui.horizontal_wrapped(|ui| {
+            ui.label(format!("Lane {} insert", self.cursor.lane + 1));
+            self.splice_ui.button(ui,self.cursor.lane,&self.instruments.splice);
+        });
         ui.separator();
         ui.horizontal(|ui| {
             ui.label("Master delay send");
@@ -1681,6 +1688,7 @@ impl LeviathanApp {
         self.cz_ui.reset();
         self.opm_ui.reset();
         self.jungle_ui.reset();
+        self.splice_ui.reset();
         self.rack_panel.status = "";
         self.kit_ui.status.clear();
         self.kit_sounding = [0; NUM_LANES];
@@ -2564,6 +2572,9 @@ impl eframe::App for LeviathanApp {
             }
         }
 
+        if !modal_open && self.splice_ui.draw(ctx, &mut self.instruments.splice) {
+            self.send_audio(AudioCommand::SetSplice(self.instruments.splice));
+        }
         if !modal_open && self.jungle_ui.draw(ctx, &mut self.instruments.jungle) {
             self.send_audio(AudioCommand::SetJungle(self.instruments.jungle));
         }
