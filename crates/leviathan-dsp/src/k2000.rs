@@ -21,6 +21,11 @@ use crate::otis;
 use crate::sampler::{ExtendedMemory, SampleBank, C4_HZ};
 use leviathan_core::{SoundLock, SOUND_PARAMS};
 
+#[path = "k2000_layers.rs"]
+pub mod layers;
+#[path = "k2000_layout.rs"]
+pub mod layout;
+
 /// Number of V.A.S.T. algorithms on the Kurzweil K2000 (`Algorithm 1`..=`Algorithm 31`).
 pub const ALGORITHM_COUNT: usize = 31;
 
@@ -1350,7 +1355,7 @@ impl K2000Program {
             .all(|l| (1..=31).contains(&l.algorithm) && l.zone.lo_key <= l.zone.hi_key
                 && l.zone.hi_key<=127 && l.zone.lo_vel<=l.zone.hi_vel && l.zone.hi_vel<=127
                 && l.zone.enable_min<=l.zone.enable_max && l.zone.enable_max<=127
-                && (!l.zone.is_populated() || l.zone.flags & LayerZone::FLAG_TRIG_REV == 0)
+                && (!l.zone.is_populated() || (l.zone.flags & LayerZone::FLAG_TRIG_REV == 0 && layout::validate(l.algorithm,l.blocks).is_ok()))
                 && l.envs.iter().all(|e| e.levels.iter().all(|v|(-100..=100).contains(v))))
     }
 
@@ -3412,9 +3417,14 @@ impl K2000Voice {
                 continue;
             }
             if spec.zone.enable_ctl != ControlSource::On {
+                // Read note-dependent enable sources from this incoming note.
+                let mut candidate=*rt;
+                candidate.note_midi=note;
+                candidate.vel_u7=vel;
+                candidate.key_down=true;
                 let raw_ctl = read_control_source(
                     spec.zone.enable_ctl,
-                    rt,
+                    &candidate,
                     &self.global,
                     controllers,
                     None,
@@ -3902,13 +3912,7 @@ impl K2000Voice {
                         + (controllers.pan_cc10 as f32 - 64.0) * (1.0 / 64.0)
                 }
             };
-            let midi_pan_extra = if spec.blocks.contains(&DspFunc::Panner)
-                && spec.output.pan_mode() == PanMode::Fixed
-            {
-                (controllers.pan_cc10 as f32 - 64.0) * (1.0 / 64.0)
-            } else {
-                0.0
-            };
+            // PANNER controls internal wires, not MIDI output panning.
 
             let prog_gain = db_to_linear(program.common.out_gain_db as f32) * xfade_gain;
             let cc7_gain = (controllers.volume_cc7 as f32 * (1.0 / 127.0))
@@ -3916,12 +3920,10 @@ impl K2000Voice {
 
             if is_split {
                 let u_pan = ((spec.output.upper_pan as f32 * (1.0 / 64.0))
-                    + pan_shift
-                    + midi_pan_extra)
+                    + pan_shift)
                     .clamp(-1.0, 1.0);
                 let l_pan = ((spec.output.lower_pan as f32 * (1.0 / 64.0))
-                    + pan_shift
-                    + midi_pan_extra)
+                    + pan_shift)
                     .clamp(-1.0, 1.0);
                 let u_g = db_to_linear(spec.output.upper_gain_db as f32) * prog_gain * cc7_gain;
                 let l_g = db_to_linear(spec.output.lower_gain_db as f32) * prog_gain * cc7_gain;
@@ -4733,7 +4735,7 @@ fn step_2slot_block(
             );
             rt.osc_phase[1] = wrap_unit(rt.osc_phase[1] + osc_hz / sr);
             let osc = sin_turns(rt.osc_phase[1]);
-            (x * osc * db_to_linear(drv_db)).clamp(-1.5, 1.5)
+            x + x * osc * db_to_linear(drv_db)
         }
         _ => x,
     }
@@ -4796,7 +4798,8 @@ fn step_1slot_block(
             y
         }
         DspFunc::LpClip => {
-            let clipped = x.clamp(-0.65, 0.65) * 1.35;
+            // K2000 LPCLIP: multiply by four, clip, then lowpass.
+            let clipped = (4.0*x).clamp(-1.0,1.0);
             let fc = eval_freq_hz(
                 page, rt, global, ctl, bus_word, key_from_c4, pb_rate, globals_on, chan_notes,
                 lock_cut_cents,
@@ -4913,7 +4916,10 @@ fn step_1slot_block(
                     let wrapped = wrap_bipolar(clipped + bandlimited_saw(ph, dt));
                     kurzweil_shaper(wrapped, 0.25)
                 }
-                DspFunc::SwDst => fast_tanh_local(1.8 * (x + 0.7 * bandlimited_saw(ph, dt))),
+                DspFunc::SwDst => {
+                    let wrapped=wrap_bipolar(x+bandlimited_saw(ph,dt));
+                    wrapped*wrapped-0.375
+                },
                 _ => x,
             }
         }
@@ -5007,12 +5013,19 @@ fn step_final_f4_mono(
         true,
         0.0,
     );
-    let gain = db_to_linear(f4_db) * spec.pad_gain(3) * amp_env;
+    let gain = db_to_linear(f4_db) * amp_env;
+    final_mixer(func,upper,lower,spec.pad_gain(3))*gain
+}
+
+// Mixer pad applies to the lower input. Ordinary AMP pads its single input.
+fn final_mixer(func:DspFunc,upper:f32,lower:f32,pad:f32)->f32 {
+    let lower=lower*pad;
     match func {
-        DspFunc::PlusAmp => 0.5 * (upper + lower) * 2.0 * gain,
-        DspFunc::MulAmp => (upper * lower) * gain * 2.0,
-        DspFunc::ShaperAmp => kurzweil_shaper(0.5 * (upper + lower), 0.25) * gain,
-        _ => upper * gain,
+        DspFunc::PlusAmp=>upper+lower,
+        DspFunc::MulAmp=>upper*lower,
+        DspFunc::ShaperAmp=>kurzweil_shaper(upper+lower,0.25),
+        DspFunc::Amp=>upper*pad,
+        _=>0.0,
     }
 }
 
@@ -5088,10 +5101,11 @@ fn step_final_split_f3_f4(
             true,
             0.0,
         );
-        let master = db_to_linear(f4_db) * spec.pad_gain(3) * amp_env;
+        // BAL AMP has its pad on F3, not on the F4 amplitude page.
+        let master = db_to_linear(f4_db) * amp_env;
         let u_bal = (1.0 + pos).clamp(0.0, 1.0);
         let l_bal = (1.0 - pos).clamp(0.0, 1.0);
-        (upper * u_bal * master, lower * l_bal * master)
+        (upper * u_bal * master, lower * spec.pad_gain(2) * l_bal * master)
     }
 }
 
@@ -5135,7 +5149,7 @@ fn step_panner_f3_f4(
         true,
         0.0,
     );
-    let gain = db_to_linear(f4_db) * spec.pad_gain(3) * amp_env;
+    let gain = db_to_linear(f4_db) * spec.pad_gain(2) * spec.pad_gain(3) * amp_env;
     let [l_w, u_w] = constant_power_pan(pos);
     (signal * gain * u_w, signal * gain * l_w)
 }
@@ -5214,8 +5228,9 @@ fn step_vast_algorithm(
     lock_cut_cents: f32,
     lock_res_db: f32,
 ) -> (f32, f32, bool) {
-    let alg = spec.algorithm.clamp(1, 31);
-    let b = spec.blocks;
+    let alg=spec.algorithm;
+    let b=spec.blocks;
+    if layout::validate(alg,b).is_err(){return (0.0,0.0,false);}
 
     match alg {
         1 => {
@@ -5858,13 +5873,13 @@ impl K2000DrumProgram {
                 1 => {
                     // Crisp snare: Noise+ & Bandpass + Impact
                     l.keymap.keymap1 = KeymapId::WhiteNoise;
-                    l.algorithm = 9;
-                    l.blocks = [DspFunc::NoisePlus, DspFunc::Band2, DspFunc::None, DspFunc::Amp];
+                    l.algorithm = 5;
+                    l.blocks = [DspFunc::BandpassFilt, DspFunc::None, DspFunc::None, DspFunc::Amp];
                     l.envs[0].times = [0, 0, 0, 96, 72, 0, 0];
                     l.envs[0].levels = [100, 100, 100, 0, 0, 0, 0];
                     l.env_ctl.impact_half_db = 14;
-                    l.pages[2].coarse = 1600;
-                    l.pages[3].coarse = 75;
+                    l.pages[1].coarse = 1600;
+                    l.pages[2].coarse = 75;
                     l.pages[4].coarse = 30;
                     l.output.upper_pan = -10;
                 }
@@ -5929,6 +5944,26 @@ impl K2000DrumProgram {
 mod tests {
     use super::*;
 
+    #[test]
+    fn final_mixer_uses_lower_wire_pad_and_documented_product(){
+        assert_eq!(final_mixer(DspFunc::PlusAmp,0.5,0.25,0.5),0.625);
+        assert_eq!(final_mixer(DspFunc::MulAmp,0.5,0.25,0.5),0.0625);
+        assert_eq!(final_mixer(DspFunc::Amp,0.5,0.25,0.5),0.25);
+        assert_eq!(final_mixer(DspFunc::ShaperAmp,0.5,0.25,0.5),kurzweil_shaper(0.625,0.25));
+    }
+    #[test]
+    fn fixed_output_ignores_midi_pan_even_with_panner_block(){
+        let mut p=K2000Preset::BiDirAllpassPad.build();
+        p.layers[0].output.pan_mode_pair=PanMode::Fixed as u8;
+        let ctl=K2000Controllers::default();
+        let mut a=K2000Voice::new();let mut b=K2000Voice::new();
+        a.note_on(&p,60,100,48000.0,ctl);b.note_on(&p,60,100,48000.0,ctl);
+        let shifted=K2000Controllers{pan_cc10:0,..ctl};
+        for _ in 0..512{
+            assert_eq!(a.step_stereo(&p,48000.0,true,ctl,None,None,None,K2000AudioInput::InternalKeymap,None),
+                b.step_stereo(&p,48000.0,true,shifted,None,None,None,K2000AudioInput::InternalKeymap,None));
+        }
+    }
     #[test]
     fn equal_power_pan_has_unity_endpoints_and_constant_energy() {
         assert_eq!(constant_power_pan(-1.0),[1.0,0.0]);
