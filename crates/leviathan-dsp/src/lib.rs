@@ -1263,13 +1263,21 @@ impl SynthRack {
     /// Selecting a tone enables chip mode and retriggers an active held CZ note.
     pub fn set_cz_lane_tone(&mut self, lane: usize, tone: Option<cz_env::CzTonePatch>) {
         if lane >= NUM_LANES { return; }
+        let enabled = tone.is_some() || self.cz_chip_lanes & (1 << lane) != 0;
+        self.set_cz_lane_config(lane, enabled, tone);
+    }
+
+    /// Install the tone and chip flag together, without temporarily switching
+    /// disabled lanes to chip mode during a project or editor update.
+    pub fn set_cz_lane_config(&mut self, lane: usize, enabled: bool, tone: Option<cz_env::CzTonePatch>) {
+        if lane >= NUM_LANES { return; }
         let voice = &mut self.voices[lane];
         if voice.cz_chip_voice.tone() != tone {
             voice.cz_chip_voice.set_tone(tone);
             voice.cz_chip_dac_stage = dac::DacStage::default();
-            if voice.active_machine == Some(MachineKind::CzPhaseDist) { voice.prev_gate = false; }
+            if voice.cz_chip && voice.active_machine == Some(MachineKind::CzPhaseDist) { voice.prev_gate = false; }
         }
-        if tone.is_some() { self.cz_chip_lanes |= 1 << lane; }
+        if enabled { self.cz_chip_lanes |= 1 << lane; } else { self.cz_chip_lanes &= !(1 << lane); }
         self.apply_lane_flags();
     }
 
