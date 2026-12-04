@@ -104,4 +104,120 @@ mod tests{
         assert!(e(shifted)>16.0*e(fundamental));
         assert!(e(shifted)>10000.0);
     }
+    #[test]fn insufficient_history_reports_required_and_provided(){
+        let p=SpliceParams::default();
+        let mut s=LiveSplice::new();
+        let mut tiny=std::vec![[0.0;2];4];
+        let required=LiveSplice::required_frames(48000.0,p.cycle_ms);
+        assert!(required>4);
+        match s.process([0.0;2],48000.0,p,&mut tiny){
+            Err(SpliceError::InsufficientHistory{required:r,provided:pv})=>{assert_eq!(r,required);assert_eq!(pv,4);}
+            other=>panic!("expected InsufficientHistory, got {:?}",other),
+        }
+        match s.process([0.0;2],48000.0,p,&mut []){
+            Err(SpliceError::InsufficientHistory{required:r,provided:pv})=>{assert_eq!(r,required);assert_eq!(pv,0);}
+            other=>panic!("expected InsufficientHistory, got {:?}",other),
+        }
+    }
+    #[test]fn required_frames_matches_documented_formula(){
+        // cycle_frames = rate * cycle_ms * 0.001, clamped to >=24.
+        assert_eq!(LiveSplice::required_frames(48000.0,18.0),7*864+4);
+        // Minimum cycle_ms is 2.5 -> 120 frames at 48000? no: 48000*0.0025=120, still >24
+        assert_eq!(LiveSplice::required_frames(48000.0,2.5),7*120+4);
+        // Floor of 24 frames applies when rate*cycle_ms*0.001 < 24.
+        assert_eq!(LiveSplice::required_frames(8000.0,2.5),7*24+4);
+        // Non-finite host rate falls back to 48000 Hz.
+        assert_eq!(LiveSplice::required_frames(f32::NAN,18.0),LiveSplice::required_frames(48000.0,18.0));
+    }
+    #[test]fn non_finite_and_out_of_range_params_are_clamped(){
+        let mut s=LiveSplice::new();
+        let mut ring=std::vec![[0.0;2];LiveSplice::required_frames(48000.0,18.0)];
+        let out=s.process([0.5;2],f32::NAN,SpliceParams{pitch_ratio:f32::NAN,cycle_ms:f32::INFINITY},&mut ring).unwrap();
+        assert!(out.iter().all(|v|v.is_finite()));
+        // Extreme pitch/cycle values still produce finite output.
+        for (pitch,cycle) in [(f32::INFINITY,f32::INFINITY),(-100.0,0.0),(100.0,1000.0),(0.0,0.0)]{
+            let mut s2=LiveSplice::new();
+            let mut ring2=std::vec![[0.0;2];LiveSplice::required_frames(48000.0,60.0)];
+            let out=s2.process([0.25,0.25],48000.0,SpliceParams{pitch_ratio:pitch,cycle_ms:cycle},&mut ring2).unwrap();
+            assert!(out.iter().all(|v|v.is_finite()));
+        }
+    }
+    #[test]fn non_finite_input_samples_are_sanitized_into_ring(){
+        let p=SpliceParams::default();
+        let mut s=LiveSplice::new();
+        let mut ring=std::vec![[0.0;2];LiveSplice::required_frames(48000.0,p.cycle_ms)];
+        let out=s.process([f32::NAN,f32::INFINITY],48000.0,p,&mut ring).unwrap();
+        assert!(out.iter().all(|v|v.is_finite()));
+        // Input is clamped through sample() before being stored in the ring.
+        assert_eq!(ring[0],[0.0;2]);
+    }
+    #[test]fn output_is_finite_and_bounded_over_long_stream(){
+        let p=SpliceParams{pitch_ratio:4.0,cycle_ms:30.0};
+        let mut s=LiveSplice::new();
+        let mut ring=std::vec![[0.0;2];LiveSplice::required_frames(48000.0,p.cycle_ms)];
+        for i in 0..12000{
+            let x=(i as f32*0.37).sin()*8.0;
+            let out=s.process([x,-x],48000.0,p,&mut ring).unwrap();
+            assert!(out.iter().all(|v|v.is_finite()));
+            assert!(out.iter().all(|v|v.abs()<=8.0+1e-3));
+        }
+    }
+    #[test]fn identical_inputs_give_identical_outputs(){
+        let p=SpliceParams{pitch_ratio:1.75,cycle_ms:25.0};
+        let mut a=LiveSplice::new();let mut b=LiveSplice::new();
+        let mut ring_a=std::vec![[0.0;2];LiveSplice::required_frames(44100.0,p.cycle_ms)];
+        let mut ring_b=ring_a.clone();
+        for i in 0..6000{
+            let x=((i%997) as f32/997.0*2.0-1.0)*0.7;
+            let oa=a.process([x,-x],44100.0,p,&mut ring_a).unwrap();
+            let ob=b.process([x,-x],44100.0,p,&mut ring_b).unwrap();
+            assert_eq!(oa,ob);
+        }
+    }
+    #[test]fn reset_restores_fresh_state_and_zero_output(){
+        let p=SpliceParams{pitch_ratio:2.0,cycle_ms:15.0};
+        let mut s=LiveSplice::new();
+        let mut ring=std::vec![[0.0;2];LiveSplice::required_frames(48000.0,p.cycle_ms)];
+        for i in 0..500{let x=(i%97) as f32/97.0-0.5;s.process([x,x],48000.0,p,&mut ring).unwrap();}
+        s.reset();
+        assert_eq!(s.phase,0.0);
+        let out=s.process([0.5;2],48000.0,p,&mut ring).unwrap();
+        assert_eq!(out,[0.0;2]);
+    }
+    #[test]fn phase_stays_within_unit_cycle_and_pitch_is_latched(){
+        let p=SpliceParams{pitch_ratio:3.0,cycle_ms:18.0};
+        let mut s=LiveSplice::new();
+        let mut ring=std::vec![[0.0;2];LiveSplice::required_frames(48000.0,p.cycle_ms)];
+        for _ in 0..5000{
+            s.process([0.1,0.1],48000.0,p,&mut ring).unwrap();
+            assert!(s.phase>=0.0&&s.phase<1.0);
+            assert!(s.pitch.iter().all(|v|v.is_finite()&&*v>=0.125&&*v<=8.0));
+        }
+    }
+    #[test]fn changing_history_len_or_cycle_resets_internal_state(){
+        let p=SpliceParams::default();
+        let mut s=LiveSplice::new();
+        let mut ring=std::vec![[0.0;2];LiveSplice::required_frames(48000.0,30.0)];
+        for _ in 0..100{s.process([0.25,0.25],48000.0,p,&mut ring).unwrap();}
+        assert_ne!(s.valid,0);
+        // Same ring, different cycle_ms -> state reset, no error.
+        let out=s.process([0.25,0.25],48000.0,SpliceParams{pitch_ratio:1.5,cycle_ms:30.0},&mut ring).unwrap();
+        assert!(out.iter().all(|v|v.is_finite()));
+        assert_eq!(s.cycle,LiveSplice::cycle_frames(48000.0,30.0));
+        // Different ring length -> state reset, no error.
+        let mut bigger=std::vec![[0.0;2];ring.len()+16];
+        let out=s.process([0.25,0.25],48000.0,SpliceParams{pitch_ratio:1.5,cycle_ms:30.0},&mut bigger).unwrap();
+        assert!(out.iter().all(|v|v.is_finite()));
+        assert_eq!(s.len,bigger.len());
+    }
+    #[test]fn at_unity_pitch_wet_path_has_one_host_frame_of_delay(){
+        let p=SpliceParams::default(); // unity pitch, 18 ms cycle
+        let mut s=LiveSplice::new();
+        let mut ring=std::vec![[0.0;2];LiveSplice::required_frames(48000.0,p.cycle_ms)];
+        s.process([0.3,-0.3],48000.0,p,&mut ring).unwrap();
+        let out=s.process([0.0,0.0],48000.0,p,&mut ring).unwrap();
+        // One frame of delay: the first input appears on the second frame.
+        assert!((out[0]-0.3).abs()<1e-3);
+        assert!((out[1]+0.3).abs()<1e-3);
+    }
 }
