@@ -70,6 +70,7 @@ pub struct InstrumentSettings {
     pub cz: crate::cz_ui::CzSettings,
     pub opm: crate::opm_ui::OpmSettings,
     pub jungle: crate::jungle_ui::JungleSettings,
+    pub splice: crate::splice_ui::SpliceSettings,
     pub shader_bus: shader_bus::Patch,
     pub extended_sampler: Option<Arc<ExtendedSampler>>,
     pub sampler_window: SamplerWindow,
@@ -285,6 +286,8 @@ struct InstrumentFile {
     opm: crate::opm_ui::OpmSettings,
     #[serde(skip_serializing_if = "crate::jungle_ui::JungleSettings::is_default")]
     jungle: crate::jungle_ui::JungleSettings,
+    #[serde(skip_serializing_if = "crate::splice_ui::SpliceSettings::is_default")]
+    splice: crate::splice_ui::SpliceSettings,
     #[serde(skip_serializing_if = "shader_bus::Patch::is_default")]
     shader_bus: shader_bus::Patch,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -312,6 +315,7 @@ impl InstrumentFile {
             && self.cz.is_default()
             && self.opm.is_default()
             && self.jungle.is_default()
+            && self.splice.is_default()
             && self.shader_bus.is_default()
             && self.extended_sampler.is_none()
             && sampler_window_off(&self.sampler_window)
@@ -775,6 +779,7 @@ impl ProjectFile {
         if !self.instruments.cz.is_valid() { return Err("Invalid CZ tone settings".into()); }
         if !self.instruments.opm.is_valid() { return Err("Invalid OPM settings".into()); }
         if !self.instruments.jungle.is_valid() { return Err("Invalid Jungle settings".into()); }
+        if !self.instruments.splice.is_valid() { return Err("Invalid live splice settings".into()); }
         let echo = self.instruments.echo;
         if !echo.is_valid() { return Err("Invalid BEND Echo or ESP settings".into()); }
         let kit = self.instruments.kit.map(KitFile::decode).transpose()?.unwrap_or_default();
@@ -855,6 +860,7 @@ impl ProjectFile {
                 cz: self.instruments.cz,
                 opm: self.instruments.opm,
                 jungle: self.instruments.jungle,
+                splice: self.instruments.splice,
                 shader_bus: self.instruments.shader_bus,
                 extended_sampler: self.instruments.extended_sampler.map(ExtendedSamplerFile::decode).transpose()?,
                 sampler_window: self.instruments.sampler_window,
@@ -967,6 +973,7 @@ pub fn encode(project: Project) -> Result<Vec<u8>, String> {
     if !project.instruments.cz.is_valid() { return Err("Invalid CZ tone settings".into()); }
     if !project.instruments.opm.is_valid() { return Err("Invalid OPM settings".into()); }
     if !project.instruments.jungle.is_valid() { return Err("Invalid Jungle settings".into()); }
+    if !project.instruments.splice.is_valid() { return Err("Invalid live splice settings".into()); }
     if !project
         .instruments
         .shader_bus
@@ -1016,6 +1023,7 @@ pub fn encode(project: Project) -> Result<Vec<u8>, String> {
             cz: project.instruments.cz,
             opm: project.instruments.opm,
             jungle: project.instruments.jungle,
+            splice: project.instruments.splice,
             shader_bus: project.instruments.shader_bus,
             extended_sampler: project.instruments.extended_sampler.as_deref().map(ExtendedSamplerFile::from),
             sampler_window: project.instruments.sampler_window,
