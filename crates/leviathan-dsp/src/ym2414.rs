@@ -3048,6 +3048,105 @@ mod tests {
     use super::*;
 
     #[test]
+    fn hz_to_opz_kc_kf_returns_zero_for_nonpositive_or_nonfinite_hz() {
+        for hz in [0.0_f32, -1.0_f32, -100.0_f32, f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert_eq!(hz_to_opz_kc_kf(hz), (0x00, 0x00), "hz={hz}");
+        }
+    }
+
+    #[test]
+    fn hz_to_opz_kc_kf_saturates_at_high_hz() {
+        assert_eq!(hz_to_opz_kc_kf(1.0e30_f32), (0x7e, 0xfc));
+    }
+
+    #[test]
+    fn hz_to_opz_kc_kf_is_deterministic_and_in_range() {
+        for hz in [16.0_f32, 20.0_f32, 55.0_f32, 440.0_f32, 1000.0_f32, 16000.0_f32] {
+            let (kc1, kf1) = hz_to_opz_kc_kf(hz);
+            let (kc2, kf2) = hz_to_opz_kc_kf(hz);
+            assert_eq!((kc1, kf1), (kc2, kf2));
+            assert!(kc1 <= 0x7e);
+            assert_eq!(kf1 & 0x03, 0, "key fraction must be 4-bit shifted");
+        }
+    }
+
+    #[test]
+    fn opz_key_code_to_phase_step_is_deterministic_and_positive() {
+        for code in (0..8192_u32).step_by(997) {
+            for delta in [-2000_i32, 0, 2000] {
+                let a = opz_key_code_to_phase_step(code, delta);
+                let b = opz_key_code_to_phase_step(code, delta);
+                assert_eq!(a, b);
+                assert!(a > 0);
+            }
+        }
+    }
+
+    #[test]
+    fn ym2414_core_generate_sample_is_deterministic_across_identical_cores() {
+        let mut a = Ym2414Core::new();
+        let mut b = Ym2414Core::new();
+        for _ in 0..64 {
+            assert_eq!(a.generate_sample(), b.generate_sample());
+        }
+    }
+
+    #[test]
+    fn ym2414_core_reset_restores_fresh_core_output() {
+        let mut reset_core = Ym2414Core::new();
+        let fresh_core = Ym2414Core::new();
+        let mut fresh_core = fresh_core;
+        for _ in 0..32 {
+            reset_core.generate_sample();
+        }
+        reset_core.reset();
+        assert_eq!(reset_core.generate_sample(), fresh_core.generate_sample());
+    }
+
+    #[test]
+    fn tx81z_voice_step_is_finite_and_deterministic() {
+        let patch = Tx81zCleanPreset::from_index(0).patch();
+        let lock = SoundLock::default();
+        let mut a = Tx81zVoice::new();
+        let mut b = Tx81zVoice::new();
+        a.set_patch(Some(patch));
+        b.set_patch(Some(patch));
+        for n in 0..128 {
+            let hz = if n % 2 == 0 { 55.0_f32 } else { 440.0_f32 };
+            let gate = n < 96;
+            let sa = a.step(hz, 48_000.0, gate, None, &lock, &lock, false);
+            let sb = b.step(hz, 48_000.0, gate, None, &lock, &lock, false);
+            assert!(sa.is_finite());
+            assert!(sb.is_finite());
+            assert_eq!(sa, sb);
+        }
+    }
+
+    #[test]
+    fn tx81z_voice_step_handles_nonfinite_and_extreme_hz() {
+        let patch = Tx81zCleanPreset::from_index(3).patch();
+        let lock = SoundLock::default();
+        let mut voice = Tx81zVoice::new();
+        voice.set_patch(Some(patch));
+        for hz in [f32::NAN, f32::INFINITY, -1000.0_f32, 0.0_f32, 1.0e9_f32] {
+            let s = voice.step(hz, 48_000.0, true, None, &lock, &lock, false);
+            assert!(s.is_finite(), "hz={hz}");
+        }
+    }
+
+    #[test]
+    fn tx81z_voice_step_handles_bad_host_sr_and_trigger() {
+        let patch = Tx81zCleanPreset::from_index(7).patch();
+        let lock = SoundLock::default();
+        let mut voice = Tx81zVoice::new();
+        voice.set_patch(Some(patch));
+        let s1 = voice.step(440.0, f32::NAN, true, Some(f32::NAN), &lock, &lock, false);
+        let s2 = voice.step(440.0, 1.0_f32, true, Some(0.0_f32), &lock, &lock, false);
+        let s3 = voice.step(440.0, 192_000.0, true, Some(f32::INFINITY), &lock, &lock, false);
+        assert!(s1.is_finite() && s2.is_finite() && s3.is_finite());
+    }
+
+    #[test]
     fn fixed_frequency_units_and_reference_mode_are_distinct(){
         for freq in [8,192,1536,32640] {
             let mut sub=0;let mut sum=0u64;
