@@ -7,6 +7,7 @@ mod audition;
 mod capture;
 mod cz_ui;
 mod opm_ui;
+mod jungle_ui;
 mod export;
 mod export_ui;
 mod heavy;
@@ -256,6 +257,7 @@ struct LeviathanApp {
     instruments: project::InstrumentSettings,
     cz_ui: cz_ui::CzUi,
     opm_ui: opm_ui::OpmUi,
+    jungle_ui: jungle_ui::JungleUi,
     capture_port: CapturePort,
     rack_panel: rack_ui::RackPanel,
     kit_ui: kit_ui::KitUi,
@@ -408,6 +410,7 @@ impl LeviathanApp {
             },
             cz_ui: cz_ui::CzUi::default(),
             opm_ui: opm_ui::OpmUi::default(),
+            jungle_ui: jungle_ui::JungleUi::default(),
             capture_port,
             rack_panel: rack_ui::RackPanel::default(),
             kit_ui: kit_ui::KitUi::default(),
@@ -957,6 +960,10 @@ impl LeviathanApp {
         if machine == MachineKind::FourOpFm {
             self.opm_ui.button(ui,lane,&self.instruments.opm);
             if !self.instruments.opm.legacy(lane) { ui.small("Native OPM · register patch owns the sound; legacy FM macro locks are inactive."); }
+        }
+        if machine == MachineKind::VarSampler {
+            self.jungle_ui.button(ui,lane,&self.instruments.jungle);
+            if self.instruments.jungle.grain(lane) { ui.small("Grain playback · bank/window locks active; legacy timbre macros inactive."); }
         }
         if machine == MachineKind::CzPhaseDist {
             self.cz_ui.button(ui, lane, &self.instruments.cz);
@@ -1671,6 +1678,7 @@ impl LeviathanApp {
         self.instruments = project.instruments;
         self.cz_ui.reset();
         self.opm_ui.reset();
+        self.jungle_ui.reset();
         self.rack_panel.status = "";
         self.kit_ui.status.clear();
         self.kit_sounding = [0; NUM_LANES];
@@ -2554,6 +2562,9 @@ impl eframe::App for LeviathanApp {
             }
         }
 
+        if !modal_open && self.jungle_ui.draw(ctx, &mut self.instruments.jungle) {
+            self.send_audio(AudioCommand::SetJungle(self.instruments.jungle));
+        }
         if !modal_open && self.opm_ui.draw(ctx, &mut self.instruments.opm) {
             self.send_audio(AudioCommand::SetOpm(self.instruments.opm));
         }
