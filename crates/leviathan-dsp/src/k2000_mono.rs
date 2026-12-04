@@ -8,7 +8,7 @@ use super::layers::{AllocationError,ChannelGlobals};
 #[derive(Clone, Debug)]
 pub struct MonoProgram {
     program: K2000Program,
-    voice: K2000Voice,
+    pub(super) voice: K2000Voice,
     globals: Option<ChannelGlobals>,
     // Ordered unique MIDI keys; newest is at the end. Velocity captured
     // per key so returning to an older held key restores its own value.
