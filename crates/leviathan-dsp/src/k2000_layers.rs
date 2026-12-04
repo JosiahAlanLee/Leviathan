@@ -344,4 +344,69 @@ mod tests{
         ctl.pedals=0;pool.set_controllers(ctl);
         assert!(!pool.slots[0].voice.layers[0].sostenuto_held);
     }
+    #[test]
+    fn note_on_rejects_note_out_of_range(){
+        let mut pool=LayerPool::<4>::new(48000.0);
+        let p=K2000Program::default();
+        assert_eq!(pool.note_on(&p,128,100),Err(AllocationError::InvalidNote));
+        assert_eq!(pool.active_layers(),0);
+    }
+    #[test]
+    fn invalid_program_rejected_before_allocating(){
+        let mut pool=LayerPool::<4>::new(48000.0);
+        let mut p=K2000Program::default();
+        p.layers[0].zone.lo_key=20;
+        p.layers[0].zone.hi_key=10;
+        assert_eq!(pool.note_on(&p,60,100),Err(AllocationError::InvalidProgram));
+        assert_eq!(pool.active_layers(),0);
+    }
+    #[test]
+    fn monophonic_flags_rejected_before_allocating(){
+        let mut pool=LayerPool::<4>::new(48000.0);
+        let mut p=K2000Program::default();
+        p.common.flags|=ProgramCommon::FLAG_MONOPHONIC;
+        assert_eq!(pool.note_on(&p,60,100),Err(AllocationError::UnsupportedCommon));
+        assert_eq!(pool.active_layers(),0);
+    }
+    #[test]
+    fn unpopulated_layers_start_zero_voices(){
+        let mut pool=LayerPool::<4>::new(48000.0);
+        let p=K2000Program{layers:[K2000Layer::unpopulated();3],common:ProgramCommon::default()};
+        assert_eq!(pool.note_on(&p,60,100),Ok(Allocation::default()));
+        assert_eq!(pool.active_layers(),0);
+    }
+    #[test]
+    fn panic_resets_all_voices(){
+        let mut pool=LayerPool::<4>::new(48000.0);
+        let p=K2000Program::default();
+        pool.note_on(&p,60,100).unwrap();
+        assert!(pool.active_layers()>0);
+        pool.panic();
+        assert_eq!(pool.active_layers(),0);
+        for s in &pool.slots { assert!(!s.gate); }
+    }
+    #[test]
+    fn note_off_releases_gates_and_render_stays_finite(){
+        let mut pool=LayerPool::<4>::new(48000.0);
+        let p=K2000Program::default();
+        pool.note_on(&p,60,100).unwrap();
+        pool.note_off(60,64);
+        for _ in 0..32 {
+            assert!(pool.render_frame(None,None,None).iter().all(|v|v.is_finite()));
+        }
+    }
+    #[test]
+    fn render_frame_is_deterministic_across_identical_pools(){
+        let mut a=LayerPool::<4>::new(48000.0);
+        let mut b=LayerPool::<4>::new(48000.0);
+        let p=K2000Program::default();
+        a.note_on(&p,60,100).unwrap();
+        b.note_on(&p,60,100).unwrap();
+        for _ in 0..64 {
+            let ra=a.render_frame(None,None,None);
+            let rb=b.render_frame(None,None,None);
+            assert_eq!(ra,rb);
+            assert!(ra.iter().all(|v|v.is_finite()));
+        }
+    }
 }
