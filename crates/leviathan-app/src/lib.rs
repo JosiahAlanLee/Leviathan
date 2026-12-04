@@ -3104,7 +3104,7 @@ mod tests {
             ),
             (
                 MachineKind::Fs77FormantFm,
-                "Oversample FM and Acid · Project",
+                "Oversample FS77, legacy FM4 and Acid · Project",
                 Some("FM and Acid grit · Lane 1"),
             ),
         ] {
@@ -3117,9 +3117,20 @@ mod tests {
         }
         click_text(&ctx, &mut app, "FM and Acid grit · Lane 1");
         assert_eq!(app.instruments.oversample.grit_lanes(), 1);
+
+        // Native FM4 owns its reconstruction; the old oversampling
+        // controls apply only to an explicitly selected legacy FM4 lane.
+        app.patterns[0].lanes[0][0].lock.machine = MachineKind::FourOpFm as i16;
+        let output = frame(&ctx, &mut app, Vec::new());
+        assert!(visible(&output, "OPM register editor…"));
+        assert!(!visible(&output, "Oversample FS77, legacy FM4 and Acid · Project"));
+        app.instruments.opm.legacy_lanes = 1;
+        let output = frame(&ctx, &mut app, Vec::new());
+        assert!(visible(&output, "Oversample FS77, legacy FM4 and Acid · Project"));
+        assert!(visible(&output, "FM and Acid grit · Lane 1"));
         click_text(&ctx, &mut app, "Lane Patch");
         let output = frame(&ctx, &mut app, Vec::new());
-        assert!(!visible(&output, "Oversample FM and Acid · Project"));
+        assert!(!visible(&output, "Oversample FS77, legacy FM4 and Acid · Project"));
         assert_eq!(app.lane_patches[0].machine, MachineKind::KickDrum);
     }
 
