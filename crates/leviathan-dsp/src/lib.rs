@@ -406,18 +406,19 @@ enum ChipBackend {
     Tone(cz_env::CzChipVoice, ym2151::OpmChannelPatch),
     Opm(ym2151::FmChipVoice, Option<cz_env::CzTonePatch>),
     Jungle(jungle_sampler::JungleVoice, Option<cz_env::CzTonePatch>, ym2151::OpmChannelPatch),
+    Opz(ym2414::Tx81zVoice, Option<cz_env::CzTonePatch>, ym2151::OpmChannelPatch),
 }
 impl ChipBackend {
     fn new() -> Self { Self::Macro(upd933::CzChipVoice::new(), ym2151::OpmChannelPatch::default()) }
     fn tone(&self) -> Option<cz_env::CzTonePatch> {
-        match self { Self::Tone(v, _) => v.custom_tone(), Self::Macro(..) => None, Self::Opm(_, tone) | Self::Jungle(_, tone, _) => *tone }
+        match self { Self::Tone(v, _) => v.custom_tone(), Self::Macro(..) => None, Self::Opm(_, tone) | Self::Jungle(_, tone, _) | Self::Opz(_, tone, _) => *tone }
     }
     fn opm_patch(&self) -> ym2151::OpmChannelPatch {
-        match self { Self::Macro(_, p) | Self::Tone(_, p) | Self::Jungle(_, _, p) => *p, Self::Opm(v, _) => v.patch().unwrap_or_default() }
+        match self { Self::Macro(_, p) | Self::Tone(_, p) | Self::Jungle(_, _, p) | Self::Opz(_, _, p) => *p, Self::Opm(v, _) => v.patch().unwrap_or_default() }
     }
     fn set_tone(&mut self, tone: Option<cz_env::CzTonePatch>) {
         if self.tone() == tone { return; }
-        if let Self::Opm(_, saved) | Self::Jungle(_, saved, _) = self { *saved = tone; return; }
+        if let Self::Opm(_, saved) | Self::Jungle(_, saved, _) | Self::Opz(_, saved, _) = self { *saved = tone; return; }
         let patch = self.opm_patch();
         *self = match tone {
             Some(t) => { let mut v = cz_env::CzChipVoice::new(); v.set_custom_tone(Some(t)); Self::Tone(v, patch) }
@@ -427,18 +428,18 @@ impl ChipBackend {
     fn set_opm_patch(&mut self, patch: ym2151::OpmChannelPatch) {
         if self.opm_patch() == patch { return; }
         match self {
-            Self::Macro(_, p) | Self::Tone(_, p) | Self::Jungle(_, _, p) => *p = patch,
+            Self::Macro(_, p) | Self::Tone(_, p) | Self::Jungle(_, _, p) | Self::Opz(_, _, p) => *p = patch,
             Self::Opm(v, _) => { v.set_patch(Some(patch)); v.reset(); }
         }
     }
     fn reset(&mut self) {
-        match self { Self::Tone(v, _) => v.reset(), Self::Macro(v, _) => v.reset(), Self::Opm(v, _) => v.reset(), Self::Jungle(v, ..) => v.reset() }
+        match self { Self::Tone(v, _) => v.reset(), Self::Macro(v, _) => v.reset(), Self::Opm(v, _) => v.reset(), Self::Jungle(v, ..) => v.reset(), Self::Opz(v, ..) => v.reset() }
     }
     fn reset_cz(&mut self) {
-        match self { Self::Tone(v, _) => v.reset(), Self::Macro(v, _) => v.reset(), Self::Opm(..) | Self::Jungle(..) => {} }
+        match self { Self::Tone(v, _) => v.reset(), Self::Macro(v, _) => v.reset(), Self::Opm(..) | Self::Jungle(..) | Self::Opz(..) => {} }
     }
     fn step_cz(&mut self, hz:f32, rate:f32, gate:bool, trigger:Option<f32>, params:&[f32;8], rng:&mut u32, calibrated:bool) -> f32 {
-        if matches!(self, Self::Opm(..) | Self::Jungle(..)) {
+        if matches!(self, Self::Opm(..) | Self::Jungle(..) | Self::Opz(..)) {
             let tone = self.tone();
             let patch = self.opm_patch();
             *self = Self::Macro(upd933::CzChipVoice::new(), patch);
@@ -447,7 +448,7 @@ impl ChipBackend {
         match self {
             Self::Tone(v, _) => v.step(hz,rate,gate,trigger,params,rng,calibrated),
             Self::Macro(v, _) => v.step(hz,rate,gate,trigger,params,rng,calibrated),
-            Self::Opm(..) | Self::Jungle(..) => unreachable!(),
+            Self::Opm(..) | Self::Jungle(..) | Self::Opz(..) => unreachable!(),
         }
     }
     fn jungle(&mut self) -> &mut jungle_sampler::JungleVoice {
@@ -457,6 +458,23 @@ impl ChipBackend {
             *self = Self::Jungle(jungle_sampler::JungleVoice::default(), tone, patch);
         }
         match self { Self::Jungle(v, ..) => v, _ => unreachable!() }
+    }
+    fn step_opz(&mut self, hz:f32, rate:f32, gate:bool, trigger:Option<f32>, patch:ym2414::OpzChannelPatch) -> f32 {
+        if !matches!(self,Self::Opz(..)) {
+            let tone=self.tone();
+            let opm=self.opm_patch();
+            let mut voice=ym2414::Tx81zVoice::new();
+            voice.set_patch(Some(patch));
+            *self=Self::Opz(voice,tone,opm);
+        }
+        match self {
+            Self::Opz(v,..)=>{
+                v.set_patch(Some(patch));
+                let empty=SoundLock::default();
+                v.step(hz,rate,gate,trigger,&empty,&empty,false)
+            }
+            _=>unreachable!(),
+        }
     }
     fn step_opm(&mut self, hz:f32, rate:f32, gate:bool, trigger:Option<f32>) -> f32 {
         if !matches!(self, Self::Opm(..)) {
@@ -493,6 +511,8 @@ struct VoiceState {
     cz: cz::Voice,
     cz_chip_voice: ChipBackend,
     legacy_fm: bool,
+    opz_fm: bool,
+    opz_patch: ym2414::OpzChannelPatch,
     jungle: jungle_sampler::JungleLane,
     cz_chip_dac_stage: dac::DacStage,
     cz_chip_dac: dac::ConverterProfile,
@@ -540,6 +560,8 @@ impl Default for VoiceState {
             cz: cz::Voice::default(),
             cz_chip_voice: ChipBackend::new(),
             legacy_fm: false,
+            opz_fm: false,
+            opz_patch: ym2414::OpzChannelPatch::default(),
             jungle: jungle_sampler::JungleLane::default(),
             cz_chip_dac_stage: dac::DacStage::default(),
             cz_chip_dac: dac::ConverterProfile::Bypass,
@@ -648,7 +670,10 @@ impl VoiceState {
             // Preserve the last note through release; no legacy SVF, gain trim
             // or fourfold oversampling. The rack mixer still owns stereo pan.
             let trigger = attack.then(|| if velocity.is_finite() { (velocity / 10.0).clamp(0.0,1.0) } else { 0.0 });
-            return self.cz_chip_voice.step_opm(v_oct_to_hz(self.note_pitch), sample_rate, gate, trigger);
+            let hz=v_oct_to_hz(self.note_pitch);
+            return if self.opz_fm {
+                self.cz_chip_voice.step_opz(hz,sample_rate,gate,trigger,self.opz_patch)
+            } else { self.cz_chip_voice.step_opm(hz,sample_rate,gate,trigger) };
         }
         if let Some(active) = self.active_machine.filter(|machine| machine.is_expansion()) {
             let hz = voice::pitch_hz(self.note_pitch);
@@ -1118,6 +1143,7 @@ pub struct SynthRack {
     alias_grit_lanes: u8,
     cz_chip_lanes: u8,
     legacy_fm_lanes: u8,
+    opz_fm_lanes: u8,
     cz_chip_dac: dac::ConverterProfile,
     otis_warm_tables: bool,
     routing: RackRouting,
@@ -1159,6 +1185,7 @@ impl SynthRack {
             alias_grit_lanes: 0,
             cz_chip_lanes: 0,
             legacy_fm_lanes: 0,
+            opz_fm_lanes: 0,
             cz_chip_dac: dac::ConverterProfile::Bypass,
             otis_warm_tables: true,
             routing: RackRouting::default(),
@@ -1209,10 +1236,11 @@ impl SynthRack {
     }
 
     pub fn reset_voices(&mut self) {
-        let configs = self.voices.each_ref().map(|v| (v.cz_chip_voice.tone(),v.cz_chip_voice.opm_patch(),v.jungle));
+        let configs = self.voices.each_ref().map(|v| (v.cz_chip_voice.tone(),v.cz_chip_voice.opm_patch(),v.jungle,v.opz_patch));
         self.voices = Self::fresh_voices(self.audible_mask, self.channels);
-        for (voice,(tone,opm,jungle)) in self.voices.iter_mut().zip(configs) {
+        for (voice,(tone,opm,jungle,opz)) in self.voices.iter_mut().zip(configs) {
             voice.jungle = jungle;
+            voice.opz_patch = opz;
             voice.cz_chip_voice.set_tone(tone);
             voice.cz_chip_voice.set_opm_patch(opm);
         }
@@ -1427,20 +1455,36 @@ impl SynthRack {
         Ok(())
     }
 
-    /// Default FM4 is native OPM. Explicit legacy mode is only for old sessions.
-    pub fn set_fm_lane_config(&mut self, lane: usize, legacy: bool, patch: ym2151::OpmChannelPatch) {
-        if lane >= NUM_LANES || !patch.is_valid() { return; }
-        let voice = &mut self.voices[lane];
-        let changed = voice.legacy_fm != legacy || voice.cz_chip_voice.opm_patch() != patch;
-        if !changed { return; }
-        voice.cz_chip_voice.set_opm_patch(patch);
-        if legacy { self.legacy_fm_lanes |= 1 << lane; } else { self.legacy_fm_lanes &= !(1 << lane); }
-        voice.legacy_fm = legacy;
-        if voice.active_machine == Some(MachineKind::FourOpFm) {
-            voice.reset_synthesis();
+    /// Compatibility API: explicitly selects legacy FM4 or OPM, retaining
+    /// any saved OPZ tone for later use.
+    pub fn set_fm_lane_config(&mut self,lane:usize,legacy:bool,patch:ym2151::OpmChannelPatch) {
+        if let Some(opz)=self.opz_lane_patch(lane) {
+            self.set_fm_backends(lane,legacy,false,patch,opz);
         }
-        // Separately allocated release tails keep their captured configuration.
     }
+
+    /// Apply the backend and both independent register patches atomically.
+    /// Dormant patch edits do not reset an unrelated playing instrument.
+    pub fn set_fm_backends(&mut self,lane:usize,legacy:bool,opz:bool,
+        opm_patch:ym2151::OpmChannelPatch,opz_patch:ym2414::OpzChannelPatch)->bool {
+        if lane>=NUM_LANES || (legacy&&opz) || !opm_patch.is_valid() || !opz_patch.is_valid(){return false;}
+        let voice=&mut self.voices[lane];
+        let changed=voice.legacy_fm!=legacy || voice.opz_fm!=opz
+            || (!legacy&&!opz&&voice.cz_chip_voice.opm_patch()!=opm_patch)
+            || (opz&&voice.opz_patch!=opz_patch);
+        voice.cz_chip_voice.set_opm_patch(opm_patch);
+        voice.opz_patch=opz_patch;
+        if legacy{self.legacy_fm_lanes|=1<<lane;}else{self.legacy_fm_lanes&=!(1<<lane);}
+        if opz{self.opz_fm_lanes|=1<<lane;}else{self.opz_fm_lanes&=!(1<<lane);}
+        voice.legacy_fm=legacy;
+        voice.opz_fm=opz;
+        if changed&&voice.active_machine==Some(MachineKind::FourOpFm){voice.reset_synthesis();}
+        true
+    }
+    pub fn opz_lane_patch(&self,lane:usize)->Option<ym2414::OpzChannelPatch>{
+        self.voices.get(lane).map(|v|v.opz_patch)
+    }
+    pub fn opz_fm_lanes(&self)->u8{self.opz_fm_lanes}
 
     pub fn fm_lane_patch(&self, lane:usize) -> Option<ym2151::OpmChannelPatch> {
         self.voices.get(lane).map(|v| v.cz_chip_voice.opm_patch())
@@ -1451,6 +1495,7 @@ impl SynthRack {
     fn apply_lane_flags(&mut self) {
         for (lane, voice) in self.voices.iter_mut().enumerate() {
             voice.legacy_fm = self.legacy_fm_lanes & (1 << lane) != 0;
+            voice.opz_fm = self.opz_fm_lanes & (1 << lane) != 0;
             let oversample = self.alias_grit_lanes & (1 << lane) == 0;
             if voice.oversample != oversample {
                 voice.decimator = oversample::Decimator4::default();
@@ -2333,6 +2378,38 @@ mod tests {
             *slot = ctr.step(true, false);
         }
         assert_eq!(seq, [1, 2, 1, 0, 1]);
+    }
+    #[test]
+    fn opz_backend_is_explicit_and_retains_both_patches() {
+        let mut rack=SynthRack::new(48000.0);
+        let mut opm=ym2151::OpmChannelPatch::default();
+        opm.alg=7;
+        let opz=ym2414::Tx81zCleanPreset::DarksideReese.patch();
+        assert_eq!(rack.opz_fm_lanes(),0);
+        assert!(rack.set_fm_backends(0,false,true,opm,opz));
+        assert!(!rack.set_fm_backends(0,true,true,opm,opz));
+        let mut invalid=opz;invalid.ops[0].waveform=8;
+        assert!(!rack.set_fm_backends(0,false,true,opm,invalid));
+        rack.reset_voices();
+        assert_eq!(rack.opz_fm_lanes(),1);
+        assert_eq!(rack.fm_lane_patch(0),Some(opm));
+        assert_eq!(rack.opz_lane_patch(0),Some(opz));
+        rack.set_lane_patch(0,LanePatch::for_machine(MachineKind::FourOpFm));
+        let mut cv=CvFrame::default();
+        cv.gate_v[0]=10.0;cv.velocity_v[0]=10.0;
+        let mut energy=0.0;
+        for _ in 0..2048{
+            let (_,sample)=rack.render_session(&cv,&CaptureSamples::default(),Some(CaptureTap::Lane(0)));
+            assert!(sample.iter().all(|x|x.is_finite()));
+            energy+=sample[0]*sample[0];
+        }
+        assert!(energy>0.01);
+        assert!(matches!(&rack.voices[0].cz_chip_voice,ChipBackend::Opz(..)));
+        assert!(rack.set_fm_backends(0,false,false,opm,opz));
+        rack.render_stereo(&cv);
+        assert!(matches!(&rack.voices[0].cz_chip_voice,ChipBackend::Opm(..)));
+        assert_eq!(rack.opz_lane_patch(0),Some(opz));
+        assert_eq!(rack.fm_lane_patch(0),Some(opm));
     }
     #[test]
     fn native_fm4_retains_register_patch_across_resets_and_cz_switches() {
