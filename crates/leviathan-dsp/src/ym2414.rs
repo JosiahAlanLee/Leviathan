@@ -2988,12 +2988,8 @@ impl Tx81zVoice {
                 self.ops[i].keyonoff(on, KEYON_NORMAL);
                 i += 1;
             }
-            self.key_held = gate;
+            self.key_held = false;
             self.dirty = true;
-            if gate {
-                self.active = true;
-                self.silent_pushed = 0;
-            }
         }
 
         if self.is_idle() {
@@ -3088,6 +3084,41 @@ mod tests {
         }
         assert!(silent.is_idle());
     }
+    #[test]
+    fn native_resampler_does_not_clock_ahead_of_host(){
+        let mut core=Ym2414Core::new();
+        let mut r=OpzResampler::default();
+        let clocks=core.total_clocks;
+        assert_eq!(r.next_frame(&mut core,192000.0),[0.0;2]);
+        assert_eq!(core.total_clocks,clocks);
+        for _ in 0..3 {r.next_frame(&mut core,192000.0);}
+        assert_eq!(core.total_clocks,clocks.wrapping_add(1));
+    }
+    #[test]
+    fn compact_channel_noise_and_dual_random_lfo_match_native_channel_seven(){
+        let mut patch=Tx81zCleanPreset::DarksideReese.patch();
+        patch.noise_enable=true;patch.noise_freq=19;
+        patch.lfo_wave=3;patch.lfo2_wave=3;
+        patch.pms=4;patch.pms2=3;patch.ams=2;patch.ams2=2;
+        patch.amd=50;patch.amd2=33;patch.lfo_freq=0xd4;patch.lfo2_freq=0xbe;
+        patch.ops[0].fix_mode=true;patch.ops[0].fix_range=0;patch.ops[0].fix_freq=12;
+        for op in &mut patch.ops{op.am_enable=true;op.ar=31;op.d2r=0;}
+        let mut core=Ym2414Core::new();
+        core.load_channel_patch(7,&patch);
+        let (kc,kf)=hz_to_opz_kc_kf(110.0);
+        core.set_channel_note(7,kc,kf,true);
+        let mut voice=Tx81zVoice::new();voice.set_patch(Some(patch));
+        let lock=SoundLock::default();
+        voice.sync_from_lock(110.0,&lock,&lock,Some(1.0));
+        for op in &mut voice.ops{op.keyonoff(1,KEYON_NORMAL);}
+        voice.key_held=true;
+        for frame in 0..4096 {
+            let [l,r]=core.generate_sample();
+            assert_eq!(l,r,"full-core mono output at {frame}");
+            assert_eq!(voice.step_native_chip(),l,"compact native frame {frame}");
+        }
+    }
+
     #[test]
     fn all_eight_opz_waveforms_produce_distinct_harmonic_spectra() {
         let mut energies = [0i64; 8];
