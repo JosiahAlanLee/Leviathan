@@ -461,6 +461,7 @@ No new keyboard shortcuts or `AudioCommand` variants are introduced.
 ### Desktop workspace and presentation pass
 
 **Status: IN REVIEW**, based on `d775651`, branch `feat/ui-workspace-polish`.
+Implementation commit: `77e8bdd` (workspace and presentation changes; 914 tests pass locally).
 Coordinate split patching with a context drawer below the tracker, keep lane
 headers and mute/solo fixed during vertical scrolling, and constrain module
 inspectors to the chosen split width. Add patch fit/zoom/focus navigation and an
