@@ -12,14 +12,24 @@ are introduced in this version.
 Run `python3 tools/bytebus_studio.py session.json` on the wired studio host,
 as before. Use the Studio control plane button in Leviathan. Set each client
 to the same relay endpoint and its own configured TX/RX stream and local bind.
-Explicitly enable LAN at each endpoint. Upgraded clients send BBC1 health once
-per second while LAN is enabled, from the same configured source socket.
-This is best effort; it does not open another port. Existing BBL1 peers and
-relays continue to ignore non-BBL1 datagrams, and old clients show no BBC1 health.
+Explicitly enable LAN at each endpoint. The upgraded relay polls live clients once per second with a 40-byte BBQ1
+probe. Upgraded clients reply with BBC1 health, at most once per second, from
+the same configured source socket. Without a matching probe, they send no
+health datagrams. This is best effort; it does not open another port. Legacy
+clients ignore the probe and legacy direct peers/relays receive no BBC1 health.
 No health packets are forwarded or used as modulation. No audio thread sockets.
 
 Use only on the trusted private LAN, not the Internet. Health contains
 application timing and connectivity information. Stopping LAN stops reporting.
+
+## BBQ1 probe
+
+Exactly 40 bytes: ASCII BBQ1 at offsets 0–3, zero at offsets 4–5,
+little-endian BBL1 client TX stream at 6–7, matching client session ID
+at 8–15, zero at 16–39. The relay sends only for a live BBL1 session.
+Clients validate the configured peer, exact size, stream, session and reserved
+bytes. This is a health solicitation, not a control command or authentication.
+A client may coalesce probes while rate limited. No response without a probe.
 
 ## BBC1 wire contract
 
@@ -52,7 +62,7 @@ Accept only a configured source IP, port and TX stream, matching the currently
 accepted BBL1 session with BBL1 receipt age under 750 ms. Reject duplicate,
 reordered or backwards health sequence/uptime/received count in that session.
 A health frame arriving before its state frame may be discarded; retry occurs
-at the next heartbeat. Health is fresh for 3 seconds from accepted receipt;
+at the next probe. Health is fresh for 3 seconds from accepted receipt;
 status exposes its own age independently from the 750 ms musical state lease.
 A newly accepted BBL1 session hides prior health. No health report extends
 the BBL1 lease, changes routes, generates edges or authorizes an action.
