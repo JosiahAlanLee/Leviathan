@@ -44,6 +44,7 @@ pub fn draw_step(
     lane_patch: &LanePatch,
     kit_curve: leviathan_dsp::otis_kit::VelocityCurve,
     native_fm: bool,
+    grain_sampler: bool,
 ) -> Option<NoteCell> {
     let mut edit_cell = current_cell;
     let mut cell_dirty = false;
@@ -196,6 +197,7 @@ pub fn draw_step(
     }
     let base_params = lane_patch.step_base_params(spec.kind);
     for (slot, &base) in base_params.iter().enumerate() {
+        if grain_sampler && spec.kind == MachineKind::VarSampler && !(3..=5).contains(&slot) { continue; }
         ui.horizontal_wrapped(|ui| {
             let mut locked = edit_cell.lock.has_param(slot);
             let tip = if spec.kind == MachineKind::OtisTwin && slot == param_ui::MODE_GRIT_SLOT {
@@ -333,21 +335,21 @@ mod tests {
                     velocity: 0,
                     ..NoteCell::default()
                 };
-                assert!(draw_step(ui, 1, 4, cell, &LanePatch::default(), Default::default(), true).is_none());
+                assert!(draw_step(ui, 1, 4, cell, &LanePatch::default(), Default::default(), true, false).is_none());
                 let mut patch = LanePatch::for_machine(MachineKind::OtisTwin);
                 patch.params[param_ui::MODE_GRIT_SLOT] = 0.28;
                 let saved = patch;
-                assert!(!crate::locks_ui::draw_lane_patch_inspector(ui, 2, &mut patch, false, true));
+                assert!(!crate::locks_ui::draw_lane_patch_inspector(ui, 2, &mut patch, false, true, false));
                 assert_eq!(patch, saved);
-                assert!(draw_step(ui, 1, 4, cell, &patch, Default::default(), true).is_none());
+                assert!(draw_step(ui, 1, 4, cell, &patch, Default::default(), true, false).is_none());
                 let mut locked = cell;
                 locked.lock.machine = MachineKind::OtisTwin as i16;
                 locked.lock.mask = 1 << param_ui::MODE_GRIT_SLOT;
                 locked.lock.values[param_ui::MODE_GRIT_SLOT] = 0.669_999_96;
-                assert!(draw_step(ui, 2, 5, locked, &LanePatch::default(), Default::default(), true).is_none());
+                assert!(draw_step(ui, 2, 5, locked, &LanePatch::default(), Default::default(), true, false).is_none());
                 locked.lock.machine = MachineKind::OtisKit as i16;
                 locked.velocity = 110;
-                assert!(draw_step(ui, 2, 6, locked, &LanePatch::default(), Default::default(), true).is_none());
+                assert!(draw_step(ui, 2, 6, locked, &LanePatch::default(), Default::default(), true, false).is_none());
                 assert!(draw_automation(ui, 4, AutomationRow::default()).is_none());
             });
         });
