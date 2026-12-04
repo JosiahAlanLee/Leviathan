@@ -44,3 +44,7 @@ Leviathan is licensed under `BSD-3-Clause`. This document gives the clean-room r
 9. **Register-level YM2414 (OPZ)** (`crates/leviathan-dsp/src/ym2414.rs`)
    - Rust adaptation of Aaron Giles's [ymfm at 81aec25ccbb98f4873a255f7551ac4dadac59b4a](https://github.com/aaronsgiles/ymfm/tree/81aec25ccbb98f4873a255f7551ac4dadac59b4a), `src/ymfm.h`, `src/ymfm_fm.h`, `src/ymfm_fm.ipp`, `src/ymfm_opz.h`, `src/ymfm_opz.cpp` (BSD-3-Clause). Retains upstream notice and license; phase table credited to David Viens's analysis as reproduced by ymfm with permission.
    - Eight submitted original patches, no factory ROM dumps. Fixed-frequency nominal-Hz arithmetic is deliberately corrected from the pinned reference, with explicit reference mode for differential tests. Waveform and analog behavior remain unmeasured; source correspondence is not executable parity.
+
+## Kurzweil K2000-inspired V.A.S.T. (`crates/leviathan-dsp/src/k2000.rs`)
+
+The submitted BSD-3-Clause implementation states that it was derived from published K2000 musician's/reference documentation, without firmware, microcode or WaveROM dumps. Retain its copyright and use only public behavioral documentation for further implementation, including [Kurzweil's K2000 support and V.A.S.T. overview](https://kurzweil.com/k2000/). Existing Leviathan generated OTIS tables and user PCM are permitted inputs. This source review does not establish hardware, algorithm-table or sample parity. No Rack/AGPL adapter code is imported.
