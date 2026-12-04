@@ -1331,13 +1331,17 @@ impl ProgramCommon {
 
 /// Complete 3-layer Kurzweil K2000 Program (`522` bytes, stack-safe for 6-lane `SynthRack`).
 #[repr(C)]
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct K2000Program {
     pub layers: [K2000Layer; PROGRAM_LAYERS],
     pub common: ProgramCommon,
 }
 
 const _: () = assert!(core::mem::size_of::<K2000Program>() <= 544);
+
+impl Default for K2000Program {
+    fn default()->Self {Self{layers:[K2000Layer::default(),K2000Layer::unpopulated(),K2000Layer::unpopulated()],common:ProgramCommon::default()}}
+}
 
 impl K2000Program {
     pub fn is_valid(&self) -> bool {
@@ -1346,6 +1350,7 @@ impl K2000Program {
             .all(|l| (1..=31).contains(&l.algorithm) && l.zone.lo_key <= l.zone.hi_key
                 && l.zone.hi_key<=127 && l.zone.lo_vel<=l.zone.hi_vel && l.zone.hi_vel<=127
                 && l.zone.enable_min<=l.zone.enable_max && l.zone.enable_max<=127
+                && (!l.zone.is_populated() || l.zone.flags & LayerZone::FLAG_TRIG_REV == 0)
                 && l.envs.iter().all(|e| e.levels.iter().all(|v|(-100..=100).contains(v))))
     }
 
@@ -3233,6 +3238,9 @@ impl FunBankState {
 #[derive(Clone, Copy, Debug, Default)]
 struct LayerRuntime {
     sample_pos: f32,
+    pcm_pos: f32,
+    pcm_started: bool,
+    pcm_finished: bool,
     sample_dir: i8,
     active: bool,
     key_down: bool,
@@ -3444,6 +3452,9 @@ impl K2000Voice {
             rt.glide_cents_from_c4 = start_cents;
 
             if !legato_retrig {
+                rt.pcm_pos=0.0;
+                rt.pcm_started=false;
+                rt.pcm_finished=false;
                 rt.sample_pos = if spec.keymap.playback_mode() == PlaybackMode::Reverse {
                     0.9999
                 } else {
@@ -3501,27 +3512,12 @@ impl K2000Voice {
         controllers: K2000Controllers,
     ) {
         let rvel = release_velocity.min(127);
+        let _ = (sample_rate,controllers);
         for (idx, spec) in program.layers.iter().enumerate() {
             let rt = &mut self.layers[idx];
-            if spec.zone.is_populated() && (spec.zone.flags & LayerZone::FLAG_TRIG_REV != 0) {
-                let note = rt.note_midi;
-                let sustain_blocks =
-                    (spec.zone.flags & LayerZone::FLAG_SUSTAIN != 0) && controllers.sustain();
-                if !sustain_blocks && note >= spec.zone.lo_key && note <= spec.zone.hi_key {
-                    rt.active = true;
-                    rt.key_down = false;
-                    rt.vel_u7 = rvel.max(32);
-                    rt.rel_vel_u7 = rvel;
-                    rt.envs[0].trigger(spec.envs[0], true);
-                    rt.envs[0].begin_release();
-                    rt.envs[1].trigger(spec.envs[1], false);
-                    rt.envs[2].trigger(spec.envs[2], false);
-                    rt.funs.reset();
-                    rt.delay_samples = 0;
-                    let _ = sample_rate;
-                }
-                continue;
-            }
+            // Reverse-trigger zones need a separate armed-note lifecycle.
+            // is_valid rejects them instead of allowing stale-note ghosts.
+            if spec.zone.flags & LayerZone::FLAG_TRIG_REV != 0 {continue;}
             if rt.active {
                 rt.key_down = false;
                 rt.rel_vel_u7 = rvel;
@@ -3564,7 +3560,7 @@ impl K2000Voice {
         audio_input: K2000AudioInput,
         tracker_lock: Option<&SoundLock>,
     ) -> [f32; 2] {
-        let sr = sample_rate.max(8_000.0);
+        let sr = if sample_rate.is_finite(){sample_rate.clamp(8_000.0,384_000.0)}else{48_000.0};
         let dt = 1.0 / sr;
 
         let sos_now = controllers.sostenuto();
@@ -4235,7 +4231,7 @@ fn step_keymap_source(
 ) -> [f32; 2] {
     match audio_input {
         K2000AudioInput::Gated(pair) | K2000AudioInput::Through(pair) => {
-            return [pair[0].clamp(-1.0, 1.0) * 0.65, pair[1].clamp(-1.0, 1.0) * 0.65];
+            return pair.map(|x|if x.is_finite(){x}else{0.0});
         }
         K2000AudioInput::InternalKeymap => {}
     }
@@ -4256,24 +4252,14 @@ fn step_keymap_source(
             Some(ext) => Some(ext),
             None => sample_bank.map(|sb| sb as &dyn ExtendedMemory),
         };
-        if let Some(m) = mem {
-            if let Some(sample) = m.bank(bank_idx) {
-                if !sample.pcm.is_empty() {
-                    let len = sample.pcm.len();
-                    let rate_step = (sample.c4_rate.max(4000.0) / sample_rate) * pb_rate;
-                    let idx_f = rt.sample_pos * (len.saturating_sub(1)) as f32;
-                    let idx0 = (idx_f as usize).min(len - 1);
-                    let idx1 = (idx0 + 1).min(len - 1);
-                    let frac = idx_f - idx0 as f32;
-                    let s0 = sample.pcm[idx0] as f32 * (1.0 / 32_768.0);
-                    let s1 = sample.pcm[idx1] as f32 * (1.0 / 32_768.0);
-                    let s = (s0 + frac * (s1 - s0)) * 0.5;
-                    let delta = rate_step / (len.max(1) as f32);
-                    advance_sample_pos(rt, delta, pb_mode);
-                    return [s, s];
-                }
-            }
+        let Some(sample)=mem.and_then(|m|m.bank(bank_idx)) else{return [0.0;2];};
+        if sample.pcm.is_empty() || !sample.region.is_valid() || !sample.c4_rate.is_finite() || sample.c4_rate<=0.0{
+            return [0.0;2];
         }
+        let pcm=&sample.pcm[sample.region.frames(sample.pcm.len())];
+        let advance=(sample.c4_rate/sample_rate)*pb_rate;
+        let sample=read_pcm_region(rt,pcm,advance,pb_mode,sample.region.loop_enabled);
+        return [sample,sample];
     }
 
     let dt = (hz / sample_rate).clamp(0.0, 0.48);
@@ -4382,35 +4368,45 @@ fn step_keymap_source(
     [sample, sample]
 }
 
-fn advance_sample_pos(rt: &mut LayerRuntime, delta: f32, mode: PlaybackMode) {
-    match mode {
-        PlaybackMode::Reverse => {
-            rt.sample_pos -= delta;
-            if rt.sample_pos < 0.0 {
-                rt.sample_pos += 1.0;
-                rt.loop_reached = true;
-            }
-        }
-        PlaybackMode::BiDirectional => {
-            rt.sample_pos += delta * rt.sample_dir as f32;
-            if rt.sample_pos >= 1.0 {
-                rt.sample_pos = 1.0;
-                rt.sample_dir = -1;
-                rt.loop_reached = true;
-            } else if rt.sample_pos <= 0.0 {
-                rt.sample_pos = 0.0;
-                rt.sample_dir = 1;
-                rt.loop_reached = true;
-            }
-        }
-        _ => {
-            rt.sample_pos += delta;
-            if rt.sample_pos >= 1.0 {
-                rt.sample_pos -= floor_f32(rt.sample_pos);
-                rt.loop_reached = true;
-            }
-        }
+fn read_pcm_region(rt:&mut LayerRuntime,pcm:&[i16],advance:f32,mode:PlaybackMode,looping:bool)->f32 {
+    if pcm.is_empty()||!advance.is_finite()||advance<=0.0||rt.pcm_finished{return 0.0;}
+    let len=pcm.len() as f32;
+    let last=len-1.0;
+    if !rt.pcm_started{
+        rt.pcm_started=true;
+        rt.pcm_pos=if mode==PlaybackMode::Reverse{last}else{0.0};
+        rt.sample_dir=if mode==PlaybackMode::Reverse{-1}else{1};
     }
+    if !(0.0..len).contains(&rt.pcm_pos){rt.pcm_finished=true;return 0.0;}
+    let index=rt.pcm_pos as usize;
+    let fraction=rt.pcm_pos-index as f32;
+    let a=f32::from(pcm[index]);
+    let b=if index+1<pcm.len(){f32::from(pcm[index+1])}
+        else if looping&&mode!=PlaybackMode::BiDirectional{f32::from(pcm[0])}
+        else if looping{a}else{0.0};
+    let sample=(a+(b-a)*fraction)*(1.0/32768.0);
+    if looping && mode==PlaybackMode::BiDirectional {
+        if last==0.0 {rt.pcm_pos=0.0;}
+        else{
+            let period=2.0*last;
+            let along=if rt.sample_dir<0{period-rt.pcm_pos}else{rt.pcm_pos};
+            let next=along+advance;
+            rt.loop_reached|=next>=last;
+            let phase=next%period;
+            if phase>=last{rt.pcm_pos=period-phase;rt.sample_dir=-1;}
+            else{rt.pcm_pos=phase;rt.sample_dir=1;}
+        }
+    }else{
+        let next=rt.pcm_pos+advance*rt.sample_dir as f32;
+        if next<0.0||next>=len{
+            if looping{
+                let rem=next%len;
+                rt.pcm_pos=if rem<0.0{rem+len}else{rem};
+                rt.loop_reached=true;
+            }else{rt.pcm_finished=true;}
+        }else{rt.pcm_pos=next;}
+    }
+    sample
 }
 
 // ============================================================================
@@ -5959,6 +5955,30 @@ mod tests {
         assert!(drum.try_select_for_note(60,100).is_none());
         assert!(!a.drum_note_on(&drum,60,100));
         assert_eq!(a.program,K2000Preset::HardSyncStereoLead.build());
+    }
+
+    #[test]
+    fn pcm_regions_end_or_loop_in_the_declared_direction(){
+        let pcm=[8192,16384,24576];
+        for (mode,expected) in [(PlaybackMode::Normal,[0.25,0.5,0.75,0.0]),(PlaybackMode::Reverse,[0.75,0.5,0.25,0.0])] {
+            let mut rt=LayerRuntime::default();
+            assert_eq!(core::array::from_fn::<_,4,_>(|_|read_pcm_region(&mut rt,&pcm,1.0,mode,false)),expected);
+        }
+        let mut rt=LayerRuntime::default();
+        assert_eq!(core::array::from_fn::<_,6,_>(|_|read_pcm_region(&mut rt,&pcm,1.0,PlaybackMode::BiDirectional,true)),[0.25,0.5,0.75,0.5,0.25,0.5]);
+        let mut rt=LayerRuntime::default();
+        assert_eq!(core::array::from_fn::<_,4,_>(|_|read_pcm_region(&mut rt,&pcm,1.0,PlaybackMode::Normal,true)),[0.25,0.5,0.75,0.25]);
+    }
+
+    #[test]
+    fn unsupported_reverse_trigger_cannot_play_a_stale_note() {
+        let mut p=K2000Program::default();
+        p.layers[0].zone.flags|=LayerZone::FLAG_TRIG_REV;
+        assert!(!p.is_valid());
+        let mut v=K2000Voice::new();
+        v.note_on(&p,60,100,48000.0,K2000Controllers::default());
+        v.note_off(&p,64,48000.0,K2000Controllers::default());
+        assert!(!v.is_active());
     }
 
     #[test]
