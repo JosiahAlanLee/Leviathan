@@ -6,6 +6,7 @@ mod audio;
 mod audition;
 mod capture;
 mod cz_ui;
+mod opm_ui;
 mod export;
 mod export_ui;
 mod heavy;
@@ -254,6 +255,7 @@ struct LeviathanApp {
     sampler_ui: SamplerBankUi,
     instruments: project::InstrumentSettings,
     cz_ui: cz_ui::CzUi,
+    opm_ui: opm_ui::OpmUi,
     capture_port: CapturePort,
     rack_panel: rack_ui::RackPanel,
     kit_ui: kit_ui::KitUi,
@@ -405,6 +407,7 @@ impl LeviathanApp {
                 ..Default::default()
             },
             cz_ui: cz_ui::CzUi::default(),
+            opm_ui: opm_ui::OpmUi::default(),
             capture_port,
             rack_panel: rack_ui::RackPanel::default(),
             kit_ui: kit_ui::KitUi::default(),
@@ -951,6 +954,10 @@ impl LeviathanApp {
             let lock = &self.patterns[pattern].lanes[lane][row].lock;
             MachineKind::from_patch_and_lock(patch, lock)
         };
+        if machine == MachineKind::FourOpFm {
+            self.opm_ui.button(ui,lane,&self.instruments.opm);
+            if !self.instruments.opm.legacy(lane) { ui.small("Native OPM · register patch owns the sound; legacy FM macro locks are inactive."); }
+        }
         if machine == MachineKind::CzPhaseDist {
             self.cz_ui.button(ui, lane, &self.instruments.cz);
         }
@@ -972,12 +979,12 @@ impl LeviathanApp {
         }
         if matches!(
             machine,
-            MachineKind::Fs77FormantFm | MachineKind::FourOpFm | MachineKind::AcidLead
-        ) {
+            MachineKind::Fs77FormantFm | MachineKind::AcidLead
+        ) || (machine == MachineKind::FourOpFm && self.instruments.opm.legacy(lane)) {
             let oversample = &mut self.instruments.oversample;
             let before = *oversample;
             ui.horizontal_wrapped(|ui| {
-                ui.checkbox(&mut oversample.enabled, "Oversample FM and Acid · Project")
+                ui.checkbox(&mut oversample.enabled, "Oversample FS77, legacy FM4 and Acid · Project")
                     .on_hover_text("Run FS77 and the 4-Op FM operators at four times the output rate and band-limit Acid's saw, so high notes and deep modulation stop folding back as low, inharmonic tones. Off keeps every lane at the original single rate, as in projects made before this option.");
                 if oversample.enabled {
                     ui.checkbox(&mut oversample.grit[lane], format!("FM and Acid grit · Lane {}", lane + 1))
@@ -1661,6 +1668,7 @@ impl LeviathanApp {
         self.voice_calibration = project.voice_calibration;
         self.instruments = project.instruments;
         self.cz_ui.reset();
+        self.opm_ui.reset();
         self.rack_panel.status = "";
         self.kit_ui.status.clear();
         self.kit_sounding = [0; NUM_LANES];
@@ -2544,6 +2552,9 @@ impl eframe::App for LeviathanApp {
             }
         }
 
+        if !modal_open && self.opm_ui.draw(ctx, &mut self.instruments.opm) {
+            self.send_audio(AudioCommand::SetOpm(self.instruments.opm));
+        }
         if !modal_open && self.cz_ui.draw(ctx, &mut self.instruments.cz) {
             self.send_audio(AudioCommand::SetCz(self.instruments.cz));
         }
