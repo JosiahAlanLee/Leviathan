@@ -66,12 +66,19 @@ impl GlobalSpec {
     }
 }
 #[derive(Clone, Debug)]
-struct ChannelGlobals {
+pub(super) struct ChannelGlobals {
     spec:GlobalSpec,
-    state:K2000GlobalState,
+    pub(super) state:K2000GlobalState,
     fun:FunBankState,
 }
 impl ChannelGlobals{
+    pub(super) fn from_layers(layers:&[K2000Layer],common:ProgramCommon)->Result<Option<Self>,AllocationError>{
+        if common.flags&ProgramCommon::FLAG_GLOBALS==0{return Ok(None);}
+        let mut specs=layers.iter().filter(|l|l.zone.is_populated()).map(GlobalSpec::from_layer);
+        let first=specs.next().ok_or(AllocationError::InvalidGlobals)?;
+        if !first.valid()||specs.any(|x|x!=first){return Err(AllocationError::InvalidGlobals);}
+        Ok(Some(Self::new(first)))
+    }
     fn new(spec:GlobalSpec)->Self{
         let mut state=K2000GlobalState{rng:0xa5a5_5a5a,..Default::default()};
         state.lfo2.reset(spec.lfo);
@@ -79,7 +86,7 @@ impl ChannelGlobals{
         let mut fun=FunBankState::default();fun.reset();
         Self{spec,state,fun}
     }
-    fn step(&mut self,rate:f32,ctl:K2000Controllers,bus:Option<u8>,count:u8){
+    pub(super) fn step(&mut self,rate:f32,ctl:K2000Controllers,bus:Option<u8>,count:u8){
         let dt=1.0/rate;
         let rt=LayerRuntime::default();
         let read=|src,state:&K2000GlobalState|read_control_source(src,&rt,state,ctl,bus,1.0,count,true);
@@ -160,17 +167,12 @@ impl<const N: usize> LayerPool<N> {
         self.select_globals(&program.layers,program.common)
     }
     fn select_globals(&mut self,layers:&[K2000Layer],common:ProgramCommon)->Result<(),AllocationError>{
-        let next=if common.flags&ProgramCommon::FLAG_GLOBALS!=0{
-            let mut specs=layers.iter().filter(|l|l.zone.is_populated()).map(GlobalSpec::from_layer);
-            let first=specs.next().ok_or(AllocationError::InvalidGlobals)?;
-            if !first.valid()||specs.any(|x|x!=first){return Err(AllocationError::InvalidGlobals);}
-            Some(first)
-        }else{None};
-        if next==self.globals.as_ref().map(|g|g.spec){return Ok(());}
+        let next=ChannelGlobals::from_layers(layers,common)?;
+        if next.as_ref().map(|g|g.spec)==self.globals.as_ref().map(|g|g.spec){return Ok(());}
         if self.slots.iter().any(|s|s.voice.is_active()&&s.voice.external_globals){
             return Err(AllocationError::GlobalsBusy);
         }
-        self.globals=next.map(ChannelGlobals::new);
+        self.globals=next;
         Ok(())
     }
     pub fn note_on(&mut self,program:&K2000Program,note:u8,velocity:u8)->Result<Allocation,AllocationError>{
