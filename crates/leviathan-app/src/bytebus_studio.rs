@@ -98,7 +98,13 @@ fn save_atomic(path:&Path, data:&Session)->Result<(),String>{
 #[derive(Deserialize)]
 struct Status { version:u8, revision:u64, name:String, error:Option<String>, nodes:Vec<NodeStatus> }
 #[derive(Deserialize)]
-struct NodeStatus { id:u16, word:Option<u8>, output_word:Option<u8>, online:bool, age_ms:Option<u64>, accepted:u64, gaps:u64, rejected:u64, sent:u64, send_errors:u64 }
+struct NodeStatus { id:u16, word:Option<u8>, output_word:Option<u8>, online:bool, age_ms:Option<u64>, accepted:u64, gaps:u64, rejected:u64, sent:u64, send_errors:u64, #[serde(default)] health:Option<ClientHealth>, #[serde(default)] health_rejected:u64 }
+#[derive(Deserialize)]
+struct ClientHealth {
+    client:String, age_ms:u64, online:bool, receive_selected:bool, remote_valid:bool,
+    received:u64, uptime_ms:u64, callbacks:Option<u64>, deadline_misses:Option<u64>,
+    xruns:Option<u32>, load_p99_permille:Option<u32>,
+}
 pub struct StudioUi {
     open:bool, path:String, session:Session, saved:Option<Session>, status:Option<Status>, status_error:String, message:String, last_poll:Option<Instant>, tab:u8, selected:u16,
 }
@@ -140,12 +146,12 @@ impl StudioUi {
         match result {Ok(s)=>{self.status_error.clear();self.status=Some(s);},Err(e)=>{self.status_error=e;self.status=None;}}
     }
     pub fn draw(&mut self,ui:&mut egui::Ui){
-        if ui.button("Studio patch bay").clicked(){self.open=!self.open;}
+        if ui.button("Studio control plane").clicked(){self.open=!self.open;}
         if !self.open{return}
         self.poll();ui.ctx().request_repaint_after(Duration::from_millis(250));
         let mut open=self.open;
-        egui::Window::new("ByteBus Studio").open(&mut open).default_width(760.0).default_height(560.0).resizable(true).show(ui.ctx(),|ui|{
-            ui.label("Independent relay · stable RX streams · no clock synchronization");
+        egui::Window::new("ByteBus Studio · Control plane").open(&mut open).default_width(760.0).default_height(560.0).resizable(true).show(ui.ctx(),|ui|{
+            ui.label("Independent control plane · BBL1 state routing · BBC1 health · local clocks");
             ui.horizontal(|ui|{ui.label("Session file");ui.text_edit_singleline(&mut self.path);if ui.button("Load").clicked(){self.load();}if ui.button("Save / apply").clicked(){self.apply();}});
             ui.horizontal(|ui|{ui.label("Session");ui.text_edit_singleline(&mut self.session.name);ui.label("Relay");ui.text_edit_singleline(&mut self.session.bind);});
             if self.saved.as_ref()!=Some(&self.session){ui.colored_label(egui::Color32::YELLOW,"Unapplied edits");}
@@ -216,6 +222,17 @@ impl StudioUi {
             ui.label(format!("Packets accepted {} · sequence gaps {} · rejected {}",n.accepted,n.gaps,n.rejected));
             ui.label(format!("Relay datagrams sent {} · send errors {}",n.sent,n.send_errors));
             ui.label("Age is local relay receipt age; sequence gaps are not measured one-way latency.");
+            ui.separator();
+            ui.label("Client-reported health (BBC1)");
+            if let Some(h)=&n.health {
+                ui.label(format!("{} · {} · receipt age {} ms · LAN uptime {} s", h.client, if h.online {"Fresh"} else {"Stale"}, h.age_ms, h.uptime_ms/1000));
+                ui.label(format!("Receive selected: {} · remote word valid: {} · accepted inbound states: {}", h.receive_selected, h.remote_valid, h.received));
+                let count=|v:Option<u64>|v.map_or("Unavailable".to_string(),|n|n.to_string());
+                ui.label(format!("Audio callbacks {} · deadline misses {} · xruns {}", count(h.callbacks), count(h.deadline_misses), count(h.xruns.map(u64::from))));
+                ui.label(format!("Callback load p99: {}", h.load_p99_permille.map_or("Unavailable".into(),|v|format!("{:.1}% (upper histogram bin)", v as f32/10.0))));
+                ui.label("Audio counters may reset with the audio stream; not relay counters. Stale values are historical.");
+            }else{ui.label("No health report for current session (legacy client or not yet received).");}
+            ui.label(format!("Rejected health reports: {}", n.health_rejected));
         }
     }
 }
