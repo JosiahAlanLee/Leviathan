@@ -717,7 +717,7 @@ impl VoiceState {
 
         // An expansion lock can arrive before the gate. Keep the previous
         // legacy note's pitch and locks until the new machine is triggered.
-        let machine = if machine.is_expansion() {
+        let machine = if machine.is_expansion() || (!gate && self.jungle.active() && previous == Some(MachineKind::VarSampler)) {
             let Some(previous) = previous else {
                 return 0.0;
             };
@@ -876,7 +876,7 @@ impl VoiceState {
         } else {
             v2
         };
-        if machine == MachineKind::VarSampler && self.jungle.active() {
+        if machine == MachineKind::VarSampler && self.jungle.active() && self.active_machine == Some(MachineKind::VarSampler) {
             let settings = self.jungle;
             return self.cz_chip_voice.jungle().effects(output,sample_rate,jungle_sampler::pitch_ratio(base_hz),settings);
         }
@@ -1796,6 +1796,50 @@ fn lane_target(audible_mask: u8, lane: usize) -> f32 {
 mod tests {
     use super::*;
     use leviathan_core::{EngineConfig, NoteCell, Pattern, TrackerEvaluator};
+
+    #[test]
+    fn jungle_lane_is_opt_in_and_retains_patch_across_reset() {
+        use jungle_sampler::JungleLane;
+        use jungle_stretch::StretchParams;
+        let mut rack = SynthRack::new(48_000.0);
+        let mut settings = JungleLane::s1000();
+        settings.grain = Some(StretchParams { anchor_rate: 0.0, ..Default::default() });
+        assert!(rack.set_jungle_lane(0, settings));
+        assert!(rack.set_jungle_lane(NUM_LANES, settings) == false);
+        let tone = cz_env::CzTonePatch::default();
+        let mut opm = ym2151::OpmChannelPatch::default();
+        opm.alg=7;
+        rack.set_cz_lane_config(0,true,Some(tone));
+        rack.set_fm_lane_config(0,false,opm);
+        rack.reset_voices();
+        assert_eq!(rack.jungle_lane(0),Some(settings));
+        assert_eq!(rack.cz_lane_tone(0),Some(tone));
+        assert_eq!(rack.fm_lane_patch(0),Some(opm));
+        rack.set_lane_patch(0,LanePatch::for_machine(MachineKind::VarSampler));
+        let mut cv=CvFrame::default();
+        cv.gate_v[0]=10.0;cv.velocity_v[0]=10.0;
+        let mut energy=0.0;
+        for _ in 0..4096 {
+            let (_,dry)=rack.render_session(&cv,&CaptureSamples::default(),Some(CaptureTap::Lane(0)));
+            assert!(dry.iter().all(|x|x.is_finite()));
+            energy+=dry[0]*dry[0];
+        }
+        assert!(energy>0.01);
+        assert!(matches!(&rack.voices[0].cz_chip_voice,ChipBackend::Jungle(..)));
+        assert_eq!(rack.cz_lane_tone(0),Some(tone));
+        assert_eq!(rack.fm_lane_patch(0),Some(opm));
+        cv.gate_v[0]=0.0;
+        for _ in 0..2000 { rack.render_stereo(&cv); }
+        let (_,dry)=rack.render_session(&cv,&CaptureSamples::default(),Some(CaptureTap::Lane(0)));
+        assert_eq!(dry,[0.0;2]);
+        rack.set_lane_patch(0,LanePatch::for_machine(MachineKind::FourOpFm));
+        cv.gate_v[0]=10.0;
+        rack.render_stereo(&cv);
+        assert!(matches!(&rack.voices[0].cz_chip_voice,ChipBackend::Opm(..)));
+        assert_eq!(rack.jungle_lane(0),Some(settings));
+        assert_eq!(rack.cz_lane_tone(0),Some(tone));
+        assert_eq!(rack.fm_lane_patch(0),Some(opm));
+    }
 
     #[test]
     fn original_voices_release_at_gate_off_with_one_shot_available() {
