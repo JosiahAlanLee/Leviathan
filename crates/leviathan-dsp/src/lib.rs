@@ -41,6 +41,7 @@ pub mod sampler;
 pub mod spec;
 mod vast;
 mod vast_k26;
+pub mod k2000;
 mod voice;
 mod west;
 
