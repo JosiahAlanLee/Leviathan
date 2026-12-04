@@ -1,7 +1,4 @@
-#![cfg_attr(not(feature = "std"), no_std)]
-
-#[cfg(all(test, not(feature = "std")))]
-extern crate std;
+#![cfg_attr(not(any(feature = "std", test)), no_std)]
 
 mod bbus;
 mod bender;
@@ -9,6 +6,7 @@ mod byte_route;
 mod captured;
 mod cz;
 pub mod dac;
+pub mod es5505;
 pub mod fm;
 pub mod esp;
 pub mod echo;
@@ -19,6 +17,7 @@ pub mod otis_kit;
 mod oversample;
 mod otis_twin;
 mod perc;
+mod polyphase;
 mod pvx;
 pub mod rework;
 pub mod sampler;
