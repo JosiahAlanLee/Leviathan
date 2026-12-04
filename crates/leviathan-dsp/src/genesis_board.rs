@@ -58,4 +58,121 @@ mod tests{
         assert_eq!(b.process([0.1,0.9],48000.0),[0.1,0.9]);
         b.set_model(BoardModel::Model1Va2);assert_eq!(b.process([0.0;2],48000.0),[0.0;2]);
     }
+    #[test]fn default_is_raw_and_passes_through_unchanged(){
+        let mut b=GenesisBoard::default();
+        assert_eq!(b.model(),BoardModel::Raw);
+        assert_eq!(b.process([0.5,-0.7],48000.0),[0.5,-0.7]);
+        // Raw bypasses the filter even at odd rates and with NaN host rate.
+        assert_eq!(b.process([1.0,2.0],0.0),[1.0,2.0]);
+        assert_eq!(b.process([1.0,2.0],f32::NAN),[1.0,2.0]);
+    }
+    #[test]fn non_finite_input_is_sanitized_to_finite_output(){
+        for model in [BoardModel::Model1Va2,BoardModel::Model1Va6,BoardModel::Model2Va1]{
+            let mut b=GenesisBoard::new(model);
+            let y=b.process([f32::NAN,f32::INFINITY],48000.0);
+            assert!(y.iter().all(|v|v.is_finite()));
+            let y=b.process([f32::NEG_INFINITY,f32::NAN],48000.0);
+            assert!(y.iter().all(|v|v.is_finite()));
+        }
+    }
+    #[test]fn out_of_range_input_is_clamped_to_plus_minus_8(){
+        for model in [BoardModel::Model1Va2,BoardModel::Model1Va6,BoardModel::Model2Va1]{
+            let mut a=GenesisBoard::new(model);
+            let mut b=GenesisBoard::new(model);
+            let ya=a.process([100.0,-100.0],48000.0);
+            let yb=b.process([8.0,-8.0],48000.0);
+            assert_eq!(ya,yb);
+        }
+    }
+    #[test]fn non_finite_host_rate_treated_as_48000(){
+        let mut a=GenesisBoard::new(BoardModel::Model1Va2);
+        let mut b=GenesisBoard::new(BoardModel::Model1Va2);
+        for i in 0..50{
+            let x=[0.1*(i%7) as f32-0.3,-0.2];
+            let ya=a.process(x,f32::NAN);
+            let yb=b.process(x,48000.0);
+            assert_eq!(ya,yb);
+        }
+    }
+    #[test]fn out_of_range_host_rate_is_clamped(){
+        let mut a=GenesisBoard::new(BoardModel::Model2Va1);
+        let mut b=GenesisBoard::new(BoardModel::Model2Va1);
+        let ya=a.process([0.2,-0.4],100.0);
+        let yb=b.process([0.2,-0.4],8000.0);
+        assert_eq!(ya,yb);
+        let ya=a.process([0.2,-0.4],1.0e9);
+        let yb=b.process([0.2,-0.4],384000.0);
+        assert_eq!(ya,yb);
+    }
+    #[test]fn reset_restores_fresh_state(){
+        let mut b=GenesisBoard::new(BoardModel::Model2Va1);
+        for i in 0..100{ b.process([0.3,0.2*(i%3) as f32],48000.0); }
+        b.reset();
+        assert_eq!(b.model(),BoardModel::Model2Va1);
+        let mut fresh=GenesisBoard::new(BoardModel::Model2Va1);
+        assert_eq!(b.process([0.3,0.2],48000.0),fresh.process([0.3,0.2],48000.0));
+    }
+    #[test]fn set_model_with_same_model_preserves_state(){
+        let mut a=GenesisBoard::new(BoardModel::Model1Va2);
+        let mut b=GenesisBoard::new(BoardModel::Model1Va2);
+        a.process([0.3,0.0],48000.0);
+        b.process([0.3,0.0],48000.0);
+        b.set_model(BoardModel::Model1Va2);
+        assert_eq!(a.process([0.1,0.1],48000.0),b.process([0.1,0.1],48000.0));
+    }
+    #[test]fn set_model_with_different_model_resets_state(){
+        let mut b=GenesisBoard::new(BoardModel::Model1Va2);
+        for _i in 0..100{ b.process([0.3,0.2],48000.0); }
+        b.set_model(BoardModel::Model1Va6);
+        let mut fresh=GenesisBoard::new(BoardModel::Model1Va6);
+        assert_eq!(b.process([0.3,0.2],48000.0),fresh.process([0.3,0.2],48000.0));
+    }
+    #[test]fn host_rate_change_resets_state(){
+        let mut b=GenesisBoard::new(BoardModel::Model1Va2);
+        for _i in 0..100{ b.process([0.3,0.2],48000.0); }
+        let mut fresh=GenesisBoard::new(BoardModel::Model1Va2);
+        assert_eq!(b.process([0.3,0.2],96000.0),fresh.process([0.3,0.2],96000.0));
+    }
+    #[test]fn zero_input_produces_zero_output(){
+        for model in [BoardModel::Model1Va2,BoardModel::Model1Va6,BoardModel::Model2Va1]{
+            let mut b=GenesisBoard::new(model);
+            assert_eq!(b.process([0.0,0.0],48000.0),[0.0,0.0]);
+        }
+    }
+    #[test]fn deterministic_for_same_inputs(){
+        let mut a=GenesisBoard::new(BoardModel::Model1Va2);
+        let mut b=GenesisBoard::new(BoardModel::Model1Va2);
+        for i in 0..500{
+            let x=[0.3*((i*7)%13) as f32/13.0-0.15,-0.2];
+            assert_eq!(a.process(x,48000.0),b.process(x,48000.0));
+        }
+    }
+    #[test]fn outputs_stay_finite_over_many_samples(){
+        for model in [BoardModel::Model1Va2,BoardModel::Model1Va6,BoardModel::Model2Va1]{
+            let mut b=GenesisBoard::new(model);
+            for i in 0..5000{
+                let x=[0.9*((i*3)%17) as f32/17.0-0.45,0.5];
+                let y=b.process(x,48000.0);
+                assert!(y[0].is_finite()&&y[1].is_finite());
+            }
+        }
+    }
+    #[test]fn model1va2_output_bounded_by_soft_tanh_gain(){
+        // soft_tanh is bounded by 1.0, driven by a 0.96 gain and a 1.12 post-gain.
+        let mut b=GenesisBoard::new(BoardModel::Model1Va2);
+        for i in 0..2000{
+            let x=[if i%64<32{8.0}else{-8.0},-8.0];
+            let y=b.process(x,48000.0);
+            assert!(y[0].abs()<=1.08);
+        }
+    }
+    #[test]fn non_raw_models_are_distinguishable(){
+        let mut outputs=[[0.0f32;2];3];
+        for (i,model) in [BoardModel::Model1Va2,BoardModel::Model1Va6,BoardModel::Model2Va1].iter().enumerate(){
+            let mut b=GenesisBoard::new(*model);
+            for _j in 0..200{ b.process([0.3,0.1],48000.0); }
+            outputs[i]=b.process([0.3,0.1],48000.0);
+        }
+        assert!(outputs[0]!=outputs[1]||outputs[0]!=outputs[2]||outputs[1]!=outputs[2]);
+    }
 }
