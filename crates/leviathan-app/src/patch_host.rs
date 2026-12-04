@@ -1,0 +1,120 @@
+// SPDX-License-Identifier: BSD-3-Clause
+//! Host-owned patch runtime storage. Construct only during setup, never on the audio callback.
+use leviathan_core::{CvFrame, NUM_LANES};
+use leviathan_dsp::patchbay::{
+    PatchGraph, PatchHost, PatchState, PatchTelemetry, PreVoiceOverrides, RuntimeError,
+    MAX_SEANCE_SLOTS,
+};
+use leviathan_dsp::sampler::{ExtendedMemory, SampleBank};
+use leviathan_dsp::seance::SeanceRow;
+use std::cell::RefCell;
+
+struct Storage {
+    state: Box<PatchState>,
+    rows: Box<[SeanceRow]>,
+}
+pub(crate) struct PatchHostBox {
+    storage: RefCell<Storage>,
+}
+impl PatchHostBox {
+    pub(crate) fn new(rate: f32) -> Self {
+        // The safe SeanceRow constructor builds large fixed arrays. Use a setup
+        // thread with explicit stack headroom, join before entering real time.
+        let storage = std::thread::Builder::new()
+            .name("patch-runtime-setup".into())
+            .stack_size(16 * 1024 * 1024)
+            .spawn(move || {
+                let state = Box::new(PatchState::new(rate));
+                let rows = (0..MAX_SEANCE_SLOTS * 2)
+                    .map(|_| SeanceRow::default())
+                    .collect::<Vec<_>>()
+                    .into_boxed_slice();
+                Storage { state, rows }
+            })
+            .expect("patch runtime setup thread")
+            .join()
+            .expect("patch runtime setup");
+        Self {
+            storage: RefCell::new(storage),
+        }
+    }
+    pub(crate) fn set_graph(&self, graph: PatchGraph) -> Result<(), RuntimeError> {
+        let mut storage = self.storage.borrow_mut();
+        let Storage { state, rows } = &mut *storage;
+        match state.set_graph(graph, rows) {
+            Ok(()) => Ok(()),
+            Err(e) => {
+                // Do not leave a previous song's graph running after a failed load.
+                // Preserve the UI draft, but explicitly disarm runtime and report.
+                let mut disabled = PatchGraph::default();
+                disabled.enabled = false;
+                let _ = state.set_graph(disabled, rows);
+                state.telemetry.runtime_error = Some(e);
+                Err(e)
+            }
+        }
+    }
+    pub(crate) fn reset_transport(&self) {
+        let mut storage = self.storage.borrow_mut();
+        let Storage { state, rows } = &mut *storage;
+        let error = state.telemetry.runtime_error;
+        state.reset_transport(rows);
+        // A transport reset does not make a rejected installation runnable.
+        // Keep its diagnostic until a valid graph is explicitly installed.
+        state.telemetry.runtime_error = error;
+    }
+    pub(crate) fn telemetry(&self) -> PatchTelemetry {
+        self.storage.borrow().state.telemetry
+    }
+    pub(crate) fn is_active(&self) -> bool {
+        !self.storage.borrow().state.graph().is_empty()
+    }
+}
+impl PatchHost for PatchHostBox {
+    fn pre_voice(&self) -> PreVoiceOverrides {
+        self.storage.borrow().state.pre_voice()
+    }
+    fn process_frame(
+        &self,
+        cv: &CvFrame,
+        bpm: f64,
+        rate: f32,
+        lanes: &mut [[f32; 2]; NUM_LANES],
+        kit: [f32; 2],
+        bank: &SampleBank,
+        extended: Option<&dyn ExtendedMemory>,
+    ) -> [f32; 2] {
+        let mut storage = self.storage.borrow_mut();
+        let Storage { state, rows } = &mut *storage;
+        state.step_frame(cv, bpm, rate, lanes, kit, bank, extended, rows)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use leviathan_dsp::patchbay::{PatchCable, PatchDest, PatchSource};
+    #[test]
+    fn rejected_graph_disarms_old_audio_and_reports_reason() {
+        let host = PatchHostBox::new(48000.0);
+        let mut g = PatchGraph::default();
+        g.cable_count = 1;
+        g.cables[0] = PatchCable {
+            source: PatchSource::LaneAudio(0),
+            dest: PatchDest::MasterAuxReturn,
+        };
+        host.set_graph(g).unwrap();
+        assert!(host.is_active());
+        g.cables[0].source = PatchSource::TransportFill;
+        assert!(host.set_graph(g).is_err());
+        assert!(!host.is_active());
+        assert!(host.telemetry().runtime_error.is_some());
+        let error = host.telemetry().runtime_error;
+        host.reset_transport();
+        assert_eq!(host.telemetry().runtime_error, error);
+        g.cables[0].source = PatchSource::LaneAudio(0);
+        host.set_graph(g).unwrap();
+        assert!(host.is_active());
+        assert_eq!(host.telemetry().runtime_error, None);
+    }
+}

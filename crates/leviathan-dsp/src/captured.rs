@@ -22,6 +22,8 @@ pub struct CaptureSamples<'a> {
     pub release_tails: Option<&'a core::cell::RefCell<crate::ReleaseTails>>,
     /// Optional host-owned state/history for the explicit lane pitch inserts.
     pub splice_storage: Option<&'a dyn crate::splice_insert::LaneSpliceStorage>,
+    /// Optional host-owned modular patchbay state (zero bytes inside SynthRack).
+    pub patch_host: Option<&'a dyn crate::patchbay::PatchHost>,
     pub previous: [Option<CaptureSample<'a>>; NUM_LANES],
     /// Clocked frame address for one OT2 lane, from the host or a saved take.
     pub ot2_frame: Option<(usize, u8)>,

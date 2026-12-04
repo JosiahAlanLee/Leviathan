@@ -307,6 +307,9 @@ fn validate_request(project: &Project, request: &HeavyRequest) -> io::Result<(St
     if project.instruments.splice.any_enabled() {
         return Err(invalid("Heavy/hvcc does not yet implement the live pitch splice insert. Use native WAV export or explicitly disable the insert for the Heavy target."));
     }
+    if !project.instruments.patch_studio.to_graph().is_empty() {
+        return Err(invalid("Heavy/hvcc does not yet implement Modular Studio graphs. Use native WAV export or explicitly disable the graph for the Heavy target."));
+    }
     if request.settings.compile_c && locate_hvcc(request.settings.hvcc_path.as_deref()).is_none() {
         return Err(invalid(
             "hvcc compiler not found; install hvcc or set LEVIATHAN_HVCC, or export Pure Data patches only",
@@ -5376,6 +5379,29 @@ mod tests {
         assert_eq!(err.kind(),io::ErrorKind::InvalidInput);
         assert!(err.to_string().contains("live pitch splice insert"),"{err}");
         assert!(!destination.exists());
+    }
+
+    #[test]
+    fn heavy_rejects_enabled_patch_graph_and_accepts_disabled_draft() {
+        use crate::patch_studio_ui::{StoredCable, StoredDest, StoredSource};
+
+        let stage = StagingDirectory::new(&std::env::temp_dir().join("leviathan-heavy-patch")).unwrap();
+        let mut project = sample_project();
+        project.instruments.patch_studio.cables.push(StoredCable {
+            source: StoredSource::LaneAudio { lane: 0 },
+            dest: StoredDest::MasterAuxReturn,
+        });
+        let request = HeavyRequest {
+            settings: HeavySettings { compile_c: false, ..HeavySettings::default() },
+            destination: stage.path.join("patch"),
+        };
+        let err = export_heavy_bundle(&project, false, &request).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
+        assert!(err.to_string().contains("Modular Studio"), "{err}");
+        assert!(!request.destination.exists());
+
+        project.instruments.patch_studio.enabled = false;
+        assert!(validate_request(&project, &request).is_ok());
     }
 
     #[test]

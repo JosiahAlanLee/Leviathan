@@ -439,6 +439,15 @@ Evaluate Lookup2 with a patch that needs two bytes. Use Rack patches for Fan, La
 2. **Gate-free insert.** Try one PVX insert on an existing lane source and check source order and live/WAV parity. Use that experience before adding the T25 DAC profiles as an insert or opening up independent VAST stages. [Vastish chain](https://github.com/JosiahAlanLee/DSP_Emulation/blob/a369a4a16898068be769622231241722dc674e0f/vcv/vastish/docs/CHAIN.md)
 3. **Spectral effects and external engines.** Treat Séance Freeze/Wipe as a latency-bearing send and verify dry-path alignment and render parity before expanding it. Specify the event timing and machine mappings for the external Elektron bridge in its own proposal. [Séance](https://github.com/JosiahAlanLee/DSP_Emulation/blob/a369a4a16898068be769622231241722dc674e0f/vcv/seance/docs/MANUAL.md) · [External Elektron engines](#external-elektron-engines)
 
+## Modular Studio — combined editor/runtime review
+
+**Status: IN REVIEW**, based on `360486f`, branch `feat/modular-studio-reviewed-integration`.
+The combined submission adds the split/detached patch workspace (**F8** / **Shift+F8**),
+`AudioCommand::SetPatchGraph`, and a common live/native-WAV runtime. The reviewed
+subset and explicit admission limits are in [Modular Patch Studio](docs/MODULAR_PATCH_STUDIO.md).
+Keep the integration in draft while full callback timing and device validation
+resolve the spectral burst concern in [the review](docs/MODULAR_STUDIO_REVIEW.md).
+
 ## External Elektron Engines
 
 Keep Machinemodule and Monomodule in their external AGPL Rack plugins with user-supplied OS images. DrumLab is retired. [Adapter license boundary](https://github.com/JosiahAlanLee/DSP_Emulation/blob/a369a4a16898068be769622231241722dc674e0f/vcv/adapter/README.md#the-license-boundary) · [Gorgon preview manifest](https://github.com/JosiahAlanLee/Gorgon/blob/22b8d4f0d61e5955deae42f726d57a763b0d8968/docs/PREVIEW_RELEASE.md)

@@ -246,8 +246,16 @@ fn render(
     let tails = (project.instruments.release_spillover != 0)
         .then(Box::<std::cell::RefCell<leviathan_dsp::ReleaseTails>>::default);
     let splice_host = project.instruments.splice.any_enabled().then(|| crate::splice_ui::SpliceHost::new(plan.settings.sample_rate as f32));
+    let graph = project.instruments.patch_studio.to_graph();
+    let patch_host = if graph.is_empty() { None } else {
+        let host = crate::patch_host::PatchHostBox::new(plan.settings.sample_rate as f32);
+        host.set_graph(graph).map_err(|error| io::Error::new(io::ErrorKind::InvalidInput,
+            format!("Modular graph not runnable: {}", crate::patch_studio_ui::describe_runtime_error(&graph, &error))))?;
+        Some(host)
+    };
     let mut samples = CaptureSamples {
         splice_storage: splice_host.as_ref().map(|host| host as &dyn leviathan_dsp::splice_insert::LaneSpliceStorage),
+        patch_host: patch_host.as_ref().map(|host| host as &dyn leviathan_dsp::patchbay::PatchHost),
         kit: Some(&project.instruments.kit),
         extended_sampler: project.instruments.active_extended_sampler().map(|sampler| sampler as _),
         sampler_window: project.instruments.sampler_window,

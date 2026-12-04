@@ -48,3 +48,9 @@ Leviathan is licensed under `BSD-3-Clause`. This document gives the clean-room r
 ## Kurzweil K2000-inspired V.A.S.T. (`crates/leviathan-dsp/src/k2000.rs`)
 
 The submitted BSD-3-Clause implementation states that it was derived from published K2000 musician's/reference documentation, without firmware, microcode or WaveROM dumps. Retain its copyright and use only public behavioral documentation for further implementation, including [Kurzweil's K2000 support and V.A.S.T. overview](https://kurzweil.com/k2000/). Existing Leviathan generated OTIS tables and user PCM are permitted inputs. This source review does not establish hardware, algorithm-table or sample parity. No Rack/AGPL adapter code is imported.
+
+## Modular Patch Studio, Séance & ByteBusLab Suite (`seance.rs`, `bytebus_lab.rs`, `patchbay.rs`)
+
+- `crates/leviathan-dsp/src/seance.rs` is a submitted `#![no_std]` Rust implementation stated to be derived from the `BSD-3-Clause` behavioral specifications in `JosiahAlanLee/DSP_Emulation/vcv/seance/docs/{MANUAL,BYTE_BUS}.md` and published phase-vocoder literature (Flanagan & Golden; Laroche & Dolson).
+- `crates/leviathan-dsp/src/bytebus_lab.rs` and `crates/leviathan-dsp/src/patchbay.rs` are submitted `#![no_std]` Rust implementations stated to be derived from the `BSD-3-Clause` behavioral specifications in `JosiahAlanLee/DSP_Emulation/docs/{BYTE_BUS_SPEC,NLC_BUS_SPEC,DAC_STAGE_SPEC}.md`, `vcv/bytebus/docs/*.md`, `vcv/otislab/docs/CAPTURE.md`, and `vcv/pvx/README.md`, plus Ramanujan's published 1913 continued-fraction recurrence.
+- The submission states that no source code is copied or translated from `AGPL-3.0` (`hydrapy`, `machinemodule`, `monomodule`, `vcv/adapter`) or `GPL-3.0` (`VCV Rack` SDK). Hardware parity has not been established.

@@ -1,0 +1,116 @@
+# Modular Patch Studio
+
+This integration combines the supplied editor and runtime archives in one change.
+It retains the tracker on the left and a patching workspace on the right, with a
+shared graph runtime for live audio and native WAV export. The editor contains 24
+saved module variants; runtime admission explicitly limits which can execute.
+This remains a review candidate, with the measured spectral callback budget and
+other open gates recorded in [the review](MODULAR_STUDIO_REVIEW.md).
+
+## Workspace and project files
+
+- **F8** cycles hidden, split, and detached layouts; **Shift+F8** toggles the detached
+  patching window. Android embeds the patching surface rather than opening another
+  OS viewport.
+- The toolbar, cable canvas, module inspector, starter patches, node positions,
+  bypass state, layout, and enable state are saved in version 1 of `patch_studio`.
+- Earlier projects load with an empty graph. Structural validation rejects bad
+  endpoints, node IDs, incompatible signals, duplicate cables, multiple gate/bus
+  writers, non-finite/out-of-range parameters, and resource overflow.
+- Loading an enabled graph outside the runnable subset preserves its nodes as a
+  disabled draft and displays a reason. Invalid live edits also disable graph
+  execution. Transport Reset does not clear an unresolved runtime rejection.
+- Each stereo Séance node has four expander positions and at most two Freeze
+  processors. Freeze memory belongs to its physical expander position; removing
+  another Freeze does not transfer that processor's held spectrum.
+
+## Signal and audio behavior
+
+The tracker completes its existing lane pass first, including immediate lane-to-
+lane source taps. The graph then reads pre-fader stereo lane audio and can replace
+lane returns before mixer summation. Existing gain/pan smoothing is applied once.
+A graph return does not retroactively alter the source tap already consumed by a
+legacy downstream lane. Tests exercise that distinction.
+
+Graph audio paths preserve independent left and right samples. The exceptions are
+explicit processor choices, described in their inspectors:
+
+- ADC/control inputs average `(L+R)/2` to derive one scalar or byte. Their generated
+  scalar audio is duplicated to both channels.
+- The CRT 13-inch model averages stereo to mono; the CRT 20-inch model deliberately
+  crossfeeds 22 percent of each channel into the other.
+- DAC-stage audio stays stereo, while its separate Word output encodes `(L+R)/2`.
+
+Pitch, gate, gate-retrigger and lane ByteBus overrides are applied one sample after
+the graph produces them. A gate override owns its retrigger events, so the original
+destination lane's pattern cannot create unrelated attacks. Direct tracker gate
+connections preserve held-note retriggers for K2000 and PVX instruments.
+
+Every compiler-marked feedback cable reads the previous graph frame. Stable node
+IDs determine execution tie-breaking and state ownership; moving a node in the
+saved array does not reset it or change the selected feedback delay.
+
+A connected tracker ByteBus remains connected and holds its word while stopped,
+with its clock low. Auto clock selection does not fall back to an internal clock
+on stop. Explicit internal clocks continue independently.
+
+## Engines, storage, and export
+
+K2000 graph instruments reuse the reviewed `MultiChannelPool<24>` and its mono/poly
+lifecycle. PVX, Genesis DAC/board, CRT, and DAC-stage nodes reuse the existing
+processors. ByteBusLab nodes remain behavioral candidates separate from the
+tracker's native Register/Counter/BBUS implementations. No hardware or complete
+Rack reference equivalence is claimed.
+
+The host creates two K2000 pools, two CRT slots, and two stereo spectral slots
+(four independent mono rows) during setup. Node edits reuse that storage. The
+isolated allocation probe and its limits are documented in the review.
+
+Native WAV export uses the same host/runtime as live audio. Lane stems include
+graph lane returns; the explicit AUX return belongs to the master mix and has no
+separate AUX stem. An AUX-only patch therefore cannot be reconstructed by summing
+only the lane stems. Existing shared effect/master processing still applies.
+Heavy/Pure Data export rejects an enabled nonempty graph rather than omitting it.
+
+## Explicitly unavailable runtime paths
+
+| Saved node or connection | Current behavior |
+| --- | --- |
+| OtisCapture graph node | Disabled draft; needs bounded immutable stereo capture generations shared by live and offline rendering. |
+| Standalone ES5505 graph node | Disabled draft; existing OTIS/ES5505 features remain separate. |
+| Fan graph node | Disabled draft; the submitted port catalog does not expose a working 32-channel mux/demux. |
+| K2000/PVX external audio inputs | Rejected; these graph instruments currently use internal/keymap sources. |
+| FILL rail | Rejected until the graph host supplies the actual FILL state. |
+| Lookup Jump bit other than 0 | Rejected because the current JUMP input is a scalar gate. The inspector offers a bit-zero repair. |
+
+These limits are admission errors, not silent substitutions. A disabled draft can
+retain unavailable modules for later work. Structural limits still apply to drafts.
+
+## Verification
+
+Run the repository's four gates:
+
+```sh
+cargo check -p leviathan-core --no-default-features
+cargo check -p leviathan-dsp --no-default-features
+cargo build --workspace --all-targets
+cargo test --workspace
+```
+
+The added tests cover parameter validation and project persistence, real bypass
+clicks, large-coordinate canvas bounds, Density arithmetic, Freeze state identity,
+stereo separation, explicit delayed feedback, stable node ordering, stopped clock
+ownership, held-gate retriggers, rejected loads, legacy routing equivalence,
+live/WAV equality, lane stems, and Heavy export rejection.
+
+The isolated probe has its own manifest so its instrumentation dependency does not
+enter the application workspace:
+
+```sh
+cargo run --manifest-path tools/modular-runtime-probe/Cargo.toml --release
+cargo run --manifest-path tools/modular-runtime-probe/Cargo.toml --release -- setup-2m
+```
+
+Passing unit tests and isolated graph timing does not establish Android deadlines,
+physical audio-device behavior, full spectral latency compensation, or hardware
+reference conformance. See the review for the concrete remaining gate.

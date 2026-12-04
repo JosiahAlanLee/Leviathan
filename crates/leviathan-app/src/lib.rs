@@ -9,6 +9,8 @@ mod cz_ui;
 mod opm_ui;
 mod jungle_ui;
 mod splice_ui;
+mod patch_studio_ui;
+mod patch_host;
 mod export;
 mod export_ui;
 mod heavy;
@@ -260,6 +262,8 @@ struct LeviathanApp {
     opm_ui: opm_ui::OpmUi,
     jungle_ui: jungle_ui::JungleUi,
     splice_ui: splice_ui::SpliceUi,
+    patch_studio_ui: patch_studio_ui::PatchStudioUi,
+    latest_patch_tel: leviathan_dsp::patchbay::PatchTelemetry,
     capture_port: CapturePort,
     rack_panel: rack_ui::RackPanel,
     kit_ui: kit_ui::KitUi,
@@ -414,6 +418,8 @@ impl LeviathanApp {
             opm_ui: opm_ui::OpmUi::default(),
             jungle_ui: jungle_ui::JungleUi::default(),
             splice_ui: splice_ui::SpliceUi::default(),
+            patch_studio_ui: patch_studio_ui::PatchStudioUi::default(),
+            latest_patch_tel: Default::default(),
             capture_port,
             rack_panel: rack_ui::RackPanel::default(),
             kit_ui: kit_ui::KitUi::default(),
@@ -1635,6 +1641,7 @@ impl LeviathanApp {
         let mut instruments = self.instruments.clone();
         instruments.extended_sampler.clone_from(&self.sampler_ui.extended);
         instruments.sampler_window = self.sampler_ui.window;
+        instruments.patch_studio = self.patch_studio_ui.snapshot();
         if let Some(take) = self
             .shader_recording
             .as_ref()
@@ -1673,10 +1680,12 @@ impl LeviathanApp {
         }
     }
 
-    fn install_project(&mut self, project: project::Project) {
+    fn install_project(&mut self, mut project: project::Project) {
         self.project_generation = self.project_generation.wrapping_add(1);
         self.visual_sampler = visual_sampler::VisualSampler::default();
         self.split_undo = None;
+        self.patch_studio_ui.restore(&project.instruments.patch_studio);
+        project.instruments.patch_studio = self.patch_studio_ui.snapshot();
         let prepared = Arc::new(AudioProject::prepare(&project, self.project_generation));
         self.bpm = project.bpm;
         self.master_send = project.master_send;
@@ -1701,6 +1710,7 @@ impl LeviathanApp {
         self.rack_panel.routing_error = false;
         self.routed_byte = None;
         self.latest_shader = shader_bus::Status::default();
+        self.latest_patch_tel = Default::default();
         self.shader_recording = None;
         self.master_meters = MasterMeters::default();
         self.histories = (0..project.patterns.len())
@@ -1789,6 +1799,7 @@ impl eframe::App for LeviathanApp {
                 self.transport_position = telemetry.transport_position;
                 self.routed_byte = telemetry.routed_byte;
                 self.latest_shader = telemetry.shader;
+                self.latest_patch_tel = telemetry.patch;
                 self.echo_timing = telemetry.echo_timing;
                 self.kit_sounding = telemetry.kit_sounding;
                 peaks.merge(telemetry.master);
@@ -1926,6 +1937,9 @@ impl eframe::App for LeviathanApp {
             !modal_open && !ctx.wants_keyboard_input() && !ctx.memory(|m| m.any_popup_open());
         if editor_has_keys {
             self.deck.read_shortcuts(ctx);
+            if self.patch_studio_ui.read_shortcut(ctx) {
+                self.deck = Deck::Grid;
+            }
             tracker_keys::apply_lane_mix_shortcuts(ctx, &mut self.lane_mix);
             match TransportShortcut::read(ctx) {
                 Some(TransportShortcut::Toggle) => self.toggle_playing(),
@@ -2084,6 +2098,9 @@ impl eframe::App for LeviathanApp {
                 self.sound_link.draw_controls(ui);
                 self.bytebus_lan.draw(ui);
                 self.bytebus_studio.draw(ui);
+                if self.patch_studio_ui.draw_toolbar_controls(ui) {
+                    self.deck = Deck::Grid;
+                }
                 ui.separator();
                 if let Some(preview) = preview {
                     if ui
@@ -2170,6 +2187,37 @@ impl eframe::App for LeviathanApp {
             egui::TopBottomPanel::bottom("portrait_note_keys").show(ctx, |ui| {
                 ui.add_enabled_ui(!modal_open, |ui| self.draw_touch_notes(ui, selected, true));
             });
+        }
+
+        if !modal_open {
+            let patch_actions = self.patch_studio_ui.show(
+                ctx,
+                self.playing,
+                self.bpm,
+                &self.latest_patch_tel,
+                &mut self.bytebus_studio,
+            );
+            if patch_actions.entered_right_window {
+                self.deck = Deck::Grid;
+            }
+            if patch_actions.graph_changed {
+                if let Err(error)=leviathan_dsp::patchbay::validate_runtime(&self.patch_studio_ui.graph) {
+                    let reason = patch_studio_ui::describe_runtime_error(&self.patch_studio_ui.graph, &error);
+                    self.patch_studio_ui.graph.enabled=false;
+                    self.patch_studio_ui.status_msg=format!("Graph disabled: {reason}");
+                }
+                self.instruments.patch_studio = self.patch_studio_ui.snapshot();
+                self.send_audio(AudioCommand::SetPatchGraph(self.patch_studio_ui.graph));
+            }
+            if patch_actions.toggle_play {
+                self.toggle_playing();
+            }
+            if patch_actions.play_from_cursor {
+                self.play_from_cursor();
+            }
+            if patch_actions.reset_transport {
+                self.send_audio(AudioCommand::Reset);
+            }
         }
 
         let mut song_action = None;
@@ -3738,5 +3786,19 @@ mod tests {
         assert_eq!(app.patterns[1].rate, PlaybackRate::Half);
         assert_eq!(app.chain.as_slice(), &[0, 1]);
         assert!(!app.playing);
+    }
+
+    #[test]
+    fn patch_editor_project_roundtrip_preserves_graph_and_layout() {
+        let ctx = egui::Context::default();
+        let mut app = offline_app(&ctx);
+        app.patch_studio_ui.layout = patch_studio_ui::PatchLayoutMode::RightWindow;
+        app.patch_studio_ui.graph = leviathan_dsp::patchbay::PatchGraph::preset_genesis_1996_crt();
+        let encoded=project::encode(app.project_snapshot()).unwrap();
+        let decoded=project::decode(&encoded).unwrap();
+        let saved=decoded.instruments.patch_studio;
+        assert_eq!(saved.layout,patch_studio_ui::PatchLayoutMode::RightWindow);
+        assert_eq!((saved.nodes.len(),saved.cables.len()),(3,4));
+        assert!(saved.is_valid());
     }
 }

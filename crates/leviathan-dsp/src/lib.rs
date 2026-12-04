@@ -41,6 +41,9 @@ pub mod sampler;
 pub mod spec;
 mod vast;
 mod vast_k26;
+pub mod seance;
+pub mod bytebus_lab;
+pub mod patchbay;
 pub mod k2000;
 pub mod k2600_kb3;
 mod voice;
@@ -1752,15 +1755,39 @@ impl SynthRack {
             }
         }
 
+        let pre_patch = samples
+            .patch_host
+            .map(|h| h.pre_voice())
+            .unwrap_or_default();
+        let mut patched_cv = *cv;
+        if samples.patch_host.is_some() {
+            for l in 0..NUM_LANES {
+                patched_cv.pitch_v[l] += pre_patch.pitch_add_voct[l];
+                if let Some(go) = pre_patch.gate_override[l] {
+                    patched_cv.gate_v[l] = if go { 10.0 } else { 0.0 };
+                    // The override owns both gate state and retrigger events.
+                    // Do not retain this destination's unrelated tracker rhythm.
+                    let bit = 1 << l;
+                    patched_cv.retrigger_mask = (patched_cv.retrigger_mask & !bit)
+                        | (pre_patch.retrigger_mask & bit);
+                }
+            }
+        }
+        let cv_for_lanes = &patched_cv;
+        let mut lane_pre_fader = [[0.0_f32; 2]; NUM_LANES];
+        let mut kit_sum = [0.0_f32; 2];
+
         for lane in self.render_order {
             let v = &mut self.voices[lane];
             let bit = 1 << lane;
-            let gate = cv.gate_v[lane] > 2.5;
-            let attack = gate && (!v.prev_gate || cv.retrigger_mask & bit != 0);
+            let gate = cv_for_lanes.gate_v[lane] > 2.5;
+            let lane_bus = pre_patch.lane_bytebus[lane].or(bus_word);
+            let lane_frame_byte = pre_patch.lane_bytebus[lane].or(held_byte);
+            let attack = gate && (!v.prev_gate || cv_for_lanes.retrigger_mask & bit != 0);
             let spill = self.spill_lanes & bit != 0 && self.routing.inputs[lane] == LaneInput::Instrument;
             let mut tail = tails.as_deref_mut().filter(|_| spill);
             if attack {
-                v.mixer_lock = cv.mixer_locks[lane];
+                v.mixer_lock = cv_for_lanes.mixer_locks[lane];
                 if let Some(tail) = tail.as_deref_mut() {
                     tail.mask &= !bit;
                     if v.active_machine.is_some_and(|machine| machine != MachineKind::OtisKit) {
@@ -1774,44 +1801,48 @@ impl SynthRack {
                 }
             }
             if let Some(tail) = tail.as_deref_mut().filter(|_| gate) {
-                tail.primary_cv.pitch_v[lane] = cv.pitch_v[lane];
-                tail.primary_cv.locks[lane] = cv.locks[lane];
+                tail.primary_cv.pitch_v[lane] = cv_for_lanes.pitch_v[lane];
+                tail.primary_cv.locks[lane] = cv_for_lanes.locks[lane];
             }
             let mut voice = v.render_capture(
-                cv,
+                cv_for_lanes,
                 lane,
                 &self.lane_patches[lane],
                 self.sample_rate,
                 &self.sample_bank,
-                bus_word,
+                lane_bus,
                 self.voice_calibration,
                 self.note_release_lanes & (1 << lane) != 0,
                 samples,
                 &self.routing,
                 &lane_dry,
-                held_byte,
+                lane_frame_byte,
                 &mut self.kit_voices[lane],
                 &self.kit_slots,
                 self.kit_lanes[lane],
             );
+            if v.active_machine == Some(MachineKind::OtisKit) {
+                kit_sum[0] += voice[0];
+                kit_sum[1] += voice[1];
+            }
             if let Some(tail) = tail.filter(|tail| tail.mask & bit != 0) {
                 let value = tail.voices[lane].render(
                     &tail.cv, lane, &self.lane_patches[lane], self.sample_rate, &self.sample_bank,
-                    samples.extended_sampler, samples.sampler_window, bus_word, self.voice_calibration,
+                    samples.extended_sampler, samples.sampler_window, lane_bus, self.voice_calibration,
                     self.note_release_lanes & bit != 0, None,
                 );
                 voice = voice.map(|sample| sample + value);
             }
             if let Some(sweep) = self.sweeps[lane] {
-                let beat = (cv.run_v > 2.5).then_some(cv.beat);
+                let beat = (cv_for_lanes.run_v > 2.5).then_some(cv_for_lanes.beat);
                 voice = self.sweep_state[lane].step(voice, sweep, beat, self.sample_rate);
             }
 
             // Process the actual stereo lane stream, including capture/routed
             // audio and overlapping release tails. Keep state under mute.
             let splice = self.splice_lanes[lane];
-            if gate && cv.pitch_v[lane].is_finite() {
-                self.splice_note_cvs[lane] = Some(cv.pitch_v[lane]);
+            if gate && cv_for_lanes.pitch_v[lane].is_finite() {
+                self.splice_note_cvs[lane] = Some(cv_for_lanes.pitch_v[lane]);
             }
             if splice.enabled {
                 if let Some(storage) = samples.splice_storage {
@@ -1825,6 +1856,8 @@ impl SynthRack {
                     }
                 }
             }
+
+            lane_pre_fader[lane] = voice;
 
             // Keep the voice running under the mute so it resumes at the same phase.
             v.output_gain = slew(
@@ -1845,6 +1878,24 @@ impl SynthRack {
             lane_dry[lane] = dry;
             lane_send[lane] = send;
             lane_fx[lane] = fx_gain;
+        }
+        // Legacy lane-to-lane sources above see the original immediate dry
+        // tap. Patch audio runs after the lane pass and before summation;
+        // returns are pre-fader replacements, never a second slew.
+        if let Some(host) = samples.patch_host {
+            let original = lane_pre_fader;
+            let aux = host.process_frame(cv,120.0,self.sample_rate,&mut lane_pre_fader,kit_sum,&self.sample_bank,samples.extended_sampler);
+            for lane in self.render_order {
+                if lane_pre_fader[lane] == original[lane] { continue; }
+                let v=&self.voices[lane];
+                let [pan_l,pan_r]=stereo_pan(v.channel.pan);
+                let signal=lane_pre_fader[lane].map(|sample|sample*v.output_gain*v.channel.level*0.45);
+                let dry=[signal[0]*pan_l,signal[1]*pan_r];
+                let send_gain=master_send+v.channel.delay_send*(MAX_SEND-master_send);
+                lane_dry[lane]=dry;
+                lane_send[lane]=dry.map(|sample|sample*send_gain);
+            }
+            dry_mix[0]+=aux[0];dry_mix[1]+=aux[1];
         }
         // Sum in lane order even when a source had to be rendered before its destination.
         for lane in 0..NUM_LANES {
@@ -1887,6 +1938,49 @@ fn lane_target(audible_mask: u8, lane: usize) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn patch_gate_override_owns_retriggers_instead_of_destination_pattern() {
+        use crate::patchbay::{PatchHost, PreVoiceOverrides};
+
+        struct GateOverride { retrigger: bool }
+        impl PatchHost for GateOverride {
+            fn pre_voice(&self) -> PreVoiceOverrides {
+                let mut pre = PreVoiceOverrides::default();
+                pre.gate_override[0] = Some(true);
+                pre.retrigger_mask = u8::from(self.retrigger);
+                pre
+            }
+            fn process_frame(
+                &self, _: &CvFrame, _: f64, _: f32, _: &mut [[f32; 2]; NUM_LANES],
+                _: [f32; 2], _: &sampler::SampleBank, _: Option<&dyn sampler::ExtendedMemory>,
+            ) -> [f32; 2] { [0.0; 2] }
+        }
+
+        let mut patched = SynthRack::new(48_000.0);
+        let mut reference = SynthRack::new(48_000.0);
+        let patch = LanePatch::for_machine(MachineKind::ElectroPerc);
+        patched.set_lane_patch(0, patch);
+        reference.set_lane_patch(0, patch);
+        let mut cv = CvFrame::default();
+        cv.run_v = 10.0;
+        cv.velocity_v[0] = 10.0;
+        let mut energy = 0.0;
+        for frame in 0..1600 {
+            // Destination events must not leak into the patch-owned gate.
+            cv.retrigger_mask = u8::from(frame % 47 == 0);
+            let host = GateOverride { retrigger: frame == 640 };
+            let inputs = CaptureSamples { patch_host: Some(&host), ..Default::default() };
+            let mut expected = cv;
+            expected.gate_v[0] = 10.0;
+            expected.retrigger_mask = u8::from(host.retrigger);
+            let actual = patched.render_session(&cv, &inputs, Some(CaptureTap::Lane(0)));
+            let want = reference.render_session(&expected, &CaptureSamples::default(), Some(CaptureTap::Lane(0)));
+            assert_eq!(actual, want, "frame {frame}");
+            energy += actual.1[0].abs();
+        }
+        assert!(energy > 1.0);
+    }
     use leviathan_core::{EngineConfig, NoteCell, Pattern, TrackerEvaluator};
 
     #[test]
