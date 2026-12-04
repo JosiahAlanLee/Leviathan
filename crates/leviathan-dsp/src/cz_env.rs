@@ -1335,7 +1335,7 @@ pub struct CzChipVoice {
     pub chip: Upd933Core,
     pub env_ctrl: CzEnvController,
     resampler: CzSincResampler,
-    custom_tone: Option<CzTonePatch>,
+    tone_loaded: bool,
     velocity: f32,
     vib_phase: f32,
     note_age_samples: u32,
@@ -1358,7 +1358,7 @@ impl CzChipVoice {
             chip: Upd933Core::new(MASTER_CLOCK_HZ),
             env_ctrl: CzEnvController::new(CzTonePatch::preset(CzPreset::BrassEnsemble)),
             resampler: CzSincResampler::NEW,
-            custom_tone: None,
+            tone_loaded: false,
             velocity: 0.0,
             vib_phase: 0.0,
             note_age_samples: 0,
@@ -1368,11 +1368,9 @@ impl CzChipVoice {
     }
 
     pub fn reset(&mut self) {
-        let saved_tone = self.custom_tone;
         self.chip.reset();
         self.env_ctrl.reset();
         self.resampler.reset();
-        self.custom_tone = saved_tone;
         self.velocity = 0.0;
         self.vib_phase = 0.0;
         self.note_age_samples = 0;
@@ -1383,8 +1381,9 @@ impl CzChipVoice {
     /// Loads or clears a full 8-stage Casio CZ `CzTonePatch` (e.g. from SysEx or
     /// `CzTonePatch::preset(...)`). Passing `None` disables this explicit-tone renderer.
     pub fn set_custom_tone(&mut self, tone: Option<CzTonePatch>) {
-        if self.custom_tone != tone {
-            self.custom_tone = tone;
+        if self.custom_tone() != tone {
+            self.tone_loaded = tone.is_some();
+            if let Some(tone) = tone { self.env_ctrl.tone = tone; }
             self.chip.reset();
             self.env_ctrl.reset();
             self.resampler.reset();
@@ -1394,7 +1393,7 @@ impl CzChipVoice {
 
     #[inline]
     pub const fn custom_tone(&self) -> Option<CzTonePatch> {
-        self.custom_tone
+        if self.tone_loaded { Some(self.env_ctrl.tone) } else { None }
     }
 
     fn write_config(&mut self, reg: u8, value: u16) {
@@ -1449,7 +1448,7 @@ impl CzChipVoice {
     ) -> f32 {
         // The rack selects the reviewed macro voice separately when no tone is loaded.
         let _ = params;
-        let Some(tone) = self.custom_tone else { return 0.0; };
+        let Some(tone) = self.custom_tone() else { return 0.0; };
         self.env_ctrl.semitones_above_c4 = if base_hz > 1.0 {
             12.0 * (super::upd933::fast_log2_f32(base_hz) - 8.031_359_7)
         } else { 0.0 };
