@@ -26,6 +26,33 @@ class StudioTest(unittest.TestCase):
             (root/"io").write_text("bad data\n")
             self.assertEqual(host_pressure(root),dict(cpu=2.34,memory=None,io=None))
 
+    def test_health_probe_is_legacy_size_session_bound_and_rate_limited(self):
+        class Sink:
+            def __init__(self): self.sent=[]
+            def sendto(self,raw,addr): self.sent.append((raw,addr))
+        s=Studio(fixture(),1.)
+        sender=("127.0.0.1",9489)
+        sink=Sink()
+        s.tick(sink,1.)
+        self.assertFalse(any(raw[:4]==b"BBQ1" for raw,_ in sink.sent))
+        s.ingest(Frame(0,1,10,1,0,0).pack(),sender,1.)
+        sink.sent.clear()
+        s.tick(sink,1.1)
+        probes=[(raw,addr) for raw,addr in sink.sent if raw[:4]==b"BBQ1"]
+        self.assertEqual(len(probes),1)
+        raw,addr=probes[0]
+        self.assertEqual(addr,sender)
+        self.assertEqual(len(raw),40)
+        self.assertEqual(raw[4:8],b"\0\0\x01\0")
+        self.assertEqual(int.from_bytes(raw[8:16],"little"),10)
+        self.assertEqual(raw[16:],bytes(24))
+        with self.assertRaises(ValueError):Frame.unpack(raw)
+        sink.sent.clear()
+        s.tick(sink,1.2)
+        self.assertFalse(any(raw[:4]==b"BBQ1" for raw,_ in sink.sent))
+        s.tick(sink,2.2)
+        self.assertFalse(any(raw[:4]==b"BBQ1" for raw,_ in sink.sent)) # expired
+
     def test_health_wire_and_independent_lease(self):
         s=Studio(fixture(),1.)
         sender=("127.0.0.1",9489)
