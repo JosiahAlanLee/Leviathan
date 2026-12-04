@@ -3244,6 +3244,8 @@ mod tests {
             opm.alg = round as u8 % 8;
             opm.ops[1].tl = 8 + round as u8;
             instruments.opm.patches[3] = Some(opm.into());
+            if round % 2 == 1 { instruments.opm.opz_lanes |= 1<<3; }
+            instruments.opm.opz_patches[3] = Some(leviathan_dsp::ym2414::Tx81zCleanPreset::from_index(round as usize).patch().into());
             // Exercise persistent Jungle settings, including dormant lane configuration.
             instruments.jungle.test_cyclic(5);
             instruments.splice.test_enabled(2);
@@ -3430,6 +3432,10 @@ mod tests {
         let mut opm = leviathan_dsp::ym2151::OpmChannelPatch::default();
         opm.alg = 5; opm.fb = 4; opm.ops[1].tl = 15; opm.ops[3].rr = 10;
         project.instruments.opm.patches[3] = Some(opm.into());
+        // Explicit OPZ machine override on the FS77 lane; retain the OPM lane.
+        project.instruments.opm.opz_lanes = 1<<2;
+        project.instruments.opm.opz_patches[2] = Some(leviathan_dsp::ym2414::Tx81zCleanPreset::FixedKnockSub.patch().into());
+        project.patterns[0].lanes[2][2].lock.machine = MachineKind::FourOpFm as i16;
         project.instruments.echo = echo::Params { echo_mix: 0.4, feedback: 0.5, ..echo::Params::default() };
         project.bender_params.feedback = 0.4;
         project
