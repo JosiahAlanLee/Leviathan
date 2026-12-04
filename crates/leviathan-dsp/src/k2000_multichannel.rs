@@ -33,19 +33,24 @@ struct Channel {
     globals: Option<ChannelGlobals>,
     mono: Option<MonoProgram>,
     mono_age: u64,
-    held: [bool; 128],
+    held: [u64; 2],
 }
 impl Default for Channel {
     fn default() -> Self {
         Self {
             controllers: K2000Controllers::default(),
-            globals: None, mono: None, mono_age: 0, held: [false; 128],
+            globals: None, mono: None, mono_age: 0, held: [0; 2],
         }
     }
 }
 impl Channel {
     fn count(&self) -> u8 {
-        self.held.iter().filter(|&&k| k).count().min(127) as u8
+        (self.held[0].count_ones() + self.held[1].count_ones()).min(127) as u8
+    }
+    fn set_held(&mut self, note: u8, down: bool) {
+        let word = (note / 64) as usize;
+        let bit = 1u64 << (note % 64);
+        if down { self.held[word] |= bit; } else { self.held[word] &= !bit; }
     }
 }
 
@@ -121,7 +126,7 @@ impl<const N: usize> MultiChannelPool<N> {
             if s.as_ref().is_some_and(|s| s.channel == channel) { *s = None; }
         }
         let ch = &mut self.channels[channel];
-        ch.held = [false; 128];
+        ch.held = [0; 2];
         if let Some(m) = &mut ch.mono { m.panic(); }
         Ok(())
     }
@@ -143,7 +148,7 @@ impl<const N: usize> MultiChannelPool<N> {
     }
     fn busy(&self, channel: usize) -> bool {
         let ch = &self.channels[channel];
-        ch.held.iter().any(|&v| v) || ch.mono.as_ref().is_some_and(|m| m.held_keys() != 0 || m.active_layers() != 0)
+        (ch.held[0] | ch.held[1]) != 0 || ch.mono.as_ref().is_some_and(|m| m.held_keys() != 0 || m.active_layers() != 0)
             || self.slots.iter().flatten().any(|s| s.channel == channel && s.voice.is_active())
     }
     fn select_poly(&mut self, channel: usize, layers: &[K2000Layer], common: ProgramCommon) -> Result<(), ChannelError> {
@@ -271,7 +276,7 @@ impl<const N: usize> MultiChannelPool<N> {
         self.start_poly(channel, &program.layers, program.common, note, velocity)
     }
     fn start_poly(&mut self, channel: usize, layers: &[K2000Layer], common: ProgramCommon, note: u8, velocity: u8) -> Result<Allocation, ChannelError> {
-        self.channels[channel].held[note as usize] = true;
+        self.channels[channel].set_held(note, true);
         self.age = self.age.wrapping_add(1);
         let mut protected = [false; N];
         let mut result = Allocation::default();
@@ -320,7 +325,7 @@ impl<const N: usize> MultiChannelPool<N> {
             if m.selected_key().is_some() && before != m.selected_key() { return Ok(self.admit_mono(channel)); }
             return Ok(Allocation::default());
         }
-        ch.held[note as usize] = false;
+        ch.set_held(note, false);
         let ctl = ch.controllers;
         for s in self.slots.iter_mut().flatten().filter(|s| s.channel == channel && s.note == note && s.gate) {
             s.gate = false;
@@ -408,7 +413,7 @@ mod tests {
         let mut pool = MultiChannelPool::<6>::new(48000.0);
         let mut p = K2000Program::default();
         p.common.flags |= ProgramCommon::FLAG_GLOBALS;
-        p.layers[0].lfos[1].phase = 64;
+        p.layers[0].lfos[1] = LfoSpec { min_rate: encode_lfo_rate_hz(5.0), max_rate: encode_lfo_rate_hz(5.0), rate_ctl: ControlSource::Off, shape: LfoShape::Sine, phase: 64 };
         pool.select_program(0, &p).unwrap();
         for _ in 0..32 { pool.render_frame(None, None, None); }
         pool.select_program(1, &p).unwrap();
@@ -429,6 +434,7 @@ mod tests {
         assert!(b.gate && !b.voice.layers[0].sostenuto_held);
         assert!(c.gate && !c.voice.layers[0].sostenuto_held);
         assert_eq!(a.voice.global.lfo2_out, c.voice.global.lfo2_out);
+        assert_ne!(a.voice.global.lfo2_out, b.voice.global.lfo2_out);
         assert!(!pool.controllers(1).unwrap().sostenuto());
     }
     #[test]
