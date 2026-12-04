@@ -1,15 +1,16 @@
 # Clean-Room Specification & Provenance Boundary
 
-Leviathan is authored under the `BSD-3-Clause` license using a clean-room boundary:
+Leviathan is licensed under `BSD-3-Clause`. This document gives the clean-room rules and records permitted source adaptations.
 
-1. **Permitted Normative Inputs (`BSD-3-Clause`):**
+1. **Permitted Inputs**
    - Score v3 structure, `1/4x`–`8x` pattern timing, `lowbias32` (`0x7feb352d` / `0x846ca68b`, salt `0x70726f62`), and `FILL` semantics as documented in `JosiahAlanLee/Gorgon/spec/`.
    - Control Voltage equations (`1V/oct` pitch with `pitch_zero = 60` or `48`, `Clock`, `Reset`, `Run`, `Gate`, `Velocity`, `5V`/`10V` automation, and `-5V..+5V` bipolar `roll`).
    - 9-channel `0V`/`10V` `ByteBus` word/clock encoding and the `336`-byte `GORGSND1` (`VERSION = 2`) shared-memory packet layout.
+   - The ES5505 datasheet and the two BSD-3-Clause MAME files named in section 7 are permitted for the ES5505 chip core. Those two files are the only permitted MAME inputs.
 
 2. **Excluded Source Material:**
    - Zero source files, functions, or expressions are copied or translated from `AGPL-3.0-or-later` (`hydrapy`) or `GPL-3.0` (`VCV Rack` / `vcv/adapter`) repositories.
-   - All Rust synthesis voices (`leviathan-dsp`), shader sources (`leviathan-gpu`), and native UI/audio shells (`leviathan-app`) are original clean-room implementations.
+   - The tracker synthesis voices (`leviathan-dsp`), shader sources (`leviathan-gpu`), and native UI/audio shells (`leviathan-app`) are original clean-room implementations.
 
 3. **Wave 5 DSP Provenance**
    - PERC and WEST use the roadmap's behavioral descriptions, original oscillator and envelope equations, and Leviathan's existing DSP primitives. OTIS generates its own single-cycle tables from Fourier coefficients at compile time.
@@ -31,5 +32,5 @@ Leviathan is authored under the `BSD-3-Clause` license using a clean-room bounda
    - OtisKit uses the published one-shot, slot addressing and pitch-rate behaviors, with Leviathan's own tracker note map. The factory kit is generated from original sine and noise envelopes. REWORK uses the documented grain scatter and seam behaviors with a shared grain schedule for stereo.
 
 7. **Register-Level ES5505 ("OTIS") Core (`crates/leviathan-dsp/src/es5505.rs`)**
-   - **Proposed provenance, awaiting Josiah's approval before publication.** The standalone ES5505 core uses the [Ensoniq ES5505 hardware datasheet](https://www.dosdays.co.uk/media/ensoniq/es5505%20-%20OTIS.pdf) and Aaron Giles's BSD-3-Clause MAME behavioral reference [`es5506.cpp`](https://github.com/mamedev/mame/blob/20d278a27f121c8ef0ca561622267775fa9cab9d/src/devices/sound/es5506.cpp) and [`es5506.h`](https://github.com/mamedev/mame/blob/20d278a27f121c8ef0ca561622267775fa9cab9d/src/devices/sound/es5506.h). The module retains the upstream copyright attribution and license terms.
-   - `ActResampler` shares Leviathan's compile-time polyphase windowed-sinc table, moved from `otis_kit.rs` to `polyphase.rs`. The proposal includes no GPL or AGPL source and no Ensoniq OS, TransWave, or ESP ROM binaries.
+   - The ES5505 chip core is a Rust adaptation of MAME's [`src/devices/sound/es5506.cpp`](https://github.com/mamedev/mame/blob/20d278a27f121c8ef0ca561622267775fa9cab9d/src/devices/sound/es5506.cpp) and [`src/devices/sound/es5506.h`](https://github.com/mamedev/mame/blob/20d278a27f121c8ef0ca561622267775fa9cab9d/src/devices/sound/es5506.h) (BSD-3-Clause, copyright Aaron Giles), informed by the [Ensoniq ES5505 hardware datasheet](https://www.dosdays.co.uk/media/ensoniq/es5505%20-%20OTIS.pdf). The adapted source retains the upstream copyright notice and full license.
+   - `ActResampler` reuses Leviathan's polyphase windowed-sinc kernels from `otis_kit.rs`, now shared through `polyphase.rs`, and the DC blocker from `esp.rs`. The module includes no Ensoniq OS, TransWave, or ESP ROM binaries.

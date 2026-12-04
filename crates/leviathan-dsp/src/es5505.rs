@@ -1,5 +1,7 @@
-// SPDX-License-Identifier: BSD-3-Clause
-// Portions derived from MAME es5506.cpp and es5506.h.
+// The ES5505 chip core is adapted from MAME's src/devices/sound/es5506.cpp
+// and src/devices/sound/es5506.h.
+//
+// BSD 3-Clause License
 // Copyright (c) Aaron Giles
 //
 // Redistribution and use in source and binary forms, with or without
@@ -26,6 +28,9 @@
 // CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
 // OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 // OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+// SPDX-License-Identifier: BSD-3-Clause
+// Copyright (c) 2026, Josiah Alan Lee
 
 //! Register-level Ensoniq ES5505 ("OTIS") core and dynamic ACT resampler.
 

@@ -1,6 +1,6 @@
 # Leviathan
 
-A native, single-binary audio/visual tracker workstation written in clean-room Rust (`BSD-3-Clause`).
+A native, single-binary audio/visual tracker workstation written in Rust (`BSD-3-Clause`).
 
 Leviathan consolidates deterministic Score v3 sequencing, sample-accurate modular CV/ByteBus generation, internal zero-allocation synthesis, GPU ping-pong shader feedback (`wgpu`), and an immediate-mode tracker UI (`egui`) into a single reproducible Cargo workspace—eliminating cross-process interpreter, browser, and legacy OpenGL seams.
 
@@ -199,6 +199,6 @@ cargo run --release -p leviathan-app
 - [ROADMAP.md](ROADMAP.md) — completed milestones (`M1`..`M9`) and completed Wave 1–2 workstreams (`T1`..`T10`) with owned files and acceptance criteria.
 - [AGENTS.md](AGENTS.md) — architectural invariants, `#![no_std]` / lock-free RT audio rules, and pinned crate API notes (`eframe 0.31`, `cpal 0.17`, `midir 0.11`) for coordinating work across coding assistants.
 
-## Clean-Room Provenance
+## Source Provenance
 
-See [CLEANROOM.md](CLEANROOM.md). Leviathan implements the public `BSD-3-Clause` normative specifications from `Gorgon/spec` without incorporating `AGPL-3.0` or `GPL-3.0` source code.
+Leviathan implements the public `BSD-3-Clause` normative specifications from `Gorgon/spec` and includes an attributed ES5505 chip core adapted from two BSD-3-Clause MAME files. [Source policy and attribution](CLEANROOM.md)

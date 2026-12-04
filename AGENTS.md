@@ -7,6 +7,7 @@ This guide defines architectural invariants, clean-room licensing rules, pinned 
 - **License**: Everything in this repository is licensed under `BSD-3-Clause` (see [LICENSE](LICENSE) and [CLEANROOM.md](CLEANROOM.md)).
 - **Strict Clean-Room Boundary**:
   - **Allowed**: Public `BSD-3-Clause` normative specifications from `Gorgon/spec` (Score v3 timing, `lowbias32` constant math, `1V/oct` CV conventions, 9-channel `0V`/`10V` ByteBus semantics, and the 336-byte `#[repr(C)]` `SoundLinkPacket` wire layout).
+  - **ES5505**: [CLEANROOM.md](CLEANROOM.md) lists the datasheet and the two BSD-3-Clause MAME files permitted for the ES5505 chip core and documents the attribution.
   - **Strictly Forbidden**: Never copy, translate, or adapt source code from `AGPL-3.0` (`hydrapy`) or `GPL-3.0` (`VCV Rack` or `vcv/adapter`) codebases.
 
 ## 2. Hexagonal Crate Boundaries
