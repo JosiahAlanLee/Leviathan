@@ -6,6 +6,7 @@ mod byte_route;
 mod captured;
 mod cz;
 pub mod dac;
+pub mod upd933;
 pub mod es5505;
 pub mod fm;
 pub mod esp;
@@ -398,6 +399,10 @@ struct VoiceState {
     capture: captured::Playback,
     capture_gain: f32,
     cz: cz::Voice,
+    cz_chip_voice: upd933::CzChipVoice,
+    cz_chip_dac_stage: dac::DacStage,
+    cz_chip_dac: dac::ConverterProfile,
+    cz_chip: bool,
     pvx: pvx::Voice,
     vast: vast::Voice,
     vast_k26: vast_k26::Voice,
@@ -439,6 +444,10 @@ impl Default for VoiceState {
             capture: captured::Playback::default(),
             capture_gain: 0.0,
             cz: cz::Voice::default(),
+            cz_chip_voice: upd933::CzChipVoice::new(),
+            cz_chip_dac_stage: dac::DacStage::default(),
+            cz_chip_dac: dac::ConverterProfile::Bypass,
+            cz_chip: false,
             pvx: pvx::Voice::default(),
             vast: vast::Voice::default(),
             vast_k26: vast_k26::Voice::default(),
@@ -472,6 +481,8 @@ impl VoiceState {
         self.capture = captured::Playback::default();
         self.capture_gain = 0.0;
         self.cz = cz::Voice::default();
+        self.cz_chip_voice.reset();
+        self.cz_chip_dac_stage = dac::DacStage::default();
         self.pvx = pvx::Voice::default();
         self.vast.reset();
         self.vast_k26.reset();
@@ -539,9 +550,20 @@ impl VoiceState {
                 }
             });
             return match active {
-                MachineKind::CzPhaseDist => self.cz.step(
-                    hz, sample_rate, gate, trigger, &params, &mut self.rng, calibrated,
-                ),
+                MachineKind::CzPhaseDist => {
+                    if self.cz_chip {
+                        let raw = self.cz_chip_voice.step(
+                            hz, sample_rate, gate, trigger, &params, &mut self.rng, calibrated,
+                        );
+                        if self.cz_chip_dac == dac::ConverterProfile::Bypass {
+                            raw
+                        } else {
+                            self.cz_chip_dac_stage.step(raw, sample_rate, self.cz_chip_dac, 0.0)
+                        }
+                    } else {
+                        self.cz.step(hz, sample_rate, gate, trigger, &params, &mut self.rng, calibrated)
+                    }
+                }
                 MachineKind::PolivoksSub => {
                     self.pvx
                         .step(hz, sample_rate, trigger, &params, &mut self.rng)
@@ -974,6 +996,8 @@ pub struct SynthRack {
     spill_epoch: u64,
     bbus_grit_lanes: u8,
     alias_grit_lanes: u8,
+    cz_chip_lanes: u8,
+    cz_chip_dac: dac::ConverterProfile,
     otis_warm_tables: bool,
     routing: RackRouting,
     render_order: [usize; NUM_LANES],
@@ -1009,6 +1033,8 @@ impl SynthRack {
             spill_epoch: 0,
             bbus_grit_lanes: 0,
             alias_grit_lanes: 0,
+            cz_chip_lanes: 0,
+            cz_chip_dac: dac::ConverterProfile::Bypass,
             otis_warm_tables: true,
             routing: RackRouting::default(),
             render_order: core::array::from_fn(|lane| lane),
@@ -1181,12 +1207,50 @@ impl SynthRack {
         self.alias_grit_lanes
     }
 
+    /// Opt in to native 40 kHz integer CZPD rendering on selected lanes.
+    /// Changing modes resets the CZ voice and retriggers a held CZ note on
+    /// the next render; it is not a seamless crossfade.
+    pub fn set_cz_chip_lanes(&mut self, lanes: u8) {
+        self.cz_chip_lanes = lanes & ALL_LANES_AUDIBLE;
+        self.apply_lane_flags();
+    }
+
+    pub fn cz_chip_lanes(&self) -> u8 {
+        self.cz_chip_lanes
+    }
+
+    /// Optional host-rate converter coloration for integer CZPD lanes.
+    pub fn set_cz_chip_dac(&mut self, profile: dac::ConverterProfile) {
+        self.cz_chip_dac = profile;
+        self.apply_lane_flags();
+    }
+
+    pub fn cz_chip_dac(&self) -> dac::ConverterProfile {
+        self.cz_chip_dac
+    }
+
     fn apply_lane_flags(&mut self) {
         for (lane, voice) in self.voices.iter_mut().enumerate() {
             let oversample = self.alias_grit_lanes & (1 << lane) == 0;
             if voice.oversample != oversample {
                 voice.decimator = oversample::Decimator4::default();
                 voice.oversample = oversample;
+            }
+            let cz_chip = self.cz_chip_lanes & (1 << lane) != 0;
+            if voice.cz_chip != cz_chip {
+                voice.cz = cz::Voice::default();
+                voice.cz_chip_voice.reset();
+                voice.cz_chip_dac_stage = dac::DacStage::default();
+                voice.cz_chip = cz_chip;
+                if voice.active_machine == Some(MachineKind::CzPhaseDist) {
+                    // The destination voice has no velocity/envelope yet.
+                    // Force a fresh trigger if the gate is still high.
+                    voice.prev_gate = false;
+                }
+            }
+            if voice.cz_chip_dac != self.cz_chip_dac {
+                voice.cz_chip_dac_stage = dac::DacStage::default();
+                voice.cz_chip_dac = self.cz_chip_dac;
             }
             voice.bbus_grit = self.bbus_grit_lanes & (1 << lane) != 0;
             voice.otis_warm_tables = self.otis_warm_tables;
@@ -2107,6 +2171,101 @@ mod tests {
             rack.voices[2].active_machine,
             Some(MachineKind::VastFunSynth)
         );
+    }
+
+    #[test]
+    fn cz_chip_lanes_render_ratchets_and_preserve_legacy_float_when_disabled() {
+        let mut pattern = Pattern::default();
+        pattern.lanes[0][0] = NoteCell {
+            active: true,
+            midi: 69,
+            velocity: 127,
+            gate_fraction: 0.8,
+            retrig: 4,
+            ..NoteCell::default()
+        };
+        let mut patch = LanePatch::for_machine(MachineKind::CzPhaseDist);
+        patch.params[3] = 0.0;
+        let render_lane0 = |chip_mask: u8, dac_profile: dac::ConverterProfile| {
+            let mut evaluator = TrackerEvaluator::new(EngineConfig {
+                bpm: 120.0,
+                ..EngineConfig::default()
+            });
+            evaluator.playing = true;
+            let mut rack = SynthRack::new(48_000.0);
+            rack.set_lane_patch(0, patch);
+            rack.set_cz_chip_lanes(chip_mask);
+            rack.set_cz_chip_dac(dac_profile);
+            let mut peaks = [0.0_f32; 4];
+            let mut stems = [[0.0; 2]; NUM_LANES];
+            let mut attacks = 0usize;
+            let mut samples = std::vec::Vec::with_capacity(6_000);
+            for _ in 0..6_000 {
+                let cv = evaluator.step_sample(&pattern);
+                if cv.retrigger_mask & 1 != 0 {
+                    attacks += 1;
+                    assert!(attacks <= peaks.len());
+                }
+                rack.render_stereo_with_stems(&cv, &mut stems);
+                samples.push(stems[0][0]);
+                if attacks > 0 {
+                    peaks[attacks - 1] = peaks[attacks - 1]
+                        .max(stems[0][0].abs())
+                        .max(stems[0][1].abs());
+                }
+            }
+            assert_eq!(attacks, 4);
+            (peaks, samples)
+        };
+        let (_, float_baseline) = render_lane0(0, dac::ConverterProfile::Bypass);
+        let (chip_peaks, chip_audio) = render_lane0(1, dac::ConverterProfile::Bypass);
+        let (companded_peaks, companded_audio) = render_lane0(
+            1,
+            dac::ConverterProfile::CzProvisional {
+                range: dac::CzRange::Syllabic,
+                track: 0.4,
+            },
+        );
+        assert!(chip_peaks.into_iter().all(|p| p > 0.04), "{chip_peaks:?}");
+        assert!(companded_peaks.into_iter().all(|p| p > 0.04), "{companded_peaks:?}");
+        assert_ne!(float_baseline, chip_audio);
+        assert_ne!(chip_audio, companded_audio);
+
+        let mut evaluator = TrackerEvaluator::new(EngineConfig {
+            bpm: 120.0,
+            ..EngineConfig::default()
+        });
+        evaluator.playing = true;
+        let mut rack = SynthRack::new(48_000.0);
+        rack.set_lane_patch(0, patch);
+        rack.set_cz_chip_lanes(1);
+        rack.set_cz_chip_lanes(0);
+        let mut stems = [[0.0; 2]; NUM_LANES];
+        let restored: std::vec::Vec<f32> = (0..6_000)
+            .map(|_| {
+                let cv = evaluator.step_sample(&pattern);
+                rack.render_stereo_with_stems(&cv, &mut stems);
+                stems[0][0]
+            })
+            .collect();
+        assert_eq!(float_baseline, restored);
+    }
+
+    #[test]
+    fn cz_chip_toggle_rearms_a_held_cz_gate_only() {
+        let mut rack = SynthRack::new(48_000.0);
+        rack.voices[0].active_machine = Some(MachineKind::CzPhaseDist);
+        rack.voices[0].prev_gate = true;
+        rack.voices[1].prev_gate = true;
+        rack.set_cz_chip_lanes(0b11);
+        assert!(!rack.voices[0].prev_gate);
+        assert!(rack.voices[1].prev_gate);
+        rack.voices[0].prev_gate = true;
+        rack.set_cz_chip_lanes(0b11);
+        assert!(rack.voices[0].prev_gate);
+        rack.set_cz_chip_lanes(0);
+        assert!(!rack.voices[0].prev_gate);
+        assert!(rack.voices[1].prev_gate);
     }
 
     #[test]
