@@ -9,7 +9,7 @@ import tempfile
 import unittest
 from bytebus_lan import Frame
 from bytebus_control import Health, UNKNOWN32, UNKNOWN64
-from bytebus_studio import Studio, validate, atomic_json, load
+from bytebus_studio import Studio, validate, atomic_json, load, host_pressure
 
 def fixture():
     return dict(version=1, revision=1, name="Test", bind="127.0.0.1:9488",
@@ -17,6 +17,15 @@ def fixture():
                 routes=[dict(source=1,destination=2,operation="identity",mask=255)])
 
 class StudioTest(unittest.TestCase):
+    def test_kernel_pressure_unavailable_and_valid(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            self.assertEqual(host_pressure(root),dict(cpu=None,memory=None,io=None))
+            (root/"cpu").write_text("some avg10=2.34 avg60=1.01 avg300=0.20 total=8\n")
+            (root/"memory").write_text("some avg10=nan avg60=0.00\n")
+            (root/"io").write_text("bad data\n")
+            self.assertEqual(host_pressure(root),dict(cpu=2.34,memory=None,io=None))
+
     def test_health_wire_and_independent_lease(self):
         s=Studio(fixture(),1.)
         sender=("127.0.0.1",9489)
