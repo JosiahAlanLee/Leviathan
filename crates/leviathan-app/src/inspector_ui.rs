@@ -43,6 +43,7 @@ pub fn draw_step(
     current_cell: NoteCell,
     lane_patch: &LanePatch,
     kit_curve: leviathan_dsp::otis_kit::VelocityCurve,
+    native_fm: bool,
 ) -> Option<NoteCell> {
     let mut edit_cell = current_cell;
     let mut cell_dirty = false;
@@ -189,6 +190,10 @@ pub fn draw_step(
             })
             .inner;
     }
+    if native_fm && spec.kind == MachineKind::FourOpFm {
+        ui.label("Native OPM uses the lane's register patch. Legacy timbre locks are inactive; machine and mixer locks still work.");
+        return cell_dirty.then_some(edit_cell);
+    }
     let base_params = lane_patch.step_base_params(spec.kind);
     for (slot, &base) in base_params.iter().enumerate() {
         ui.horizontal_wrapped(|ui| {
@@ -332,14 +337,14 @@ mod tests {
                 let mut patch = LanePatch::for_machine(MachineKind::OtisTwin);
                 patch.params[param_ui::MODE_GRIT_SLOT] = 0.28;
                 let saved = patch;
-                assert!(!crate::locks_ui::draw_lane_patch_inspector(ui, 2, &mut patch, false));
+                assert!(!crate::locks_ui::draw_lane_patch_inspector(ui, 2, &mut patch, false, true));
                 assert_eq!(patch, saved);
                 assert!(draw_step(ui, 1, 4, cell, &patch, Default::default()).is_none());
                 let mut locked = cell;
                 locked.lock.machine = MachineKind::OtisTwin as i16;
                 locked.lock.mask = 1 << param_ui::MODE_GRIT_SLOT;
                 locked.lock.values[param_ui::MODE_GRIT_SLOT] = 0.669_999_96;
-                assert!(draw_step(ui, 2, 5, locked, &LanePatch::default(), Default::default()).is_none());
+                assert!(draw_step(ui, 2, 5, locked, &LanePatch::default(), Default::default(), true).is_none());
                 locked.lock.machine = MachineKind::OtisKit as i16;
                 locked.velocity = 110;
                 assert!(draw_step(ui, 2, 6, locked, &LanePatch::default(), Default::default()).is_none());
