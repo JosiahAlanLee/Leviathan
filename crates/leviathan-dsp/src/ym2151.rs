@@ -1890,27 +1890,33 @@ pub struct OpmChannelPatch {
 
 impl Default for OpmChannelPatch {
     fn default() -> Self {
-        let mut mod_op = OpmOperatorPatch::default();
-        mod_op.tl = 24;
-        mod_op.mul = 2;
-        mod_op.d1r = 12;
-        mod_op.d1l = 4;
-        let mut silent_op = OpmOperatorPatch::default();
-        silent_op.tl = 127;
-        let carrier = OpmOperatorPatch::default();
+        // Original, explicitly register-programmed dual-pair starting patch.
+        // Not a factory voice or a match to the old Leviathan macros.
+        let mut m1 = OpmOperatorPatch::default();
+        m1.tl = 36; m1.mul = 2; m1.d1r = 14; m1.d1l = 6; m1.rr = 8;
+        let mut c1 = OpmOperatorPatch::default();
+        c1.tl = 6; c1.d1r = 9; c1.d1l = 3; c1.rr = 8;
+        let mut m2 = OpmOperatorPatch::default();
+        m2.tl = 42; m2.mul = 1; m2.d1r = 12; m2.d1l = 5; m2.rr = 8;
+        let mut c2 = OpmOperatorPatch::default();
+        c2.tl = 12; c2.d1r = 8; c2.d1l = 2; c2.rr = 8;
         Self {
-            alg: 4,
-            fb: 3,
-            pms: 0,
-            ams: 0,
-            lfo_freq: 0,
-            amd: 0,
-            pmd: 0,
-            lfo_wave: 0,
-            noise_enable: false,
-            noise_freq: 0,
-            ops: [mod_op, silent_op, mod_op, carrier],
+            alg: 4, fb: 2, pms: 0, ams: 0, lfo_freq: 0, amd: 0, pmd: 0,
+            lfo_wave: 0, noise_enable: false, noise_freq: 0,
+            ops: [m1, c1, m2, c2],
         }
+    }
+}
+
+
+impl OpmChannelPatch {
+    /// Validate explicit editor and project data rather than silently masking it.
+    pub fn is_valid(&self) -> bool {
+        self.alg <= 7 && self.fb <= 7 && self.pms <= 7 && self.ams <= 3
+        && self.amd <= 127 && self.pmd <= 127 && self.lfo_wave <= 3 && self.noise_freq <= 31
+        && self.ops.iter().all(|op| op.dt1 <= 7 && op.mul <= 15 && op.tl <= 127
+            && op.ks <= 3 && op.ar <= 31 && op.d1r <= 31 && op.dt2 <= 3
+            && op.d2r <= 31 && op.d1l <= 15 && op.rr <= 15)
     }
 }
 
