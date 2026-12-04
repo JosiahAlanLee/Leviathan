@@ -4,6 +4,7 @@
 
 This candidate integrates the two Rust engines submitted in
 `apply_leviathan_bessel_beater_percussion.py` into current main, based on `e7f9966`.
+Implementation: [`3d73031`](https://github.com/JosiahAlanLee/Leviathan/commit/3d730313a4807502cc67a418332586856ba8e0e0).
 It includes PERC lane backends, Modular Studio nodes, persistent editors, project
 validation and native WAV integration. Existing projects select Classic PERC
 unless their percussion configuration explicitly selects a new backend. No new
