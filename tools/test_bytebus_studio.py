@@ -8,7 +8,8 @@ import time
 import tempfile
 import unittest
 from bytebus_lan import Frame
-from bytebus_studio import Studio, validate, atomic_json, load
+from bytebus_control import Health, UNKNOWN32, UNKNOWN64
+from bytebus_studio import Studio, validate, atomic_json, load, host_pressure
 
 def fixture():
     return dict(version=1, revision=1, name="Test", bind="127.0.0.1:9488",
@@ -16,6 +17,77 @@ def fixture():
                 routes=[dict(source=1,destination=2,operation="identity",mask=255)])
 
 class StudioTest(unittest.TestCase):
+    def test_kernel_pressure_unavailable_and_valid(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            self.assertEqual(host_pressure(root),dict(cpu=None,memory=None,io=None))
+            (root/"cpu").write_text("some avg10=2.34 avg60=1.01 avg300=0.20 total=8\n")
+            (root/"memory").write_text("some avg10=nan avg60=0.00\n")
+            (root/"io").write_text("bad data\n")
+            self.assertEqual(host_pressure(root),dict(cpu=2.34,memory=None,io=None))
+
+    def test_health_probe_is_legacy_size_session_bound_and_rate_limited(self):
+        class Sink:
+            def __init__(self): self.sent=[]
+            def sendto(self,raw,addr): self.sent.append((raw,addr))
+        s=Studio(fixture(),1.)
+        sender=("127.0.0.1",9489)
+        sink=Sink()
+        s.tick(sink,1.)
+        self.assertFalse(any(raw[:4]==b"BBQ1" for raw,_ in sink.sent))
+        s.ingest(Frame(0,1,10,1,0,0).pack(),sender,1.)
+        sink.sent.clear()
+        s.tick(sink,1.1)
+        probes=[(raw,addr) for raw,addr in sink.sent if raw[:4]==b"BBQ1"]
+        self.assertEqual(len(probes),1)
+        raw,addr=probes[0]
+        self.assertEqual(addr,sender)
+        self.assertEqual(len(raw),40)
+        self.assertEqual(raw[4:8],b"\0\0\x01\0")
+        self.assertEqual(int.from_bytes(raw[8:16],"little"),10)
+        self.assertEqual(raw[16:],bytes(24))
+        with self.assertRaises(ValueError):Frame.unpack(raw)
+        sink.sent.clear()
+        s.tick(sink,1.2)
+        self.assertFalse(any(raw[:4]==b"BBQ1" for raw,_ in sink.sent))
+        s.tick(sink,2.2)
+        self.assertFalse(any(raw[:4]==b"BBQ1" for raw,_ in sink.sent)) # expired
+
+    def test_health_wire_and_independent_lease(self):
+        s=Studio(fixture(),1.)
+        sender=("127.0.0.1",9489)
+        f=Health(1,3,1,10,1,1000,4,UNKNOWN64,UNKNOWN64,UNKNOWN32,UNKNOWN32)
+        raw=f.pack()
+        self.assertEqual(len(raw),64)
+        self.assertEqual(raw[:8],b"BBC1\x01\x03\x01\x00")
+        self.assertEqual(raw[40:],b"\xff"*24)
+        self.assertEqual(Health.unpack(raw),f)
+        for invalid in (raw[:-1],raw+b"\0",raw[:5]+b"\x80"+raw[6:]):
+            with self.assertRaises(ValueError):Health.unpack(invalid)
+        s.ingest(raw,sender,1.)
+        self.assertIsNone(s.status(1.)["nodes"][0]["health"])
+        s.ingest(Frame(0,1,10,1,0,0).pack(),sender,1.)
+        s.ingest(raw,("127.0.0.1",9491),1.1)
+        self.assertIsNone(s.status(1.1)["nodes"][0]["health"])
+        s.ingest(raw,sender,1.1)
+        h=s.status(1.1)["nodes"][0]["health"]
+        self.assertTrue(h["online"]);self.assertTrue(h["remote_valid"])
+        self.assertIsNone(h["callbacks"]);self.assertEqual(h["received"],4)
+        self.assertEqual(s.word(2,1.1),0)
+        s.ingest(raw,sender,1.6)
+        self.assertAlmostEqual(s.status(1.6)["nodes"][0]["health"]["age_ms"],500,delta=1)
+        self.assertIsNone(s.word(2,1.8)) # health never renews musical state
+        self.assertFalse(s.status(4.2)["nodes"][0]["health"]["online"])
+        s.ingest(Frame(1,1,11,1,0,0).pack(),sender,4.3)
+        self.assertIsNone(s.status(4.3)["nodes"][0]["health"])
+        s.ingest(raw,sender,4.4) # retired session
+        self.assertIsNone(s.status(4.4)["nodes"][0]["health"])
+        f2=Health(3,1,1,11,1,2000,7,123,2,1,900)
+        s.ingest(f2.pack(),sender,4.4)
+        h=s.status(4.4)["nodes"][0]["health"]
+        self.assertEqual((h["client"],h["callbacks"],h["deadline_misses"],h["xruns"],h["load_p99_permille"]),("Leviathan Droid",123,2,1,900))
+        self.assertEqual(s.word(2,4.4),1)
+
     def test_validation(self):
         for change in (lambda d:d["routes"].append(dict(d["routes"][0])),
                        lambda d:d["routes"][0].update(source=2),
@@ -96,6 +168,7 @@ class StudioTest(unittest.TestCase):
                     self.assertIsNone(process.poll(),"Relay process exited")
                     sequence+=1
                     a.sendto(Frame(0,1,101,sequence,0,sequence).pack(),addr)
+                    a.sendto(Health(1,1,1,101,sequence,sequence,0,UNKNOWN64,UNKNOWN64,UNKNOWN32,UNKNOWN32).pack(),addr)
                     c.sendto(Frame(165,3,303,sequence,0,sequence).pack(),addr)
                     try:
                         wire,origin=b.recvfrom(41)
@@ -108,7 +181,7 @@ class StudioTest(unittest.TestCase):
                         state=load(status)
                     except (OSError,ValueError):
                         continue
-                    if state["revision"]==revision and bool(state["error"])==expect_error:
+                    if state["revision"]==revision and bool(state["error"])==expect_error and state["nodes"][0]["health"] is not None:
                         return frame
                 self.fail(f"Relay did not produce expected word {wanted}, revision {revision}")
             try:

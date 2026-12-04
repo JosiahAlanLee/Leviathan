@@ -6,9 +6,11 @@ import os
 from pathlib import Path
 import secrets
 import socket
+import struct
 import tempfile
 import time
 from bytebus_lan import Frame, Receiver, endpoint, MAX, PERIOD
+from bytebus_control import Health, HealthReceiver, SIZE as HEALTH_SIZE
 
 MAX_NODES = 32
 MAX_FILE = 262144
@@ -76,10 +78,27 @@ def atomic_json(path, data):
         if os.path.exists(temp):
             os.unlink(temp)
 
+def host_pressure(root=Path("/proc/pressure")):
+    """Linux kernel PSI avg10 percentages, relay host only; unavailable is null."""
+    pressure = {}
+    for resource in ("cpu", "memory", "io"):
+        try:
+            with (root / resource).open("r", encoding="ascii") as f:
+                lines = f.read(4096).splitlines()
+            line = next(row for row in lines if row.startswith("some "))
+            value = float(next(field[6:] for field in line.split() if field.startswith("avg10=")))
+            pressure[resource] = value if 0.0 <= value <= 100.0 else None
+        except (OSError, ValueError, StopIteration, UnicodeError):
+            pressure[resource] = None
+    return pressure
+
 class Ingress:
     def __init__(self, node):
         self.node = node
         self.receiver = Receiver(node["tx"])
+        self.health = HealthReceiver()
+        self.health_rejected = 0
+        self.next_health_probe = 0.0
         self.accepted = self.gaps = self.rejected = 0
     def accept(self, frame, now):
         old = self.receiver.last
@@ -131,6 +150,15 @@ class Studio:
         self.by_wire = {(n["address"], n["tx"]): inputs[i] for i,n in nodes.items()}
         self.revision, self.name, self.error = data["revision"], data["name"], None
     def ingest(self, raw, sender, now):
+        if raw[:4] == b"BBC1":
+            try:
+                health = Health.unpack(raw)
+            except ValueError:
+                return
+            target = self.by_wire.get((sender, health.stream))
+            if target and not target.health.accept(health, target.receiver, now):
+                target.health_rejected += 1
+            return
         try:
             frame = Frame.unpack(raw)
         except ValueError:
@@ -161,6 +189,18 @@ class Studio:
                 output.sent += 1
             except OSError:
                 output.errors += 1
+        # 40-byte probe is safe for legacy peers (they ignore the magic).
+        # Only query endpoints with a live BBL1 session. Never forward it.
+        for src in self.inputs.values():
+            rec = src.receiver
+            if rec.last is None or rec.at is None or now-rec.at >= .75 or now < src.next_health_probe:
+                continue
+            src.next_health_probe = now + 1.0
+            probe = struct.pack("<4sBBHQ24x", b"BBQ1", 0, 0, rec.last.stream, rec.last.session)
+            try:
+                sock.sendto(probe, src.node["address"])
+            except OSError:
+                pass
     def status(self, now):
         nodes = []
         for ident, src in self.inputs.items():
@@ -169,7 +209,8 @@ class Studio:
             nodes.append(dict(id=ident, word=rec.word(now), age_ms=age,
                               online=age is not None and age < 750,
                               accepted=src.accepted, gaps=src.gaps, rejected=src.rejected,
-                              output_word=self.word(ident, now), sent=out.sent, send_errors=out.errors))
+                              output_word=self.word(ident, now), sent=out.sent, send_errors=out.errors,
+                              health=src.health.status(rec, now), health_rejected=src.health_rejected))
         return dict(version=1, revision=self.revision, name=self.name, error=self.error, nodes=nodes)
 
 def run(path, status):
@@ -182,8 +223,9 @@ def run(path, status):
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
         sock.bind(studio.bind)
         sock.settimeout(.01)
-        print("ByteBus studio relay at", studio.bind, flush=True)
-        next_tick = next_status = next_reload = 0.
+        print("ByteBus Studio control plane at", studio.bind, flush=True)
+        next_tick = next_status = next_reload = next_pressure = 0.
+        pressure = None
         try:
             while True:
                 now = time.monotonic()
@@ -204,15 +246,20 @@ def run(path, status):
                 if now >= next_tick:
                     studio.tick(sock, now)
                     next_tick = now + PERIOD
+                if now >= next_pressure:
+                    next_pressure = now + 1.
+                    pressure = host_pressure()
                 if now >= next_status:
                     next_status = now + .25
                     try:
-                        atomic_json(status, studio.status(now))
+                        snapshot = studio.status(now)
+                        snapshot["relay_host_pressure_avg10"] = pressure
+                        atomic_json(status, snapshot)
                     except OSError as exc:
                         # A status-file failure must not interrupt music.
                         print("Status write failed:", exc, flush=True)
                 try:
-                    raw, sender = sock.recvfrom(41)
+                    raw, sender = sock.recvfrom(HEALTH_SIZE + 1)
                     studio.ingest(raw, sender, time.monotonic())
                 except socket.timeout:
                     pass
