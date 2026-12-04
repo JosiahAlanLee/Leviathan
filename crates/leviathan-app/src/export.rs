@@ -234,6 +234,7 @@ fn render(
     project.instruments.cz.apply(&mut rack);
     project.instruments.opm.apply(&mut rack);
     project.instruments.jungle.apply(&mut rack);
+    project.instruments.splice.apply(&mut rack);
     rack.set_routing(project.instruments.routing);
     rack.reset_voices();
     rack.set_bender_params(project.bender_params);
@@ -244,7 +245,9 @@ fn render(
     rack.reset_master(project.master_send);
     let tails = (project.instruments.release_spillover != 0)
         .then(Box::<std::cell::RefCell<leviathan_dsp::ReleaseTails>>::default);
+    let splice_host = project.instruments.splice.any_enabled().then(|| crate::splice_ui::SpliceHost::new(plan.settings.sample_rate as f32));
     let mut samples = CaptureSamples {
+        splice_storage: splice_host.as_ref().map(|host| host as &dyn leviathan_dsp::splice_insert::LaneSpliceStorage),
         kit: Some(&project.instruments.kit),
         extended_sampler: project.instruments.active_extended_sampler().map(|sampler| sampler as _),
         sampler_window: project.instruments.sampler_window,

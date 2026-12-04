@@ -20,6 +20,8 @@ pub struct CaptureSamples<'a> {
     pub extended_sampler: Option<&'a dyn crate::sampler::ExtendedMemory>,
     pub sampler_window: crate::sampler::SamplerWindow,
     pub release_tails: Option<&'a core::cell::RefCell<crate::ReleaseTails>>,
+    /// Optional host-owned state/history for the explicit lane pitch inserts.
+    pub splice_storage: Option<&'a dyn crate::splice_insert::LaneSpliceStorage>,
     pub previous: [Option<CaptureSample<'a>>; NUM_LANES],
     /// Clocked frame address for one OT2 lane, from the host or a saved take.
     pub ot2_frame: Option<(usize, u8)>,

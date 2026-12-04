@@ -304,6 +304,9 @@ fn validate_request(project: &Project, request: &HeavyRequest) -> io::Result<(St
     if jungle {
         return Err(invalid("Heavy/hvcc does not yet implement Jungle grain/converter/filter settings. Use native WAV export or reset the sampler settings explicitly."));
     }
+    if project.instruments.splice.any_enabled() {
+        return Err(invalid("Heavy/hvcc does not yet implement the live pitch splice insert. Use native WAV export or explicitly disable the insert for the Heavy target."));
+    }
     if request.settings.compile_c && locate_hvcc(request.settings.hvcc_path.as_deref()).is_none() {
         return Err(invalid(
             "hvcc compiler not found; install hvcc or set LEVIATHAN_HVCC, or export Pure Data patches only",
@@ -5359,6 +5362,20 @@ mod tests {
             assert_eq!(report.lanes.len(), NUM_LANES);
             assert!(dest.join("nr_score.pd").is_file());
         }
+    }
+
+    #[test]
+    fn heavy_rejects_live_splice_instead_of_silently_omitting_it() {
+        let stage = StagingDirectory::new(&std::env::temp_dir().join("leviathan-heavy-splice")).unwrap();
+        let mut project=sample_project();
+        project.instruments.splice.test_enabled(0);
+        let destination=stage.path.join("splice");
+        let err=export_heavy_bundle(&project,false,&HeavyRequest {
+            settings:HeavySettings::default(),destination:destination.clone(),
+        }).unwrap_err();
+        assert_eq!(err.kind(),io::ErrorKind::InvalidInput);
+        assert!(err.to_string().contains("live pitch splice insert"),"{err}");
+        assert!(!destination.exists());
     }
 
     #[test]
