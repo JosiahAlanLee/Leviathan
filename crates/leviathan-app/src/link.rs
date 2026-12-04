@@ -130,8 +130,52 @@ fn decode_packet(buf: &[u8]) -> Result<SoundLinkPacket, &'static str> {
     })
 }
 
+#[derive(Clone,Copy,Debug,Default,PartialEq,Eq)]
+enum WireMode {
+    #[default]
+    LegacyV2,
+    SnapshotV1,
+}
+
+// Gorgon spec/soundlink-udp-v1.md. The app constructs both its live and
+// offline evaluators with EngineConfig::default() CV conventions.
+// Explicit arguments allow callers with alternate CV origins to convert
+// correctly rather than infer units from sample magnitude.
+fn encode_snapshot_v1(cv:&CvFrame,playing:bool,sequence:u64,timestamp_ns:u64,
+    pitch_zero:i32,v_high:f32)->Result<[u8;PACKET_BYTES], &'static str>{
+    if !cv.beat.is_finite()||cv.beat<0.0||!(v_high==5.0||v_high==10.0){
+        return Err("invalid snapshot transport or CV scale");
+    }
+    let mut pkt=build_packet(cv,playing,sequence,timestamp_ns);
+    for lane in &mut pkt.lanes {
+        if !(-1..=191).contains(&lane.sound.machine)||lane.sound.mask>255 {
+            return Err("invalid snapshot machine or mask");
+        }
+        for slot in 0..SOUND_PARAMS {
+            let value=&mut lane.sound.values[slot];
+            if lane.sound.mask&(1<<slot)==0{*value=0.0;}
+            else if !(0.0..=1.0).contains(value){return Err("invalid snapshot normalized control");}
+        }
+        if !(lane.gate==0.0||lane.gate==v_high)||!(0.0..=v_high).contains(&lane.velocity)||!lane.pitch.is_finite(){
+            return Err("invalid snapshot CV");
+        }
+        // Preserve signed zero where no scaling/origin change is needed.
+        if v_high!=10.0 {
+            lane.gate*=10.0/v_high;
+            lane.velocity*=10.0/v_high;
+        }
+        if pitch_zero!=60 {lane.pitch+=(f64::from(pitch_zero)-60.0) as f32/12.0;}
+        if !lane.pitch.is_finite(){return Err("invalid converted pitch");}
+    }
+    let mut wire=encode_packet(&pkt);
+    wire[..8].copy_from_slice(b"GORGLNK2");
+    wire[8..12].copy_from_slice(&1u32.to_le_bytes());
+    Ok(wire)
+}
+
 pub struct SoundLinkBridge {
     enabled: bool,
+    mode: WireMode,
     port: u16,
     socket: Option<UdpSocket>,
     sequence: u64,
@@ -144,6 +188,7 @@ impl Default for SoundLinkBridge {
     fn default() -> Self {
         Self {
             enabled: false,
+            mode: WireMode::LegacyV2,
             port: DEFAULT_PORT,
             socket: None,
             sequence: 0,
@@ -188,8 +233,16 @@ impl SoundLinkBridge {
         };
         self.sequence = self.sequence.wrapping_add(1);
         let timestamp_ns = self.start_instant.elapsed().as_nanos() as u64;
-        let pkt = build_packet(cv, playing, self.sequence, timestamp_ns);
-        let wire = encode_packet(&pkt);
+        let wire=match self.mode{
+            WireMode::LegacyV2=>encode_packet(&build_packet(cv,playing,self.sequence,timestamp_ns)),
+            WireMode::SnapshotV1=>{
+                let config=leviathan_core::EngineConfig::default();
+                match encode_snapshot_v1(cv,playing,self.sequence,timestamp_ns,config.pitch_zero,config.v_high){
+                    Ok(wire)=>wire,
+                    Err(err)=>{self.last_error=Some(err.into());return;}
+                }
+            }
+        };
         let target = SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::LOCALHOST, self.port));
         match sock.send_to(&wire, target) {
             Ok(sent) if sent == PACKET_BYTES => {
@@ -224,6 +277,16 @@ impl SoundLinkBridge {
                 self.last_error = Some(err);
             }
         }
+        // Changing protocol while active would send a mixed stream to the
+        // same endpoint. Require the user to turn LINK off first.
+        ui.add_enabled_ui(!self.enabled,|ui|{
+            egui::ComboBox::from_id_salt("soundlink-wire-mode")
+                .selected_text(match self.mode{WireMode::LegacyV2=>"Legacy UDP v2",WireMode::SnapshotV1=>"GORGLNK2 v1"})
+                .show_ui(ui,|ui|{
+                    ui.selectable_value(&mut self.mode,WireMode::LegacyV2,"Legacy UDP v2");
+                    ui.selectable_value(&mut self.mode,WireMode::SnapshotV1,"GORGLNK2 v1");
+                });
+        });
         let mut port_val = self.port;
         if ui
             .add(egui::DragValue::new(&mut port_val).range(1024..=65535))
@@ -307,6 +370,46 @@ mod tests {
         assert_eq!(pkt.lanes[1].sound.machine, 1);
         assert_eq!(pkt.lanes[1].sound.mask, 0x03);
         assert!((pkt.lanes[1].sound.values[0] - 0.42).abs() < 1e-6);
+    }
+
+    #[test]
+    fn snapshot_v1_golden_and_conversion(){
+        let fixture=include_str!("../../../tests/fixtures/soundlink-udp-v1.txt");
+        let golden=fixture.lines().find(|l|l.starts_with("active ")).unwrap().split_whitespace().nth(2).unwrap();
+        let expected:Vec<u8>=(0..golden.len()).step_by(2).map(|i|u8::from_str_radix(&golden[i..i+2],16).unwrap()).collect();
+        let mut cv=CvFrame::default();cv.beat=12.75;
+        for i in 0..NUM_LANES{
+            cv.locks[i].machine=if i==0{-1}else if i==5{191}else{(i*7) as i16};
+            cv.locks[i].mask=(1<<i)|128;
+            cv.locks[i].values=[123.0;8]; // absent values canonicalized
+            cv.locks[i].values[i]=if i==0{-0.0}else{(i+1) as f32/8.0};
+            cv.locks[i].values[7]=1.0;
+            cv.gate_v[i]=if i%2==0{10.0}else{0.0};
+            cv.velocity_v[i]=(i*2) as f32;
+            cv.pitch_v[i]=(i as f32-2.0)*0.5;
+        }
+        let wire=encode_snapshot_v1(&cv,true,0x0102030405060708,0x1112131415161718,60,10.0).unwrap();
+        assert_eq!(wire.as_slice(),expected.as_slice());
+        for i in 0..NUM_LANES{cv.gate_v[i]*=0.5;cv.velocity_v[i]*=0.5;cv.pitch_v[i]+=1.0;}
+        assert_eq!(encode_snapshot_v1(&cv,true,0x0102030405060708,0x1112131415161718,48,5.0).unwrap(),wire);
+        cv.locks[0].values[0]=127.0;
+        assert!(encode_snapshot_v1(&cv,true,1,0,48,5.0).is_err());
+    }
+    #[test]
+    fn snapshot_mode_sends_only_new_wire(){
+        let rx=UdpSocket::bind("127.0.0.1:0").unwrap();
+        rx.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        let mut bridge=SoundLinkBridge::default();
+        assert_eq!(bridge.mode,WireMode::LegacyV2);
+        bridge.mode=WireMode::SnapshotV1;
+        bridge.set_port(rx.local_addr().unwrap().port());
+        bridge.set_enabled(true).unwrap();
+        bridge.emit_frame(&CvFrame::default(),false);
+        let mut bytes=[0;512];let (n,_)=rx.recv_from(&mut bytes).unwrap();
+        assert_eq!(n,336);assert_eq!(&bytes[..8],b"GORGLNK2");
+        assert_eq!(bridge.tx_packets,1);
+        rx.set_nonblocking(true).unwrap();
+        assert_eq!(rx.recv_from(&mut bytes).unwrap_err().kind(),io::ErrorKind::WouldBlock);
     }
 
     #[test]
