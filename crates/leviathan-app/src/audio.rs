@@ -56,6 +56,7 @@ pub enum AudioCommand {
     SetBbus(BbusSettings),
     SetOtis(OtisSettings),
     SetOversample(OversampleSettings),
+    SetCz(crate::cz_ui::CzSettings),
     SetRackRouting(RackRouting),
     SetLanWord(Option<u8>),
     SetShaderRoute(shader_bus::Route),
@@ -154,6 +155,7 @@ pub struct AudioProject {
     bbus: BbusSettings,
     otis: OtisSettings,
     oversample: OversampleSettings,
+    cz: crate::cz_ui::CzSettings,
     routing: RackRouting,
     shader_route: shader_bus::Route,
     take: Option<Arc<Take>>,
@@ -185,6 +187,7 @@ impl AudioProject {
             bbus: project.instruments.bbus,
             otis: project.instruments.otis,
             oversample: project.instruments.oversample,
+            cz: project.instruments.cz,
             routing: project.instruments.routing,
             shader_route: project.instruments.shader_bus.route,
             take: project.instruments.take.clone(),
@@ -552,6 +555,7 @@ impl RtAudioWorker {
                 AudioCommand::SetBbus(bbus) => self.synth.set_bbus_grit_lanes(bbus.grit_lanes()),
                 AudioCommand::SetOtis(otis) => self.synth.set_otis_warm_tables(otis.warm_tables),
                 AudioCommand::SetOversample(o) => self.synth.set_alias_grit_lanes(o.grit_lanes()),
+                AudioCommand::SetCz(settings) => settings.apply(&mut self.synth),
                 AudioCommand::SetLanWord(word) => {
                     self.lan_word = word;
                     self.lan_remaining = if word.is_some() { (self.player.evaluator.config.sample_rate * 0.75) as u32 } else { 0 };
@@ -653,6 +657,7 @@ impl RtAudioWorker {
                     self.synth.set_bbus_grit_lanes(project.bbus.grit_lanes());
                     self.synth.set_otis_warm_tables(project.otis.warm_tables);
                     self.synth.set_alias_grit_lanes(project.oversample.grit_lanes());
+                    project.cz.apply(&mut self.synth);
                     self.synth.set_routing(project.routing);
                     self.shader.reset_transport();
                     self.shader.set_route(project.shader_route);
