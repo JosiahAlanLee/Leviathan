@@ -25,6 +25,8 @@ struct PolySlot {
     note: u8,
     gate: bool,
     age: u64,
+    // Both source voices of a stereo layer share an event/layer identity.
+    stereo_group: Option<usize>,
 }
 
 #[derive(Clone, Debug)]
@@ -58,8 +60,8 @@ impl Channel {
 enum Victim { Poly(usize), Mono(usize, usize) }
 
 /// One admission/stealing budget across all channels and both host modes.
-/// N=24 is the K2000 mono sample-layer budget. Stereo is explicitly
-/// rejected until two independently rendered source voices are supported.
+/// N=24 is the K2000 sample-voice budget. A supported polyphonic stereo
+/// layer consumes two slots with independent source and DSP state.
 /// Per-channel mono runtime storage is fixed and independent of admission.
 #[derive(Clone, Debug)]
 pub struct MultiChannelPool<const N: usize = 24> {
@@ -142,7 +144,18 @@ impl<const N: usize> MultiChannelPool<N> {
         }
         for l in layers.iter().filter(|l| l.zone.is_populated()) {
             if !Self::single(*l, common).is_valid() { return Err(AllocationError::InvalidProgram.into()); }
-            if l.keymap.is_stereo() { return Err(AllocationError::StereoKeymap.into()); }
+            if l.keymap.is_stereo() {
+                // The compact output page has only two pans, not the four
+                // required for a stereo keymap with a split-wire algorithm.
+                // PCM banks are mono, so an identical PCM ID cannot address
+                // distinct sides of a stereo sample object.
+                if algorithm_is_split_output(l.algorithm)
+                    || l.keymap.playback_mode() == PlaybackMode::LiveInput
+                    || ((l.keymap.keymap1 as u8) >= 100 && l.keymap.keymap1 == l.keymap.keymap2)
+                {
+                    return Err(AllocationError::StereoKeymap.into());
+                }
+            }
         }
         Ok(())
     }
@@ -227,10 +240,23 @@ impl<const N: usize> MultiChannelPool<N> {
             rt.sostenuto_held = false;
         }
     }
-    fn evict(&mut self, victim: Victim) {
+    fn evict(&mut self, victim: Victim) -> usize {
         match victim {
-            Victim::Poly(i) => self.slots[i] = None,
-            Victim::Mono(c, i) => self.cut_mono(c, i),
+            Victim::Poly(i) => {
+                let Some(slot) = self.slots[i].take() else { return 0; };
+                let mut count = usize::from(slot.voice.is_active());
+                if let Some(group) = slot.stereo_group {
+                    for other in &mut self.slots {
+                        if other.as_ref().is_some_and(|s| s.channel == slot.channel
+                            && s.age == slot.age && s.stereo_group == Some(group)) {
+                            if Self::poly_active(other) { count += 1; }
+                            *other = None;
+                        }
+                    }
+                }
+                count
+            }
+            Victim::Mono(c, i) => { self.cut_mono(c, i); 1 }
         }
     }
     /// A mono retarget happens synchronously, before any frame can render.
@@ -251,8 +277,7 @@ impl<const N: usize> MultiChannelPool<N> {
         }
         while self.active_layers() > N {
             let Some(v) = self.victim(&[false; N], Some(channel)) else { break; };
-            self.evict(v);
-            result.stolen += 1;
+            result.stolen += self.evict(v);
         }
         debug_assert!(self.active_layers() <= N);
         result
@@ -283,31 +308,54 @@ impl<const N: usize> MultiChannelPool<N> {
         let ctl = self.channels[channel].controllers;
         let count = self.channels[channel].count();
         let globals = self.channels[channel].globals.as_ref().map(|g| g.state);
-        for layer in layers.iter().filter(|l| l.zone.is_populated()) {
+        for (layer_idx, layer) in layers.iter().enumerate().filter(|(_, l)| l.zone.is_populated()) {
             if note < layer.zone.lo_key || note > layer.zone.hi_key || velocity < layer.zone.lo_vel || velocity > layer.zone.hi_vel { continue; }
-            let program = Self::single(*layer, common);
-            let mut voice = K2000Voice::new();
-            voice.active_channel_notes = count;
-            if let Some(g) = globals { voice.global = g; voice.external_globals = true; }
-            voice.note_on(&program, note, velocity, self.rate, ctl);
-            if !voice.is_active() { continue; }
-            voice.prev_sostenuto = ctl.sostenuto();
-            if self.active_layers() == N {
-                if let Some(v) = self.victim(&protected, None) {
-                    self.evict(v);
-                    result.stolen += 1;
-                } else {
-                    result.capacity_dropped += 1;
-                    if layer.zone.flags & LayerZone::FLAG_OPAQUE != 0 { break; }
-                    continue;
+            let stereo = layer.keymap.is_stereo();
+            let cost = if stereo { 2 } else { 1 };
+            let mut candidates: [Option<PolySlot>; 2] = [None, None];
+            for (side, candidate) in candidates.iter_mut().take(cost).enumerate() {
+                let mut spec = *layer;
+                if stereo {
+                    spec.keymap.mode_flags &= !0x08;
+                    if side == 1 {
+                        spec.keymap.keymap1 = layer.keymap.keymap2;
+                        spec.output.upper_pan = layer.output.lower_pan;
+                    }
+                }
+                let program = Self::single(spec, common);
+                let mut voice = K2000Voice::new();
+                voice.active_channel_notes = count;
+                if let Some(g) = globals { voice.global = g; voice.external_globals = true; }
+                voice.note_on(&program, note, velocity, self.rate, ctl);
+                if voice.is_active() {
+                    voice.prev_sostenuto = ctl.sostenuto();
+                    *candidate = Some(PolySlot { voice, program, channel, note, gate: true, age: self.age,
+                        stereo_group: if stereo { Some(layer_idx) } else { None } });
                 }
             }
-            // If admission is below N, at least one poly slot is free.
-            if let Some(i) = (0..N).find(|&i| !protected[i] && !Self::poly_active(&self.slots[i])) {
-                self.slots[i] = Some(PolySlot { voice, program, channel, note, gate: true, age: self.age });
-                protected[i] = true;
-                result.started += 1;
-            } else { result.capacity_dropped += 1; }
+            // Evaluate both sides before spending capacity; no half-layer.
+            if candidates.iter().take(cost).any(Option::is_none) { continue; }
+            let available = N - protected.iter().filter(|&&p| p).count();
+            if cost > available {
+                result.capacity_dropped += cost;
+                if layer.zone.flags & LayerZone::FLAG_OPAQUE != 0 { break; }
+                continue;
+            }
+            while self.active_layers() > N - cost {
+                let Some(v) = self.victim(&protected, None) else { break; };
+                result.stolen += self.evict(v);
+            }
+            if self.active_layers() > N - cost {
+                result.capacity_dropped += cost;
+            } else {
+                for candidate in candidates.into_iter().take(cost) {
+                    let i = (0..N).find(|&i| !protected[i] && !Self::poly_active(&self.slots[i]))
+                        .expect("admission budget guarantees free source slot");
+                    self.slots[i] = candidate;
+                    protected[i] = true;
+                    result.started += 1;
+                }
+            }
             if layer.zone.flags & LayerZone::FLAG_OPAQUE != 0 { break; }
         }
         debug_assert!(self.active_layers() <= N);
@@ -448,6 +496,8 @@ mod tests {
         assert_eq!(pool.note_on(0, &poly, 128, 100), Err(AllocationError::InvalidNote.into()));
         let mut stereo = poly;
         stereo.layers[0].keymap.mode_flags |= 8;
+        stereo.layers[0].keymap.keymap1 = KeymapId::SampleBank0;
+        stereo.layers[0].keymap.keymap2 = KeymapId::SampleBank0;
         assert_eq!(pool.note_on(0, &stereo, 60, 100), Err(AllocationError::StereoKeymap.into()));
         assert_eq!(pool.active_layers(), 1);
         pool.panic_channel(0).unwrap();
@@ -455,6 +505,76 @@ mod tests {
         assert_eq!(pool.select_program(0, &poly), Err(ChannelError::ChannelBusy));
         pool.panic();
         assert_eq!(pool.active_layers(), 0);
+    }
+    fn stereo_program() -> K2000Program {
+        let mut p = K2000Program::default();
+        let l = &mut p.layers[0];
+        l.keymap.mode_flags |= 8;
+        l.keymap.keymap1 = KeymapId::SampleBank0;
+        l.keymap.keymap2 = KeymapId::SampleBank1;
+        l.output.upper_pan = -64;
+        l.output.lower_pan = 64;
+        l.output.pan_mode_pair = PanMode::Fixed as u8;
+        p
+    }
+    #[test]
+    fn stereo_pairs_admit_and_steal_atomically() {
+        let p = stereo_program();
+        let mono = K2000Program::default();
+        let mut one = MultiChannelPool::<1>::new(48000.0);
+        one.note_on(0, &mono, 60, 100).unwrap();
+        assert_eq!(one.note_on(1, &p, 60, 100).unwrap(),
+            Allocation { started: 0, stolen: 0, capacity_dropped: 2 });
+        assert_eq!(one.channel_active_layers(0).unwrap(), 1);
+        let mut pool = MultiChannelPool::<3>::new(48000.0);
+        assert_eq!(pool.note_on(0, &p, 60, 100).unwrap().started, 2);
+        pool.note_on(1, &mono, 65, 100).unwrap();
+        pool.note_off(0, 60, 64).unwrap();
+        assert_eq!(pool.note_on(2, &mono, 70, 100).unwrap().stolen, 2);
+        assert_eq!(pool.channel_active_layers(0).unwrap(), 0);
+        assert_eq!(pool.active_layers(), 2);
+        let mut full = MultiChannelPool::<24>::new(48000.0);
+        for note in 60..72 { assert_eq!(full.note_on(0, &p, note, 100).unwrap().started, 2); }
+        assert_eq!(full.active_layers(), 24);
+        assert_eq!(full.note_on(0, &p, 72, 100).unwrap().stolen, 2);
+        assert_eq!(full.active_layers(), 24);
+    }
+    #[test]
+    fn stereo_pcm_sides_use_distinct_state_and_pan() {
+        use crate::sampler::{ExtendedSample, SampleRegion};
+        struct Memory { left: [i16; 128], right: [i16; 128] }
+        impl ExtendedMemory for Memory {
+            fn bank(&self, idx: usize) -> Option<ExtendedSample<'_>> {
+                let pcm = match idx { 0 => &self.left, 1 => &self.right, _ => return None };
+                Some(ExtendedSample { pcm, c4_rate: 48000.0, region: SampleRegion::default() })
+            }
+        }
+        let p = stereo_program();
+        for right_only in [false, true] {
+            let mem = Memory {
+                left: if right_only { [0; 128] } else { [16000; 128] },
+                right: if right_only { [16000; 128] } else { [0; 128] },
+            };
+            let mut pool = MultiChannelPool::<2>::new(48000.0);
+            pool.note_on(0, &p, 60, 100).unwrap();
+            let mut energy = [0.0; 2];
+            for _ in 0..128 {
+                let out = pool.render_frame(None, None, Some(&mem));
+                for i in 0..2 { energy[i] += out[i] * out[i]; }
+            }
+            let active = usize::from(right_only);
+            assert!(energy[active] > 0.0, "{energy:?}");
+            assert_eq!(energy[1-active], 0.0, "{energy:?}");
+        }
+    }
+    #[test]
+    fn stereo_layer_does_not_consume_partial_remainder_of_event() {
+        let mut p = stereo_program();
+        p.layers[1] = p.layers[0];
+        let mut pool = MultiChannelPool::<3>::new(48000.0);
+        assert_eq!(pool.note_on(0, &p, 60, 100).unwrap(),
+            Allocation { started: 2, stolen: 0, capacity_dropped: 2 });
+        assert_eq!(pool.active_layers(), 2);
     }
     #[test]
     fn drum_zones_and_zero_capacity() {
