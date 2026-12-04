@@ -77,6 +77,20 @@ def atomic_json(path, data):
         if os.path.exists(temp):
             os.unlink(temp)
 
+def host_pressure(root=Path("/proc/pressure")):
+    """Linux kernel PSI avg10 percentages, relay host only; unavailable is null."""
+    pressure = {}
+    for resource in ("cpu", "memory", "io"):
+        try:
+            with (root / resource).open("r", encoding="ascii") as f:
+                lines = f.read(4096).splitlines()
+            line = next(row for row in lines if row.startswith("some "))
+            value = float(next(field[6:] for field in line.split() if field.startswith("avg10=")))
+            pressure[resource] = value if 0.0 <= value <= 100.0 else None
+        except (OSError, ValueError, StopIteration, UnicodeError):
+            pressure[resource] = None
+    return pressure
+
 class Ingress:
     def __init__(self, node):
         self.node = node
@@ -196,7 +210,8 @@ def run(path, status):
         sock.bind(studio.bind)
         sock.settimeout(.01)
         print("ByteBus Studio control plane at", studio.bind, flush=True)
-        next_tick = next_status = next_reload = 0.
+        next_tick = next_status = next_reload = next_pressure = 0.
+        pressure = None
         try:
             while True:
                 now = time.monotonic()
@@ -217,10 +232,15 @@ def run(path, status):
                 if now >= next_tick:
                     studio.tick(sock, now)
                     next_tick = now + PERIOD
+                if now >= next_pressure:
+                    next_pressure = now + 1.
+                    pressure = host_pressure()
                 if now >= next_status:
                     next_status = now + .25
                     try:
-                        atomic_json(status, studio.status(now))
+                        snapshot = studio.status(now)
+                        snapshot["relay_host_pressure_avg10"] = pressure
+                        atomic_json(status, snapshot)
                     except OSError as exc:
                         # A status-file failure must not interrupt music.
                         print("Status write failed:", exc, flush=True)
