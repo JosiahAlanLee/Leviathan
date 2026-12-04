@@ -42,7 +42,7 @@ impl ScannerMode {
 /// Convert 7-bit ribbon position with exact -127/0/+127 endpoints.
 /// Widen before multiplication; do not wrap at CC=0.
 pub const fn bipolar_cc(v: u8) -> i8 {
-    let v = if v > 127 {127} else {v} as i16;
+    let v = (if v > 127 {127} else {v}) as i16;
     if v < 64 { ((v-64)*127/64) as i8 } else { ((v-64)*127/63) as i8 }
 }
 
@@ -258,7 +258,7 @@ impl Kb3Tonewheels {
     }
     fn rebuild_contacts(&mut self){
         self.contact_gain=[0.0;MAX_WHEELS];self.percussion_gain=[0.0;MAX_WHEELS];
-        let pc=if self.controls.percussion_high{self.program.percussion_high}else{self.program.percussion_low} as usize;
+        let pc=(if self.controls.percussion_high{self.program.percussion_high}else{self.program.percussion_low}) as usize;
         for (w,mut mask) in self.keys.sounding_mask().into_iter().enumerate(){
             while mask!=0{
                 let note=(w*64+mask.trailing_zeros() as usize) as u8;
@@ -371,6 +371,22 @@ mod tests{
         for _ in 0..1024{let s=organ.render_frame();assert!(s.is_finite());energy+=s*s;}
         assert!(energy>0.0);
         organ.panic();assert_eq!(organ.render_frame(),0.0);
+    }
+    #[test]
+    fn drawbar_steal_and_percussion_on_off_are_explicit(){
+        let mut o=Kb3Tonewheels::new(Kb3Program::default(),48000.0).unwrap();
+        let mut c=o.controls();
+        c.drawbars=[0,0,0,0,0,0,0,0,127];
+        c.keyclick=0;
+        o.set_controls(c);
+        o.note_on(60,100).unwrap();
+        assert!(o.contact_gain.iter().all(|&g|g==0.0));
+        assert!(o.percussion_env>0.0);
+        o.apply_cc(73,0).unwrap();
+        assert_eq!(o.percussion_env,0.0);
+        let index=o.fold(60,8);
+        assert_eq!(o.contact_gain[index],1.0);
+        assert!(o.contact_gain.iter().enumerate().all(|(i,&g)|i==index||g==0.0));
     }
     #[test]
     fn disabled_pedals_and_zero_velocity_release(){
