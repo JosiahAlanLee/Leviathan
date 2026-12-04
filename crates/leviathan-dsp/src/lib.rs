@@ -22,6 +22,7 @@ pub mod jungle_stretch;
 pub mod jungle_converter;
 pub mod jungle_filter;
 pub mod jungle_splice;
+pub mod splice_insert;
 pub mod jungle_sampler;
 pub mod esp;
 pub mod echo;
@@ -1109,6 +1110,8 @@ pub struct SynthRack {
     sweep_state: [sweep::SweepState; NUM_LANES],
     spill_lanes: u8,
     spill_epoch: u64,
+    splice_lanes: [splice_insert::LaneSplice; NUM_LANES],
+    splice_epochs: [u64; NUM_LANES],
     bbus_grit_lanes: u8,
     alias_grit_lanes: u8,
     cz_chip_lanes: u8,
@@ -1147,6 +1150,8 @@ impl SynthRack {
             sweep_state: Default::default(),
             spill_lanes: 0,
             spill_epoch: 0,
+            splice_lanes: [splice_insert::LaneSplice::default(); NUM_LANES],
+            splice_epochs: [0; NUM_LANES],
             bbus_grit_lanes: 0,
             alias_grit_lanes: 0,
             cz_chip_lanes: 0,
@@ -1212,6 +1217,7 @@ impl SynthRack {
         self.counter = ByteBusCounter::default();
         self.sweep_state = Default::default();
         self.spill_epoch = self.spill_epoch.wrapping_add(1);
+        for epoch in &mut self.splice_epochs { *epoch = epoch.wrapping_add(1); }
         self.kit_voices = Default::default();
     }
 
@@ -1229,6 +1235,20 @@ impl SynthRack {
     }
     pub fn jungle_lane(&self,lane:usize)->Option<jungle_sampler::JungleLane>{
         self.voices.get(lane).map(|v|v.jungle)
+    }
+    /// Explicit insert: applies after voice and release-tail sum and before
+    /// lane pan, sends, capture taps and downstream routing.
+    pub fn set_lane_splice(&mut self,lane:usize,settings:splice_insert::LaneSplice)->bool{
+        if lane>=NUM_LANES||!settings.is_valid(){return false;}
+        let old=self.splice_lanes[lane];
+        if old.enabled!=settings.enabled||old.cycle_ms!=settings.cycle_ms{
+            self.splice_epochs[lane]=self.splice_epochs[lane].wrapping_add(1);
+        }
+        self.splice_lanes[lane]=settings;
+        true
+    }
+    pub fn lane_splice(&self,lane:usize)->Option<splice_insert::LaneSplice>{
+        self.splice_lanes.get(lane).copied()
     }
     pub fn set_release_spillover(&mut self, lanes: u8) {
         if self.spill_lanes != lanes {
@@ -1251,6 +1271,7 @@ impl SynthRack {
                 voice.reset_synthesis();
                 self.kit_voices[lane] = otis_kit::Voice::default();
                 self.spill_epoch = self.spill_epoch.wrapping_add(1);
+                self.splice_epochs[lane] = self.splice_epochs[lane].wrapping_add(1);
             }
         }
         let was_clocked = self.routing.bytebus.enabled || self.routing.frame_bytebus || self.kit_bytebus;
@@ -1732,6 +1753,20 @@ impl SynthRack {
             if let Some(sweep) = self.sweeps[lane] {
                 let beat = (cv.run_v > 2.5).then_some(cv.beat);
                 voice = self.sweep_state[lane].step(voice, sweep, beat, self.sample_rate);
+            }
+
+            // Process the actual stereo lane stream, including capture/routed
+            // audio and overlapping release tails. Keep state under mute.
+            let splice = self.splice_lanes[lane];
+            if splice.enabled {
+                if let Some(storage) = samples.splice_storage {
+                    let note_ratio = jungle_sampler::pitch_ratio(v_oct_to_hz(v.note_pitch));
+                    // Host capacity is established before playback. A caller
+                    // without sufficient history gets dry rather than a panic.
+                    if let Ok(processed) = storage.process(lane,self.splice_epochs[lane],splice,voice,self.sample_rate,note_ratio) {
+                        voice = processed;
+                    }
+                }
             }
 
             // Keep the voice running under the mute so it resumes at the same phase.
