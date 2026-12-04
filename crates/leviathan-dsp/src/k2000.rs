@@ -3723,6 +3723,7 @@ impl K2000Voice {
             };
 
             for lfo_i in 0..2 {
+                if lfo_i==1 && globals_on && self.external_globals {continue;}
                 let r_ctl = read_control_source(
                     spec.lfos[lfo_i].rate_ctl,
                     rt,
@@ -3736,6 +3737,7 @@ impl K2000Voice {
                 rt.lfo_out[lfo_i] = rt.lfos[lfo_i].step(spec.lfos[lfo_i], r_ctl, dt);
             }
             for asr_i in 0..2 {
+                if asr_i==1 && globals_on && self.external_globals {continue;}
                 let trig_v = if spec.asrs[asr_i].trig_ctl == ControlSource::On {
                     if note_sustained {
                         1.0
@@ -5967,6 +5969,24 @@ mod tests {
             assert_eq!(a.step_stereo(&p,48000.0,true,ctl,None,None,None,K2000AudioInput::InternalKeymap,None),
                 b.step_stereo(&p,48000.0,true,shifted,None,None,None,K2000AudioInput::InternalKeymap,None));
         }
+    }
+    #[test]
+    fn asr_zero_times_are_immediate_and_normal_hold_repeat_differ(){
+        let mut spec=AsrSpec{trig_ctl:ControlSource::On,mode:AsrMode::Hold,delay:0,attack:0,release:0};
+        let mut a=AsrState::default();
+        assert_eq!(a.step(spec,true,0.001),1.0);
+        assert_eq!(a.step(spec,true,0.001),1.0);
+        assert_eq!(a.step(spec,false,0.001),0.0);
+        spec.mode=AsrMode::Normal;
+        a.reset();
+        assert_eq!(a.step(spec,true,0.001),1.0);
+        assert_eq!(a.step(spec,true,0.001),0.0);
+        assert_eq!(a.step(spec,true,0.001),0.0);
+        spec.mode=AsrMode::Repeat;
+        a.reset();
+        assert_eq!(a.step(spec,true,0.001),1.0);
+        assert_eq!(a.step(spec,true,0.001),0.0);
+        assert_eq!(a.step(spec,true,0.001),1.0);
     }
     #[test]
     fn equal_power_pan_has_unity_endpoints_and_constant_energy() {
