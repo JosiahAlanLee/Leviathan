@@ -494,6 +494,139 @@ mod tests {
     use super::*;
 
     #[test]
+    fn sanitized_clamps_out_of_range_and_non_finite_values() {
+        let p = BeaterParams {
+            algebra: BeaterAlgebra::XorPhaseByte,
+            body_decay: f32::NAN,
+            click_window: f32::INFINITY,
+            alg_index: -1.0,
+            mod_ratio: 2.5,
+            pitch_sweep: f32::NEG_INFINITY,
+            click_mix: 0.5,
+            body_character: f32::NAN,
+            feedback: 10.0,
+            byte_mask: 0x42,
+        };
+        assert!(!p.is_valid());
+        let s = p.sanitized();
+        assert!(s.body_decay.is_finite() && (0.0..=1.0).contains(&s.body_decay));
+        assert!(s.click_window.is_finite() && (0.0..=1.0).contains(&s.click_window));
+        assert_eq!(s.alg_index, 0.0);
+        assert_eq!(s.mod_ratio, 1.0);
+        assert!(s.pitch_sweep.is_finite() && (0.0..=1.0).contains(&s.pitch_sweep));
+        assert_eq!(s.click_mix, 0.5);
+        assert!(s.body_character.is_finite() && (0.0..=1.0).contains(&s.body_character));
+        assert_eq!(s.feedback, 1.0);
+        assert_eq!(s.byte_mask, 0x42);
+        assert_eq!(s.algebra, BeaterAlgebra::XorPhaseByte);
+    }
+
+    #[test]
+    fn sanitized_is_idempotent_and_default_is_valid() {
+        let d = BeaterParams::default();
+        assert!(d.is_valid());
+        for preset in BeaterPreset::ALL {
+            let p = preset.params();
+            assert!(p.is_valid(), "preset {preset:?} should be valid");
+            assert_eq!(p.sanitized(), p.sanitized().sanitized());
+        }
+        // Non-finite values fall back to defaults on first pass.
+        let messy = BeaterParams {
+            body_decay: f32::NAN,
+            ..BeaterParams::default()
+        };
+        let once = messy.sanitized();
+        assert_eq!(once, once.sanitized());
+    }
+
+    #[test]
+    fn click_decay_seconds_is_positive_and_monotonic() {
+        let mut p = BeaterParams::default();
+        p.click_window = 0.0;
+        let lo = p.click_decay_seconds();
+        p.click_window = 1.0;
+        let hi = p.click_decay_seconds();
+        assert!(lo > 0.0 && hi > lo);
+        p.click_window = 0.5;
+        assert!(p.click_decay_seconds() > lo);
+    }
+
+    #[test]
+    fn from_index_wraps_around() {
+        assert_eq!(BeaterAlgebra::from_index(0), BeaterAlgebra::ALL[0]);
+        assert_eq!(
+            BeaterAlgebra::from_index(BeaterAlgebra::ALL.len() + 2),
+            BeaterAlgebra::ALL[2 % BeaterAlgebra::ALL.len()]
+        );
+    }
+
+    #[test]
+    fn step_is_deterministic_for_identical_sequences() {
+        let p = BeaterPreset::GlassMallet.params();
+        let mut a = BeaterVoice::default();
+        let mut b = BeaterVoice::default();
+        for n in 0..256 {
+            let trig = (n % 37 == 0).then_some(0.75);
+            let out_a = a.step(130.0, 48_000.0, trig, Some(0xA5), &p);
+            let out_b = b.step(130.0, 48_000.0, trig, Some(0xA5), &p);
+            assert_eq!(out_a.to_bits(), out_b.to_bits());
+        }
+    }
+
+    #[test]
+    fn step_stays_finite_across_presets_and_sample_rates() {
+        for preset in BeaterPreset::ALL {
+            let p = preset.params();
+            for sr in [8_000.0, 44_100.0, 96_000.0] {
+                let mut voice = BeaterVoice::default();
+                for n in 0..128 {
+                    let trig = (n == 0).then_some(1.0);
+                    let out = voice.step(95.0, sr, trig, Some(0x3C), &p);
+                    assert!(out.is_finite(), "{preset:?} sr={sr} n={n} produced {out}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn step_with_zero_sample_rate_and_zero_pitch_is_finite() {
+        let p = BeaterPreset::SubPunchClick.params();
+        let mut voice = BeaterVoice::default();
+        for n in 0..64 {
+            let out = voice.step(0.0, 0.0, (n == 0).then_some(1.0), None, &p);
+            assert!(out.is_finite());
+        }
+    }
+
+    #[test]
+    fn reset_restores_fresh_voice_behaviour() {
+        let p = BeaterPreset::RawExciterSpike.params();
+        let mut warmed = BeaterVoice::default();
+        for _ in 0..200 {
+            warmed.step(140.0, 48_000.0, Some(1.0), Some(0x11), &p);
+        }
+        warmed.reset();
+        let mut fresh = BeaterVoice::default();
+        let out_warmed = warmed.step_pair(140.0, 48_000.0, Some(1.0), Some(0x11), &p);
+        let out_fresh = fresh.step_pair(140.0, 48_000.0, Some(1.0), Some(0x11), &p);
+        assert_eq!(out_warmed.0.to_bits(), out_fresh.0.to_bits());
+        assert_eq!(out_warmed.1.to_bits(), out_fresh.1.to_bits());
+    }
+
+    #[test]
+    fn with_tracker_macros_clamps_and_selects_algebra() {
+        let mut macros = [0.0_f32; SOUND_PARAMS];
+        macros[0] = 2.0; // clamped to 1.0
+        macros[1] = f32::NAN; // NaN propagates; (NaN * 6.0) as usize == 0 -> algebra slot 0
+        macros[5] = -5.0; // clamped to 0.0
+        macros[7] = 1.5; // clamped to 1.0
+        let p = BeaterParams::default().with_tracker_macros(&macros);
+        assert!((p.body_decay - 1.0).abs() < f32::EPSILON);
+        assert_eq!(p.algebra, BeaterAlgebra::ALL[0]);
+        assert_eq!(p.alg_index, 0.0);
+        assert!((p.pitch_sweep - 1.0).abs() < f32::EPSILON);
+    }
+    #[test]
     fn quiet_body_level_is_stable_across_sample_rates() {
         let p = BeaterParams {
             algebra: BeaterAlgebra::PureChowning,
