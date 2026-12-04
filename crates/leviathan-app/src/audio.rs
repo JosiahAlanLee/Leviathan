@@ -3246,6 +3246,8 @@ mod tests {
             instruments.opm.patches[3] = Some(opm.into());
             // Exercise persistent Jungle settings, including dormant lane configuration.
             instruments.jungle.test_cyclic(5);
+            instruments.splice.test_enabled(2);
+            instruments.splice.test_note_tracking(2);
             instruments.note_gates.enabled = coin();
             let kit_lane = &mut instruments.kit.lanes[4];
             kit_lane.raw_output = coin();
@@ -3400,6 +3402,10 @@ mod tests {
             MachineKind::AcidLead,
         ];
         project.instruments.jungle.test_cyclic(5);
+        // Fixed-ratio and note-tracked inserts, on a synth and the sampler.
+        project.instruments.splice.test_enabled(0);
+        project.instruments.splice.test_enabled(5);
+        project.instruments.splice.test_note_tracking(5);
         project.patterns[0] = Pattern { length: 16, ..Pattern::default() };
         for (lane, machine) in machines.into_iter().enumerate() {
             project.lane_patches[lane] = LanePatch::for_machine_with_calibration(machine);
