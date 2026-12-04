@@ -5365,6 +5365,20 @@ mod tests {
     }
 
     #[test]
+    fn heavy_rejects_live_splice_instead_of_silently_omitting_it() {
+        let stage = StagingDirectory::new(&std::env::temp_dir().join("leviathan-heavy-splice")).unwrap();
+        let mut project=sample_project();
+        project.instruments.splice.test_enabled(0);
+        let destination=stage.path.join("splice");
+        let err=export_heavy_bundle(&project,false,&HeavyRequest {
+            settings:HeavySettings::default(),destination:destination.clone(),
+        }).unwrap_err();
+        assert_eq!(err.kind(),io::ErrorKind::InvalidInput);
+        assert!(err.to_string().contains("live pitch splice insert"),"{err}");
+        assert!(!destination.exists());
+    }
+
+    #[test]
     fn rejects_existing_destination_and_cyclic_routing() {
         let stage = StagingDirectory::new(&std::env::temp_dir().join("leviathan-heavy-err")).unwrap();
         let existing = stage.path.join("already_there");
