@@ -333,13 +333,13 @@ mod tests {
                     velocity: 0,
                     ..NoteCell::default()
                 };
-                assert!(draw_step(ui, 1, 4, cell, &LanePatch::default(), Default::default()).is_none());
+                assert!(draw_step(ui, 1, 4, cell, &LanePatch::default(), Default::default(), true).is_none());
                 let mut patch = LanePatch::for_machine(MachineKind::OtisTwin);
                 patch.params[param_ui::MODE_GRIT_SLOT] = 0.28;
                 let saved = patch;
                 assert!(!crate::locks_ui::draw_lane_patch_inspector(ui, 2, &mut patch, false, true));
                 assert_eq!(patch, saved);
-                assert!(draw_step(ui, 1, 4, cell, &patch, Default::default()).is_none());
+                assert!(draw_step(ui, 1, 4, cell, &patch, Default::default(), true).is_none());
                 let mut locked = cell;
                 locked.lock.machine = MachineKind::OtisTwin as i16;
                 locked.lock.mask = 1 << param_ui::MODE_GRIT_SLOT;
@@ -347,7 +347,7 @@ mod tests {
                 assert!(draw_step(ui, 2, 5, locked, &LanePatch::default(), Default::default(), true).is_none());
                 locked.lock.machine = MachineKind::OtisKit as i16;
                 locked.velocity = 110;
-                assert!(draw_step(ui, 2, 6, locked, &LanePatch::default(), Default::default()).is_none());
+                assert!(draw_step(ui, 2, 6, locked, &LanePatch::default(), Default::default(), true).is_none());
                 assert!(draw_automation(ui, 4, AutomationRow::default()).is_none());
             });
         });
