@@ -287,6 +287,23 @@ fn validate_request(project: &Project, request: &HeavyRequest) -> io::Result<(St
     if native_fm {
         return Err(invalid("Heavy/hvcc does not yet implement native OPM FM4. Use native WAV export, change the machine, or explicitly select legacy FM4 for the Heavy target."));
     }
+    let jungle_in_pattern = |pattern: &leviathan_core::Pattern| {
+        (0..NUM_LANES).any(|lane| {
+            project.instruments.jungle.active(lane)
+                && pattern.lanes[lane].iter().take(pattern.length as usize).any(|cell| {
+                    cell.active && MachineKind::from_patch_and_lock(&project.lane_patches[lane], &cell.lock) == MachineKind::VarSampler
+                })
+        })
+    };
+    let jungle = (0..NUM_LANES).any(|lane| project.instruments.jungle.active(lane)
+        && project.lane_patches[lane].machine == MachineKind::VarSampler)
+        || match target {
+            LaunchTarget::Pattern(i) => jungle_in_pattern(&project.patterns[i]),
+            LaunchTarget::Chain => project.chain.as_slice().iter().any(|&i| jungle_in_pattern(&project.patterns[usize::from(i)])),
+        };
+    if jungle {
+        return Err(invalid("Heavy/hvcc does not yet implement Jungle grain/converter/filter settings. Use native WAV export or reset the sampler settings explicitly."));
+    }
     if request.settings.compile_c && locate_hvcc(request.settings.hvcc_path.as_deref()).is_none() {
         return Err(invalid(
             "hvcc compiler not found; install hvcc or set LEVIATHAN_HVCC, or export Pure Data patches only",
@@ -776,6 +793,7 @@ fn measure_reference_loudness(
     rack.set_alias_grit_lanes(project.instruments.oversample.grit_lanes());
     project.instruments.cz.apply(&mut rack);
     project.instruments.opm.apply(&mut rack);
+    project.instruments.jungle.apply(&mut rack);
     rack.set_routing(project.instruments.routing);
     rack.reset_voices();
     rack.set_bender_params(project.bender_params);

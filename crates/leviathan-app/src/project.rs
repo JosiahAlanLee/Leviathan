@@ -69,6 +69,7 @@ pub struct InstrumentSettings {
     pub oversample: OversampleSettings,
     pub cz: crate::cz_ui::CzSettings,
     pub opm: crate::opm_ui::OpmSettings,
+    pub jungle: crate::jungle_ui::JungleSettings,
     pub shader_bus: shader_bus::Patch,
     pub extended_sampler: Option<Arc<ExtendedSampler>>,
     pub sampler_window: SamplerWindow,
@@ -282,6 +283,8 @@ struct InstrumentFile {
     cz: crate::cz_ui::CzSettings,
     #[serde(skip_serializing_if = "crate::opm_ui::OpmSettings::is_default")]
     opm: crate::opm_ui::OpmSettings,
+    #[serde(skip_serializing_if = "crate::jungle_ui::JungleSettings::is_default")]
+    jungle: crate::jungle_ui::JungleSettings,
     #[serde(skip_serializing_if = "shader_bus::Patch::is_default")]
     shader_bus: shader_bus::Patch,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -308,6 +311,7 @@ impl InstrumentFile {
             && self.oversample.is_default()
             && self.cz.is_default()
             && self.opm.is_default()
+            && self.jungle.is_default()
             && self.shader_bus.is_default()
             && self.extended_sampler.is_none()
             && sampler_window_off(&self.sampler_window)
@@ -770,6 +774,7 @@ impl ProjectFile {
         }
         if !self.instruments.cz.is_valid() { return Err("Invalid CZ tone settings".into()); }
         if !self.instruments.opm.is_valid() { return Err("Invalid OPM settings".into()); }
+        if !self.instruments.jungle.is_valid() { return Err("Invalid Jungle settings".into()); }
         let echo = self.instruments.echo;
         if !echo.is_valid() { return Err("Invalid BEND Echo or ESP settings".into()); }
         let kit = self.instruments.kit.map(KitFile::decode).transpose()?.unwrap_or_default();
@@ -849,6 +854,7 @@ impl ProjectFile {
                 oversample: self.instruments.oversample,
                 cz: self.instruments.cz,
                 opm: self.instruments.opm,
+                jungle: self.instruments.jungle,
                 shader_bus: self.instruments.shader_bus,
                 extended_sampler: self.instruments.extended_sampler.map(ExtendedSamplerFile::decode).transpose()?,
                 sampler_window: self.instruments.sampler_window,
@@ -960,6 +966,7 @@ pub fn encode(project: Project) -> Result<Vec<u8>, String> {
     validate_spillover(project.instruments.release_spillover)?;
     if !project.instruments.cz.is_valid() { return Err("Invalid CZ tone settings".into()); }
     if !project.instruments.opm.is_valid() { return Err("Invalid OPM settings".into()); }
+    if !project.instruments.jungle.is_valid() { return Err("Invalid Jungle settings".into()); }
     if !project
         .instruments
         .shader_bus
@@ -1008,6 +1015,7 @@ pub fn encode(project: Project) -> Result<Vec<u8>, String> {
             oversample: project.instruments.oversample,
             cz: project.instruments.cz,
             opm: project.instruments.opm,
+            jungle: project.instruments.jungle,
             shader_bus: project.instruments.shader_bus,
             extended_sampler: project.instruments.extended_sampler.as_deref().map(ExtendedSamplerFile::from),
             sampler_window: project.instruments.sampler_window,

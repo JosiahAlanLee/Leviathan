@@ -58,6 +58,7 @@ pub enum AudioCommand {
     SetOversample(OversampleSettings),
     SetCz(crate::cz_ui::CzSettings),
     SetOpm(crate::opm_ui::OpmSettings),
+    SetJungle(crate::jungle_ui::JungleSettings),
     SetRackRouting(RackRouting),
     SetLanWord(Option<u8>),
     SetShaderRoute(shader_bus::Route),
@@ -158,6 +159,7 @@ pub struct AudioProject {
     oversample: OversampleSettings,
     cz: crate::cz_ui::CzSettings,
     opm: crate::opm_ui::OpmSettings,
+    jungle: crate::jungle_ui::JungleSettings,
     routing: RackRouting,
     shader_route: shader_bus::Route,
     take: Option<Arc<Take>>,
@@ -191,6 +193,7 @@ impl AudioProject {
             oversample: project.instruments.oversample,
             cz: project.instruments.cz,
             opm: project.instruments.opm,
+            jungle: project.instruments.jungle,
             routing: project.instruments.routing,
             shader_route: project.instruments.shader_bus.route,
             take: project.instruments.take.clone(),
@@ -560,6 +563,7 @@ impl RtAudioWorker {
                 AudioCommand::SetOversample(o) => self.synth.set_alias_grit_lanes(o.grit_lanes()),
                 AudioCommand::SetCz(settings) => settings.apply(&mut self.synth),
                 AudioCommand::SetOpm(settings) => settings.apply(&mut self.synth),
+                AudioCommand::SetJungle(settings) => settings.apply(&mut self.synth),
                 AudioCommand::SetLanWord(word) => {
                     self.lan_word = word;
                     self.lan_remaining = if word.is_some() { (self.player.evaluator.config.sample_rate * 0.75) as u32 } else { 0 };
@@ -663,6 +667,7 @@ impl RtAudioWorker {
                     self.synth.set_alias_grit_lanes(project.oversample.grit_lanes());
                     project.cz.apply(&mut self.synth);
                     project.opm.apply(&mut self.synth);
+                    project.jungle.apply(&mut self.synth);
                     self.synth.set_routing(project.routing);
                     self.shader.reset_transport();
                     self.shader.set_route(project.shader_route);
@@ -3231,6 +3236,8 @@ mod tests {
             opm.alg = round as u8 % 8;
             opm.ops[1].tl = 8 + round as u8;
             instruments.opm.patches[3] = Some(opm.into());
+            // Exercise persistent Jungle settings, including dormant lane configuration.
+            instruments.jungle.test_cyclic(5);
             instruments.note_gates.enabled = coin();
             let kit_lane = &mut instruments.kit.lanes[4];
             kit_lane.raw_output = coin();
@@ -3384,6 +3391,7 @@ mod tests {
             MachineKind::OtisKit,
             MachineKind::AcidLead,
         ];
+        project.instruments.jungle.test_cyclic(5);
         project.patterns[0] = Pattern { length: 16, ..Pattern::default() };
         for (lane, machine) in machines.into_iter().enumerate() {
             project.lane_patches[lane] = LanePatch::for_machine_with_calibration(machine);
@@ -3395,6 +3403,11 @@ mod tests {
                     midi: 45 + ((row * 7 + lane * 5) % 24) as u8,
                     velocity: 90 + (row as u8 % 4) * 9,
                     gate_fraction: if row % 2 == 0 { 0.5 } else { 1.0 },
+                    // Exercise the optional bank source as a machine lock
+                    // while retaining the original AcidLead coverage.
+                    lock: if lane == 5 && row % 2 == 0 {
+                        SoundLock { machine: MachineKind::VarSampler as i16, ..SoundLock::default() }
+                    } else { SoundLock::default() },
                     ..NoteCell::default()
                 };
             }
