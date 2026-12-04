@@ -823,6 +823,115 @@ fn bridge_band(bin: usize, bin_hz: f32) -> usize {
 mod tests {
     use super::*;
 
+    fn with_row(size: FftSize, test: impl FnOnce(&mut SeanceRow) + Send + 'static) {
+        std::thread::Builder::new()
+            .stack_size(16 * 1024 * 1024)
+            .spawn(move || {
+                let mut row = SeanceRow::new(size);
+                test(&mut row);
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+    }
+
+    #[test]
+    fn fft_size_geometry_is_consistent() {
+        for size in FftSize::ALL {
+            let n = size.samples();
+            assert!(n.is_power_of_two());
+            assert_eq!(size.bins(), n / 2 + 1);
+            assert_eq!(size.hop(), n / 4);
+            assert_eq!(size.latency_samples(), n - 1 + 64);
+        }
+    }
+
+    #[test]
+    fn nearest_size_picks_expected_buckets() {
+        assert_eq!(FftSize::nearest(0), FftSize::S512);
+        assert_eq!(FftSize::nearest(767), FftSize::S512);
+        assert_eq!(FftSize::nearest(768), FftSize::S1024);
+        assert_eq!(FftSize::nearest(1535), FftSize::S1024);
+        assert_eq!(FftSize::nearest(1536), FftSize::S2048);
+        assert_eq!(FftSize::nearest(3071), FftSize::S2048);
+        assert_eq!(FftSize::nearest(3072), FftSize::S4096);
+        assert_eq!(FftSize::nearest(usize::MAX), FftSize::S4096);
+    }
+
+    #[test]
+    fn step_outputs_finite_sample_for_finite_input() {
+        with_row(FftSize::S512, |row| {
+            let core = SeanceCoreParams {
+                size: FftSize::S512,
+                seed: 7,
+                mix: 1.0_f32,
+                sidechain_connected: false,
+            };
+            for i in 0..256 {
+                let out = row.step(0.5_f32, 0.0_f32, i == 200, 48_000.0_f32, core, &[]);
+                assert!(out.sample.is_finite(), "sample went non-finite at step {i}");
+            }
+        });
+    }
+
+    #[test]
+    fn non_finite_inputs_are_sanitized() {
+        with_row(FftSize::S512, |row| {
+            let core = SeanceCoreParams {
+                size: FftSize::S512,
+                seed: 1,
+                mix: 1.0_f32,
+                sidechain_connected: true,
+            };
+            let out = row.step(f32::NAN, f32::INFINITY, false, 48_000.0_f32, core, &[]);
+            assert!(out.sample.is_finite());
+        });
+    }
+
+    fn last_sample(seed: u16) -> f32 {
+        let mut row = SeanceRow::new(FftSize::S512);
+        let core = SeanceCoreParams {
+            size: FftSize::S512,
+            seed,
+            mix: 0.8_f32,
+            sidechain_connected: false,
+        };
+        let mut last = 0.0_f32;
+        for i in 0..512 {
+            let x = ((i * 37) % 97) as f32 / 97.0_f32 - 0.5_f32;
+            last = row.step(x, 0.0_f32, false, 48_000.0_f32, core, &[]).sample;
+        }
+        last
+    }
+
+    #[test]
+    fn identical_input_streams_are_deterministic() {
+        with_row(FftSize::S512, |_| {
+            assert_eq!(last_sample(3), last_sample(3));
+        });
+    }
+
+    #[test]
+    fn reset_all_returns_row_to_fresh_state() {
+        with_row(FftSize::S512, |row| {
+            let core = SeanceCoreParams {
+                size: FftSize::S512,
+                seed: 5,
+                mix: 0.8_f32,
+                sidechain_connected: false,
+            };
+            for i in 0..64 {
+                let x = (i % 32) as f32 / 32.0_f32 - 0.5_f32;
+                let _ = row.step(x, 0.0_f32, false, 48_000.0_f32, core, &[]);
+            }
+            row.reset_all();
+            let mut fresh = SeanceRow::new(FftSize::S512);
+            let a = row.step(0.0_f32, 0.0_f32, false, 48_000.0_f32, core, &[]).sample;
+            let b = fresh.step(0.0_f32, 0.0_f32, false, 48_000.0_f32, core, &[]).sample;
+            assert_eq!(a, b);
+        });
+    }
+
     #[test]
     fn shared_twiddles_match_former_per_row_cache_for_every_fft_stage() {
         for size in FftSize::ALL {
