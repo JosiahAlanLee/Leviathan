@@ -82,4 +82,132 @@ mod tests{
         f.set_model(FilterModel::Butterworth6{cutoff_hz:f32::NAN,tracking:ClockTracking::Fixed});
         assert_eq!(f.process([0.0;2],f32::NAN,f32::NAN),[0.0;2]);
     }
+    #[test]fn butterworth_dc_input_stays_bounded_and_finite(){
+        let mut f=Butterworth6::new();
+        let mut last=0.0;
+        for _ in 0..20000{
+            last=f.process(1.0,3000.0,48000.0);
+            assert!(last.is_finite());
+        }
+        // DC gain should be near unity, not blow up or go to zero.
+        assert!((last-1.0).abs()<0.5,"DC gain out of range: {last}");
+    }
+    #[test]fn butterworth_output_is_deterministic(){
+        let run=||{
+            let mut f=Butterworth6::new();
+            let mut out=[0.0_f32;512];
+            for (i,o) in out.iter_mut().enumerate(){
+                *o=f.process((i%17) as f32/17.0-0.5,2500.0,48000.0);
+            }
+            out
+        };
+        assert_eq!(run(),run());
+    }
+    #[test]fn butterworth_handles_zero_and_nan_input(){
+        let mut f=Butterworth6::new();
+        assert_eq!(f.process(0.0,3000.0,48000.0),0.0);
+        let out=f.process(f32::NAN,3000.0,48000.0);
+        assert!(out.is_finite());
+        let out2=f.process(f32::INFINITY,3000.0,48000.0);
+        assert!(out2.is_finite());
+        let out3=f.process(-f32::INFINITY,3000.0,48000.0);
+        assert!(out3.is_finite());
+    }
+    #[test]fn butterworth_clamps_out_of_range_cutoff(){
+        for cutoff in [0.0,1.0,-100.0,40000.0,f32::NAN,f32::INFINITY]{
+            let mut f=Butterworth6::new();
+            let out=f.process(0.5,cutoff,48000.0);
+            assert!(out.is_finite(),"cutoff {cutoff}");
+        }
+        // Extremely low host rate: cutoff must stay clamped below 0.46*sr.
+        let mut f=Butterworth6::new();
+        let out=f.process(0.5,3000.0,8000.0);
+        assert!(out.is_finite());
+    }
+    #[test]fn butterworth_reset_clears_state_and_matches_fresh(){
+        let mut f=Butterworth6::new();
+        for i in 0..512{
+            let _=f.process((i%7) as f32/7.0-0.5,3000.0,48000.0);
+        }
+        f.reset();
+        let mut fresh=Butterworth6::new();
+        for i in 0..64{
+            let x=(i%5) as f32/5.0-0.5;
+            assert_eq!(f.process(x,3000.0,48000.0),fresh.process(x,3000.0,48000.0));
+        }
+    }
+    #[test]fn butterworth_handles_nan_host_rate(){
+        let mut f=Butterworth6::new();
+        let out=f.process(0.5,3000.0,f32::NAN);
+        assert!(out.is_finite());
+        // Defaulting host rate to 48 kHz keeps behaviour identical.
+        let mut fresh=Butterworth6::new();
+        let out2=fresh.process(0.5,3000.0,48000.0);
+        assert_eq!(out,out2);
+    }
+    #[test]fn tracking_filter_default_is_bypass_passthrough(){
+        let mut f=TrackingFilter::default();
+        assert_eq!(f.model(),FilterModel::Bypass);
+        assert_eq!(f.process([0.5,-0.25],48000.0,1.0),[0.5,-0.25]);
+        assert_eq!(f.process([0.0;2],0.0,0.0),[0.0;2]);
+    }
+    #[test]fn tracking_filter_bypass_passthrough_preserves_nan_input(){
+        let mut f=TrackingFilter::new(FilterModel::Bypass);
+        let out=f.process([f32::NAN,1.0],48000.0,1.0);
+        assert!(out[0].is_nan());
+        assert_eq!(out[1],1.0);
+    }
+    #[test]fn tracking_filter_bypass_to_butterworth_resets_state(){
+        let model=FilterModel::Butterworth6{cutoff_hz:3000.0,tracking:ClockTracking::Fixed};
+        let mut f=TrackingFilter::new(model);
+        for _ in 0..256{let _=f.process([0.6;2],48000.0,1.0);}
+        f.set_model(FilterModel::Bypass);
+        f.set_model(model);
+        let mut fresh=TrackingFilter::new(model);
+        for _ in 0..64{
+            let x=[0.4,-0.4];
+            assert_eq!(f.process(x,48000.0,1.0),fresh.process(x,48000.0,1.0));
+        }
+    }
+    #[test]fn tracking_filter_host_rate_change_resets_state(){
+        let model=FilterModel::Butterworth6{cutoff_hz:5000.0,tracking:ClockTracking::Fixed};
+        let mut f=TrackingFilter::new(model);
+        for _ in 0..256{let _=f.process([0.5;2],48000.0,1.0);}
+        let mut fresh=TrackingFilter::new(model);
+        let x=[0.5,-0.5];
+        assert_eq!(f.process(x,44100.0,1.0),fresh.process(x,44100.0,1.0));
+    }
+    #[test]fn tracking_filter_reset_clears_cutoff_and_state(){
+        let model=FilterModel::Butterworth6{cutoff_hz:9000.0,tracking:ClockTracking::Fixed};
+        let mut f=TrackingFilter::new(model);
+        for _ in 0..500{let _=f.process([0.5;2],48000.0,1.0);}
+        assert!(f.cutoff>0.0);
+        f.reset();
+        assert_eq!(f.cutoff,0.0);
+        assert_eq!(f.model(),model);
+        let mut fresh=TrackingFilter::new(model);
+        for _ in 0..64{
+            let x=[0.4,-0.4];
+            assert_eq!(f.process(x,48000.0,1.0),fresh.process(x,48000.0,1.0));
+        }
+    }
+    #[test]fn tracking_filter_cutoff_converges_to_target(){
+        let mut fixed=TrackingFilter::new(FilterModel::Butterworth6{cutoff_hz:9000.0,tracking:ClockTracking::Fixed});
+        let mut downward=TrackingFilter::new(FilterModel::Butterworth6{cutoff_hz:9000.0,tracking:ClockTracking::Downward});
+        for _ in 0..3000{
+            let _=fixed.process([0.0;2],48000.0,1.0);
+            let _=downward.process([0.0;2],48000.0,0.5);
+        }
+        assert!((fixed.cutoff-9000.0).abs()<50.0,"fixed cutoff {}",fixed.cutoff);
+        assert!((downward.cutoff-4500.0).abs()<50.0,"downward cutoff {}",downward.cutoff);
+        // Downward tracking must never exceed the fixed cutoff.
+        assert!(downward.cutoff<=fixed.cutoff);
+    }
+    #[test]fn tracking_filter_clamps_target_cutoff_to_sr_limit(){
+        // 20000 Hz is above 0.46*sr at low host rates; the clamp must hold.
+        let mut f=TrackingFilter::new(FilterModel::Butterworth6{cutoff_hz:20000.0,tracking:ClockTracking::Fixed});
+        for _ in 0..100{let _=f.process([0.0;2],8000.0,1.0);}
+        assert!(f.cutoff<=0.46*8000.0+0.5,"cutoff {}",f.cutoff);
+        assert!(f.cutoff>=40.0);
+    }
 }
