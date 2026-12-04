@@ -10,8 +10,8 @@
 // Panel mappings, key follow and vibrato curves are provisional, not measured hardware parity.
 
 use super::upd933::{
-    czpd_wave_and_window, decode_irq_status, env_rate, env_target, fast_exp2_f32,
-    hz_to_pitch_reg, linear_to_dca_level, mod_reg_for_even_voice, rate_code_for_delta,
+    decode_irq_status, env_rate, env_target, fast_exp2_f32,
+    hz_to_pitch_reg, linear_to_dca_level, mod_reg_for_even_voice,
     rate_code_for_step, CzSincResampler, Upd933Core, Upd933IrqCallback, Upd933IrqEnv,
     DCA_TARGET_SHIFT, DCO_TARGET_SHIFT, DCW_TARGET_SHIFT, MASTER_CLOCK_HZ, VOICE_COUNT,
 };
@@ -1311,13 +1311,6 @@ impl Upd933IrqCallback for CzEnvController {
 // ============================================================================
 
 #[inline]
-fn param_choice_8(x: f32) -> usize {
-    let c = clamp01(x);
-    let idx = (c * 8.0) as usize;
-    if idx >= 8 { 7 } else { idx }
-}
-
-#[inline]
 fn clamp01(x: f32) -> f32 {
     if x <= 0.0 {
         0.0
@@ -1331,97 +1324,6 @@ fn clamp01(x: f32) -> f32 {
 #[inline]
 fn abs_f32(x: f32) -> f32 {
     if x < 0.0 { -x } else { x }
-}
-
-/// Synthesizes a multi-segment `CzTonePatch` from Leviathan's 8 `CZPD` macro
-/// parameters when no explicit custom/SysEx `CzTonePatch` is loaded on the lane.
-fn build_macro_multi_stage_tone(params: &[f32; 8]) -> CzTonePatch {
-    let [wave_a, wave_b_mix, depth, dcw_decay, amp_attack, amp_release, _mod_mode, _detune] =
-        *params;
-    let (hw_wave_a, hw_win_a) = czpd_wave_and_window(param_choice_8(wave_a));
-    let b_scan = if 2.0 * wave_b_mix - 1.0 > 0.0 {
-        2.0 * wave_b_mix - 1.0
-    } else {
-        0.0
-    };
-    let (hw_wave_b, hw_win_b) = czpd_wave_and_window(param_choice_8(b_scan));
-
-    let attack_s = 0.001 + 0.15 * amp_attack * amp_attack;
-    let release_s = 0.006 + 1.5 * amp_release * amp_release;
-    let dcw_decay_s = 0.012 + 1.2 * dcw_decay * dcw_decay;
-
-    let d = clamp01(depth);
-    let peak_dcw = (d * 127.0 + 0.5) as u8;
-    let knee_dcw = (d * 0.52 * 127.0 + 0.5) as u8;
-    let floor_dcw = (d * 0.20 * 127.0 + 0.5) as u8;
-
-    let full_dca_delta = env_target(127, DCA_TARGET_SHIFT, false);
-    let atk_r = rate_code_for_delta(full_dca_delta, attack_s);
-    let body_r = rate_code_for_delta(full_dca_delta / 8, attack_s * 1.5 + 0.015);
-    let rel1_r = rate_code_for_delta(full_dca_delta / 2, release_s * 0.55);
-    let rel2_r = rate_code_for_delta(full_dca_delta / 2, release_s * 0.75);
-
-    let full_dcw_delta = env_target(u16::from(peak_dcw.max(1)), DCW_TARGET_SHIFT, false);
-    let dcw_snap_r = 127u8; // 1.7 ms hardware snap to peak harmonic bite
-    let dcw_fast_r = rate_code_for_delta(full_dcw_delta / 2, dcw_decay_s * 0.55);
-    let dcw_slow_r = rate_code_for_delta(full_dcw_delta / 2, dcw_decay_s * 1.45);
-    let dcw_rel_r = rate_code_for_delta(full_dcw_delta / 4, release_s);
-
-    // 4-stage dual-slope DCW envelope:
-    // Step 0: Snap to `peak_dcw` -> IRQ -> Step 1: Fast punch to `knee_dcw` -> IRQ ->
-    // Step 2 (SUS): Slow body decay to `floor_dcw` -> Note-Off -> Step 3 (END): Release to `0`!
-    let dcw_env = CzEnvSpec::stages(
-        [dcw_snap_r, dcw_fast_r, dcw_slow_r, dcw_rel_r, 64, 64, 64, 64],
-        [peak_dcw, knee_dcw, floor_dcw, 0, 0, 0, 0, 0],
-        Some(2),
-        3,
-    );
-
-    // 4-stage multi-slope DCA envelope:
-    // Step 0: Attack to 127 -> IRQ -> Step 1 (SUS): Slight natural settle 124 ->
-    // Note-Off -> Step 2: Fast initial release 48 -> IRQ -> Step 3 (END): Smooth tail to 0!
-    let dca_env = CzEnvSpec::stages(
-        [atk_r, body_r, rel1_r, rel2_r, 64, 64, 64, 64],
-        [127, 124, 48, 0, 0, 0, 0, 0],
-        Some(1),
-        3,
-    );
-
-    let line_a = CzLineSpec {
-        env: [CzEnvSpec::inactive(), dcw_env, dca_env],
-        wave: hw_wave_a,
-        second_wave: hw_wave_a,
-        window: hw_win_a,
-        alternate: false,
-        dca_key: 0,
-        dcw_key: 0,
-    };
-    let line_b = CzLineSpec {
-        env: [CzEnvSpec::inactive(), dcw_env, dca_env],
-        wave: hw_wave_b,
-        second_wave: hw_wave_b,
-        window: hw_win_b,
-        alternate: false,
-        dca_key: 0,
-        dcw_key: 0,
-    };
-
-    CzTonePatch {
-        line: [line_a, line_b],
-        mode: 3,
-        octave: 0,
-        detune_sign: 1,
-        detune_semi: 0,
-        detune_fine: 0,
-        mod_mode: 0,
-        mute_other: false,
-        chip_pitch_mod: 0,
-        vib_wave: 0,
-        vib_delay: 0,
-        vib_rate: 50,
-        vib_depth: 0,
-        raw_hw_codes: true,
-    }
 }
 
 /// Complete interrupt-driven `CZPD` chip-mode voice combining `Upd933Core`,
@@ -1438,9 +1340,7 @@ pub struct CzChipVoice {
     vib_phase: f32,
     note_age_samples: u32,
     ctrl_divider: u8,
-    has_custom: u8,
     active_latch: u8,
-    last_gains_q8: [u16; 6],
 }
 
 const _: () = assert!(core::mem::size_of::<CzChipVoice>() <= 1280);
@@ -1463,9 +1363,7 @@ impl CzChipVoice {
             vib_phase: 0.0,
             note_age_samples: 0,
             ctrl_divider: 0,
-            has_custom: 0,
             active_latch: 0,
-            last_gains_q8: [0; 6],
         }
     }
 
@@ -1480,16 +1378,13 @@ impl CzChipVoice {
         self.note_age_samples = 0;
         self.ctrl_divider = 0;
         self.active_latch = 0;
-        self.last_gains_q8 = [0; 6];
     }
 
     /// Loads or clears a full 8-stage Casio CZ `CzTonePatch` (e.g. from SysEx or
-    /// `CzTonePatch::preset(...)`). Passing `None` restores macro-synthesized
-    /// multi-segment `CZPD` mode.
+    /// `CzTonePatch::preset(...)`). Passing `None` disables this explicit-tone renderer.
     pub fn set_custom_tone(&mut self, tone: Option<CzTonePatch>) {
         if self.custom_tone != tone {
             self.custom_tone = tone;
-            self.has_custom = u8::from(tone.is_some());
             self.chip.reset();
             self.env_ctrl.reset();
             self.resampler.reset();
@@ -1552,47 +1447,13 @@ impl CzChipVoice {
         rng: &mut u32,
         calibrated: bool,
     ) -> f32 {
-        let [_wave_a, wave_b_mix, depth, dcw_decay, amp_attack, amp_release, mod_mode, detune] =
-            *params;
-
-        // C4 = 261.62558 Hz -> semitones_above_c4 for key-follow
-        let semi_c4 = if base_hz > 1.0 {
+        // The rack selects the reviewed macro voice separately when no tone is loaded.
+        let _ = params;
+        let Some(tone) = self.custom_tone else { return 0.0; };
+        self.env_ctrl.semitones_above_c4 = if base_hz > 1.0 {
             12.0 * (super::upd933::fast_log2_f32(base_hz) - 8.031_359_7)
-        } else {
-            0.0
-        };
-        self.env_ctrl.semitones_above_c4 = semi_c4;
-
-        if let Some(tone) = self.custom_tone {
-            self.step_custom_tone(
-                tone,
-                base_hz,
-                sample_rate,
-                gate,
-                trigger,
-                depth,
-                dcw_decay,
-                amp_attack,
-                amp_release,
-                mod_mode,
-                detune,
-                rng,
-                calibrated,
-            )
-        } else {
-            self.step_macro_czpd(
-                base_hz,
-                sample_rate,
-                gate,
-                trigger,
-                params,
-                wave_b_mix,
-                mod_mode,
-                detune,
-                rng,
-                calibrated,
-            )
-        }
+        } else { 0.0 };
+        self.step_custom_tone(tone, base_hz, sample_rate, gate, trigger, rng, calibrated)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1603,19 +1464,12 @@ impl CzChipVoice {
         sample_rate: f32,
         gate: bool,
         trigger: Option<f32>,
-        depth: f32,
-        dcw_decay: f32,
-        amp_attack: f32,
-        amp_release: f32,
-        mod_mode: f32,
-        detune: f32,
         rng: &mut u32,
         calibrated: bool,
     ) -> f32 {
         self.env_ctrl.tone = tone;
         // Explicit tones use their own envelopes, vibrato and modulation.
         // Legacy CZPD macro values must not silently override imported tones.
-        let _ = (depth, dcw_decay, amp_attack, amp_release, mod_mode, detune);
         self.env_ctrl.dcw_scale_q8 = 256;
         self.env_ctrl.rate_trim = [0; 3];
 
@@ -1718,7 +1572,8 @@ impl CzChipVoice {
             *div_ref = div_ref.wrapping_add(1);
             if *div_ref >= CONTROL_TICK_SAMPLES {
                 *div_ref = 0;
-                if tone.vib_depth > 0 {
+                let delay = if tone.vib_delay == 0 { 0 } else { (0.01 * fast_exp2_f32(tone.vib_delay as f32 * 0.1) * 40_000.0) as u32 };
+                if tone.vib_depth > 0 && *age_ref >= delay {
                     let lfo_hz = 0.1 * fast_exp2_f32((tone.vib_rate as f32) / 13.0);
                     *vib_phase_ref += (CONTROL_TICK_SAMPLES as f32 / 40_000.0) * lfo_hz;
                     if *vib_phase_ref >= 1.0 {
@@ -1732,168 +1587,7 @@ impl CzChipVoice {
         out * if calibrated { 0.76 } else { 1.0 }
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn step_macro_czpd(
-        &mut self,
-        base_hz: f32,
-        sample_rate: f32,
-        gate: bool,
-        trigger: Option<f32>,
-        params: &[f32; 8],
-        wave_b_mix: f32,
-        mod_mode: f32,
-        detune: f32,
-        rng: &mut u32,
-        calibrated: bool,
-    ) -> f32 {
-        let tone = build_macro_multi_stage_tone(params);
-        self.env_ctrl.tone = tone;
-        self.env_ctrl.dcw_scale_q8 = 256;
-        self.env_ctrl.rate_trim = [0; 3];
 
-        let blend = if wave_b_mix < 0.5 { wave_b_mix } else { 0.5 };
-        let m = clamp01(mod_mode);
-        let (dry_w, ring_w, noise_w) = if m <= 0.5 {
-            let r = 2.0 * m;
-            (1.0 - r, r, 0.0)
-        } else {
-            let n = 2.0 * m - 1.0;
-            (0.0, 1.0 - n, n)
-        };
-
-        if let Some(vel) = trigger {
-            let was_silent = !self.env_ctrl.is_sounding(&self.chip);
-            self.velocity = clamp01(vel);
-            if was_silent {
-                *rng = rng.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
-                self.chip
-                    .set_seed(0x0000_0933_0000_0000 | u64::from(*rng));
-            }
-        }
-
-        if self.active_latch == 0 && trigger.is_none() && !gate {
-            return 0.0;
-        }
-
-        let v = self.velocity;
-        let g_dry_a = (v * dry_w * (1.0 - blend) * 256.0 + 0.5) as u16;
-        let g_dry_b = (v * dry_w * blend * 256.0 + 0.5) as u16;
-        let g_ring = (v * ring_w * 256.0 + 0.5) as u16;
-        let g_noise = (v * noise_w * 256.0 + 0.5) as u16;
-        let gains: [u16; 6] = [
-            g_dry_a,
-            g_dry_b,
-            if g_ring > 0 { 256 } else { 0 },
-            g_ring,
-            if g_noise > 0 { 256 } else { 0 },
-            g_noise,
-        ];
-
-        // Configure 3 hardware pairs: (5,0) clean, (7,2) ring+mute, (1,4) noise+ring+mute
-        let w_a = tone.line[0].wave_register_word();
-        let w_b = tone.line[1].wave_register_word();
-        self.write_config(0x6d, w_a);
-        self.write_config(0x6f, w_a);
-        self.write_config(0x69, w_a);
-        self.write_config(0x68, w_b);
-        self.write_config(0x6a, w_b);
-        self.write_config(0x6c, w_b | 0x0024);
-        self.write_config(0x6e, 0x003c);
-
-        let d = clamp01(detune) * 2.0 - 1.0;
-        let (hz_a, hz_b) = if calibrated {
-            let spread = 1.0 + 0.03 * abs_f32(d);
-            if d >= 0.0 {
-                (base_hz / spread, base_hz * spread)
-            } else {
-                (base_hz * spread, base_hz / spread)
-            }
-        } else {
-            (base_hz, base_hz * (1.0 + 0.06 * d))
-        };
-        let pa = hz_to_pitch_reg(hz_a);
-        let pb = hz_to_pitch_reg(hz_b);
-        for &(vo, ve) in &[(5usize, 0usize), (7, 2), (1, 4)] {
-            if self.chip.voices[vo].pitch != pa {
-                self.chip.write_reg(0x60 + (vo as u8), pa);
-            }
-            if self.chip.voices[ve].pitch != pb {
-                self.chip.write_reg(0x60 + (ve as u8), pb);
-            }
-        }
-
-        let bind_pairs = [
-            (5usize, 0usize, gains[0]),
-            (0, 1, gains[1]),
-            (7, 0, gains[2]),
-            (2, 1, gains[3]),
-            (1, 0, gains[4]),
-            (4, 1, gains[5]),
-        ];
-        for v_unused in [3usize, 6] {
-            self.env_ctrl.bind_voice(v_unused, None, 0);
-        }
-        for &(vn, ln, g) in &bind_pairs {
-            self.env_ctrl.bind_voice(vn, Some(ln), g);
-        }
-
-        if trigger.is_some() {
-            let was_silent = self.active_latch == 0 || !self.env_ctrl.is_sounding(&self.chip);
-            // Snap silent dry-canceled odd carriers 7 & 1 directly to full carrier amplitude
-            self.env_ctrl.note_on(&mut self.chip, was_silent);
-            for &(carrier_v, active_g) in &[(7usize, gains[2]), (1usize, gains[4])] {
-                let cur = if active_g > 0 {
-                    env_target(127, DCA_TARGET_SHIFT, false)
-                } else {
-                    0
-                };
-                self.chip.dca[carrier_v].current = cur;
-                self.chip.dca[carrier_v].target = cur;
-                self.chip.dca[carrier_v].sustain = 1;
-                self.chip.dca[carrier_v].irq = 0;
-                self.env_ctrl.runs[carrier_v][2] = CzEnvRun::DONE;
-            }
-            self.last_gains_q8 = gains;
-            self.active_latch = 1;
-        } else if !gate && self.env_ctrl.gate_high {
-            // Keep carriers 7 & 1 alive while their muted even partners 2 & 4 release!
-            self.env_ctrl.runs[7][2] = CzEnvRun::DONE;
-            self.env_ctrl.runs[1][2] = CzEnvRun::DONE;
-            self.env_ctrl.note_off(&mut self.chip);
-        } else if gate && self.last_gains_q8 != gains {
-            self.env_ctrl.refresh_active_segments(&mut self.chip);
-            self.last_gains_q8 = gains;
-        }
-
-        let audible_sounding = gate
-            || !self.env_ctrl.runs[5][2].done
-            || !self.env_ctrl.runs[0][2].done
-            || !self.env_ctrl.runs[2][2].done
-            || !self.env_ctrl.runs[4][2].done
-            || self.chip.dca[5].current != 0
-            || self.chip.dca[0].current != 0
-            || self.chip.dca[2].current != 0
-            || self.chip.dca[4].current != 0;
-
-        if !audible_sounding {
-            self.chip.dca[7].current = 0;
-            self.chip.dca[7].target = 0;
-            self.chip.dca[1].current = 0;
-            self.chip.dca[1].target = 0;
-            if self.resampler.history_empty() {
-                self.resampler.reset();
-                self.active_latch = 0;
-                return 0.0;
-            }
-        }
-
-        let chip_ref = &mut self.chip;
-        let ctrl_ref = &mut self.env_ctrl;
-        let out = self
-            .resampler
-            .step(sample_rate, || chip_ref.tick_sample_with_irq(ctrl_ref));
-        out * if calibrated { 0.76 } else { 1.0 }
-    }
 }
 
 #[cfg(test)]
@@ -2081,12 +1775,11 @@ mod tests {
     }
 
     #[test]
-    fn cz_chip_voice_renders_both_macro_and_8stage_sysex_presets_bounded() {
+    fn explicit_8stage_presets_render_bounded() {
         let mut rng = 0x55aa_1234u32;
         let params = [0.06, 0.50, 0.72, 0.34, 0.08, 0.28, 0.25, 0.55];
 
         for custom in [
-            None,
             Some(CzTonePatch::preset(CzPreset::BrassEnsemble)),
             Some(CzTonePatch::preset(CzPreset::ResoSweepBell)),
             Some(CzTonePatch::preset(CzPreset::StepArpWaveSeq)),
