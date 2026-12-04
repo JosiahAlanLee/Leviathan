@@ -11,6 +11,7 @@ pub mod cz_env;
 pub mod es5505;
 pub mod fm;
 pub mod ym2151;
+pub mod ym2414;
 pub mod genesis_dac;
 pub mod genesis_board;
 pub mod crt_speaker;
