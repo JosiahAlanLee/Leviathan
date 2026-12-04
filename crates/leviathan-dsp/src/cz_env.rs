@@ -1594,6 +1594,60 @@ mod tests {
     use super::*;
 
     #[test]
+    fn inactive_env_spec_is_zero_level_with_no_sustain() {
+        let spec = CzEnvSpec::inactive();
+        assert_eq!(spec.end, 0);
+        assert_eq!(spec.sustain, -1);
+        assert!(spec.level.iter().all(|&l| l == 0));
+        assert_eq!(spec.sustain_step(), None);
+    }
+
+    #[test]
+    fn adsr_env_spec_sets_attack_decay_release_layout() {
+        let spec = CzEnvSpec::adsr(10, 20, 50, 30);
+        assert_eq!(spec.rate[0], 10);
+        assert_eq!(spec.rate[1], 20);
+        assert_eq!(spec.rate[2], 30);
+        assert_eq!(spec.level[0], 99);
+        assert_eq!(spec.level[1], 50);
+        assert_eq!(spec.level[2], 0);
+        assert_eq!(spec.end, 2);
+        assert_eq!(spec.sustain, 1);
+        assert_eq!(spec.sustain_step(), Some(1));
+    }
+
+    #[test]
+    fn stages_env_spec_keeps_custom_levels_and_end() {
+        let spec = CzEnvSpec::stages(
+            [88, 72, 50, 50, 50, 50, 50, 50],
+            [14, 0, 0, 0, 0, 0, 0, 0],
+            None,
+            1,
+        );
+        assert_eq!(spec.end, 1);
+        assert_eq!(spec.level[0], 14);
+        assert!(spec.level[1..].iter().all(|&l| l == 0));
+    }
+
+    #[test]
+    fn preset_sysex_263_decodes_without_error() {
+        let patch = CzTonePatch::preset(CzPreset::BrassEnsemble);
+        let sysex = patch.to_sysex_263(0);
+        assert_eq!(sysex.len(), 263);
+        let decoded = CzTonePatch::from_sysex(&sysex).expect("preset sysex should decode");
+        let _ = decoded;
+    }
+
+    #[test]
+    fn is_paired_reflects_mode_threshold() {
+        let mut patch = CzTonePatch::preset(CzPreset::StepArpWaveSeq);
+        patch.mode = 1;
+        assert!(!patch.is_paired());
+        patch.mode = 2;
+        assert!(patch.is_paired());
+    }
+
+    #[test]
     fn eight_stage_envelope_advances_all_segments_exclusively_via_irq_callback() {
         let mut chip = Upd933Core::default();
         let mut tone = CzTonePatch::preset(CzPreset::StepArpWaveSeq);
