@@ -9,6 +9,7 @@ import socket
 import tempfile
 import time
 from bytebus_lan import Frame, Receiver, endpoint, MAX, PERIOD
+from bytebus_control import Health, HealthReceiver, SIZE as HEALTH_SIZE
 
 MAX_NODES = 32
 MAX_FILE = 262144
@@ -80,6 +81,8 @@ class Ingress:
     def __init__(self, node):
         self.node = node
         self.receiver = Receiver(node["tx"])
+        self.health = HealthReceiver()
+        self.health_rejected = 0
         self.accepted = self.gaps = self.rejected = 0
     def accept(self, frame, now):
         old = self.receiver.last
@@ -131,6 +134,15 @@ class Studio:
         self.by_wire = {(n["address"], n["tx"]): inputs[i] for i,n in nodes.items()}
         self.revision, self.name, self.error = data["revision"], data["name"], None
     def ingest(self, raw, sender, now):
+        if raw[:4] == b"BBC1":
+            try:
+                health = Health.unpack(raw)
+            except ValueError:
+                return
+            target = self.by_wire.get((sender, health.stream))
+            if target and not target.health.accept(health, target.receiver, now):
+                target.health_rejected += 1
+            return
         try:
             frame = Frame.unpack(raw)
         except ValueError:
@@ -169,7 +181,8 @@ class Studio:
             nodes.append(dict(id=ident, word=rec.word(now), age_ms=age,
                               online=age is not None and age < 750,
                               accepted=src.accepted, gaps=src.gaps, rejected=src.rejected,
-                              output_word=self.word(ident, now), sent=out.sent, send_errors=out.errors))
+                              output_word=self.word(ident, now), sent=out.sent, send_errors=out.errors,
+                              health=src.health.status(rec, now), health_rejected=src.health_rejected))
         return dict(version=1, revision=self.revision, name=self.name, error=self.error, nodes=nodes)
 
 def run(path, status):
@@ -182,7 +195,7 @@ def run(path, status):
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
         sock.bind(studio.bind)
         sock.settimeout(.01)
-        print("ByteBus studio relay at", studio.bind, flush=True)
+        print("ByteBus Studio control plane at", studio.bind, flush=True)
         next_tick = next_status = next_reload = 0.
         try:
             while True:
@@ -212,7 +225,7 @@ def run(path, status):
                         # A status-file failure must not interrupt music.
                         print("Status write failed:", exc, flush=True)
                 try:
-                    raw, sender = sock.recvfrom(41)
+                    raw, sender = sock.recvfrom(HEALTH_SIZE + 1)
                     studio.ingest(raw, sender, time.monotonic())
                 except socket.timeout:
                     pass
