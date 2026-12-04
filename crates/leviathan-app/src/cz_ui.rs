@@ -81,12 +81,9 @@ impl CzSettings {
         && self.tones.iter().flatten().all(|s|valid(&s.tone()))
     }
     pub fn apply(self,rack:&mut SynthRack) {
-        // set_cz_lane_tone enables chip mode, so apply mask last; disabled
-        // explicit tones remain stored and may be re-enabled.
         for (lane,tone) in self.tones.into_iter().enumerate() {
-            rack.set_cz_lane_tone(lane,tone.map(StoredTone::tone));
+            rack.set_cz_lane_config(lane,self.chip_lanes & (1<<lane)!=0,tone.map(StoredTone::tone));
         }
-        rack.set_cz_chip_lanes(self.chip_lanes);
     }
 }
 
