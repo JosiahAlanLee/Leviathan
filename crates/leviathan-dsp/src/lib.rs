@@ -7,6 +7,7 @@ mod captured;
 mod cz;
 pub mod dac;
 pub mod upd933;
+pub mod cz_env;
 pub mod es5505;
 pub mod fm;
 pub mod esp;
@@ -400,6 +401,7 @@ struct VoiceState {
     capture_gain: f32,
     cz: cz::Voice,
     cz_chip_voice: upd933::CzChipVoice,
+    cz_tone_voice: cz_env::CzChipVoice,
     cz_chip_dac_stage: dac::DacStage,
     cz_chip_dac: dac::ConverterProfile,
     cz_chip: bool,
@@ -445,6 +447,7 @@ impl Default for VoiceState {
             capture_gain: 0.0,
             cz: cz::Voice::default(),
             cz_chip_voice: upd933::CzChipVoice::new(),
+            cz_tone_voice: cz_env::CzChipVoice::new(),
             cz_chip_dac_stage: dac::DacStage::default(),
             cz_chip_dac: dac::ConverterProfile::Bypass,
             cz_chip: false,
@@ -482,6 +485,7 @@ impl VoiceState {
         self.capture_gain = 0.0;
         self.cz = cz::Voice::default();
         self.cz_chip_voice.reset();
+        self.cz_tone_voice.reset();
         self.cz_chip_dac_stage = dac::DacStage::default();
         self.pvx = pvx::Voice::default();
         self.vast.reset();
@@ -552,9 +556,11 @@ impl VoiceState {
             return match active {
                 MachineKind::CzPhaseDist => {
                     if self.cz_chip {
-                        let raw = self.cz_chip_voice.step(
-                            hz, sample_rate, gate, trigger, &params, &mut self.rng, calibrated,
-                        );
+                        let raw = if self.cz_tone_voice.custom_tone().is_some() {
+                            self.cz_tone_voice.step(hz, sample_rate, gate, trigger, &params, &mut self.rng, calibrated)
+                        } else {
+                            self.cz_chip_voice.step(hz, sample_rate, gate, trigger, &params, &mut self.rng, calibrated)
+                        };
                         if self.cz_chip_dac == dac::ConverterProfile::Bypass {
                             raw
                         } else {
@@ -998,6 +1004,7 @@ pub struct SynthRack {
     alias_grit_lanes: u8,
     cz_chip_lanes: u8,
     cz_chip_dac: dac::ConverterProfile,
+    cz_lane_tones: [Option<cz_env::CzTonePatch>; NUM_LANES],
     otis_warm_tables: bool,
     routing: RackRouting,
     render_order: [usize; NUM_LANES],
@@ -1035,6 +1042,7 @@ impl SynthRack {
             alias_grit_lanes: 0,
             cz_chip_lanes: 0,
             cz_chip_dac: dac::ConverterProfile::Bypass,
+            cz_lane_tones: [None; NUM_LANES],
             otis_warm_tables: true,
             routing: RackRouting::default(),
             render_order: core::array::from_fn(|lane| lane),
@@ -1229,6 +1237,27 @@ impl SynthRack {
         self.cz_chip_dac
     }
 
+    /// Select an explicit eight-stage tone. None restores the reviewed macro chip voice.
+    /// A tone is retained across voice resets, but is not serialized by the rack.
+    /// Selecting a tone enables chip mode and retriggers an active held CZ note.
+    pub fn set_cz_lane_tone(&mut self, lane: usize, tone: Option<cz_env::CzTonePatch>) {
+        if lane >= NUM_LANES { return; }
+        self.cz_lane_tones[lane] = tone;
+        if tone.is_some() { self.cz_chip_lanes |= 1 << lane; }
+        self.apply_lane_flags();
+    }
+
+    pub fn cz_lane_tone(&self, lane: usize) -> Option<cz_env::CzTonePatch> {
+        self.cz_lane_tones.get(lane).copied().flatten()
+    }
+
+    pub fn load_cz_lane_sysex(&mut self, lane: usize, sysex: &[u8]) -> Result<(), cz_env::CzSysexError> {
+        if lane >= NUM_LANES { return Err(cz_env::CzSysexError::InvalidLane); }
+        let tone = cz_env::CzTonePatch::from_sysex(sysex)?;
+        self.set_cz_lane_tone(lane, Some(tone));
+        Ok(())
+    }
+
     fn apply_lane_flags(&mut self) {
         for (lane, voice) in self.voices.iter_mut().enumerate() {
             let oversample = self.alias_grit_lanes & (1 << lane) == 0;
@@ -1240,11 +1269,20 @@ impl SynthRack {
             if voice.cz_chip != cz_chip {
                 voice.cz = cz::Voice::default();
                 voice.cz_chip_voice.reset();
+                voice.cz_tone_voice.reset();
                 voice.cz_chip_dac_stage = dac::DacStage::default();
                 voice.cz_chip = cz_chip;
                 if voice.active_machine == Some(MachineKind::CzPhaseDist) {
                     // The destination voice has no velocity/envelope yet.
                     // Force a fresh trigger if the gate is still high.
+                    voice.prev_gate = false;
+                }
+            }
+            if voice.cz_tone_voice.custom_tone() != self.cz_lane_tones[lane] {
+                voice.cz_tone_voice.set_custom_tone(self.cz_lane_tones[lane]);
+                voice.cz_chip_voice.reset();
+                voice.cz_chip_dac_stage = dac::DacStage::default();
+                if cz_chip && voice.active_machine == Some(MachineKind::CzPhaseDist) {
                     voice.prev_gate = false;
                 }
             }
@@ -2249,6 +2287,27 @@ mod tests {
             })
             .collect();
         assert_eq!(float_baseline, restored);
+    }
+
+    #[test]
+    fn explicit_cz_tones_rearm_held_gates_and_survive_rack_reset() {
+        let mut rack = SynthRack::new(48_000.0);
+        rack.voices[0].active_machine = Some(MachineKind::CzPhaseDist);
+        rack.voices[0].prev_gate = true;
+        let tone = cz_env::CzTonePatch::preset(cz_env::CzPreset::StepArpWaveSeq);
+        rack.set_cz_lane_tone(0, Some(tone));
+        assert_eq!(rack.cz_chip_lanes() & 1, 1);
+        assert!(!rack.voices[0].prev_gate);
+        assert_eq!(rack.cz_lane_tone(0), Some(tone));
+        rack.reset_voices();
+        assert_eq!(rack.voices[0].cz_tone_voice.custom_tone(), Some(tone));
+        rack.voices[0].active_machine = Some(MachineKind::CzPhaseDist);
+        rack.voices[0].prev_gate = true;
+        rack.set_cz_lane_tone(0, None);
+        assert!(!rack.voices[0].prev_gate);
+        assert_eq!(rack.cz_chip_lanes() & 1, 1);
+        assert_eq!(rack.cz_lane_tone(0), None);
+        assert_eq!(rack.load_cz_lane_sysex(NUM_LANES, &[]), Err(cz_env::CzSysexError::InvalidLane));
     }
 
     #[test]
