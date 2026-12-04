@@ -1633,6 +1633,108 @@ mod tests {
         assert!(!graph.compile());
         assert_eq!(graph.compile_error, Some(GraphError::Parameter));
     }
+
+    #[test]
+    fn default_graph_is_empty_and_compiles() {
+        let mut g = PatchGraph::default();
+        assert!(g.is_empty());
+        assert!(g.compile());
+        assert_eq!(g.compile_error, None);
+    }
+
+    #[test]
+    fn disabled_graph_reports_empty() {
+        let mut g = PatchGraph::preset_genesis_1996_crt();
+        assert!(!g.is_empty());
+        g.enabled = false;
+        assert!(g.is_empty());
+    }
+
+    #[test]
+    fn aux_gain_out_of_range_is_rejected() {
+        for bad in [-0.1_f32, 1.6_f32, f32::NAN, f32::INFINITY] {
+            let mut g = PatchGraph::default();
+            g.aux_gain = bad;
+            assert!(!g.compile());
+            assert_eq!(g.compile_error, Some(GraphError::Parameter));
+        }
+        let mut g = PatchGraph::default();
+        g.aux_gain = 0.0;
+        assert!(g.compile());
+        g.aux_gain = 1.5;
+        assert!(g.compile());
+    }
+
+    #[test]
+    fn node_id_zero_is_rejected() {
+        let mut g = PatchGraph::default();
+        g.nodes[0].id = 0;
+        g.node_count = 1;
+        assert!(!g.compile());
+        assert_eq!(g.compile_error, Some(GraphError::NodeId));
+    }
+
+    #[test]
+    fn duplicate_node_ids_are_rejected() {
+        let mut g = PatchGraph::default();
+        g.nodes[0].id = 1;
+        g.nodes[1].id = 1;
+        g.node_count = 2;
+        assert!(!g.compile());
+        assert_eq!(g.compile_error, Some(GraphError::NodeId));
+    }
+
+    #[test]
+    fn compile_is_deterministic_for_same_input() {
+        let mut a = PatchGraph::preset_seance_spectral_feedback();
+        let mut b = PatchGraph::preset_seance_spectral_feedback();
+        assert!(a.compile());
+        assert!(b.compile());
+        let n = a.node_count as usize;
+        assert_eq!(a.exec_order[..n], b.exec_order[..n]);
+        assert_eq!(a.delayed_cables, b.delayed_cables);
+        assert_eq!(a.has_combinational_cycle, b.has_combinational_cycle);
+    }
+
+    #[test]
+    fn successful_compile_produces_unique_exec_order() {
+        let mut g = PatchGraph::preset_namagiri_k2000_phrase();
+        assert!(g.compile());
+        let n = g.node_count as usize;
+        let mut seen = [false; MAX_PATCH_NODES];
+        for &slot in &g.exec_order[..n] {
+            assert!((slot as usize) < n);
+            assert!(!seen[slot as usize]);
+            seen[slot as usize] = true;
+        }
+        assert!(seen[..n].iter().all(|&s| s));
+    }
+
+    #[test]
+    fn node_position_beyond_max_is_rejected() {
+        let mut g = PatchGraph::default();
+        g.nodes[0].id = 1;
+        g.nodes[0].pos = [MAX_PATCH_POSITION + 1.0_f32, 0.0_f32];
+        g.node_count = 1;
+        assert!(!g.compile());
+        assert_eq!(g.compile_error, Some(GraphError::Parameter));
+    }
+
+    #[test]
+    fn preset_graphs_have_bounded_positions() {
+        for mut g in [
+            PatchGraph::preset_seance_spectral_feedback(),
+            PatchGraph::preset_genesis_1996_crt(),
+            PatchGraph::preset_nlc_cmos_polyrhythm(),
+        ] {
+            assert!(g.compile());
+            let n = g.node_count as usize;
+            for node in &g.nodes[..n] {
+                assert!(node.pos[0].abs() <= MAX_PATCH_POSITION);
+                assert!(node.pos[1].abs() <= MAX_PATCH_POSITION);
+            }
+        }
+    }
 }
 
 #[path = "patch_runtime.rs"]
