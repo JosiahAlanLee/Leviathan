@@ -2254,6 +2254,8 @@ mod tests {
             voice_calibration: false,
             instruments: Default::default(),
         };
+        // The old calibration/lock contract is tested explicitly in legacy mode.
+        project.instruments.opm.legacy_lanes = 1;
         let legacy = render_test_project_live(&project, 1_500, 1_980);
 
         let dir = std::env::temp_dir().join(format!("leviathan-calibration-{}", std::process::id()));
@@ -3225,6 +3227,10 @@ mod tests {
             instruments.otis.warm_tables = coin();
             instruments.oversample.enabled = coin();
             instruments.oversample.grit[2] = coin();
+            let mut opm = leviathan_dsp::ym2151::OpmChannelPatch::default();
+            opm.alg = round as u8 % 8;
+            opm.ops[1].tl = 8 + round as u8;
+            instruments.opm.patches[3] = Some(opm.into());
             instruments.note_gates.enabled = coin();
             let kit_lane = &mut instruments.kit.lanes[4];
             kit_lane.raw_output = coin();
@@ -3394,6 +3400,9 @@ mod tests {
             }
         }
         project.instruments.kit.load_factory();
+        let mut opm = leviathan_dsp::ym2151::OpmChannelPatch::default();
+        opm.alg = 5; opm.fb = 4; opm.ops[1].tl = 15; opm.ops[3].rr = 10;
+        project.instruments.opm.patches[3] = Some(opm.into());
         project.instruments.echo = echo::Params { echo_mix: 0.4, feedback: 0.5, ..echo::Params::default() };
         project.bender_params.feedback = 0.4;
         project
