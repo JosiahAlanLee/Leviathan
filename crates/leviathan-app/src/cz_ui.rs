@@ -273,8 +273,8 @@ fn envelope(ui:&mut egui::Ui,e:&mut CzEnvSpec,name:&str,kind:Upd933IrqEnv,raw:bo
         for i in 0..8{
             let p=point(i,e.level[i]);let active=i<=e.end as usize;
             let color=if active{ui.visuals().selection.stroke.color}else{ui.visuals().weak_text_color()};
-            painter.line_segment([egui::pos2(p.x,plot.top()),egui::pos2(p.x,plot.bottom())],egui::Stroke::new(0.5,ui.visuals().weak_text_color()));
-            painter.line_segment([prev,p],egui::Stroke::new(if active{2.0}else{1.0},color));
+            painter.line_segment([egui::pos2(p.x,plot.top()),egui::pos2(p.x,plot.bottom())],egui::Stroke::new(0.5_f32,ui.visuals().weak_text_color()));
+            painter.line_segment([prev,p],egui::Stroke::new(if active{2.0_f32}else{1.0_f32},color));
             painter.circle_filled(p,4.0,color);prev=p;
             if e.sustain==i as i8 || e.end==i as u8{
                 painter.text(egui::pos2(p.x,rect.top()+1.0),egui::Align2::CENTER_TOP,if e.end==i as u8{"E"}else{"S"},egui::FontId::monospace(11.0),color);
