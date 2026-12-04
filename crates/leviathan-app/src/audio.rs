@@ -2014,6 +2014,133 @@ mod tests {
     }
 
     #[test]
+    fn seance_feedback_live_wav_and_stems_match_at_supported_rates_after_reload() {
+        use crate::export::{ExportJob, ExportRequest, ExportSettings};
+        use crate::patch_studio_ui::{PatchLayoutMode, PatchSettings};
+        use crate::wav::WavEncoding;
+        use leviathan_dsp::patchbay::{
+            PatchCable, PatchDest, PatchGraph, PatchModule, PatchSource, SeanceSlotConfig,
+        };
+        use leviathan_dsp::seance::{CrossMode, FftSize};
+
+        let directory = std::env::temp_dir()
+            .join(format!("leviathan-seance-parity-{}", std::process::id()));
+        std::fs::create_dir_all(&directory).unwrap();
+        for (rate, first_size, second_size) in [
+            (44_100, FftSize::S512, FftSize::S1024),
+            (48_000, FftSize::S2048, FftSize::S512),
+            (96_000, FftSize::S4096, FftSize::S2048),
+        ] {
+            let mut graph = PatchGraph::default();
+            graph.node_count = 2;
+            graph.nodes[0].id = 1;
+            graph.nodes[0].module = PatchModule::Seance {
+                size: first_size, seed: 17, mix: 1.0,
+                slots: [
+                    SeanceSlotConfig::Freeze { active: true, drift: 0.02 },
+                    SeanceSlotConfig::Scramble {
+                        range_semitones: 7.0, hold_frames: 2, phase_diffuse: 0.2,
+                    },
+                    SeanceSlotConfig::Wipe { wipe: -0.35, soft: 0.2 },
+                    SeanceSlotConfig::Bridge { thresh_dbfs: -72.0, hyst_db: 3.0, slew_ms: 2.0 },
+                ],
+            };
+            graph.nodes[1].id = 2;
+            graph.nodes[1].module = PatchModule::Seance {
+                size: second_size, seed: 93, mix: 1.0,
+                slots: [
+                    SeanceSlotConfig::Cross { mode: CrossMode::Morph, depth: 0.35, smooth: 0.2 },
+                    SeanceSlotConfig::Scramble {
+                        range_semitones: 3.0, hold_frames: 3, phase_diffuse: 0.1,
+                    },
+                    SeanceSlotConfig::Wipe { wipe: -0.15, soft: 0.3 },
+                    SeanceSlotConfig::Bridge { thresh_dbfs: -72.0, hyst_db: 3.0, slew_ms: 2.0 },
+                ],
+            };
+            let cables = [
+                PatchCable { source: PatchSource::LaneAudio(0), dest: PatchDest::NodeIn { node_id: 1, port: 0 } },
+                PatchCable { source: PatchSource::LaneAudio(3), dest: PatchDest::NodeIn { node_id: 2, port: 0 } },
+                PatchCable { source: PatchSource::LaneAudio(0), dest: PatchDest::NodeIn { node_id: 2, port: 1 } },
+                PatchCable { source: PatchSource::NodeOut { node_id: 1, port: 0 }, dest: PatchDest::LaneAudioReturn(0) },
+                PatchCable { source: PatchSource::NodeOut { node_id: 2, port: 0 }, dest: PatchDest::MasterAuxReturn },
+                PatchCable { source: PatchSource::NodeOut { node_id: 1, port: 1 }, dest: PatchDest::NodeIn { node_id: 2, port: 3 } },
+                PatchCable { source: PatchSource::NodeOut { node_id: 2, port: 1 }, dest: PatchDest::NodeIn { node_id: 1, port: 3 } },
+                PatchCable { source: PatchSource::TransportReset, dest: PatchDest::NodeIn { node_id: 1, port: 2 } },
+                PatchCable { source: PatchSource::TransportReset, dest: PatchDest::NodeIn { node_id: 2, port: 2 } },
+            ];
+            graph.cable_count = cables.len() as u8;
+            graph.cables[..cables.len()].copy_from_slice(&cables);
+            assert!(graph.compile());
+            assert!(graph.delayed_cables[5] && graph.delayed_cables[6]);
+            let mut dry_stems = Vec::new();
+            let mut processed_stems = Vec::new();
+            let mut processed_master = Vec::new();
+            for (name, enabled, aux_gain) in [
+                ("disabled", false, 0.0), ("lane-return", true, 0.0), ("aux-return", true, 0.35),
+            ] {
+                graph.enabled = enabled;
+                graph.aux_gain = aux_gain;
+                let mut project = modular_test_project();
+                project.instruments.patch_studio = PatchSettings::from_graph(&graph, PatchLayoutMode::Off);
+                let saved_graph = project.instruments.patch_studio.clone();
+                project = crate::project::decode(&crate::project::encode(project).unwrap()).unwrap();
+                assert_eq!(project.instruments.patch_studio, saved_graph);
+
+                let duration = project.patterns[0].duration_beats() * 60.0 / project.bpm;
+                let music_frames = (duration * f64::from(rate)).ceil() as usize;
+                let tail_seconds = 0.15;
+                let frames = music_frames + (tail_seconds * f64::from(rate)).round() as usize;
+                let live = render_test_project_live_at(&project, f64::from(rate), music_frames, frames);
+                let destination = directory.join(format!("{rate}-{name}"));
+                ExportJob::start(project, false, ExportRequest {
+                    settings: ExportSettings {
+                        sample_rate: rate, tail_seconds, stems: true, encoding: WavEncoding::Float32,
+                        ..ExportSettings::default()
+                    },
+                    destination: destination.clone(),
+                }).unwrap().finish().unwrap();
+
+                let master = std::fs::read(destination.join("master.wav")).unwrap();
+                let data = master.windows(4).position(|bytes| bytes == b"data").unwrap() + 8;
+                assert_eq!(master.len() - data, frames * 8);
+                let read = |bytes: &[u8]| f32::from_le_bytes(bytes.try_into().unwrap());
+                for (n, frame) in master[data..].chunks_exact(8).enumerate() {
+                    let actual = (read(&frame[..4]), read(&frame[4..]));
+                    assert!(actual.0.is_finite() && actual.1.is_finite());
+                    assert_eq!(actual, live[n], "{rate} Hz {name} frame {n}");
+                }
+                assert!(live.iter().any(|&(l, r)| l.abs() + r.abs() > 0.001));
+                let stems: Vec<Vec<u8>> = (0..NUM_LANES).map(|lane| {
+                    let stem = std::fs::read_dir(&destination).unwrap().map(|entry| entry.unwrap().path())
+                        .find(|path| path.file_name().unwrap().to_string_lossy().starts_with(&format!("{lane}-")))
+                        .unwrap();
+                    std::fs::read(stem).unwrap()
+                }).collect();
+                if !enabled {
+                    dry_stems = stems;
+                } else {
+                    // Lane 3 still consumes lane 0's original stream before
+                    // the patch replaces lane 0; the processed return is audible.
+                    assert_eq!(stems[3], dry_stems[3], "{rate} Hz legacy source tap");
+                    assert_ne!(stems[0], dry_stems[0], "{rate} Hz spectral return");
+                    assert!(stems[0][data..].chunks_exact(8).any(|f|
+                        read(&f[..4]).abs() + read(&f[4..]).abs() > 1e-5));
+                    if aux_gain == 0.0 {
+                        processed_stems = stems;
+                        processed_master = master;
+                    } else {
+                        // AUX belongs only to the master; every lane stem must
+                        // remain sample-identical when its gain changes.
+                        assert_eq!(stems, processed_stems, "{rate} Hz AUX leaked into stems");
+                        assert_ne!(master, processed_master, "{rate} Hz AUX must be audible");
+                    }
+                }
+            }
+        }
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
     fn shader_take_replays_the_clocked_ot2_performance_in_chain_export() {
         use crate::export::{ExportJob, ExportRequest, ExportSettings, ExportSource};
         use crate::project;
@@ -3624,3 +3751,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
+
+#[cfg(test)]
+#[path = "audio_seance_probe.rs"]
+mod seance_callback_probe;

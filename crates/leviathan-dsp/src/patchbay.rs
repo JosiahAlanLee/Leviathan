@@ -1010,6 +1010,8 @@ impl PatchGraph {
 /// Live UI telemetry snapshot of the patchbay (`Copy` & small so it rides `AudioTelemetry` lock-free).
 #[derive(Clone, Copy, Debug)]
 pub struct PatchTelemetry {
+    /// Sample rate used by the patch runtime; zero until an audio host is known.
+    pub sample_rate_hz: f32,
     pub active_nodes: u8,
     pub runtime_error: Option<RuntimeError>,
     pub node_bus_words: [Option<u8>; MAX_PATCH_NODES],
@@ -1022,6 +1024,7 @@ pub struct PatchTelemetry {
 impl Default for PatchTelemetry {
     fn default() -> Self {
         Self {
+            sample_rate_hz: 0.0,
             active_nodes: 0,
             runtime_error: None,
             node_bus_words: [None; MAX_PATCH_NODES],

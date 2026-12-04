@@ -5,14 +5,17 @@ The two attached bundles contain the same editor foundation. The combined archiv
 also contains the partial runtime patch. Both applied cleanly to a real checkout.
 Review and executable testing used Rust/Cargo 1.100.1 on x86-64 Debian Linux.
 
-## Disposition
+## Original review disposition
 
-Keep this combined integration as a **draft PR** while the admitted spectral
+The original review recommended keeping this integration as a **draft PR** while the admitted spectral
 configurations are tested against the complete audio callback on target devices.
 The measured FFT burst below is a concrete remaining performance gate. The
 unsupported capture/input/Fan paths are explicitly rejected and are not presented
 as completed features. Desktop window behavior and device audio audition also
-remain to be exercised.
+remain to be exercised. PR #123 was subsequently merged at `e397ba8`.
+The spectral scheduling and latency follow-up is documented in
+[Séance processing and latency review](SEANCE_PROCESSING_REVIEW.md); the original
+measurements below are retained as the baseline rather than rewritten.
 
 ## Findings corrected during review
 

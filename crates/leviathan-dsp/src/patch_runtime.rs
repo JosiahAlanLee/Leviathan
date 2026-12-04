@@ -262,6 +262,14 @@ fn reconcile_owners<const N: usize>(
     reset
 }
 
+fn compatible_node_state(old: PatchNodeDef, next: PatchNodeDef) -> bool {
+    old.id == next.id
+        && core::mem::discriminant(&old.module) == core::mem::discriminant(&next.module)
+        // Séance bypass selects its delayed dry output while the spectral row
+        // keeps running. Retain its clock history and reconstruction state.
+        && (old.bypassed == next.bypassed || matches!(next.module, PatchModule::Seance { .. }))
+}
+
 impl PatchState {
     pub fn new(rate: f32) -> Self {
         let rate = if rate.is_finite() {
@@ -275,7 +283,10 @@ impl PatchState {
             prev_out: [PortValues::default(); MAX_PATCH_NODES],
             cur_out: [PortValues::default(); MAX_PATCH_NODES],
             last_pre_voice: PreVoiceOverrides::default(),
-            telemetry: PatchTelemetry::default(),
+            telemetry: PatchTelemetry {
+                sample_rate_hz: rate,
+                ..PatchTelemetry::default()
+            },
             rate,
             tracker_word: 0,
             seance_owner: [None; MAX_SEANCE_SLOTS],
@@ -320,11 +331,7 @@ impl PatchState {
         });
         for i in 0..usize::from(next.node_count) {
             let node = next.nodes[i];
-            let compatible = |n: PatchNodeDef| {
-                n.id == node.id
-                    && core::mem::discriminant(&n.module) == core::mem::discriminant(&node.module)
-                    && n.bypassed == node.bypassed
-            };
+            let compatible = |n: PatchNodeDef| compatible_node_state(n, node);
             if let Some(j) = (i..MAX_PATCH_NODES).find(|&j| owners[j].is_some_and(compatible)) {
                 owners.swap(i, j);
                 self.nodes.swap(i, j);
@@ -337,12 +344,7 @@ impl PatchState {
                         !owners[j].is_some_and(|o| {
                             next.nodes[i + 1..usize::from(next.node_count)]
                                 .iter()
-                                .any(|n| {
-                                    n.id == o.id
-                                        && core::mem::discriminant(&n.module)
-                                            == core::mem::discriminant(&o.module)
-                                        && n.bypassed == o.bypassed
-                                })
+                                .any(|&n| compatible_node_state(o, n))
                         })
                     })
                     .expect("bounded graph slots");
@@ -364,13 +366,7 @@ impl PatchState {
             matches!(m, PatchModule::Seance { .. })
         });
         for (i, reset) in sr.into_iter().enumerate() {
-            if reset
-                || self.seance_owner[i].is_some_and(|id| {
-                    old.node_index(id).is_some_and(|j| {
-                        old.nodes[j].bypassed != next.nodes[next.node_index(id).unwrap()].bypassed
-                    })
-                })
-            {
+            if reset {
                 rows[i * 2].reset_all();
                 rows[i * 2 + 1].reset_all();
             }
@@ -433,12 +429,18 @@ impl PatchState {
             self.last_pre_voice = PreVoiceOverrides::default();
         }
         self.graph = next;
-        self.telemetry = PatchTelemetry::default();
+        self.telemetry = PatchTelemetry {
+            sample_rate_hz: self.telemetry.sample_rate_hz,
+            ..PatchTelemetry::default()
+        };
         Ok(())
     }
     pub fn reset_transport(&mut self, rows: &mut [SeanceRow]) {
         self.last_pre_voice = PreVoiceOverrides::default();
-        self.telemetry = PatchTelemetry::default();
+        self.telemetry = PatchTelemetry {
+            sample_rate_hz: self.telemetry.sample_rate_hz,
+            ..PatchTelemetry::default()
+        };
         self.tracker_word = 0;
         for i in 0..MAX_PATCH_NODES {
             self.nodes[i] = NodeRuntime::default();
@@ -477,16 +479,17 @@ impl PatchState {
         extended_sampler: Option<&dyn ExtendedMemory>,
         rows: &mut [SeanceRow],
     ) -> [f32; 2] {
-        if self.graph.is_empty() || self.graph.compile_error.is_some() {
-            self.last_pre_voice = PreVoiceOverrides::default();
-            return [0.0_f32; 2];
-        }
-
         let sr = if sample_rate.is_finite() && sample_rate >= 8000.0_f32 {
             sample_rate
         } else {
             48_000.0_f32
         };
+        self.telemetry.sample_rate_hz = sr;
+        if self.graph.is_empty() || self.graph.compile_error.is_some() {
+            self.last_pre_voice = PreVoiceOverrides::default();
+            return [0.0_f32; 2];
+        }
+
         if rows.len() < MAX_SEANCE_SLOTS * 2 {
             return [0.0; 2];
         }
@@ -759,7 +762,7 @@ impl PatchState {
                 &self.graph,
             );
 
-            if def.bypassed {
+            if def.bypassed && !matches!(def.module, PatchModule::Seance { .. }) {
                 for (port, (_, kind)) in def.module.output_ports().iter().enumerate() {
                     match kind {
                         SignalKind::Audio if port < out.audio.len() => {
@@ -863,7 +866,9 @@ impl PatchState {
                                 SeanceCoreParams {
                                     size,
                                     seed,
-                                    mix,
+                                    // Bypass keeps the same stereo latency as
+                                    // MIX=0 and leaves spectral state warm.
+                                    mix: if def.bypassed { 0.0 } else { mix },
                                     sidechain_connected: has_b,
                                 },
                                 &chain[..chain_len],
@@ -876,7 +881,14 @@ impl PatchState {
                             }
                         }
                         if present {
-                            out.bus[1] = Some(BusSignal::clocked(word, clk));
+                            // Keep ACT connected while bypassed so downstream
+                            // Auto clocks do not fall back to internal clocks.
+                            // Its spectral activity remains muted until enabled.
+                            out.bus[1] = Some(if def.bypassed {
+                                BusSignal::clocked(0, false)
+                            } else {
+                                BusSignal::clocked(word, clk)
+                            });
                         }
                     }
                 }
@@ -1607,6 +1619,37 @@ impl PatchState {
 #[cfg(test)]
 mod runtime_tests {
     use super::*;
+
+    fn seance_graph(size: FftSize, mix: f32, bypassed: bool) -> PatchGraph {
+        let mut graph = PatchGraph::default();
+        graph.node_count = 1;
+        graph.nodes[0].id = 1;
+        graph.nodes[0].bypassed = bypassed;
+        graph.nodes[0].module = PatchModule::Seance {
+            size,
+            seed: 1,
+            mix,
+            slots: [SeanceSlotConfig::Off; 4],
+        };
+        graph.aux_gain = 1.0;
+        graph.cable_count = 2;
+        graph.cables[0] = PatchCable {
+            source: PatchSource::LaneAudio(0),
+            dest: PatchDest::NodeIn {
+                node_id: 1,
+                port: 0,
+            },
+        };
+        graph.cables[1] = PatchCable {
+            source: PatchSource::NodeOut {
+                node_id: 1,
+                port: 0,
+            },
+            dest: PatchDest::MasterAuxReturn,
+        };
+        graph
+    }
+
     fn with_host(f: impl FnOnce(&mut PatchState, &mut [SeanceRow]) + Send + 'static) {
         std::thread::Builder::new()
             .stack_size(16 * 1024 * 1024)
@@ -1696,55 +1739,232 @@ mod runtime_tests {
         });
     }
     #[test]
-    fn stereo_spectral_dry_path_never_crosses_channels() {
+    fn seance_stereo_impulses_keep_exact_latency_in_wet_mix_zero_and_bypass() {
         with_host(|state, rows| {
-            let mut g = PatchGraph::default();
-            g.node_count = 1;
-            g.nodes[0].id = 1;
-            g.nodes[0].module = PatchModule::Seance {
-                size: FftSize::S512,
-                seed: 1,
-                mix: 0.0,
-                slots: [SeanceSlotConfig::Off; 4],
+            let bank = SampleBank::new();
+            for size in FftSize::ALL {
+                let latency = size.latency_samples();
+                let input = |t| {
+                    if t == 0 {
+                        [0.5, 0.0]
+                    } else if t == size.hop() + 3 {
+                        [0.0, -0.375]
+                    } else if t == size.samples() + 7 {
+                        [0.25, 0.0]
+                    } else {
+                        [0.0; 2]
+                    }
+                };
+                for (mix, bypassed) in [(1.0, false), (0.0, false), (1.0, true)] {
+                    state
+                        .set_graph(seance_graph(size, mix, bypassed), rows)
+                        .unwrap();
+                    state.reset_transport(rows);
+                    for t in 0..latency + size.samples() * 2 {
+                        let mut lanes = [[0.0; 2]; NUM_LANES];
+                        lanes[0] = input(t);
+                        let out = state.step_frame(
+                            &CvFrame::default(),
+                            120.0,
+                            48_000.0,
+                            &mut lanes,
+                            [0.0; 2],
+                            &bank,
+                            None,
+                            rows,
+                        );
+                        let expected = t.checked_sub(latency).map_or([0.0; 2], input);
+                        for ch in 0..2 {
+                            assert!((out[ch] - expected[ch]).abs() < 2e-4,
+                                "{size:?} mix={mix} bypass={bypassed} t={t} ch={ch}: {out:?} != {expected:?}");
+                        }
+                    }
+                }
+            }
+        });
+    }
+
+    #[test]
+    fn seance_bypass_and_mix_edits_preserve_warm_spectral_state_and_act_clock_ownership() {
+        with_host(|state, rows| {
+            let size = FftSize::S512;
+            let latency = size.latency_samples();
+            let mut graph = seance_graph(size, 1.0, false);
+            graph.nodes[0].module = PatchModule::Seance {
+                size,
+                seed: 17,
+                mix: 1.0,
+                slots: [
+                    SeanceSlotConfig::Freeze {
+                        active: true,
+                        drift: 0.0,
+                    },
+                    SeanceSlotConfig::Bridge {
+                        thresh_dbfs: -72.0,
+                        hyst_db: 3.0,
+                        slew_ms: 0.0,
+                    },
+                    SeanceSlotConfig::Off,
+                    SeanceSlotConfig::Off,
+                ],
             };
-            g.aux_gain = 1.0;
-            g.cable_count = 2;
-            g.cables[0] = PatchCable {
+            // The second row is an uninterrupted wet reference with its own
+            // physical L/R state. Only node 1's mix and bypass are edited.
+            graph.node_count = 2;
+            graph.nodes[1] = graph.nodes[0];
+            graph.nodes[1].id = 2;
+            graph.cable_count = 3;
+            graph.cables[2] = PatchCable {
                 source: PatchSource::LaneAudio(0),
                 dest: PatchDest::NodeIn {
-                    node_id: 1,
+                    node_id: 2,
                     port: 0,
                 },
             };
-            g.cables[1] = PatchCable {
-                source: PatchSource::NodeOut {
-                    node_id: 1,
-                    port: 0,
-                },
-                dest: PatchDest::MasterAuxReturn,
-            };
-            state.set_graph(g, rows).unwrap();
+            state.set_graph(graph, rows).unwrap();
             let bank = SampleBank::new();
-            let mut energy = 0.0;
-            for t in 0..2048 {
-                let mut lanes = [[0.0; 2]; NUM_LANES];
-                if t == 0 {
-                    lanes[0][0] = 0.5;
+            let input = |t: usize| {
+                [
+                    ((t % 97) as f32 / 96.0 - 0.5) * 0.5,
+                    ((t % 71) as f32 / 70.0 - 0.5) * -0.375,
+                ]
+            };
+            let mut saw_reference_clock = false;
+            let mut wet_energy = 0.0_f32;
+            for t in 0..5120 {
+                if let Some((bypassed, mix)) = match t {
+                    2048 => Some((true, 1.0)),
+                    2560 => Some((false, 0.0)),
+                    3072 => Some((false, 0.375)),
+                    3584 => Some((false, 1.0)),
+                    4096 => Some((true, 1.0)),
+                    4608 => Some((false, 1.0)),
+                    _ => None,
+                } {
+                    graph.nodes[0].bypassed = bypassed;
+                    if let PatchModule::Seance { mix: m, .. } = &mut graph.nodes[0].module {
+                        *m = mix;
+                    }
+                    state.set_graph(graph, rows).unwrap();
                 }
+                let mut lanes = [[0.0; 2]; NUM_LANES];
+                lanes[0] = input(t);
                 let out = state.step_frame(
                     &CvFrame::default(),
                     120.0,
-                    48000.0,
+                    48_000.0,
                     &mut lanes,
                     [0.0; 2],
                     &bank,
                     None,
                     rows,
                 );
-                assert_eq!(out[1], 0.0);
-                energy += out[0] * out[0];
+                let wet = state.cur_out[1].audio[0];
+                let dry = t.checked_sub(latency).map_or([0.0; 2], input);
+                let PatchModule::Seance { mix, .. } = graph.nodes[0].module else {
+                    unreachable!()
+                };
+                let mix = if graph.nodes[0].bypassed { 0.0 } else { mix };
+                for ch in 0..2 {
+                    let expected = dry[ch] + (wet[ch] - dry[ch]) * mix;
+                    assert!(
+                        (out[ch] - expected).abs() < 1e-6,
+                        "t={t} ch={ch}: {} != {expected}",
+                        out[ch]
+                    );
+                    wet_energy += wet[ch] * wet[ch];
+                }
+                let reference_bus = state.cur_out[1].bus[1].expect("Bridge remains connected");
+                saw_reference_clock |= reference_bus.clk;
+                let actual_bus = state.cur_out[0].bus[1].expect("Bypassed ACT remains connected");
+                assert!(actual_bus.clocked);
+                if graph.nodes[0].bypassed {
+                    assert_eq!((actual_bus.word, actual_bus.clk), (0, false));
+                } else {
+                    assert_eq!(
+                        (actual_bus.word, actual_bus.clk),
+                        (reference_bus.word, reference_bus.clk)
+                    );
+                }
             }
-            assert!(energy > 0.0);
+            assert!(saw_reference_clock && wet_energy > 0.01);
+        });
+    }
+
+    #[test]
+    fn seance_size_edits_and_transport_reset_report_actual_rate_and_delayed_dry_history() {
+        with_host(|state, rows| {
+            assert_eq!(state.telemetry.sample_rate_hz, 48_000.0);
+            let mut graph = seance_graph(FftSize::S512, 0.0, false);
+            state.set_graph(graph, rows).unwrap();
+            let bank = SampleBank::new();
+            let input = |t: usize| {
+                [
+                    ((t % 29) as f32 - 14.0) / 32.0,
+                    ((t % 37) as f32 - 18.0) / -64.0,
+                ]
+            };
+            let mut reset_at = 0;
+            for t in 0..3600 {
+                let sample_rate = if t < 1000 {
+                    48_000.0
+                } else if t < 2000 {
+                    44_100.0
+                } else {
+                    96_000.0
+                };
+                if let Some(new_size) = match t {
+                    600 => Some(FftSize::S1024),
+                    1800 => Some(FftSize::S512),
+                    _ => None,
+                } {
+                    if let PatchModule::Seance { size, .. } = &mut graph.nodes[0].module {
+                        *size = new_size;
+                    }
+                    state.set_graph(graph, rows).unwrap();
+                }
+                if t == 2400 {
+                    state.reset_transport(rows);
+                    reset_at = t;
+                    assert_eq!(state.telemetry.sample_rate_hz, sample_rate);
+                }
+                let mut lanes = [[0.0; 2]; NUM_LANES];
+                lanes[0] = input(t);
+                let out = state.step_frame(
+                    &CvFrame::default(),
+                    120.0,
+                    sample_rate,
+                    &mut lanes,
+                    [0.0; 2],
+                    &bank,
+                    None,
+                    rows,
+                );
+                assert_eq!(state.telemetry.sample_rate_hz, sample_rate);
+                let PatchModule::Seance { size, .. } = graph.nodes[0].module else {
+                    unreachable!()
+                };
+                let expected = t
+                    .checked_sub(size.latency_samples())
+                    .filter(|&s| s >= reset_at)
+                    .map_or([0.0; 2], input);
+                assert_eq!(out, expected, "t={t}");
+            }
+            graph.enabled = false;
+            state.set_graph(graph, rows).unwrap();
+            assert_eq!(state.telemetry.sample_rate_hz, 96_000.0);
+            let mut lanes = [[0.0; 2]; NUM_LANES];
+            state.step_frame(
+                &CvFrame::default(),
+                120.0,
+                88_200.0,
+                &mut lanes,
+                [0.0; 2],
+                &bank,
+                None,
+                rows,
+            );
+            assert_eq!(state.telemetry.sample_rate_hz, 88_200.0);
         });
     }
     #[test]

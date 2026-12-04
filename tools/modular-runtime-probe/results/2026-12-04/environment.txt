@@ -1,0 +1,23 @@
+Date: 2026-12-04
+Baseline parent: e397ba808c883c34bdbc985c5148b49ca652116a
+Baseline source: git archive e397ba8 plus identical measurement probe and cfg(test) callback module include.
+Final source: frozen shared-table working-tree snapshot on the same parent; hashes in source-after.sha256.
+Baseline snapshot during measurement: /workspace/scratch/f361e5cffa43/modular-callback-baseline
+Final snapshot during measurement: /workspace/scratch/f361e5cffa43/modular-spike-sharedfft-snapshot
+Intermediate failed-stack snapshot: /workspace/scratch/f361e5cffa43/modular-spike-final-snapshot
+Ordinary measurements: release, 3 runs, 96000 measured frames per case, 8192 warmup frames, blocks 64/128/256.
+48 kHz before/after cases are matched. 96 kHz and the cold-capture check are after-only.
+Cold-capture pass: LEVIATHAN_SEANCE_PROBE_WARMUP=64; rounds up to one whole block.
+Benchmarks ran sequentially while collaborators held CPU-heavy builds/tests.
+External host load and OS preemption were not controlled or traced.
+Standalone uses stats_alloc. The callback-body app test does not instrument the allocator.
+No CPAL/device stream was opened. No Android device was measured.
+Linux-6.18.64-x86_64-with-glibc2.41
+model name	: AMD EPYC 9V45 96-Core Processor
+rustc 1.100.1 (20ddd0171 2026-11-25)
+binary: rustc
+commit-hash: 20ddd01716a87c0fcf06ae4752d85a4abc15bcdf
+commit-date: 2026-11-25
+host: x86_64-unknown-linux-gnu
+release: 1.100.1
+LLVM version: 23.1.5

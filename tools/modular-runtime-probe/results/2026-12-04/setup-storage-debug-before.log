@@ -1,0 +1,8 @@
+    Blocking waiting for file lock on package cache
+    Blocking waiting for file lock on package cache
+   Compiling leviathan-modular-runtime-probe v0.1.0 (/workspace/scratch/f361e5cffa43/modular-callback-baseline/tools/modular-storage-stack-probe)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.60s
+     Running `/workspace/scratch/f361e5cffa43/modular-spike-baseline-target/debug/leviathan-modular-runtime-probe setup-2m --label e397ba8_storage_only`
+sizes_bytes PatchGraph=1996 PatchState=171384 SeanceRow=312008 SynthRack=260000 SampleBank=65632 total_patch_storage=1419416
+configuration label=e397ba8_storage_only rate=48000 requested_frames=96000 warmup_frames=8192 scope=all runs=1 native_lanes=OTIS,FM4,WEST,PERC,FS77,K26 native_includes=SongPlayer,lane_mix,delay,BEND,master,PatchHost native_excludes=CPAL,MIDI,command_ring,telemetry
+setup_stack_bytes=2097152 result=passed
