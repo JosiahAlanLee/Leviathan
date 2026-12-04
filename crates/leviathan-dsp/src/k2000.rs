@@ -27,6 +27,8 @@ pub mod layers;
 pub mod layout;
 #[path = "k2000_mono.rs"]
 pub mod mono;
+#[path = "k2000_multichannel.rs"]
+pub mod multichannel;
 
 /// Number of V.A.S.T. algorithms on the Kurzweil K2000 (`Algorithm 1`..=`Algorithm 31`).
 pub const ALGORITHM_COUNT: usize = 31;
