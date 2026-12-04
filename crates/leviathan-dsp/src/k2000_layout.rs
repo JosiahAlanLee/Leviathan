@@ -2,8 +2,9 @@
 //! Structural slot contract, in F1..F4 order.
 //! K2000 Musician's Guide ch. 26 documents the fixed wiring; ch. 14
 //! documents function arities and PANNER/BAL AMP/final-mixer semantics.
-//! This table is the intersection of observed chart groups and implemented
-//! functions, not a claim that every hardware-legal function is modeled.
+//! This table models the renderer's supported block roles, informed by the
+//! chart groups. Some single-slot groups are conservative supersets pending
+//! chart-by-chart verification; it is not the final hardware legality table.
 use super::DspFunc;
 use DspFunc::*;
 
