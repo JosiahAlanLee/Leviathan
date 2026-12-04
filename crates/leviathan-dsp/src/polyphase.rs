@@ -81,3 +81,136 @@ const fn make_kernel(cutoff: f32) -> Kernel {
 pub(crate) fn kernel_table_bytes() -> usize {
     core::mem::size_of_val(&UPSAMPLE) + core::mem::size_of_val(&DOWNSAMPLE)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{kernel_table_bytes, make_kernel, output_kernel, DOWN_CUTOFFS, DOWNSAMPLE, PHASES, TAPS, UPSAMPLE};
+
+    const ROW_SUM_TOLERANCE: f32 = 1.0e-4;
+    const TAP_BOUNDS: f32 = 4.0;
+
+    fn row_sums(kernel: &[[f32; TAPS]; PHASES + 1]) -> impl Iterator<Item = f32> + '_ {
+        kernel.iter().map(|row| row.iter().sum::<f32>())
+    }
+
+    #[test]
+    fn kernel_shape_is_phases_plus_one_rows_of_taps() {
+        assert_eq!(UPSAMPLE.len(), PHASES + 1);
+        assert_eq!(UPSAMPLE[0].len(), TAPS);
+        assert_eq!(DOWNSAMPLE.len(), DOWN_CUTOFFS.len());
+        for kernel in DOWNSAMPLE.iter() {
+            assert_eq!(kernel.len(), PHASES + 1);
+            assert!(kernel.iter().all(|row| row.len() == TAPS));
+        }
+    }
+
+    #[test]
+    fn kernels_rebuild_identically_from_their_cutoffs() {
+        assert_eq!(UPSAMPLE, make_kernel(0.9));
+        for (index, &cutoff) in DOWN_CUTOFFS.iter().enumerate() {
+            assert_eq!(DOWNSAMPLE[index], make_kernel(cutoff), "band {index}");
+        }
+    }
+
+    #[test]
+    fn downsample_cutoffs_are_strictly_increasing() {
+        assert!(!DOWN_CUTOFFS.is_empty());
+        for pair in DOWN_CUTOFFS.windows(2) {
+            assert!(pair[0] < pair[1], "cutoffs not strictly increasing: {pair:?}");
+        }
+    }
+
+    #[test]
+    fn every_phase_row_sums_to_unity() {
+        for (name, kernel) in std::iter::once(("upsample", &UPSAMPLE))
+            .chain(DOWNSAMPLE.iter().map(|k| ("downsample", k)))
+        {
+            for (phase, sum) in row_sums(kernel).enumerate() {
+                assert!(
+                    (sum - 1.0).abs() <= ROW_SUM_TOLERANCE,
+                    "{name} phase {phase} sum {sum}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn kernel_taps_are_finite_and_bounded() {
+        for kernel in std::iter::once(&UPSAMPLE).chain(DOWNSAMPLE.iter()) {
+            for row in kernel.iter() {
+                for &tap in row.iter() {
+                    assert!(tap.is_finite(), "non-finite tap {tap}");
+                    assert!(tap.abs() <= TAP_BOUNDS, "tap {tap} out of range");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn make_kernel_with_zero_and_unit_cutoff_is_finite_and_normalized() {
+        for cutoff in [0.0, 0.25, 1.0] {
+            let kernel = make_kernel(cutoff);
+            for (phase, sum) in row_sums(&kernel).enumerate() {
+                assert!(
+                    (sum - 1.0).abs() <= ROW_SUM_TOLERANCE,
+                    "cutoff {cutoff} phase {phase} sum {sum}"
+                );
+                for &tap in kernel[phase].iter() {
+                    assert!(tap.is_finite(), "cutoff {cutoff} tap {tap}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn output_kernel_selects_upsample_when_chip_is_below_host() {
+        assert!(core::ptr::eq(output_kernel(1.0, 2.0), &UPSAMPLE));
+        assert!(core::ptr::eq(output_kernel(0.0, 1.0), &UPSAMPLE));
+        assert!(core::ptr::eq(output_kernel(-1.0, 1.0), &UPSAMPLE));
+        assert!(core::ptr::eq(output_kernel(1.0, f32::INFINITY), &UPSAMPLE));
+    }
+
+    #[test]
+    fn output_kernel_selects_downsample_when_chip_is_at_or_above_host() {
+        assert!(core::ptr::eq(output_kernel(1.0, 1.0), &DOWNSAMPLE[15]));
+        assert!(core::ptr::eq(output_kernel(2.0, 1.0), &DOWNSAMPLE[5]));
+        assert!(core::ptr::eq(output_kernel(100.0, 1.0), &DOWNSAMPLE[0]));
+    }
+
+    #[test]
+    fn output_kernel_falls_back_to_lowest_band_for_degenerate_inputs() {
+        for (chip, host) in [
+            (0.0, 0.0),
+            (1.0, 0.0),
+            (1.0, -1.0),
+            (f32::INFINITY, 1.0),
+            (1.0, f32::NEG_INFINITY),
+            (f32::NAN, 1.0),
+            (1.0, f32::NAN),
+        ] {
+            assert!(
+                core::ptr::eq(output_kernel(chip, host), &DOWNSAMPLE[0]),
+                "chip {chip} host {host}"
+            );
+        }
+    }
+
+    #[test]
+    fn output_kernel_is_deterministic_for_same_inputs() {
+        for (chip, host) in [
+            (1.0, 1.0),
+            (48_000.0, 48_000.0),
+            (96_000.0, 48_000.0),
+            (1.0, f32::NAN),
+            (f32::NAN, f32::NAN),
+        ] {
+            assert!(core::ptr::eq(output_kernel(chip, host), output_kernel(chip, host)));
+        }
+    }
+
+    #[test]
+    fn kernel_table_bytes_matches_static_table_size() {
+        assert_eq!(kernel_table_bytes(), core::mem::size_of_val(&UPSAMPLE) + core::mem::size_of_val(&DOWNSAMPLE));
+        assert_eq!(kernel_table_bytes(), 141_440);
+    }
+}
