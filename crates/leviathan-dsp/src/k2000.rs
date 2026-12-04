@@ -25,6 +25,8 @@ use leviathan_core::{SoundLock, SOUND_PARAMS};
 pub mod layers;
 #[path = "k2000_layout.rs"]
 pub mod layout;
+#[path = "k2000_mono.rs"]
+pub mod mono;
 
 /// Number of V.A.S.T. algorithms on the Kurzweil K2000 (`Algorithm 1`..=`Algorithm 31`).
 pub const ALGORITHM_COUNT: usize = 31;
@@ -1317,8 +1319,8 @@ pub struct ProgramCommon {
 impl Default for ProgramCommon {
     fn default() -> Self {
         Self {
-            flags: 0,
-            portamento_rate: 0,
+            flags: Self::FLAG_ATTACK_PORTAMENTO,
+            portamento_rate: 135, // approximately 70 keys/second in the software encoding
             bend_range_st: 2,
             out_gain_db: 0,
             intonation: 0,
@@ -1332,6 +1334,26 @@ impl ProgramCommon {
     pub const FLAG_MONOPHONIC: u8 = 1 << 1;
     pub const FLAG_LEGATO: u8 = 1 << 2;
     pub const FLAG_PORTAMENTO: u8 = 1 << 3;
+    pub const FLAG_ATTACK_PORTAMENTO: u8 = 1 << 4;
+
+    /// Software logarithmic index, not a Kurzweil program-file byte.
+    /// 0 = 1 key/s; 255 = 3000 keys/s.
+    pub fn portamento_keys_per_second(self)->f32 {decode_portamento_rate(self.portamento_rate)}
+}
+
+pub fn decode_portamento_rate(code:u8)->f32{
+    if code==255{return 3000.0;}
+    exp2_fast(11.550747* f32::from(code)/255.0)
+}
+pub fn encode_portamento_rate(keys_per_second:f32)->u8{
+    if !keys_per_second.is_finite(){return 135;}
+    let target=keys_per_second.clamp(1.0,3000.0);
+    let mut best=0;let mut error=f32::INFINITY;
+    for i in 0..=255u8{
+        let e=abs_f32(decode_portamento_rate(i)-target);
+        if e<error{best=i;error=e;}
+    }
+    best
 }
 
 /// Complete 3-layer Kurzweil K2000 Program (`522` bytes, stack-safe for 6-lane `SynthRack`).
@@ -3394,12 +3416,18 @@ impl K2000Voice {
             note,
         );
         let target_cents = (note as i32 - 60) as f32 * 100.0 + inton;
-        let start_cents =
-            if (program.common.flags & ProgramCommon::FLAG_PORTAMENTO != 0) && self.has_prev_note {
-                self.prev_midi_cents
-            } else {
-                target_cents
-            };
+        let mono=program.common.flags & ProgramCommon::FLAG_MONOPHONIC !=0;
+        let overlapping=self.layers.iter().any(|l|l.active&&l.key_down);
+        let glide=mono && program.common.flags&ProgramCommon::FLAG_PORTAMENTO!=0
+            && self.has_prev_note && (overlapping||program.common.flags&ProgramCommon::FLAG_ATTACK_PORTAMENTO!=0);
+        // Interrupted glides start at the actual rendered pitch, not the
+        // previous target. Across detached notes remember the last target.
+        let start_cents=if glide {
+            if overlapping {
+                self.layers.iter().find(|l|l.active&&l.key_down)
+                    .map(|l|l.glide_cents_from_c4).unwrap_or(self.prev_midi_cents)
+            } else {self.prev_midi_cents}
+        } else {target_cents};
         self.prev_midi_cents = target_cents;
         self.has_prev_note = true;
 
@@ -3451,14 +3479,15 @@ impl K2000Voice {
                 opaque_blocked = true;
             }
 
-            let legato_retrig = (program.common.flags & ProgramCommon::FLAG_LEGATO != 0)
-                && rt.active
+            let legato_retrig = mono && overlapping
+                && (program.common.flags & ProgramCommon::FLAG_LEGATO != 0)
+                && rt.active && rt.key_down
                 && !rt.envs[0].is_finished();
 
             rt.active = true;
             rt.key_down = true;
             rt.sostenuto_held = false;
-            rt.loop_reached = false;
+            if !legato_retrig {rt.loop_reached=false;}
             rt.note_midi = note;
             rt.vel_u7 = vel;
             rt.rel_vel_u7 = 64;
@@ -3632,9 +3661,8 @@ impl K2000Voice {
                 continue;
             }
 
-            if program.common.flags & ProgramCommon::FLAG_PORTAMENTO != 0 {
-                let glide_s = decode_env_time_seconds(program.common.portamento_rate).max(0.002);
-                let max_cents = (100.0 / glide_s) * dt;
+            if program.common.flags & (ProgramCommon::FLAG_MONOPHONIC|ProgramCommon::FLAG_PORTAMENTO) == (ProgramCommon::FLAG_MONOPHONIC|ProgramCommon::FLAG_PORTAMENTO) {
+                let max_cents = 100.0*program.common.portamento_keys_per_second()*dt;
                 let diff = self.prev_midi_cents - rt.glide_cents_from_c4;
                 if abs_f32(diff) <= max_cents {
                     rt.glide_cents_from_c4 = self.prev_midi_cents;
