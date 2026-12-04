@@ -22,6 +22,7 @@ pub mod jungle_stretch;
 pub mod jungle_converter;
 pub mod jungle_filter;
 pub mod jungle_splice;
+pub mod jungle_sampler;
 pub mod esp;
 pub mod echo;
 mod fs77;
@@ -402,18 +403,19 @@ enum ChipBackend {
     Macro(upd933::CzChipVoice, ym2151::OpmChannelPatch),
     Tone(cz_env::CzChipVoice, ym2151::OpmChannelPatch),
     Opm(ym2151::FmChipVoice, Option<cz_env::CzTonePatch>),
+    Jungle(jungle_sampler::JungleVoice, Option<cz_env::CzTonePatch>, ym2151::OpmChannelPatch),
 }
 impl ChipBackend {
     fn new() -> Self { Self::Macro(upd933::CzChipVoice::new(), ym2151::OpmChannelPatch::default()) }
     fn tone(&self) -> Option<cz_env::CzTonePatch> {
-        match self { Self::Tone(v, _) => v.custom_tone(), Self::Macro(..) => None, Self::Opm(_, tone) => *tone }
+        match self { Self::Tone(v, _) => v.custom_tone(), Self::Macro(..) => None, Self::Opm(_, tone) | Self::Jungle(_, tone, _) => *tone }
     }
     fn opm_patch(&self) -> ym2151::OpmChannelPatch {
-        match self { Self::Macro(_, p) | Self::Tone(_, p) => *p, Self::Opm(v, _) => v.patch().unwrap_or_default() }
+        match self { Self::Macro(_, p) | Self::Tone(_, p) | Self::Jungle(_, _, p) => *p, Self::Opm(v, _) => v.patch().unwrap_or_default() }
     }
     fn set_tone(&mut self, tone: Option<cz_env::CzTonePatch>) {
         if self.tone() == tone { return; }
-        if let Self::Opm(_, saved) = self { *saved = tone; return; }
+        if let Self::Opm(_, saved) | Self::Jungle(_, saved, _) = self { *saved = tone; return; }
         let patch = self.opm_patch();
         *self = match tone {
             Some(t) => { let mut v = cz_env::CzChipVoice::new(); v.set_custom_tone(Some(t)); Self::Tone(v, patch) }
@@ -423,18 +425,18 @@ impl ChipBackend {
     fn set_opm_patch(&mut self, patch: ym2151::OpmChannelPatch) {
         if self.opm_patch() == patch { return; }
         match self {
-            Self::Macro(_, p) | Self::Tone(_, p) => *p = patch,
+            Self::Macro(_, p) | Self::Tone(_, p) | Self::Jungle(_, _, p) => *p = patch,
             Self::Opm(v, _) => { v.set_patch(Some(patch)); v.reset(); }
         }
     }
     fn reset(&mut self) {
-        match self { Self::Tone(v, _) => v.reset(), Self::Macro(v, _) => v.reset(), Self::Opm(v, _) => v.reset() }
+        match self { Self::Tone(v, _) => v.reset(), Self::Macro(v, _) => v.reset(), Self::Opm(v, _) => v.reset(), Self::Jungle(v, ..) => v.reset() }
     }
     fn reset_cz(&mut self) {
-        match self { Self::Tone(v, _) => v.reset(), Self::Macro(v, _) => v.reset(), Self::Opm(..) => {} }
+        match self { Self::Tone(v, _) => v.reset(), Self::Macro(v, _) => v.reset(), Self::Opm(..) | Self::Jungle(..) => {} }
     }
     fn step_cz(&mut self, hz:f32, rate:f32, gate:bool, trigger:Option<f32>, params:&[f32;8], rng:&mut u32, calibrated:bool) -> f32 {
-        if matches!(self, Self::Opm(..)) {
+        if matches!(self, Self::Opm(..) | Self::Jungle(..)) {
             let tone = self.tone();
             let patch = self.opm_patch();
             *self = Self::Macro(upd933::CzChipVoice::new(), patch);
@@ -443,8 +445,16 @@ impl ChipBackend {
         match self {
             Self::Tone(v, _) => v.step(hz,rate,gate,trigger,params,rng,calibrated),
             Self::Macro(v, _) => v.step(hz,rate,gate,trigger,params,rng,calibrated),
-            Self::Opm(..) => unreachable!(),
+            Self::Opm(..) | Self::Jungle(..) => unreachable!(),
         }
+    }
+    fn jungle(&mut self) -> &mut jungle_sampler::JungleVoice {
+        if !matches!(self, Self::Jungle(..)) {
+            let tone = self.tone();
+            let patch = self.opm_patch();
+            *self = Self::Jungle(jungle_sampler::JungleVoice::default(), tone, patch);
+        }
+        match self { Self::Jungle(v, ..) => v, _ => unreachable!() }
     }
     fn step_opm(&mut self, hz:f32, rate:f32, gate:bool, trigger:Option<f32>) -> f32 {
         if !matches!(self, Self::Opm(..)) {
@@ -481,6 +491,7 @@ struct VoiceState {
     cz: cz::Voice,
     cz_chip_voice: ChipBackend,
     legacy_fm: bool,
+    jungle: jungle_sampler::JungleLane,
     cz_chip_dac_stage: dac::DacStage,
     cz_chip_dac: dac::ConverterProfile,
     cz_chip: bool,
@@ -527,6 +538,7 @@ impl Default for VoiceState {
             cz: cz::Voice::default(),
             cz_chip_voice: ChipBackend::new(),
             legacy_fm: false,
+            jungle: jungle_sampler::JungleLane::default(),
             cz_chip_dac_stage: dac::DacStage::default(),
             cz_chip_dac: dac::ConverterProfile::Bypass,
             cz_chip: false,
@@ -605,7 +617,8 @@ impl VoiceState {
         if gate
             && previous != Some(machine)
             && (machine.is_expansion() || previous.is_some_and(MachineKind::is_expansion)
-                || (!self.legacy_fm && (machine == MachineKind::FourOpFm || previous == Some(MachineKind::FourOpFm))))
+                || (!self.legacy_fm && (machine == MachineKind::FourOpFm || previous == Some(MachineKind::FourOpFm)))
+                || (self.jungle.active() && (machine == MachineKind::VarSampler || previous == Some(MachineKind::VarSampler))))
         {
             self.reset_synthesis();
             attack = true;
@@ -618,6 +631,15 @@ impl VoiceState {
             self.active_machine = Some(machine);
             self.note_pitch = pitch;
             self.note_lock = *raw_lock;
+        }
+        if self.jungle.grain.is_some() && self.active_machine == Some(MachineKind::VarSampler) {
+            let settings = self.jungle;
+            let lock = patch.resolve_lock(&self.note_lock);
+            let trigger = attack.then(|| if velocity.is_finite() { (velocity / 10.0).clamp(0.0,1.0) } else { 0.0 });
+            let pitch_ratio = jungle_sampler::pitch_ratio(v_oct_to_hz(self.note_pitch));
+            let memory = extended_sampler.unwrap_or(sample_bank);
+            let raw = self.note_lock;
+            return self.cz_chip_voice.jungle().step(memory,sample_rate,pitch_ratio,&raw,&lock,sampler_window,gate,trigger,settings);
         }
         if !self.legacy_fm && self.active_machine == Some(MachineKind::FourOpFm) {
             // Native OPM owns its amplitude envelope, DAC and reconstruction.
@@ -841,7 +863,7 @@ impl VoiceState {
         let v2 = self.ic2eq + a2 * self.ic1eq + a3 * v3;
         self.ic1eq = 2.0 * v1 - self.ic1eq;
         self.ic2eq = 2.0 * v2 - self.ic2eq;
-        if calibrated {
+        let output = if calibrated {
             v2 * match machine {
                 MachineKind::FourOpFm => 1.58,
                 MachineKind::SubBass => 1.26,
@@ -853,7 +875,12 @@ impl VoiceState {
             }
         } else {
             v2
+        };
+        if machine == MachineKind::VarSampler && self.jungle.active() {
+            let settings = self.jungle;
+            return self.cz_chip_voice.jungle().effects(output,sample_rate,jungle_sampler::pitch_ratio(base_hz),settings);
         }
+        output
     }
 
     #[inline]
@@ -1174,9 +1201,10 @@ impl SynthRack {
     }
 
     pub fn reset_voices(&mut self) {
-        let configs = self.voices.each_ref().map(|v| (v.cz_chip_voice.tone(),v.cz_chip_voice.opm_patch()));
+        let configs = self.voices.each_ref().map(|v| (v.cz_chip_voice.tone(),v.cz_chip_voice.opm_patch(),v.jungle));
         self.voices = Self::fresh_voices(self.audible_mask, self.channels);
-        for (voice,(tone,opm)) in self.voices.iter_mut().zip(configs) {
+        for (voice,(tone,opm,jungle)) in self.voices.iter_mut().zip(configs) {
+            voice.jungle = jungle;
             voice.cz_chip_voice.set_tone(tone);
             voice.cz_chip_voice.set_opm_patch(opm);
         }
@@ -1187,6 +1215,21 @@ impl SynthRack {
         self.kit_voices = Default::default();
     }
 
+    /// Opt-in bank-sampler processing; default is exactly the classic path.
+    /// Restart a held sampler note on a configuration change. Other voices
+    /// and their chip patches are not reset.
+    pub fn set_jungle_lane(&mut self, lane:usize, settings:jungle_sampler::JungleLane) -> bool {
+        if lane>=NUM_LANES || !settings.is_valid(){return false;}
+        let v=&mut self.voices[lane];
+        if v.jungle!=settings{
+            v.jungle=settings;
+            if v.active_machine==Some(MachineKind::VarSampler){v.reset_synthesis();}
+        }
+        true
+    }
+    pub fn jungle_lane(&self,lane:usize)->Option<jungle_sampler::JungleLane>{
+        self.voices.get(lane).map(|v|v.jungle)
+    }
     pub fn set_release_spillover(&mut self, lanes: u8) {
         if self.spill_lanes != lanes {
             self.spill_lanes = lanes;
