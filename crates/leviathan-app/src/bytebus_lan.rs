@@ -66,7 +66,7 @@ fn endpoint(s:&str)->Result<SocketAddrV4,String>{
 struct Link {
     socket:UdpSocket,peer:SocketAddrV4,tx:u16,rx:u16,session:u64,seq:u64,
     start:Instant,sent:Option<Instant>,receiver:Receiver,local:Option<u8>,publications:u64,
-    health_sent:Option<Instant>, health_seq:u64, received:u64,
+    health_sent:Option<Instant>, health_seq:u64, received:u64, health_requested:bool,
 }
 impl Link {
     fn open(bind:SocketAddrV4,peer:SocketAddrV4,tx:u16,rx:u16)->Result<Self,String>{
@@ -74,7 +74,7 @@ impl Link {
         let socket=UdpSocket::bind(bind).map_err(|e|e.to_string())?;
         socket.set_nonblocking(true).map_err(|e|e.to_string())?;
         let session=(RandomState::new().build_hasher().finish()&MAX).max(1);
-        Ok(Self{socket,peer,tx,rx,session,seq:0,start:Instant::now(),sent:None,receiver:Receiver::default(),local:None,publications:0,health_sent:None,health_seq:0,received:0})
+        Ok(Self{socket,peer,tx,rx,session,seq:0,start:Instant::now(),sent:None,receiver:Receiver::default(),local:None,publications:0,health_sent:None,health_seq:0,received:0,health_requested:false})
     }
     fn send(&mut self,word:Option<u8>,now:Instant)->Result<(),String>{
         self.seq+=1;
@@ -85,10 +85,16 @@ impl Link {
     fn poll(&mut self,word:Option<u8>,publications:u64,now:Instant)->Result<(),String>{
         self.local=word;self.publications=self.publications.max(publications);
         if self.sent.is_none_or(|at|now.saturating_duration_since(at)>=PERIOD){self.send(word,now)?;}
-        let mut b=[0;41];
+        let mut b=[0;65];
         for _ in 0..64 {
             match self.socket.recv_from(&mut b) {
                 Ok((n,src))=>if src==SocketAddr::V4(self.peer) {
+                    if n == 40 && &b[..4] == b"BBQ1" && b[4..6] == [0,0]
+                        && b[6..8] == self.tx.to_le_bytes()
+                        && b[8..16] == self.session.to_le_bytes()
+                        && b[16..40].iter().all(|&v| v == 0) {
+                        self.health_requested = true;
+                    }
                     if let Some(f)=Frame::decode(&b[..n]).filter(|f|f.stream==self.rx){if self.receiver.accept(f,now) { self.received = self.received.saturating_add(1).min(MAX); }}
                 },
                 Err(e) if e.kind()==std::io::ErrorKind::WouldBlock=>break,
@@ -111,7 +117,8 @@ impl Lan {
             ctx.request_repaint_after(PERIOD);
             if let Err(e)=link.poll(word,publications,now){self.status=e;self.link=None;return None}
             let remote=link.receiver.word(now);
-            if link.health_sent.is_none_or(|at| now.saturating_duration_since(at) >= HEALTH_PERIOD) {
+            if link.health_requested && link.health_sent.is_none_or(|at| now.saturating_duration_since(at) >= HEALTH_PERIOD) {
+                link.health_requested = false;
                 link.health_sent = Some(now);
                 link.health_seq = link.health_seq.saturating_add(1).min(MAX);
                 let flags = u8::from(self.receive) | (u8::from(remote.is_some()) << 1);
