@@ -3001,7 +3001,7 @@ impl AsrState {
     fn step(&mut self, spec: AsrSpec, trig_high: bool, dt: f32) -> f32 {
         if trig_high && !self.prev_trig {
             self.timer = 0.0;
-            self.stage = 1;
+            self.stage = if spec.delay==0 {2}else{1};
         } else if !trig_high && self.prev_trig && self.stage != 0 && self.stage != 4 {
             self.stage = 4;
         }
@@ -3016,8 +3016,8 @@ impl AsrState {
                 }
             }
             2 => {
-                let att = decode_env_time_seconds(spec.attack).max(0.001);
-                self.level = (self.level + dt / att).min(1.0);
+                let att = decode_env_time_seconds(spec.attack);
+                self.level = if att==0.0{1.0}else{(self.level+dt/att).min(1.0)};
                 if self.level >= 1.0 {
                     self.stage = match spec.mode {
                         AsrMode::Hold => 3,
@@ -3029,8 +3029,8 @@ impl AsrState {
                 self.level = 1.0;
             }
             4 => {
-                let rel = decode_env_time_seconds(spec.release).max(0.002);
-                self.level = (self.level - dt / rel).max(0.0);
+                let rel = decode_env_time_seconds(spec.release);
+                self.level = if rel==0.0{0.0}else{(self.level-dt/rel).max(0.0)};
                 if self.level <= 0.0 {
                     if trig_high && spec.mode == AsrMode::Repeat {
                         self.stage = 2;
@@ -3301,6 +3301,7 @@ pub struct K2000Voice {
     has_prev_note: bool,
     prev_sostenuto: bool,
     active_channel_notes: u8,
+    external_globals: bool,
 }
 
 const _: () = assert!(core::mem::size_of::<K2000Voice>() <= 896);
@@ -3323,6 +3324,7 @@ impl K2000Voice {
             has_prev_note: false,
             prev_sostenuto: false,
             active_channel_notes: 1,
+            external_globals: false,
         };
         v.reset();
         v
@@ -3339,6 +3341,7 @@ impl K2000Voice {
         self.has_prev_note = false;
         self.prev_sostenuto = false;
         self.active_channel_notes=1;
+        self.external_globals=false;
     }
 
     #[inline]
@@ -3597,7 +3600,7 @@ impl K2000Voice {
         }
 
         let globals_on = program.common.flags & ProgramCommon::FLAG_GLOBALS != 0;
-        if globals_on {
+        if globals_on && !self.external_globals {
             let l0 = &program.layers[0];
             let g_rate = if l0.lfos[1].rate_ctl == ControlSource::ModWheel {
                 controllers.mod_wheel as f32 * (1.0 / 127.0)
@@ -3762,6 +3765,7 @@ impl K2000Voice {
                 rt.rand_v[1] = (0.78 * rt.rand_v[1] + 0.45 * next_rng(&mut rt.rng)).clamp(-1.0, 1.0);
                 let dt_tick = 1.0 / FUN_CONTROL_RATE_HZ;
                 for f_idx in 0..FUN_UNITS {
+                    if globals_on && self.external_globals && (f_idx==1||f_idx==3){continue;}
                     let f_spec = spec.funs[f_idx];
                     let val_a = read_control_source(
                         f_spec.input_a,
