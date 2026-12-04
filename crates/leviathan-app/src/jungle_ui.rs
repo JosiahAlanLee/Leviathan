@@ -34,7 +34,7 @@ impl LaneSettings{
                     anchor_rate:self.anchor_rate,pitch_ratio:self.pitch_ratio,cycle_ms:self.cycle_ms,overlap:self.overlap,
                 }),
             },
-            release:if self.one_shot{GateRelease::OneShot}else{GateRelease::Seconds(self.release_seconds)},
+            release:if self.source==Source::Classic||self.one_shot{GateRelease::OneShot}else{GateRelease::Seconds(self.release_seconds)},
             converter:match self.converter{
                 Converter::Bypass=>ConverterModel::Bypass,Converter::Linear16=>ConverterModel::Linear16,
                 Converter::S950=>ConverterModel::S950{clock_hz:self.clock_hz,tracking:tracking(self.clock_tracking),carry_error:self.carry_error},
