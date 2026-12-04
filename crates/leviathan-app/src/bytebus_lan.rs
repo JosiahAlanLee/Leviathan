@@ -5,6 +5,20 @@ use eframe::egui;
 const LEASE: Duration = Duration::from_millis(750);
 const PERIOD: Duration = Duration::from_millis(40);
 const MAX: u64 = i64::MAX as u64;
+const HEALTH_PERIOD: Duration = Duration::from_secs(1);
+
+fn health_wire(kind: u8, flags: u8, stream: u16, session: u64, seq: u64, micros: u64, received: u64) -> [u8; 64] {
+    let mut b = [0xff; 64];
+    b[..4].copy_from_slice(b"BBC1");
+    b[4] = kind;
+    b[5] = flags;
+    b[6..8].copy_from_slice(&stream.to_le_bytes());
+    for (i, v) in [session, seq, micros, received].into_iter().enumerate() {
+        b[8+i*8..16+i*8].copy_from_slice(&v.to_le_bytes());
+    }
+    // No equivalent portable audio timing metrics are exposed yet.
+    b
+}
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Frame { word: Option<u8>, stream: u16, session: u64, seq: u64, publications: u64, micros: u64 }
 impl Frame {
@@ -52,6 +66,7 @@ fn endpoint(s:&str)->Result<SocketAddrV4,String>{
 struct Link {
     socket:UdpSocket,peer:SocketAddrV4,tx:u16,rx:u16,session:u64,seq:u64,
     start:Instant,sent:Option<Instant>,receiver:Receiver,local:Option<u8>,publications:u64,
+    health_sent:Option<Instant>, health_seq:u64, received:u64,
 }
 impl Link {
     fn open(bind:SocketAddrV4,peer:SocketAddrV4,tx:u16,rx:u16)->Result<Self,String>{
@@ -59,7 +74,7 @@ impl Link {
         let socket=UdpSocket::bind(bind).map_err(|e|e.to_string())?;
         socket.set_nonblocking(true).map_err(|e|e.to_string())?;
         let session=(RandomState::new().build_hasher().finish()&MAX).max(1);
-        Ok(Self{socket,peer,tx,rx,session,seq:0,start:Instant::now(),sent:None,receiver:Receiver::default(),local:None,publications:0})
+        Ok(Self{socket,peer,tx,rx,session,seq:0,start:Instant::now(),sent:None,receiver:Receiver::default(),local:None,publications:0,health_sent:None,health_seq:0,received:0})
     }
     fn send(&mut self,word:Option<u8>,now:Instant)->Result<(),String>{
         self.seq+=1;
@@ -74,7 +89,7 @@ impl Link {
         for _ in 0..64 {
             match self.socket.recv_from(&mut b) {
                 Ok((n,src))=>if src==SocketAddr::V4(self.peer) {
-                    if let Some(f)=Frame::decode(&b[..n]).filter(|f|f.stream==self.rx){self.receiver.accept(f,now);}
+                    if let Some(f)=Frame::decode(&b[..n]).filter(|f|f.stream==self.rx){if self.receiver.accept(f,now) { self.received = self.received.saturating_add(1).min(MAX); }}
                 },
                 Err(e) if e.kind()==std::io::ErrorKind::WouldBlock=>break,
                 Err(e)=>return Err(e.to_string())
@@ -96,6 +111,15 @@ impl Lan {
             ctx.request_repaint_after(PERIOD);
             if let Err(e)=link.poll(word,publications,now){self.status=e;self.link=None;return None}
             let remote=link.receiver.word(now);
+            if link.health_sent.is_none_or(|at| now.saturating_duration_since(at) >= HEALTH_PERIOD) {
+                link.health_sent = Some(now);
+                link.health_seq = link.health_seq.saturating_add(1).min(MAX);
+                let flags = u8::from(self.receive) | (u8::from(remote.is_some()) << 1);
+                let micros = now.saturating_duration_since(link.start).as_micros().min(MAX as u128) as u64;
+                let wire = health_wire(1, flags, link.tx, link.session, link.health_seq, micros, link.received);
+                // Best-effort management telemetry: a failed health send must not stop BBL1.
+                let _ = link.socket.send_to(&wire, link.peer);
+            }
             self.status=format!("TX {} / RX {}",
                 word.map_or_else(||"—".into(),|w|format!("{w:02X}")),
                 remote.map_or_else(||"—".into(),|w|format!("{w:02X}")));
@@ -137,6 +161,15 @@ impl Lan {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test] fn health_vector() {
+        let b = health_wire(1, 3, 0x1234, 1, 2, 3, 4);
+        assert_eq!(&b[..8], &[0x42,0x42,0x43,0x31,1,3,0x34,0x12]);
+        for (i, n) in [1u64,2,3,4].into_iter().enumerate() {
+            assert_eq!(&b[8+i*8..16+i*8], &n.to_le_bytes());
+        }
+        assert_eq!(&b[40..], &[0xff;24]);
+        assert!(Frame::decode(&b).is_none());
+    }
     #[test] fn vector(){
         let f=Frame{word:Some(0),stream:0x1234,session:1,seq:2,publications:3,micros:4};
         let expected=[0x42,0x42,0x4c,0x31,1,0,0x34,0x12,1,0,0,0,0,0,0,0,2,0,0,0,0,0,0,0,3,0,0,0,0,0,0,0,4,0,0,0,0,0,0,0];
