@@ -205,6 +205,40 @@ mod tests{
         assert!((v.chunk-480.0).abs()<0.01);
         assert!((v.anchor_position()-576.3).abs()<0.01);
     }
+    #[test]fn frozen_cyclic_grains_repeat_at_the_selected_period(){
+        let mut pcm=[0i16;2048];
+        let mut rng=0x12345678u32;
+        for v in &mut pcm{
+            rng^=rng<<13;rng^=rng>>17;rng^=rng<<5;*v=(rng>>17) as i16;
+        }
+        let mut v=GrainPlayer::new();
+        let p=StretchParams{anchor_rate:0.0,cycle_ms:10.0,..Default::default()};
+        let mut out=[0.0f32;1920];
+        for (i,x) in out.iter_mut().enumerate(){
+            *x=v.step(&pcm,48000.0,48000.0,(i==0).then_some(1.0),true,true,GateRelease::OneShot,p);
+        }
+        // Once the outgoing grain exists, the frozen waveform is periodic
+        // at 100 Hz (480 frames), including its overlap region.
+        for i in 960..1440{
+            assert!((out[i]-out[i+480]).abs()<1e-4,"cycle mismatch at {i}");
+        }
+        assert!(out[960..1440].iter().any(|x|x.abs()>0.1));
+    }
+    #[test]fn release_keeps_the_same_loop_read_heads(){
+        let pcm=[-8192i16,0,8192,16384];
+        let mut a=GrainPlayer::new();
+        let p=StretchParams{anchor_rate:0.0,..Default::default()};
+        for i in 0..1000{
+            a.step(&pcm,48000.0,48000.0,(i==0).then_some(1.0),true,true,GateRelease::Seconds(0.01),p);
+        }
+        let mut b=a.clone();
+        for i in 0..200{
+            let released=a.step(&pcm,48000.0,48000.0,None,false,false,GateRelease::Seconds(0.01),p);
+            let held=b.step(&pcm,48000.0,48000.0,None,true,true,GateRelease::Seconds(0.01),p);
+            let env=1.0-(i+1) as f32/480.0;
+            assert!((released-held*env).abs()<1e-5,"loop changed on release at {i}");
+        }
+    }
     #[test]fn modulation_conserves_source_distance(){
         let pcm=std::vec![8192i16;100_000];
         let mut v=GrainPlayer::new();
