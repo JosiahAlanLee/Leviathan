@@ -42,6 +42,7 @@ pub mod spec;
 mod vast;
 mod vast_k26;
 pub mod k2000;
+pub mod k2600_kb3;
 mod voice;
 mod west;
 
