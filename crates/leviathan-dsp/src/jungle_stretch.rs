@@ -33,16 +33,16 @@ pub enum GateRelease{
 }
 #[derive(Clone,Debug)]
 pub struct GrainPlayer{
-    anchor:f64,chunk:f64,head:[f64;2],phase:f64,progress:f64,
-    pitch:f32,speed:f32,env:f32,gain:f32,elapsed:u32,
+    anchor:f64,chunk:f64,head:[f64;2],phase:f64,pending_source:f64,
+    pitch:f32,speed:f32,env:f32,gain:f32,release_step:f32,elapsed:u32,
     source_len:usize,source_rate:f32,host_rate:f32,looping:bool,
     algorithm:GrainAlgorithm,active:bool,prior:bool,releasing:bool,
 }
 impl Default for GrainPlayer{fn default()->Self{Self::new()}}
 impl GrainPlayer{
     pub const fn new()->Self{
-        Self{anchor:0.0,chunk:0.0,head:[0.0;2],phase:0.0,progress:0.0,
-            pitch:1.0,speed:1.0,env:0.0,gain:0.0,elapsed:0,source_len:0,
+        Self{anchor:0.0,chunk:0.0,head:[0.0;2],phase:0.0,pending_source:0.0,
+            pitch:1.0,speed:1.0,env:0.0,gain:0.0,release_step:0.0,elapsed:0,source_len:0,
             source_rate:0.0,host_rate:0.0,looping:false,algorithm:GrainAlgorithm::Cyclic,
             active:false,prior:false,releasing:false}
     }
@@ -77,13 +77,17 @@ impl GrainPlayer{
             self.reset();return 0.0;
         }
         if !gate&&!self.releasing{
-            if let GateRelease::Seconds(_)=release{self.releasing=true;}
+            if let GateRelease::Seconds(s)=release{
+                let seconds=finite(s,0.02,0.0,10.0);
+                if seconds==0.0{self.active=false;return 0.0;}
+                self.releasing=true;
+                self.release_step=1.0/(seconds*sr).max(1.0);
+            }
         }
         if self.releasing{
-            let seconds=match release{GateRelease::Seconds(s)=>finite(s,0.02,0.0,10.0),GateRelease::OneShot=>0.02};
-            if seconds==0.0{self.active=false;return 0.0;}
-            // Linear ramp reaches exact zero in the stated duration.
-            self.env=(self.env-1.0/(seconds*sr).max(1.0)).max(0.0);
+            // Latch release time at key-off; changing the gate or controls
+            // during the tail cannot resurrect a released grain.
+            self.env=(self.env-self.release_step).max(0.0);
             if self.env<=1e-6{self.active=false;return 0.0;}
         }
         self.pitch=approach(self.pitch,pitch,0.006,sr);
@@ -111,6 +115,7 @@ impl GrainPlayer{
             }
         };
         self.anchor+=anchor_step;
+        if self.algorithm==GrainAlgorithm::Cyclic{self.pending_source+=anchor_step;}
         self.head[0]+=delta;self.head[1]+=delta;
         self.phase+=inc;
         match self.algorithm{
@@ -120,13 +125,16 @@ impl GrainPlayer{
                     self.head[1]=self.head[0];self.prior=true;
                     // Use the exact fractional overshoot, not the rounded-up
                     // host tick, to keep the cycle's temporal grid stable.
-                    self.progress+=self.speed as f64/self.pitch as f64;
-                    let count=self.progress as u32;
-                    self.progress-=count as f64;
-                    // Advance whole source grains, not the current anchor
-                    // position (which may already lie partway into a grain).
-                    self.chunk+=count as f64*delta*cycle;
-                    self.head[0]=self.chunk+self.phase*delta*cycle;
+                    let span=delta*cycle;
+                    // Accumulate real source distance, including modulation.
+                    // Quantize it at the boundary using the current grain
+                    // span. Do not reinterpret earlier ratios as distances.
+                    let boundary_distance=(self.pending_source-self.phase*cycle*anchor_step).max(0.0);
+                    let count=if self.speed==0.0{0}else{((boundary_distance/span)+1e-10) as u32};
+                    let moved=count as f64*span;
+                    self.pending_source=(self.pending_source-moved).max(0.0);
+                    self.chunk+=moved;
+                    self.head[0]=self.chunk+self.phase*span;
                 }
             }
             GrainAlgorithm::Quadrature=>{
@@ -196,6 +204,18 @@ mod tests{
         }
         assert!((v.chunk-480.0).abs()<0.01);
         assert!((v.anchor_position()-576.3).abs()<0.01);
+    }
+    #[test]fn modulation_conserves_source_distance(){
+        let pcm=std::vec![8192i16;100_000];
+        let mut v=GrainPlayer::new();
+        let mut p=StretchParams{anchor_rate:0.3,..Default::default()};
+        for i in 0..15000{
+            p.pitch_ratio=if i<6000{0.5}else{1.7};
+            p.anchor_rate=if i<9000{0.3}else{0.85};
+            p.cycle_ms=if i<12000{10.0}else{17.3};
+            v.step(&pcm,48000.0,48000.0,(i==0).then_some(1.0),true,false,GateRelease::OneShot,p);
+            assert!((v.chunk+v.pending_source-v.anchor).abs()<0.001,"source distance drift at {i}");
+        }
     }
     #[test]fn quadrature_is_finite_and_empty_or_invalid_trigger_is_silent(){
         let mut v=GrainPlayer::new();let pcm=[1000i16;2048];
