@@ -1,0 +1,12 @@
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.01s
+     Running `/workspace/scratch/f361e5cffa43/modular-spike-after-target/debug/leviathan-modular-runtime-probe --label debug_stack_only --frames 8192 --warmup 8192 --blocks 128 --runs 1 --graphs disabled,two_seance_4096_2freeze_scramble_bridge --scope graph`
+sizes_bytes PatchGraph=1996 PatchState=171384 SeanceRow=332496 SynthRack=260000 SampleBank=65632 total_patch_storage=1501368
+configuration label=debug_stack_only rate=48000 requested_frames=8192 warmup_frames=8192 scope=graph runs=1 native_lanes=OTIS,FM4,WEST,PERC,FS77,K26 native_includes=SongPlayer,lane_mix,delay,BEND,master,PatchHost native_excludes=CPAL,MIDI,command_ring,telemetry
+operation label=debug_stack_only graph=disabled kind=install elapsed_us=1424.173 allocs=0 deallocs=0 reallocs=0
+operation label=debug_stack_only graph=disabled kind=reinstall_same avg_us=250.189 allocs=0 deallocs=0 reallocs=0
+operation label=debug_stack_only graph=disabled kind=reset avg_us=251.786 allocs=0 deallocs=0 reallocs=0
+measurement label=debug_stack_only scope=graph graph=disabled run=1 rate=48000 block=128 frames=8192 warmup=8192 blocks=64 budget_us=2666.667 ns_per_frame=184.15 mean_us=23.571 p50_us=22.884 p90_us=22.955 p95_us=23.435 p99_us=50.075 p999_us=50.075 max_us=50.075 startup_us=24.847 over_budget=0 allocs=0 deallocs=0 reallocs=0 checksum=-32.245020028 rms=0.261673587
+operation label=debug_stack_only graph=two_seance_4096_2freeze_scramble_bridge kind=install elapsed_us=235.521 allocs=0 deallocs=0 reallocs=0
+operation label=debug_stack_only graph=two_seance_4096_2freeze_scramble_bridge kind=reinstall_same avg_us=7.789 allocs=0 deallocs=0 reallocs=0
+operation label=debug_stack_only graph=two_seance_4096_2freeze_scramble_bridge kind=reset avg_us=259.008 allocs=0 deallocs=0 reallocs=0
+measurement label=debug_stack_only scope=graph graph=two_seance_4096_2freeze_scramble_bridge run=1 rate=48000 block=128 frames=8192 warmup=8192 blocks=64 budget_us=2666.667 ns_per_frame=7078.40 mean_us=906.035 p50_us=291.575 p90_us=4881.594 p95_us=5073.660 p99_us=5475.659 p999_us=5475.659 max_us=5475.659 startup_us=870.317 over_budget=8 allocs=0 deallocs=0 reallocs=0 checksum=44.893385332 rms=0.174402894

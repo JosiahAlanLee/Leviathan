@@ -6,6 +6,8 @@ shared graph runtime for live audio and native WAV export. The editor contains 2
 saved module variants; runtime admission explicitly limits which can execute.
 This remains a review candidate, with the measured spectral callback budget and
 other open gates recorded in [the review](MODULAR_STUDIO_REVIEW.md).
+The subsequent [Séance processing review](SEANCE_PROCESSING_REVIEW.md) records
+the bounded scheduler, exact latency, bypass semantics and callback measurements.
 
 ## Workspace and project files
 
@@ -23,6 +25,10 @@ other open gates recorded in [the review](MODULAR_STUDIO_REVIEW.md).
 - Each stereo Séance node has four expander positions and at most two Freeze
   processors. Freeze memory belongs to its physical expander position; removing
   another Freeze does not transfer that processor's held spectrum.
+- Séance shows its exact latency at the current audio rate. Its Dry/Wet and
+  Bypass retain the same delay on both channels. Bypass keeps spectral processing
+  and Freeze state running, with the same CPU cost; parallel graph paths are not
+  automatically aligned.
 
 ## Signal and audio behavior
 

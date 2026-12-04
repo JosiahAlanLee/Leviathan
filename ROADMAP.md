@@ -441,12 +441,22 @@ Evaluate Lookup2 with a patch that needs two bytes. Use Rack patches for Fan, La
 
 ## Modular Studio — combined editor/runtime review
 
-**Status: IN REVIEW**, based on `360486f`, branch `feat/modular-studio-reviewed-integration`.
+**Status: MERGED** in [`e397ba8`](https://github.com/JosiahAlanLee/Leviathan/commit/e397ba808c883c34bdbc985c5148b49ca652116a) (PR #123), based on `360486f`.
 The combined submission adds the split/detached patch workspace (**F8** / **Shift+F8**),
 `AudioCommand::SetPatchGraph`, and a common live/native-WAV runtime. The reviewed
 subset and explicit admission limits are in [Modular Patch Studio](docs/MODULAR_PATCH_STUDIO.md).
-Keep the integration in draft while full callback timing and device validation
-resolve the spectral burst concern in [the review](docs/MODULAR_STUDIO_REVIEW.md).
+The original spectral burst concern and device-validation limits are recorded in
+[the review](docs/MODULAR_STUDIO_REVIEW.md).
+
+### Séance bounded processing and latency follow-up
+
+**Status: IN REVIEW**, based on `e397ba8`, branch `feat/seance-bounded-processing`.
+Slice spectral frame work across the existing 64-sample deadline, preserve exact
+stereo audio latency, retain delayed dry output and warm state through bypass,
+and compare native callback timing with the merged serial baseline. The detailed
+behavior, regression coverage and resource evidence are in
+[Séance processing and latency review](docs/SEANCE_PROCESSING_REVIEW.md).
+No new keyboard shortcuts or `AudioCommand` variants are introduced.
 
 ## External Elektron Engines
 

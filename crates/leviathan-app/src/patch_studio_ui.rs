@@ -2754,6 +2754,26 @@ impl PatchStudioUi {
                         .add(egui::Slider::new(mix, 0.0..=1.0).text("Dry/Wet"))
                         .changed();
                 });
+                let latency = size.latency_samples();
+                if telemetry.sample_rate_hz.is_finite() && telemetry.sample_rate_hz > 0.0 {
+                    ui.monospace(format!(
+                        "Latency: {latency} samples · {:.2} ms at {:.0} Hz",
+                        latency as f32 * 1000.0 / telemetry.sample_rate_hz,
+                        telemetry.sample_rate_hz,
+                    ));
+                } else {
+                    ui.monospace(format!(
+                        "Latency: {latency} samples · audio rate unavailable"
+                    ));
+                }
+                ui.small("Dry/Wet and Bypass retain this delay on both channels. Bypass keeps spectral processing active with the same CPU cost.");
+                ui.small("Parallel paths are not automatically aligned. Changing FFT size restarts spectral reconstruction.");
+                if slots
+                    .iter()
+                    .any(|slot| matches!(slot, SeanceSlotConfig::Bridge { .. }))
+                {
+                    ui.small("Bypass holds ACT at 0x00 with its clock low. ACT clocks describe processed spectral frames, not the later audible output.");
+                }
                 let mut freeze_count = slots
                     .iter()
                     .filter(|s| matches!(s, SeanceSlotConfig::Freeze { .. }))
@@ -3722,6 +3742,82 @@ mod tests {
         }
         assert!(studio.graph.nodes[0].bypassed);
         assert!(studio.snapshot().nodes[0].bypassed);
+    }
+
+    #[test]
+    fn seance_inspector_shows_actual_rate_latency_and_bypass_cost() {
+        let ctx = egui::Context::default();
+        let mut studio = PatchStudioUi::default();
+        studio.graph.node_count = 1;
+        studio.graph.nodes[0].id = 1;
+        studio.selected_node = Some(1);
+        for (size, rate, expected) in [
+            (
+                FftSize::S2048,
+                44_100.0,
+                "Latency: 2111 samples · 47.87 ms at 44100 Hz",
+            ),
+            (
+                FftSize::S2048,
+                96_000.0,
+                "Latency: 2111 samples · 21.99 ms at 96000 Hz",
+            ),
+            (
+                FftSize::S4096,
+                96_000.0,
+                "Latency: 4159 samples · 43.32 ms at 96000 Hz",
+            ),
+            (
+                FftSize::S512,
+                0.0,
+                "Latency: 575 samples · audio rate unavailable",
+            ),
+        ] {
+            studio.graph.nodes[0].module = PatchModule::Seance {
+                size,
+                seed: 0,
+                mix: 1.0,
+                slots: [SeanceSlotConfig::Off; 4],
+            };
+            let telemetry = PatchTelemetry {
+                sample_rate_hz: rate,
+                ..PatchTelemetry::default()
+            };
+            let output = ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1000.0, 600.0),
+                    )),
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        studio.draw_bottom_inspector(
+                            ui,
+                            &telemetry,
+                            &mut StudioFrameActions::default(),
+                        );
+                    });
+                },
+            );
+            let labels: Vec<_> = output
+                .shapes
+                .iter()
+                .filter_map(|shape| match &shape.shape {
+                    egui::epaint::Shape::Text(text) => Some(text.galley.job.text.as_str()),
+                    _ => None,
+                })
+                .collect();
+            assert!(
+                labels.contains(&expected),
+                "missing latency label: {expected}; labels={labels:?}"
+            );
+            assert!(labels.iter().any(|label| label.contains("same CPU cost")));
+            assert!(labels
+                .iter()
+                .any(|label| label.contains("Parallel paths are not automatically aligned")));
+        }
     }
 
     #[test]
