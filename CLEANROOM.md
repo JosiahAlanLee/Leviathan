@@ -8,6 +8,7 @@ Leviathan is licensed under `BSD-3-Clause`. This document gives the clean-room r
    - 9-channel `0V`/`10V` `ByteBus` word/clock encoding and the `336`-byte `GORGSND1` (`VERSION = 2`) shared-memory packet layout.
    - The ES5505 datasheet and the two BSD-3-Clause MAME files named in section 7 are permitted for the ES5505 chip core. Those two files are the only permitted MAME inputs.
    - The Yamaha YM2151/YM3012 documentation and the five pinned BSD-3-Clause ymfm files in section 8 are permitted for the OPM/OPP core.
+   - Yamaha TX81Z documentation and pinned BSD-3-Clause ymfm OPZ files in section 9 are permitted for the YM2414 core.
 
 2. **Excluded Source Material:**
    - Zero source files, functions, or expressions are copied or translated from `AGPL-3.0-or-later` (`hydrapy`) or `GPL-3.0` (`VCV Rack` / `vcv/adapter`) repositories.
@@ -39,3 +40,7 @@ Leviathan is licensed under `BSD-3-Clause`. This document gives the clean-room r
 8. **Register-level YM2151 / YM2164 (OPM / OPP)** (`crates/leviathan-dsp/src/ym2151.rs`)
    - Rust adaptation of Aaron Giles's [ymfm at 81aec25ccbb98f4873a255f7551ac4dadac59b4a](https://github.com/aaronsgiles/ymfm/tree/81aec25ccbb98f4873a255f7551ac4dadac59b4a), `src/ymfm.h`, `src/ymfm_fm.h`, `src/ymfm_fm.ipp`, `src/ymfm_opm.h`, `src/ymfm_opm.cpp` (BSD-3-Clause, copyright 2021 Aaron Giles). The source retains the upstream notice and license. The phase-step table is from David Viens's analysis as reproduced by ymfm with permission.
    - The converter reuses `dac.rs`; resampling reuses `polyphase.rs`. No instrument ROMs are included. Source/table comparison is not proof of differential sample parity. Hardware measurements and executable reference comparisons remain necessary.
+
+9. **Register-level YM2414 (OPZ)** (`crates/leviathan-dsp/src/ym2414.rs`)
+   - Rust adaptation of Aaron Giles's [ymfm at 81aec25ccbb98f4873a255f7551ac4dadac59b4a](https://github.com/aaronsgiles/ymfm/tree/81aec25ccbb98f4873a255f7551ac4dadac59b4a), `src/ymfm.h`, `src/ymfm_fm.h`, `src/ymfm_fm.ipp`, `src/ymfm_opz.h`, `src/ymfm_opz.cpp` (BSD-3-Clause). Retains upstream notice and license; phase table credited to David Viens's analysis as reproduced by ymfm with permission.
+   - Eight submitted original patches, no factory ROM dumps. Fixed-frequency nominal-Hz arithmetic is deliberately corrected from the pinned reference, with explicit reference mode for differential tests. Waveform and analog behavior remain unmeasured; source correspondence is not executable parity.
