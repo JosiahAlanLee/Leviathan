@@ -263,4 +263,235 @@ mod tests{
         }
         assert_eq!(v.step(&[],48000.0,48000.0,None,true,true,GateRelease::OneShot,p),0.0);
     }
+    #[test]fn new_player_is_finished_and_silent_without_trigger(){
+        let pcm=[8192i16;1024];
+        let mut v=GrainPlayer::new();
+        assert!(v.is_finished());
+        assert_eq!(v.anchor_position(),0.0);
+        let p=StretchParams::default();
+        assert_eq!(v.step(&pcm,48000.0,48000.0,None,true,true,GateRelease::OneShot,p),0.0);
+        assert!(v.is_finished());
+    }
+    #[test]fn reset_clears_state_and_returns_to_silence(){
+        let pcm=[8192i16;2048];
+        let mut v=GrainPlayer::new();
+        let p=StretchParams::default();
+        for i in 0..200{v.step(&pcm,48000.0,48000.0,(i==0).then_some(1.0),true,true,GateRelease::OneShot,p);}
+        assert!(!v.is_finished());
+        v.reset();
+        assert!(v.is_finished());
+        assert_eq!(v.anchor_position(),0.0);
+        assert_eq!(v.step(&pcm,48000.0,48000.0,None,true,true,GateRelease::OneShot,p),0.0);
+    }
+    #[test]fn invalid_trigger_velocity_is_silent_and_resets(){
+        let pcm=[8192i16;2048];
+        let mut v=GrainPlayer::new();
+        let p=StretchParams::default();
+        for vel in [0.0f32,-1.0,f32::NAN,f32::INFINITY,f32::NEG_INFINITY]{
+            assert_eq!(v.step(&pcm,48000.0,48000.0,Some(vel),true,true,GateRelease::OneShot,p),0.0,"vel {vel}");
+            assert!(v.is_finished());
+            assert_eq!(v.anchor_position(),0.0);
+        }
+    }
+    #[test]fn retrigger_resets_anchor_and_starts_fresh(){
+        let pcm=[8192i16;2048];
+        let mut v=GrainPlayer::new();
+        let p=StretchParams{anchor_rate:0.5,..Default::default()};
+        for i in 0..100{v.step(&pcm,48000.0,48000.0,(i==0).then_some(1.0),true,true,GateRelease::OneShot,p);}
+        assert!(v.anchor_position()>10.0);
+        v.step(&pcm,48000.0,48000.0,Some(1.0),true,true,GateRelease::OneShot,p);
+        assert!(v.anchor_position()<2.0,"anchor {:.3} after retrigger",v.anchor_position());
+    }
+    #[test]fn source_length_or_rate_change_requires_retrigger(){
+        let pcm=[8192i16;4800];
+        let mut v=GrainPlayer::new();
+        let p=StretchParams::default();
+        for i in 0..50{v.step(&pcm,48000.0,48000.0,(i==0).then_some(1.0),true,true,GateRelease::OneShot,p);}
+        assert!(!v.is_finished());
+        // Different sample length: must not silently reinterpret heads.
+        let short=[8192i16;2400];
+        assert_eq!(v.step(&short,48000.0,48000.0,None,true,true,GateRelease::OneShot,p),0.0);
+        assert!(v.is_finished());
+        // Different source rate: same behavior.
+        let mut v=GrainPlayer::new();
+        for i in 0..50{v.step(&pcm,48000.0,48000.0,(i==0).then_some(1.0),true,true,GateRelease::OneShot,p);}
+        assert_eq!(v.step(&pcm,44100.0,48000.0,None,true,true,GateRelease::OneShot,p),0.0);
+        assert!(v.is_finished());
+    }
+    #[test]fn nonfinite_and_out_of_range_params_are_clamped_and_finite(){
+        let pcm=[8192i16;4096];
+        let mut v=GrainPlayer::new();
+        let p=StretchParams{
+            algorithm:GrainAlgorithm::Quadrature,
+            anchor_rate:f32::INFINITY,
+            pitch_ratio:f32::NAN,
+            cycle_ms:-1000.0,
+            overlap:f32::NAN,
+        };
+        for i in 0..300{
+            let x=v.step(&pcm,f32::NAN,-f32::INFINITY,(i==0).then_some(1.0),true,true,GateRelease::OneShot,p);
+            assert!(x.is_finite(),"frame {i}: {x}");
+        }
+        let p=StretchParams{
+            algorithm:GrainAlgorithm::Cyclic,
+            anchor_rate:5.0,
+            pitch_ratio:100.0,
+            cycle_ms:1000.0,
+            overlap:2.0,
+        };
+        let mut v=GrainPlayer::new();
+        for i in 0..300{
+            let x=v.step(&pcm,1.0,1.0,(i==0).then_some(1.0),true,true,GateRelease::OneShot,p);
+            assert!(x.is_finite(),"frame {i}: {x}");
+        }
+        let p=StretchParams{
+            algorithm:GrainAlgorithm::Cyclic,
+            anchor_rate:-1.0,
+            pitch_ratio:0.0,
+            cycle_ms:0.0,
+            overlap:0.0,
+        };
+        let mut v=GrainPlayer::new();
+        for i in 0..300{
+            let x=v.step(&pcm,1e9,1e9,(i==0).then_some(1.0),true,true,GateRelease::OneShot,p);
+            assert!(x.is_finite(),"frame {i}: {x}");
+        }
+    }
+    #[test]fn velocity_is_clamped_to_one_and_a_half(){
+        let pcm=[16384i16;2048];
+        let p=StretchParams{anchor_rate:0.0,..Default::default()};
+        let mut v=GrainPlayer::new();
+        let x=v.step(&pcm,48000.0,48000.0,Some(2.0),true,true,GateRelease::OneShot,p);
+        assert!(x.is_finite() && x.abs()<=1.5*0.5+1e-4,"x {x}");
+        let mut v=GrainPlayer::new();
+        let x=v.step(&pcm,48000.0,48000.0,Some(0.5),true,true,GateRelease::OneShot,p);
+        assert!(x.is_finite() && x.abs()<=0.5*0.5+1e-4,"x {x}");
+    }
+    #[test]fn outputs_stay_bounded_in_looping_mode(){
+        let mut pcm=[0i16;4096];
+        let mut rng=0x12345678u32;
+        for s in &mut pcm{
+            rng^=rng<<13;rng^=rng>>17;rng^=rng<<5;
+            *s=(rng>>17) as i16;
+        }
+        let p=StretchParams{anchor_rate:0.7,pitch_ratio:1.8,cycle_ms:7.0,overlap:0.4,algorithm:GrainAlgorithm::Quadrature};
+        let mut v=GrainPlayer::new();
+        for i in 0..4000{
+            let x=v.step(&pcm,48000.0,48000.0,(i==0).then_some(1.0),true,true,GateRelease::OneShot,p);
+            assert!(x.is_finite(),"frame {i}: {x}");
+            assert!(x.abs()<=1.5+1e-3,"frame {i}: {x}");
+        }
+    }
+    #[test]fn anchor_advances_by_base_times_speed(){
+        let pcm=[8192i16;2048];
+        let mut v=GrainPlayer::new();
+        let p=StretchParams{anchor_rate:0.5,pitch_ratio:1.0,..Default::default()};
+        for i in 0..1000{
+            v.step(&pcm,48000.0,48000.0,(i==0).then_some(1.0),true,true,GateRelease::OneShot,p);
+        }
+        assert!((v.anchor_position()-500.0).abs()<0.1,"anchor {}",v.anchor_position());
+    }
+    #[test]fn non_looping_grain_fades_and_finishes_at_end_of_source(){
+        let pcm=[8192i16;480];
+        let mut v=GrainPlayer::new();
+        let p=StretchParams{anchor_rate:1.0,pitch_ratio:1.0,..Default::default()};
+        let mut saw_nonzero=false;
+        let mut finished_at=None;
+        for i in 0..5000{
+            let x=v.step(&pcm,48000.0,48000.0,(i==0).then_some(1.0),true,false,GateRelease::OneShot,p);
+            assert!(x.is_finite(),"frame {i}: {x}");
+            if x.abs()>1e-3{saw_nonzero=true;}
+            if v.is_finished(){finished_at=Some(i);break;}
+        }
+        assert!(saw_nonzero,"never produced output");
+        assert!(finished_at.is_some(),"never finished");
+        assert!(v.anchor_position()>=480.0-1.0,"anchor {}",v.anchor_position());
+    }
+    #[test]fn non_looping_start_fade_keeps_first_frames_quiet(){
+        let pcm=[16384i16;2048];
+        let mut v=GrainPlayer::new();
+        let p=StretchParams{anchor_rate:0.0,pitch_ratio:1.0,..Default::default()};
+        let x=v.step(&pcm,48000.0,48000.0,Some(1.0),true,false,GateRelease::OneShot,p);
+        // fade = max(0.002*48000,1) = 96 frames; start = 1/96.
+        assert!(x.abs()<0.02,"first frame {x}");
+    }
+    #[test]fn one_shot_gate_off_does_not_stop_grain(){
+        let pcm=[8192i16;2048];
+        let mut v=GrainPlayer::new();
+        let p=StretchParams{anchor_rate:0.0,..Default::default()};
+        for i in 0..100{v.step(&pcm,48000.0,48000.0,(i==0).then_some(1.0),true,true,GateRelease::OneShot,p);}
+        let mut saw_nonzero=false;
+        for _ in 0..100{
+            let x=v.step(&pcm,48000.0,48000.0,None,false,true,GateRelease::OneShot,p);
+            if x.abs()>1e-3{saw_nonzero=true;}
+        }
+        assert!(saw_nonzero,"one-shot gate-off stopped the grain");
+        assert!(!v.is_finished());
+    }
+    #[test]fn release_with_zero_seconds_stops_immediately(){
+        let pcm=[8192i16;2048];
+        let mut v=GrainPlayer::new();
+        let p=StretchParams::default();
+        for i in 0..50{v.step(&pcm,48000.0,48000.0,(i==0).then_some(1.0),true,true,GateRelease::Seconds(0.0),p);}
+        assert!(!v.is_finished());
+        let x=v.step(&pcm,48000.0,48000.0,None,false,true,GateRelease::Seconds(0.0),p);
+        assert_eq!(x,0.0);
+        assert!(v.is_finished());
+    }
+    #[test]fn release_seconds_decays_and_cannot_be_resurrected_by_gate_on(){
+        let pcm=[8192i16;4800];
+        let mut v=GrainPlayer::new();
+        let p=StretchParams{anchor_rate:0.0,..Default::default()};
+        for i in 0..200{v.step(&pcm,48000.0,48000.0,(i==0).then_some(1.0),true,true,GateRelease::Seconds(0.02),p);}
+        v.step(&pcm,48000.0,48000.0,None,false,true,GateRelease::Seconds(0.02),p);
+        assert!(v.releasing);
+        let mut prev_env=v.env;
+        for _ in 0..1300{
+            v.step(&pcm,48000.0,48000.0,None,true,true,GateRelease::Seconds(0.02),p);
+            assert!(v.env<=prev_env+1e-9,"env increased during release: {:.6} -> {:.6}",prev_env,v.env);
+            prev_env=v.env;
+            if v.is_finished(){break;}
+        }
+        assert!(v.is_finished(),"release never finished");
+    }
+    #[test]fn quadrature_frozen_and_looping_stays_finite_and_bounded(){
+        let mut pcm=[0i16;1024];
+        let mut rng=0xabcdefu32;
+        for s in &mut pcm{
+            rng^=rng<<13;rng^=rng>>17;rng^=rng<<5;
+            *s=(rng>>17) as i16;
+        }
+        let p=StretchParams{algorithm:GrainAlgorithm::Quadrature,anchor_rate:0.0,pitch_ratio:1.0,cycle_ms:8.0,..Default::default()};
+        let mut v=GrainPlayer::new();
+        for i in 0..2000{
+            let x=v.step(&pcm,48000.0,48000.0,(i==0).then_some(1.0),true,true,GateRelease::OneShot,p);
+            assert!(x.is_finite() && x.abs()<=1.0+1e-3,"frame {i}: {x}");
+        }
+    }
+    #[test]fn same_inputs_produce_identical_output_bit_for_bit(){
+        let mut pcm=[0i16;4096];
+        let mut rng=0x9e3779b9u32;
+        for s in &mut pcm{
+            rng^=rng<<13;rng^=rng>>17;rng^=rng<<5;
+            *s=(rng>>17) as i16;
+        }
+        let p=StretchParams{anchor_rate:0.37,pitch_ratio:1.4,cycle_ms:13.0,overlap:0.3,algorithm:GrainAlgorithm::Quadrature};
+        let mut a=GrainPlayer::new();
+        let mut b=GrainPlayer::new();
+        for i in 0..3000{
+            let trig=(i==0).then_some(1.2);
+            let x=a.step(&pcm,44100.0,48000.0,trig,true,i<2000,GateRelease::Seconds(0.03),p);
+            let y=b.step(&pcm,44100.0,48000.0,trig,true,i<2000,GateRelease::Seconds(0.03),p);
+            assert_eq!(x.to_bits(),y.to_bits(),"frame {i}");
+        }
+    }
+    #[test]fn output_is_bounded_for_extreme_host_rate_ratio(){
+        let pcm=[8192i16;1024];
+        let mut v=GrainPlayer::new();
+        let p=StretchParams{anchor_rate:2.0,pitch_ratio:8.0,cycle_ms:60.0,overlap:0.5,..Default::default()};
+        for i in 0..500{
+            let x=v.step(&pcm,384000.0,8000.0,(i==0).then_some(1.0),true,false,GateRelease::OneShot,p);
+            assert!(x.is_finite() && x.abs()<=1.5+1e-3,"frame {i}: {x}");
+        }
+    }
 }
