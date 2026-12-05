@@ -176,4 +176,123 @@ mod tests {
         let s = voice.step(f32::NAN, f32::INFINITY, true, Some(f32::NAN), &nan_params, &mut rng);
         assert!(s.is_finite());
     }
+
+    #[test]
+    fn invalid_sample_rate_falls_back_and_stays_finite() {
+        let params = MachineKind::Ensemble.spec().default_params();
+        for sr in [0.0, -1.0, f32::NAN, f32::INFINITY, 999.0] {
+            let mut voice = Voice::default();
+            let mut rng = 11;
+            let mut peak = 0.0_f32;
+            for i in 0..256 {
+                let s = voice.step(220.0, sr, true, (i == 0).then_some(0.7), &params, &mut rng);
+                assert!(s.is_finite(), "sample_rate {sr}: got {s}");
+                peak = peak.max(s.abs());
+            }
+            assert!(peak > 0.0, "sample_rate {sr}: silence");
+        }
+    }
+
+    #[test]
+    fn out_of_range_and_non_finite_params_stay_finite_and_bounded() {
+        let mut voice = Voice::default();
+        let mut rng = 13;
+        for i in 0..256 {
+            let mut params = MachineKind::Ensemble.spec().default_params();
+            params[0] = 2.0; // wave
+            params[1] = -1.0; // spread
+            params[2] = 5.0; // rate
+            params[3] = f32::NAN; // depth
+            params[4] = 0.0; // decay
+            params[5] = 1.0; // tone
+            params[6] = f32::INFINITY; // bright
+            params[7] = 3.0; // drive
+            let s = voice.step(220.0, 48_000.0, true, (i == 0).then_some(0.7), &params, &mut rng);
+            assert!(s.is_finite());
+            assert!(s.abs() <= 1.0);
+        }
+    }
+
+    #[test]
+    fn max_trigger_is_audible_and_bounded() {
+        let params = MachineKind::Ensemble.spec().default_params();
+        let mut voice = Voice::default();
+        let mut rng = 17;
+        let mut peak = 0.0_f32;
+        for i in 0..512 {
+            let s = voice.step(220.0, 48_000.0, true, (i == 0).then_some(1.0), &params, &mut rng);
+            assert!(s.is_finite());
+            assert!(s.abs() <= 1.0);
+            peak = peak.max(s.abs());
+        }
+        assert!(peak > 0.1);
+    }
+
+    #[test]
+    fn retrigger_after_release_is_audible_again() {
+        let params = MachineKind::Ensemble.spec().default_params();
+        let mut voice = Voice::default();
+        let mut rng = 19;
+        // Hold, then release, then retrigger.
+        for i in 0..200 {
+            voice.step(220.0, 48_000.0, true, (i == 0).then_some(0.7), &params, &mut rng);
+        }
+        for _ in 0..4000 {
+            voice.step(220.0, 48_000.0, false, None, &params, &mut rng);
+        }
+        let mut peak = 0.0_f32;
+        for i in 0..256 {
+            let s = voice.step(220.0, 48_000.0, true, (i == 0).then_some(0.7), &params, &mut rng);
+            peak = peak.max(s.abs());
+        }
+        assert!(peak > 0.1, "retrigger should restart the voice, peak {peak}");
+    }
+
+    #[test]
+    fn extreme_drive_stays_finite_and_bounded() {
+        let mut params = MachineKind::Ensemble.spec().default_params();
+        params[7] = 1.0; // max drive
+        let mut voice = Voice::default();
+        let mut rng = 23;
+        for i in 0..1024 {
+            let s = voice.step(440.0, 96_000.0, true, (i == 0).then_some(1.0), &params, &mut rng);
+            assert!(s.is_finite());
+            assert!(s.abs() <= 1.0);
+        }
+    }
+
+    #[test]
+    fn non_finite_hz_is_handled() {
+        let params = MachineKind::Ensemble.spec().default_params();
+        for hz in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            let mut voice = Voice::default();
+            let mut rng = 29;
+            let mut s = 0.0_f32;
+            for i in 0..128 {
+                s = voice.step(hz, 48_000.0, true, (i == 0).then_some(0.7), &params, &mut rng);
+            }
+            assert!(s.is_finite(), "hz {hz}: got {s}");
+        }
+    }
+
+    #[test]
+    fn waveform_selector_covers_all_branches() {
+        let base = MachineKind::Ensemble.spec().default_params();
+        let mut outputs = Vec::new();
+        for wave in [0.0_f32, 0.25, 0.5, 0.75, 0.999_999] {
+            let mut params = base;
+            params[0] = wave;
+            let mut voice = Voice::default();
+            let mut rng = 31;
+            let mut acc = 0.0_f32;
+            for i in 0..512 {
+                let s = voice.step(220.0, 48_000.0, true, (i == 0).then_some(0.7), &params, &mut rng);
+                assert!(s.is_finite());
+                acc += s;
+            }
+            outputs.push(acc);
+        }
+        // Different selector positions should produce different waveforms.
+        assert!(outputs.iter().any(|a| (*a - outputs[0]).abs() > 1e-3));
+    }
 }
