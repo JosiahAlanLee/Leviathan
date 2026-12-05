@@ -6,6 +6,7 @@ use crate::beater_impulse::{BeaterParams, BeaterPreset};
 use crate::bessel_membrane::{MembraneParams, MembranePreset};
 use crate::dual_av_osc::{DualAvOscParams, DualAvOscPreset};
 use crate::murzin_ans::{AnsParams, AnsPreset};
+use crate::aquifer_swarm::{AquiferPreset, AquiferSwarmParams, SwarmSnapshot};
 use crate::bytebus_lab::{
     AdapterParams, ClockSource, ConverterParams, CounterRunMode, LatticeJumpMode, Lookup2Family,
     LookupFamily, NamagiriParams, SwitchMode,
@@ -30,6 +31,8 @@ pub const MAX_MEMBRANE_SLOTS: usize = 4;
 pub const MAX_ANS_SLOTS: usize = 4;
 /// Up to two Kurzweil K2600 KB3 tonewheel organs per patch.
 pub const MAX_KB3_SLOTS: usize = 2;
+/// Up to two 3D Pulsar-Swarm & Underground Aquifer synthesizers per patch.
+pub const MAX_SWARM_SLOTS: usize = 2;
 /// Bounded editor coordinates keep saved layouts renderable on every host.
 pub const MAX_PATCH_POSITION: f32 = 1_000_000.0;
 /// Maximum frames recorded by `OtisCapture` on the host before slot commit (`8` beats at 120 BPM @ 48k = 192,000 frames).
@@ -304,6 +307,10 @@ pub enum PatchModule {
         keyclick: u8,
         gain: f32,
     },
+    /// 3D Particle-Physics Pulsar Swarm & Underground Cistern with Binaural Probes (25 Non-Western Tunings).
+    AquiferSwarm {
+        params: AquiferSwarmParams,
+    },
 }
 
 impl PatchModule {
@@ -489,6 +496,7 @@ impl PatchModule {
                 gain,
                 ..
             } => drawbars.iter().all(|&d| d <= 8) && keyclick <= 127 && range(gain, 0.1, 2.0),
+            AquiferSwarm { params } => params.is_valid(),
             GenesisPcmDac { .. } | GenesisBoard { .. } | CrtSpeaker { .. } => true,
         }
     }
@@ -523,6 +531,7 @@ impl PatchModule {
             Self::DualAvOsc { .. } => "AVOSC",
             Self::MurzinAns { .. } => "ANS",
             Self::K2600Kb3 { .. } => "KB3",
+            Self::AquiferSwarm { .. } => "SWARM",
         }
     }
 
@@ -557,6 +566,7 @@ impl PatchModule {
             Self::DualAvOsc { .. } => "Fischinger Chladni Dual A/V Osc",
             Self::MurzinAns { .. } => "Murzin ANS Optical Photosynth",
             Self::K2600Kb3 { .. } => "K2600 KB3 Tonewheel Organ",
+            Self::AquiferSwarm { .. } => "3D Aquifer Pulsar Swarm + Probes",
         }
     }
 
@@ -578,6 +588,7 @@ impl PatchModule {
                 | Self::BbNamagiri { .. }
                 | Self::DualAvOsc { .. }
                 | Self::MurzinAns { .. }
+                | Self::AquiferSwarm { .. }
         )
     }
 
@@ -740,6 +751,14 @@ impl PatchModule {
                 ("Drawbar CV", SignalKind::Cv),
                 ("Field Bus", SignalKind::ByteBus),
             ],
+            Self::AquiferSwarm { .. } => &[
+                ("Cistern In", SignalKind::Audio),
+                ("V/Oct", SignalKind::Cv),
+                ("Locus CV", SignalKind::Cv),
+                ("Duty CV", SignalKind::Cv),
+                ("Swarm CV", SignalKind::Cv),
+                ("Field Bus", SignalKind::ByteBus),
+            ],
         }
     }
 
@@ -847,6 +866,12 @@ impl PatchModule {
                 ("Spec Byte", SignalKind::ByteBus),
             ],
             Self::K2600Kb3 { .. } => &[("Organ Out", SignalKind::Audio)],
+            Self::AquiferSwarm { .. } => &[
+                ("Aquifer L/R", SignalKind::Audio),
+                ("Probes Dry", SignalKind::Audio),
+                ("Swarm CV", SignalKind::Cv),
+                ("Octant Byte", SignalKind::ByteBus),
+            ],
         }
     }
 }
@@ -1029,6 +1054,7 @@ impl PatchGraph {
             (4, MAX_MEMBRANE_SLOTS),
             (5, MAX_ANS_SLOTS),
             (6, MAX_KB3_SLOTS),
+            (7, MAX_SWARM_SLOTS),
         ] {
             let count = self.nodes[..n]
                 .iter()
@@ -1039,7 +1065,8 @@ impl PatchGraph {
                     3 => matches!(node.module, PatchModule::CrtSpeaker { .. }),
                     4 => matches!(node.module, PatchModule::BesselMembrane { .. }),
                     5 => matches!(node.module, PatchModule::MurzinAns { .. }),
-                    _ => matches!(node.module, PatchModule::K2600Kb3 { .. }),
+                    6 => matches!(node.module, PatchModule::K2600Kb3 { .. }),
+                    _ => matches!(node.module, PatchModule::AquiferSwarm { .. }),
                 })
                 .count();
             if count > limit {
@@ -1142,6 +1169,8 @@ pub struct PatchTelemetry {
     pub otis_capture_recording: bool,
     pub otis_capture_slot: u8,
     pub otis_capture_progress: f32,
+    /// Live 3D particle & probe coordinates from the active `AquiferSwarm` node, if any.
+    pub swarm_snapshot: Option<SwarmSnapshot>,
 }
 
 impl Default for PatchTelemetry {
@@ -1155,6 +1184,7 @@ impl Default for PatchTelemetry {
             otis_capture_recording: false,
             otis_capture_slot: 0,
             otis_capture_progress: 0.0_f32,
+            swarm_snapshot: None,
         }
     }
 }
@@ -1727,6 +1757,69 @@ impl PatchGraph {
         g
     }
 
+    /// Preset 9: `Deep Listening Aquifer Swarm` (`3D Pulsar Bees in Miyan ki Todi <-> Chladni Optical Loop + Sympathetic Cistern Membrane`).
+    pub fn preset_aquifer_pulsar_swarm() -> Self {
+        let mut g = Self::default();
+        g.aux_gain = 0.90;
+        g.nodes[0] = PatchNodeDef {
+            id: 1,
+            pos: [220.0, 75.0],
+            bypassed: false,
+            module: PatchModule::AquiferSwarm {
+                params: AquiferPreset::DeepListeningHive.params(),
+            },
+        };
+        g.nodes[1] = PatchNodeDef {
+            id: 2,
+            pos: [540.0, 75.0],
+            bypassed: false,
+            module: PatchModule::DualAvOsc {
+                params: DualAvOscPreset::PolarCymatics.params(),
+            },
+        };
+        g.nodes[2] = PatchNodeDef {
+            id: 3,
+            pos: [540.0, 300.0],
+            bypassed: false,
+            module: PatchModule::BesselMembrane {
+                base_hz: 65.4064,
+                params: MembranePreset::SympatheticResonator.params(),
+            },
+        };
+        g.node_count = 3;
+        // Bidirectional 3D Octant Byte <-> Chladni Optic Byte phototaxis loop
+        g.cables[0] = PatchCable {
+            source: PatchSource::NodeOut { node_id: 1, port: 3 },
+            dest: PatchDest::NodeIn { node_id: 2, port: 5 },
+        };
+        g.cables[1] = PatchCable {
+            source: PatchSource::NodeOut { node_id: 2, port: 4 },
+            dest: PatchDest::NodeIn { node_id: 1, port: 5 },
+        };
+        // Chladni Nodal CV gently steers the 3D Swarm Queen locus
+        g.cables[2] = PatchCable {
+            source: PatchSource::NodeOut { node_id: 2, port: 3 },
+            dest: PatchDest::NodeIn { node_id: 1, port: 2 },
+        };
+        // Dry Binaural Probes excite the Sympathetic Bessel Stone Membrane
+        g.cables[3] = PatchCable {
+            source: PatchSource::NodeOut { node_id: 1, port: 1 },
+            dest: PatchDest::NodeIn { node_id: 3, port: 0 },
+        };
+        // Aquifer Stereo + Sympathetic Membrane -> Master Aux
+        g.cables[4] = PatchCable {
+            source: PatchSource::NodeOut { node_id: 1, port: 0 },
+            dest: PatchDest::MasterAuxReturn,
+        };
+        g.cables[5] = PatchCable {
+            source: PatchSource::NodeOut { node_id: 3, port: 0 },
+            dest: PatchDest::MasterAuxReturn,
+        };
+        g.cable_count = 6;
+        g.compile();
+        g
+    }
+
     /// Preset 4: `NLC CMOS Polyrhythm` (`Counter2 N/D -> Lattice 4x4 + Wheel 24-bit -> ParallelSum FIR -> PVX Ext Filter -> Master Aux`).
     pub fn preset_nlc_cmos_polyrhythm() -> Self {
         let mut g = Self::default();
@@ -2194,6 +2287,7 @@ mod tests {
             PatchGraph::preset_chladni_av_optical_loop(),
             PatchGraph::preset_ans_chladni_optical_loop(),
             PatchGraph::preset_twin_tonewheels_kb3_ans(),
+            PatchGraph::preset_aquifer_pulsar_swarm(),
         ] {
             assert!(g.compile());
             let n = g.node_count as usize;

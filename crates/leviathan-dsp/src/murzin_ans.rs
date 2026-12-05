@@ -579,7 +579,12 @@ impl MurzinAnsVoice {
             }
 
             // Advance optical plate transport (0.04..0.85 plates/sec, forward or reverse)
-            let speed_eff = (p.scan_speed + inputs.speed_cv * 0.15).clamp(-1.5, 1.5);
+            let speed_cv = if inputs.speed_cv.is_finite() {
+                inputs.speed_cv
+            } else {
+                0.0
+            };
+            let speed_eff = (p.scan_speed + speed_cv * 0.15).clamp(-1.5, 1.5);
             let dt = (ANS_CONTROL_INTERVAL as f32) / sr;
             if inputs.scan_cv_patched && inputs.scan_cv.is_finite() {
                 // External Scan CV scrubs directly across the glass plate!
@@ -592,7 +597,12 @@ impl MurzinAnsVoice {
             let pos_r = wrap_unit(pos_l + p.stereo_slit * 0.18);
 
             // CdS photoresistor inertia (~12ms crisp to ~550ms dreamy Solaris bloom)
-            let slew_eff = (p.cell_slew + inputs.slew_cv * 0.1).clamp(0.0, 1.0);
+            let slew_cv = if inputs.slew_cv.is_finite() {
+                inputs.slew_cv
+            } else {
+                0.0
+            };
+            let slew_eff = (p.cell_slew + slew_cv * 0.1).clamp(0.0, 1.0);
             let tau_s = 0.012 + slew_eff * slew_eff * 0.54;
             let alpha = (dt / (tau_s + dt)).clamp(0.002, 0.45);
 
@@ -881,7 +891,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "possible bug: NaN lamp/voct inputs propagate non-finite output"]
     fn nan_inputs_are_handled_without_non_finite_output() {
         let params = AnsPreset::OpticalChladniMask.params();
         let mut v = MurzinAnsVoice::new();

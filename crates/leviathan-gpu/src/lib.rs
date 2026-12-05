@@ -475,6 +475,117 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
 }
 "#;
 
+/// Built-in 3D Subterranean Aquifer & Bioluminescent Pulsar Bee-Swarm WGSL shader (`aquifer_swarm_3d.wgsl`).
+pub const AQUIFER_SWARM_SHADER_WGSL: &str = r#"
+struct VisualUniforms {
+    beat: f32,
+    z_norm: f32,
+    roll_rad: f32,
+    feedback_norm: f32,
+    gate_energy: vec4<f32>,
+    pitch_norm: vec4<f32>,
+    byte_mask: u32,
+    frame_index: u32,
+    width: f32,
+    height: f32,
+};
+
+@group(0) @binding(0)
+var<uniform> u: VisualUniforms;
+@group(0) @binding(1)
+var prev_tex: texture_2d<f32>;
+@group(0) @binding(2)
+var prev_sampler: sampler;
+@group(1) @binding(0)
+var audio_tex: texture_2d<f32>;
+
+struct VertexOut {
+    @builtin(position) pos: vec4<f32>,
+    @location(0) uv: vec2<f32>,
+};
+
+@vertex
+fn vs_main(@builtin(vertex_index) idx: u32) -> VertexOut {
+    var out: VertexOut;
+    let x = f32((idx << 1u) & 2u);
+    let y = f32(idx & 2u);
+    out.pos = vec4<f32>(x * 2.0 - 1.0, 1.0 - y * 2.0, 0.0, 1.0);
+    out.uv = vec2<f32>(x, y);
+    return out;
+}
+
+@fragment
+fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
+    let aspect = u.width / max(u.height, 1.0);
+    let scr = (in.uv * 2.0 - vec2<f32>(1.0, 1.0)) * vec2<f32>(aspect, 1.0);
+
+    let wave_s = textureSample(audio_tex, prev_sampler, vec2<f32>(in.uv.x, 0.25));
+    let spec_s = textureSample(audio_tex, prev_sampler, vec2<f32>(in.uv.x, 0.75));
+    let wl = (wave_s.r - 0.5) * 2.0;
+    let wr = (wave_s.g - 0.5) * 2.0;
+
+    let cam_yaw = u.beat * 0.22 + u.roll_rad * 0.5;
+    let cy = cos(cam_yaw);
+    let sy = sin(cam_yaw);
+    let cam_dist = 2.35 - 0.55 * u.z_norm;
+
+    // Cylindrical subterranean cistern water-caustic floor & vaulted ceiling rings
+    let r2d = length(scr);
+    let cistern_ring = exp(-18.0 * abs(r2d - 0.88)) * 0.35;
+    let caustic = sin(16.0 * r2d - u.beat * 3.14159 + 2.5 * sin(5.0 * atan2(scr.y, scr.x)))
+                * (0.15 + 0.45 * spec_s.g);
+    var col = vec3<f32>(0.02, 0.04, 0.07)
+            + max(caustic, 0.0) * vec3<f32>(0.04, 0.14, 0.20)
+            + cistern_ring * vec3<f32>(0.16, 0.32, 0.42);
+
+    // Project Left and Right Binaural Hydrophone Probes in 3D
+    let pl_3d = vec3<f32>(-0.46 * cy, -0.05 + wl * 0.08, -0.46 * sy);
+    let pr_3d = vec3<f32>( 0.46 * cy, -0.05 + wr * 0.08,  0.46 * sy);
+    let pl_scr = pl_3d.xy / (cam_dist + pl_3d.z);
+    let pr_scr = pr_3d.xy / (cam_dist + pr_3d.z);
+    let dl_p = length(scr - pl_scr * 1.85);
+    let dr_p = length(scr - pr_scr * 1.85);
+    col += exp(-42.0 * dl_p) * vec3<f32>(0.15, 0.78, 0.92) * (0.55 + 0.65 * abs(wl));
+    col += exp(-42.0 * dr_p) * vec3<f32>(0.92, 0.48, 0.24) * (0.55 + 0.65 * abs(wr));
+
+    // Project 20 3D Pitched Pulsar Bees orbiting inside the aquifer
+    var swarm_glow = vec3<f32>(0.0);
+    let t = u.beat * 1.35;
+    for (var i: u32 = 0u; i < 20u; i = i + 1u) {
+        let fi = f32(i);
+        let oct_active = f32((u.byte_mask >> (i & 7u)) & 1u);
+        let a1 = t * (0.55 + 0.037 * fi) + fi * 2.39996;
+        let a2 = t * (0.41 + 0.029 * fi) + fi * 1.61803;
+        let rad = 0.58 + 0.24 * sin(a2 * 0.7) + 0.12 * spec_s.b;
+        let bx = rad * cos(a1);
+        let bz = rad * sin(a1);
+        let by = 0.48 * sin(a2) + 0.10 * wl * sin(fi);
+
+        let rx = bx * cy - bz * sy;
+        let rz = bx * sy + bz * cy;
+        let z_depth = max(cam_dist + rz, 0.6);
+        let b_scr = vec2<f32>(rx, by) * (1.85 / z_depth);
+        let d = length(scr - b_scr);
+        let pulse = 0.65 + 0.35 * sin(t * 6.0 + fi * 1.9) + 0.45 * oct_active;
+        let spark = exp(-95.0 * d * z_depth * 0.45) * pulse / (z_depth * 0.55);
+        let bee_tint = mix(vec3<f32>(0.98, 0.78, 0.26), vec3<f32>(0.28, 0.95, 0.82), fract(fi * 0.381966));
+        swarm_glow += spark * bee_tint;
+    }
+    col += swarm_glow * (0.52 + 0.55 * spec_s.b + 0.35 * spec_s.a);
+
+    // Underwater caustic trail advection from previous ping-pong frame
+    let flow = vec2<f32>(
+        0.004 * sin(in.uv.y * 12.0 + u.beat * 1.5),
+        0.004 * cos(in.uv.x * 12.0 - u.beat * 1.3)
+    );
+    let trail_uv = (in.uv - vec2<f32>(0.5, 0.5)) * 0.992 + vec2<f32>(0.5, 0.5) + flow;
+    let prev_rgb = textureSample(prev_tex, prev_sampler, trail_uv).rgb;
+    let fb = clamp(max(u.feedback_norm, 0.58), 0.0, 0.90);
+    let out_rgb = max(col, prev_rgb * (fb * 0.86));
+    return vec4<f32>(clamp(out_rgb, vec3<f32>(0.0), vec3<f32>(1.0)), 1.0);
+}
+"#;
+
 /// Documented starter `.wgsl` shader template exported by `"Export Starter .wgsl"` for live-coding.
 pub const STARTER_SHADER_TEMPLATE_WGSL: &str = r#"// Leviathan Custom Ping-Pong Feedback Shader Starter (.wgsl)
 // BSD-3-Clause — Edit `fs_main` while Leviathan watches this file to live-reload!
@@ -844,6 +955,8 @@ mod tests {
         validate_wgsl_contract(t10_only).expect("T10 @group(0)-only shader must remain valid");
         validate_wgsl_contract(CHLADNI_FEEDBACK_SHADER_WGSL)
             .expect("Built-in CHLADNI_FEEDBACK_SHADER_WGSL must pass contract");
+        validate_wgsl_contract(AQUIFER_SWARM_SHADER_WGSL)
+            .expect("Built-in AQUIFER_SWARM_SHADER_WGSL must pass contract");
 
         for marker in [
             "struct VisualUniforms",
