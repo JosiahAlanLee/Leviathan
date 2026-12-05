@@ -229,4 +229,168 @@ mod tests {
         assert_eq!(analyzer.process(&hot, 0.0), before);
         assert_eq!(analyzer.process(&hot, f32::NAN), before);
     }
+
+    #[test]
+    fn empty_frames_return_current_snapshot_without_advancing_state() {
+        let mut analyzer = AudioAnalyzer::default();
+        let loud = vec![[0.5_f32, 0.5]; 128];
+        analyzer.process(&loud, 48_000.0);
+        let before = analyzer.snapshot();
+        let a = analyzer.process(&[], 48_000.0);
+        assert_eq!(a, before);
+        assert_eq!(analyzer.snapshot(), before);
+    }
+
+    #[test]
+    fn invalid_sample_rates_leave_state_untouched() {
+        let mut analyzer = AudioAnalyzer::default();
+        let frames = vec![[0.5_f32, 0.5]; 64];
+        analyzer.process(&frames, 48_000.0);
+        let before = analyzer.snapshot();
+        for rate in [0.0_f32, -1.0, 999.9, f32::NAN, f32::INFINITY] {
+            assert_eq!(analyzer.process(&frames, rate), before, "rate={rate}");
+        }
+        assert_eq!(analyzer.snapshot(), before);
+    }
+
+    #[test]
+    fn all_nonfinite_frames_return_snapshot_without_advancing_state() {
+        let mut analyzer = AudioAnalyzer::default();
+        let frames = vec![[f32::NAN, f32::NAN]; 64];
+        let a = analyzer.process(&frames, 48_000.0);
+        assert_eq!(a, AudioAnalysis::default());
+        assert_eq!(analyzer.snapshot(), AudioAnalysis::default());
+    }
+
+    #[test]
+    fn nonfinite_frames_are_skipped_while_finite_frames_are_processed() {
+        let mut analyzer = AudioAnalyzer::default();
+        let frames = vec![
+            [f32::NAN, 0.5],
+            [f32::INFINITY, f32::NEG_INFINITY],
+            [0.5, 0.5],
+            [f32::NAN, f32::NAN],
+        ];
+        let a = analyzer.process(&frames, 48_000.0);
+        assert!(a.level > 0.0, "finite frame should be processed: {a:?}");
+    }
+
+    #[test]
+    fn stereo_frames_are_averaged_before_analysis() {
+        let mut analyzer = AudioAnalyzer::default();
+        let frames = vec![[0.5_f32, -0.5]; 128];
+        let a = analyzer.process(&frames, 48_000.0);
+        assert_eq!(a, AudioAnalysis::default());
+    }
+
+    #[test]
+    fn large_amplitude_frames_are_clamped_and_stay_bounded() {
+        let mut analyzer = AudioAnalyzer::default();
+        let mut frames = vec![[100.0_f32, -100.0]; 64];
+        frames[1] = [50.0, 50.0];
+        let a = analyzer.process(&frames, 48_000.0);
+        for v in [a.level, a.low, a.mid, a.high, a.onset] {
+            assert!(v.is_finite() && (0.0..=1.0).contains(&v), "{v}");
+        }
+    }
+
+    #[test]
+    fn minimum_valid_sample_rate_processes_finite_output() {
+        let mut analyzer = AudioAnalyzer::default();
+        let frames = tone(200.0, 1_000.0, 64);
+        let a = analyzer.process(&frames, 1_000.0);
+        for v in [a.level, a.low, a.mid, a.high, a.onset] {
+            assert!(v.is_finite() && (0.0..=1.0).contains(&v), "{v}");
+        }
+    }
+
+    #[test]
+    fn high_sample_rate_processes_finite_output() {
+        let mut analyzer = AudioAnalyzer::default();
+        let frames = tone(200.0, 192_000.0, 256);
+        let a = analyzer.process(&frames, 192_000.0);
+        for v in [a.level, a.low, a.mid, a.high, a.onset] {
+            assert!(v.is_finite() && (0.0..=1.0).contains(&v), "{v}");
+        }
+    }
+
+    #[test]
+    fn level_converges_toward_loudness_of_steady_signal() {
+        let mut analyzer = AudioAnalyzer::default();
+        let frames = tone(200.0, 48_000.0, 256);
+        let mut a = AudioAnalysis::default();
+        for _ in 0..16 {
+            a = analyzer.process(&frames, 48_000.0);
+        }
+        assert!(a.level > 0.3, "steady tone should register: {a:?}");
+        assert!(a.level <= 1.0);
+    }
+
+    #[test]
+    fn sustained_loud_input_reference_converges_and_onset_decays() {
+        let mut analyzer = AudioAnalyzer::default();
+        let loud = tone(220.0, 48_000.0, 512);
+        let mut last = AudioAnalysis::default();
+        for _ in 0..128 {
+            last = analyzer.process(&loud, 48_000.0);
+        }
+        assert!(last.level > 0.0);
+        assert!(
+            last.onset < 0.1,
+            "reference should catch up on sustained input {last:?}"
+        );
+    }
+
+    #[test]
+    fn onset_is_zero_on_silence() {
+        let mut analyzer = AudioAnalyzer::default();
+        let silent = vec![[0.0; 2]; 256];
+        for _ in 0..4 {
+            let a = analyzer.process(&silent, 48_000.0);
+            assert_eq!(a.onset, 0.0);
+        }
+    }
+
+    #[test]
+    fn reset_returns_analyzer_to_default_state_and_is_idempotent() {
+        let mut analyzer = AudioAnalyzer::default();
+        let frames = tone(220.0, 48_000.0, 256);
+        for _ in 0..4 {
+            analyzer.process(&frames, 48_000.0);
+        }
+        assert_ne!(analyzer.snapshot(), AudioAnalysis::default());
+        analyzer.reset();
+        assert_eq!(analyzer.snapshot(), AudioAnalysis::default());
+        analyzer.reset();
+        assert_eq!(analyzer.snapshot(), AudioAnalysis::default());
+    }
+
+    #[test]
+    fn snapshot_clamps_nonfinite_internal_state_to_zero() {
+        let mut analyzer = AudioAnalyzer::default();
+        analyzer.level = f32::NAN;
+        analyzer.low = f32::INFINITY;
+        analyzer.mid = -1.0;
+        analyzer.high = f32::NEG_INFINITY;
+        analyzer.reference = 0.5;
+        let a = analyzer.snapshot();
+        assert_eq!(a.level, 0.0);
+        assert_eq!(a.low, 0.0);
+        assert_eq!(a.mid, 0.0);
+        assert_eq!(a.high, 0.0);
+        assert_eq!(a.onset, 0.0);
+    }
+
+    #[test]
+    fn snapshot_onset_uses_documented_formula_and_clamps_to_unit_range() {
+        let mut analyzer = AudioAnalyzer::default();
+        analyzer.level = 0.9;
+        analyzer.reference = 0.5;
+        assert_eq!(analyzer.snapshot().onset, 1.0); // (0.9 - 0.5) * 4 = 1.6 -> 1.0
+        analyzer.reference = 0.85;
+        assert!((analyzer.snapshot().onset - 0.2).abs() < 1e-6); // (0.9 - 0.85) * 4 = 0.2
+        analyzer.level = 0.1;
+        analyzer.reference = 0.4;
+        assert_eq!(analyzer.snapshot().onset, 0.0); // negative -> 0.0
+    }
 }
