@@ -200,4 +200,100 @@ mod tests {
             assert!(s.is_finite() && (-1.0..=1.0).contains(&s), "bad sample {s}");
         }
     }
+
+    #[test]
+    fn trigger_resets_phase_and_hold_state() {
+        let params = MachineKind::DigitalWave.spec().default_params();
+        let mut voice = Voice::default();
+        let mut rng = 11;
+        for _ in 0..64 {
+            voice.step(220.0, 48_000.0, true, None, &params, &mut rng);
+        }
+        let mut fresh = Voice::default();
+        let mut fresh_rng = 11;
+        // Fresh voice triggered once; reset voice triggered once. Both should
+        // have identical trigger-controlled state afterwards.
+        let _ = voice.step(220.0, 48_000.0, true, Some(0.8), &params, &mut rng);
+        let _ = fresh.step(220.0, 48_000.0, true, Some(0.8), &params, &mut fresh_rng);
+        assert_eq!(voice.phase, fresh.phase);
+        assert_eq!(voice.side_phase, fresh.side_phase);
+        assert_eq!(voice.velocity, fresh.velocity);
+        assert_eq!(voice.gate_env, fresh.gate_env);
+        assert_eq!(voice.held, fresh.held);
+        assert_eq!(voice.hold_remaining, fresh.hold_remaining);
+    }
+
+    #[test]
+    fn non_finite_trigger_velocity_is_silent() {
+        let params = MachineKind::DigitalWave.spec().default_params();
+        for velocity in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            let mut voice = Voice::default();
+            let mut rng = 5;
+            let s = voice.step(220.0, 48_000.0, true, Some(velocity), &params, &mut rng);
+            assert_eq!(s, 0.0, "velocity {velocity}");
+        }
+    }
+
+    #[test]
+    fn invalid_sample_rate_and_zero_hz_stay_finite() {
+        let params = MachineKind::DigitalWave.spec().default_params();
+        for sr in [0.0_f32, -1.0, 500.0, f32::NAN] {
+            for hz in [0.0_f32, -10.0, f32::NAN] {
+                let mut voice = Voice::default();
+                let mut rng = 9;
+                let mut any_nonzero = false;
+                for i in 0..128 {
+                    let s = voice.step(hz, sr, true, (i == 0).then_some(0.8), &params, &mut rng);
+                    assert!(s.is_finite() && (-1.0..=1.0).contains(&s), "sr {sr} hz {hz} s {s}");
+                    any_nonzero |= s.abs() > 1e-6;
+                }
+                let _ = any_nonzero;
+            }
+        }
+    }
+
+    #[test]
+    fn low_bits_quantizes_output() {
+        let mut low = MachineKind::DigitalWave.spec().default_params();
+        low[2] = 0.0; // 3-bit
+        let mut high = MachineKind::DigitalWave.spec().default_params();
+        high[2] = 1.0; // 12-bit
+        let render = |params: [f32; SOUND_PARAMS]| {
+            let mut voice = Voice::default();
+            let mut rng = 7;
+            (0..512)
+                .map(|i| voice.step(220.0, 48_000.0, true, (i == 0).then_some(0.8), &params, &mut rng))
+                .collect::<Vec<_>>()
+        };
+        let low_out = render(low);
+        let high_out = render(high);
+        assert_ne!(low_out, high_out);
+        // Low-bit output should contain fewer distinct levels than 12-bit.
+        let distinct = |v: &Vec<f32>| {
+            let mut s: Vec<f32> = v.iter().copied().collect();
+            s.sort_by(|a, b| a.total_cmp(b));
+            s.dedup();
+            s.len()
+        };
+        assert!(distinct(&low_out) <= distinct(&high_out));
+    }
+
+    #[test]
+    fn wave_param_changes_output_shape() {
+        let _ = MachineKind::DigitalWave.spec().default_params();
+        let render = |wave: f32| {
+            let mut params = MachineKind::DigitalWave.spec().default_params();
+            params[0] = wave;
+            let mut voice = Voice::default();
+            let mut rng = 13;
+            (0..256)
+                .map(|i| voice.step(220.0, 48_000.0, true, (i == 0).then_some(0.8), &params, &mut rng))
+                .collect::<Vec<_>>()
+        };
+        let sine_out = render(0.0);
+        let saw_out = render(0.75);
+        let pulse_out = render(0.99);
+        assert_ne!(sine_out, saw_out);
+        assert_ne!(sine_out, pulse_out);
+    }
 }
