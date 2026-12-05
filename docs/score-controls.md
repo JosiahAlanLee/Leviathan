@@ -60,10 +60,8 @@ captured/kit playback, and retired tail without resetting other lanes.
 
 Trigger means a normal strike for physical drums, a short excitation for Aquifer
 and Dual A/V, and restarting the ANS scan while retaining its plate and oscillator
-state. Reset is explicitly destructive for the addressed node or voice. Scalar
-visual controls are available in this runtime foundation. Visual Reset is
-reserved and rejected until the visual-clock runtime is installed; visual
-controls do not expose an undefined Trigger operation.
+state. Reset is explicitly destructive for the addressed node or voice. Visual
+controls support Reset but do not expose an undefined Trigger operation.
 
 Whole synth programs, arbitrary shader source, ANS drawings, routing changes,
 sample imports, and FFT/buffer configuration are not scalar automation targets.
@@ -106,3 +104,7 @@ deduplication, rest/return semantics, target reordering, paused binding edits,
 state-preserving scalar updates, converter clock continuity, native FM restoration,
 per-node resets, and composition pause/resume through feedback.
 
+The app integration fixture saves and reloads a control score, installs it through
+`AudioControl::SetPattern`, and compares 48,000 stereo frames at buffer sizes 1,
+127 and 1024 with Float32 WAV export. It also checks that stalled presentation
+does not change the audio or its fixed-rate visual snapshots.

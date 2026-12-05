@@ -662,7 +662,6 @@ mod tests {
             ControlClipboard { target: ControlTarget::Visual { parameter: 255 }, ..clipboard.clone() },
             ControlClipboard { cells: vec![ControlCell { op: ControlOp::Set, value: 2.0, beats: 1.0 }], ..clipboard.clone() },
             ControlClipboard { cells: vec![ControlCell { op: ControlOp::Trigger, ..Default::default() }], ..clipboard.clone() },
-            ControlClipboard { cells: vec![ControlCell { op: ControlOp::Reset, ..Default::default() }], ..clipboard.clone() },
             ControlClipboard { cells: vec![ControlCell::default(); ROWS_PER_PATTERN + 1], ..clipboard.clone() },
         ] {
             assert!(invalid.to_text().is_none());

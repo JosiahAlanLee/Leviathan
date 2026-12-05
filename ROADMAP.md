@@ -4,6 +4,16 @@ Read [AGENTS.md](AGENTS.md) before picking up a ticket for `#![no_std]`, lock-fr
 
 The [UI specification](docs/UI_SPEC.md) records the desktop workflow pass and the decisions to validate for future grid, sample, and performance controls.
 
+## Composition Control PR Series
+
+- **Named control runtime — implemented** in [`13111c8`](https://github.com/JosiahAlanLee/Leviathan/commit/13111c8874f2ac235b6b9ae7c06f726779bda807): eight bounded score lanes, stable targets, native parameter overlays, persistent node IDs and per-node Free/Composition policy. Reuses existing pattern/project commands; no new keyboard shortcuts. [Runtime semantics](docs/score-controls.md).
+
+- **Tracker control editing — implemented** in [`de1d0c4`](https://github.com/JosiahAlanLee/Leviathan/commit/de1d0c48f2b1ae5bd2526bf8914f2a19d1b0a84b): C1–C8, named target and source inspectors, shared undo, typed system clipboard and missing-target feedback. Ctrl/Cmd+C/X/V and Delete act on selected control cells; no new `AudioCommand` variants. [Editing workflow](docs/control-lanes.md).
+
+- **Visual composition clock — implemented** in [`f2f417c`](https://github.com/JosiahAlanLee/Leviathan/commit/f2f417c0bc9ad1a9aa8e37c462a2413ce941db53): audio-owned 60 Hz visual snapshots, bounded catch-up, visible overflow recovery, visual Reset and version-4 persistence. Adds `AudioCommand::SetVisualMode` and `AudioCommand::InstallVisualStream`; no new keyboard shortcuts. [Clock and limits](docs/visual-composition.md), [native verification](docs/CONTROL_NATIVE_VERIFICATION.md), [demonstration project](examples/control-lanes-demo.leviathan.json).
+
+These changes are under review as a three-PR stack. The integrated Linux verification passed all four required gates with zero warnings: 1,125 tests passed and three existing tests remained ignored. Native checks covered editing and persistence, actual render advancement, and per-node audio pause behavior.
+
 ## Native Workflow Review Remedies
 
 - **Implemented** in [`2e5f332`](https://github.com/JosiahAlanLee/Leviathan/commit/2e5f332f8103fd65de4e2ac3cd620ef5130394fd): tracker keyboard ownership, native block clipboard, editing bounded by active Rows, and an optional WAV end fade. Tab/arrows and Ctrl/Cmd+C/X/V retain their documented actions; no new `AudioCommand` variants. See the [native regression checks and local gate results](docs/GUI_WORKFLOW_VERIFICATION.md).

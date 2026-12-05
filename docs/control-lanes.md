@@ -6,7 +6,7 @@ The tracker has eight control columns, C1–C8, after its six audio lanes. They 
 
 Scroll horizontally to the control columns and click a header or cell. The control inspector appears above the grid. Choose a named target from the menu:
 
-- **Visual:** zoom, roll, feedback, scene accents, field parameters or the byte pattern.
+- **Visual:** zoom, roll, feedback, scene accents, field parameters or the byte pattern. A separate feedback-reset target accepts Reset events.
 - **Patch module:** the module's name and persistent number followed by a parameter, or its Trigger / reset action target.
 - **Audio lane:** a configured native synth or sampler parameter, or a Trigger / reset action target. The catalog reflects the current instrument and configuration. For example, the S950 clock appears when that converter is configured.
 
@@ -25,11 +25,11 @@ Double-click an empty bound cell to enter a Set event at its base value. For an 
 | Ramp | Moves toward the value over the specified number of quarter-note beats. |
 | Return to base | Removes that scalar overlay and restores the authored parameter. |
 | Trigger | Sends one trigger event to the target instrument. |
-| Reset | Sends one reset event to the target instrument. |
+| Reset | Sends one reset event to the target instrument, or clears visual feedback. |
 
 Ramp duration is independent of the pattern row rate. An eight-beat ramp lasts eight quarter notes whether the pattern runs at ½×, 1× or 2×.
 
-Visual targets accept scalar controls; Trigger and Reset are unavailable. Trigger and Reset can appear on a scalar-bound instrument column without changing its parameter binding. Use the separate action target when an independent event column is more convenient.
+Visual targets have Reset but no generic Trigger operation. Trigger and Reset can appear on a scalar-bound instrument column without changing its parameter binding. Use the separate action target when an independent event column is more convenient.
 
 ## Independent rows or note locks
 
@@ -47,9 +47,15 @@ The control clipboard retains its named binding and publishes versioned control 
 
 Pattern Undo and Redo include bindings, sources, events and values. The generic note-copy and transpose buttons are disabled while a control column is selected; the control-specific buttons remain available below them.
 
-## Instrument run modes
+## Free running and composition modes
 
 Each patch module's inspector has **Free running** and **Follow composition** modes. The card header shows FREE or SEQ. Existing projects load modules as Free running.
+
+The Visual clock selector is available in the Scene deck and when a visual control column is selected. Composition mode uses the audio transport's fixed visual clock. Pausing holds its simulation, and restarting establishes a new simulation epoch and clears its feedback history. Free running mode retains the independent visual workflow.
+
+Free simulation continues to advance while the transport is paused; visible motion still depends on the shader's inputs. For example, Aquifer's orbital motion follows musical beat, so a paused beat and unchanged audio input can produce a stationary image even as Free render passes continue.
+
+See [Visual composition clock](visual-composition.md) for timing, queue recovery, live-probe behavior and replay limits.
 
 Changing a saved parameter changes the base; control events are temporary overlays. They do not rewrite that base or rebuild the patch graph on every row.
 

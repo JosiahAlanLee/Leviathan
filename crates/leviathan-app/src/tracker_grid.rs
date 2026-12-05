@@ -45,6 +45,11 @@ impl LeviathanApp {
         base_cv.feedback_v = automation.feedback * 10.0;
         let control_catalog = control_ui::TargetCatalog::new(
             &self.patch_studio_ui.graph, &self.instruments, &self.lane_patches, &base_cv);
+        if self.control_editor.selection.is_some_and(|selection|
+            matches!(self.patterns[selected].controls.lanes[selection.lane].target,
+                leviathan_core::control::ControlTarget::Visual { .. })) {
+            self.draw_visual_run_mode(ui);
+        }
         if let Some((lane, control)) = self.control_editor.inspector(ui, &self.patterns[selected], &control_catalog) {
             self.record_inspector_undo_once(ui.ctx(), selected);
             self.patterns[selected].controls.lanes[lane] = control;

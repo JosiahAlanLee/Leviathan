@@ -1,0 +1,196 @@
+//! Cross-component checks through the real command ring, sample driver and WAV exporter.
+use super::*;
+use crate::export::{ExportJob, ExportRequest, ExportSettings};
+use crate::lane_mix::LaneMix;
+use crate::patch_studio_ui::{PatchLayoutMode, PatchSettings};
+use crate::visual_timeline::VisualSnapshot;
+use crate::wav::WavEncoding;
+use leviathan_core::control::{ControlCell, ControlLane, ControlOp, ControlSource, ControlTarget, RunMode};
+use leviathan_dsp::patchbay::{PatchCable, PatchDest, PatchGraph, PatchModule, PatchSource};
+use leviathan_dsp::MachineKind;
+
+const FRAMES: usize = 48_000;
+
+fn cell(op: ControlOp, value: f32, beats: f32) -> ControlCell {
+    ControlCell { op, value, beats }
+}
+
+fn fixture() -> Project {
+    let mut pattern = Pattern { length: 8, ..Pattern::default() };
+    for row in [0, 4] {
+        pattern.lanes[0][row] = NoteCell { active: true, midi: 55, velocity: 110, gate_fraction: 1.0, ..Default::default() };
+    }
+    let targets = [
+        ControlTarget::Patch { node: 41, parameter: 0x100 },
+        ControlTarget::Patch { node: 42, parameter: 0x2FF },
+        ControlTarget::Voice { lane: 0, parameter: 0x703 },
+        ControlTarget::Visual { parameter: 1 },
+    ];
+    for (lane, target) in pattern.controls.lanes.iter_mut().zip(targets) {
+        *lane = ControlLane { enabled: true, target, source: ControlSource::Rows, ..Default::default() };
+    }
+    let aquifer = &mut pattern.controls.lanes[0].cells;
+    aquifer[0] = cell(ControlOp::Set, 130.8128, 1.0);
+    aquifer[1] = cell(ControlOp::Ramp, 261.6256, 0.5);
+    aquifer[4] = cell(ControlOp::Return, 0.0, 1.0);
+    aquifer[6] = cell(ControlOp::Reset, 0.0, 1.0);
+    let av = &mut pattern.controls.lanes[1].cells;
+    av[0] = cell(ControlOp::Set, 0.12, 1.0);
+    av[2] = cell(ControlOp::Ramp, 0.3, 0.5);
+    av[5] = cell(ControlOp::Return, 0.0, 1.0);
+    let fm = &mut pattern.controls.lanes[2].cells;
+    fm[0] = cell(ControlOp::Set, 12.0, 1.0);
+    fm[2] = cell(ControlOp::Ramp, 100.0, 0.5);
+    fm[4] = cell(ControlOp::Return, 0.0, 1.0);
+    let visual = &mut pattern.controls.lanes[3].cells;
+    visual[0] = cell(ControlOp::Set, 0.4, 1.0);
+    visual[3] = cell(ControlOp::Ramp, 0.9, 0.5);
+    visual[6] = cell(ControlOp::Reset, 0.0, 1.0);
+
+    let mut graph = PatchGraph::default();
+    graph.aux_gain = 0.18;
+    graph.node_count = 2;
+    graph.nodes[0].id = 41;
+    graph.nodes[0].module = PatchModule::AquiferSwarm { params: Default::default() };
+    graph.nodes[1].id = 42;
+    graph.nodes[1].module = PatchModule::DualAvOsc { params: Default::default() };
+    for node in &mut graph.nodes[..2] { node.run_mode = RunMode::Composition; }
+    for index in 0..2 {
+        graph.cables[index] = PatchCable {
+            source: PatchSource::NodeOut { node_id: graph.nodes[index].id, port: 0 },
+            dest: PatchDest::MasterAuxReturn,
+        };
+    }
+    graph.cable_count = 2;
+    let mut project = Project {
+        bpm: 120.0, master_send: 0.0, delay_mode: Default::default(),
+        bender_params: Default::default(), lane_mix: LaneMix::default(),
+        lane_patches: leviathan_dsp::default_lane_patches(), patterns: vec![pattern],
+        selected_pattern: 0, chain: PatternChain::default(), samples: Default::default(),
+        sample_regions: Default::default(), custom_shader: None, voice_calibration: false,
+        instruments: Default::default(),
+    };
+    project.lane_patches[0] = LanePatch::for_machine(MachineKind::FourOpFm);
+    project.instruments.visual_mode = RunMode::Composition;
+    project.instruments.patch_studio = PatchSettings::from_graph(&graph, PatchLayoutMode::RightSplit);
+    project
+}
+
+fn worker_for(project: &Project, visual: bool) -> (AudioControl, RtAudioWorker) {
+    let (send, receive) = rtrb::RingBuffer::new(8);
+    let (telemetry, _receive_telemetry) = rtrb::RingBuffer::new(16);
+    let mut audio = AudioControl::new(send);
+    let worker = RtAudioWorker::new(Pattern::default(), 48_000.0, receive, telemetry, None);
+    if visual { audio.enable_visual_stream(); }
+    let mut prepared = AudioProject::prepare(project, 1);
+    // The program must arrive via the normal bulk-edit command, not just project install.
+    prepared.patterns[0].controls = Default::default();
+    audio.send(AudioCommand::ReplaceProject(Arc::new(prepared)));
+    audio.send(AudioCommand::SetPattern { index: 0, pattern: Arc::new(project.patterns[0].clone()) });
+    audio.send(AudioCommand::SetPlaying { playing: true, request: 1 });
+    (audio, worker)
+}
+
+fn drain_visual(audio: &mut AudioControl, snapshots: &mut Vec<VisualSnapshot>) {
+    if let Some(consumer) = audio.visual_stream() {
+        while let Some(snapshot) = consumer.pop() { snapshots.push(snapshot); }
+    }
+}
+
+fn render(project: &Project, block_size: usize, visual: bool, drain_each_block: bool) -> (Vec<[f32; 2]>, Vec<VisualSnapshot>) {
+    let (mut audio, mut worker) = worker_for(project, visual);
+    let mut samples = vec![[0.0_f32; 2]; FRAMES];
+    let mut snapshots = Vec::new();
+    for block in samples.chunks_mut(block_size) {
+        worker.render_output(block.as_flattened_mut(), 2, false, |sample| sample, 0.0);
+        if drain_each_block { drain_visual(&mut audio, &mut snapshots); }
+    }
+    assert_eq!(worker.patterns[0].controls, project.patterns[0].controls);
+    if let Some(consumer) = audio.visual_stream() { assert!(!consumer.overflowed(consumer.epoch())); }
+    drain_visual(&mut audio, &mut snapshots);
+    (samples, snapshots)
+}
+
+#[test]
+fn saved_control_program_commands_match_live_block_sizes_and_float_wav() {
+    let directory = std::env::temp_dir().join(format!("leviathan-control-audio-{}", std::process::id()));
+    std::fs::create_dir_all(&directory).unwrap();
+    let path = directory.join("controls.leviathan.json");
+    crate::project::save(&path, fixture()).unwrap();
+    let project = crate::project::load(&path).unwrap();
+    assert!(!project.patterns[0].controls.is_empty());
+    let (one_sample, _) = render(&project, 1, false, false);
+    let (odd_blocks, stalled) = render(&project, 127, true, false);
+    let (large_blocks, drained) = render(&project, 1024, true, true);
+    assert_eq!(one_sample, odd_blocks);
+    assert_eq!(one_sample, large_blocks);
+    assert!(one_sample.iter().flatten().all(|sample| sample.is_finite()));
+    assert!(one_sample.iter().flatten().map(|sample| sample * sample).sum::<f32>() > 0.1);
+    assert_eq!(stalled.len(), 60);
+    assert_eq!(stalled.len(), drained.len());
+    for (index, (after_stall, live)) in stalled.iter().zip(&drained).enumerate() {
+        assert_eq!(after_stall.tick, index as u64);
+        assert_eq!(after_stall.sample_position, index as u64 * 800);
+        assert_eq!(after_stall.cv.controls, live.cv.controls);
+        assert_eq!(after_stall.reset, live.reset);
+        assert_eq!(after_stall.cv.sample_position, after_stall.sample_position);
+    }
+    assert!(stalled[45].reset, "the sample-timed visual Reset must survive a UI stall");
+    let root_midpoint = stalled[15].cv.controls.apply(ControlTarget::Patch { node: 41, parameter: 0x100 }, 130.8128);
+    assert!((root_midpoint - 196.2192).abs() < 0.001);
+
+    let mut unsequenced = fixture();
+    unsequenced.patterns[0].controls = Default::default();
+    let (baseline, _) = render(&unsequenced, 127, false, false);
+    let difference: f32 = one_sample.iter().zip(baseline).map(|(a, b)| (a[0] - b[0]).abs() + (a[1] - b[1]).abs()).sum();
+    assert!(difference > 1.0, "named controls must materially change the rendered music");
+
+    let destination = directory.join("controls.wav");
+    ExportJob::start(project, false, ExportRequest {
+        destination: destination.clone(),
+        settings: ExportSettings { encoding: WavEncoding::Float32, tail_seconds: 0.0, ..ExportSettings::default() },
+    }).unwrap().finish().unwrap();
+    let bytes = std::fs::read(destination).unwrap();
+    let data_start = bytes.len() - FRAMES * 8;
+    assert_eq!(&bytes[data_start - 8..data_start - 4], b"data");
+    for (index, bytes) in bytes[data_start..].chunks_exact(8).enumerate() {
+        let pair = [f32::from_le_bytes(bytes[..4].try_into().unwrap()), f32::from_le_bytes(bytes[4..].try_into().unwrap())];
+        assert_eq!(pair, one_sample[index], "WAV frame {index}");
+    }
+    std::fs::remove_dir_all(directory).unwrap();
+}
+
+#[test]
+fn worker_visual_clock_holds_on_pause_and_restarts_in_a_new_epoch() {
+    let (mut audio, mut worker) = worker_for(&fixture(), true);
+    let mut block = vec![[0.0_f32; 2]; 1200];
+    worker.render_output(block.as_flattened_mut(), 2, false, |sample| sample, 0.0);
+    let mut snapshots = Vec::new();
+    drain_visual(&mut audio, &mut snapshots);
+    assert_eq!(snapshots.len(), 2);
+    let epoch = snapshots[0].epoch;
+    assert_eq!(snapshots[0].sample_position, 0);
+    assert_eq!(snapshots[1].sample_position, 800);
+
+    audio.send(AudioCommand::SetPlaying { playing: false, request: 2 });
+    worker.render_output(block.as_flattened_mut(), 2, false, |sample| sample, 0.0);
+    assert_eq!(audio.visual_stream().unwrap().pending(), 0);
+    assert_eq!(audio.visual_stream().unwrap().epoch(), epoch);
+    audio.send(AudioCommand::SetPlaying { playing: true, request: 3 });
+    worker.render_output(&mut block[..800].as_flattened_mut(), 2, false, |sample| sample, 0.0);
+    snapshots.clear();
+    drain_visual(&mut audio, &mut snapshots);
+    assert_eq!(snapshots.len(), 1);
+    assert_eq!(snapshots[0].epoch, epoch);
+    assert_eq!(snapshots[0].sample_position, 1600);
+
+    audio.send(AudioCommand::Reset);
+    worker.render_output(&mut block[..64].as_flattened_mut(), 2, false, |sample| sample, 0.0);
+    snapshots.clear();
+    drain_visual(&mut audio, &mut snapshots);
+    assert_eq!(snapshots.len(), 1);
+    assert_ne!(snapshots[0].epoch, epoch);
+    assert_eq!(snapshots[0].tick, 0);
+    assert_eq!(snapshots[0].sample_position, 0);
+    assert!(!audio.visual_stream().unwrap().overflowed(snapshots[0].epoch));
+}

@@ -6,6 +6,7 @@ use std::time::Instant;
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use leviathan_core::rack_routing::{ByteRoute, RackRouting};
+use leviathan_core::control::RunMode;
 use leviathan_core::{
     AutomationRow, CvFrame, EngineConfig, LaunchTarget, NoteCell, Pattern, PatternChain,
     SongPlayer, SongStatus, SoundLock, NUM_LANES, ROWS_PER_PATTERN,
@@ -25,7 +26,13 @@ use crate::project::{
 };
 use crate::shader_bus;
 
+#[cfg(test)]
+#[path = "control_audio_tests.rs"]
+mod control_audio_tests;
+
 pub enum AudioCommand {
+    SetVisualMode(RunMode),
+    InstallVisualStream(crate::visual_timeline::VisualProducer),
     SetPlaying {
         playing: bool,
         request: u64,
@@ -138,6 +145,7 @@ impl AudioCommand {
 }
 
 pub struct AudioProject {
+    visual_mode: RunMode,
     generation: u64,
     bpm: f64,
     master_send: f32,
@@ -176,6 +184,7 @@ impl AudioProject {
     pub fn prepare(project: &Project, generation: u64) -> Self {
         Self {
             generation,
+            visual_mode: project.instruments.visual_mode,
             bpm: project.bpm,
             master_send: project.master_send,
             delay_mode: project.delay_mode,
@@ -261,6 +270,7 @@ pub struct AudioControl {
     tx: rtrb::Producer<AudioCommand>,
     pending: VecDeque<AudioCommand>,
     retained: Vec<RetainedSnapshot>,
+    visual: Option<crate::visual_timeline::VisualConsumer>,
 }
 
 impl AudioControl {
@@ -269,8 +279,20 @@ impl AudioControl {
             tx,
             pending: VecDeque::new(),
             retained: Vec::new(),
+            visual: None,
         }
     }
+
+    /// Allocate the presentation stream on the UI thread once per audio device.
+    pub fn enable_visual_stream(&mut self) {
+        if self.visual.is_none() {
+            let (producer, consumer) = crate::visual_timeline::channel();
+            self.visual = Some(consumer);
+            self.send(AudioCommand::InstallVisualStream(producer));
+        }
+    }
+
+    pub fn visual_stream(&mut self) -> Option<&mut crate::visual_timeline::VisualConsumer> { self.visual.as_mut() }
 
     pub fn send(&mut self, command: AudioCommand) {
         let take = match &command {
@@ -392,6 +414,10 @@ struct StepPreview {
 }
 
 struct RtAudioWorker {
+    visual_mode: RunMode,
+    visual_stream: Option<crate::visual_timeline::VisualProducer>,
+    visual_epoch: u64,
+    last_transport_epoch: Option<u64>,
     patterns: Box<[Pattern]>,
     pattern_count: usize,
     player: SongPlayer,
@@ -485,6 +511,10 @@ impl RtAudioWorker {
         patterns[0] = initial_pattern;
         Self {
             patterns,
+            visual_mode: RunMode::Free,
+            visual_stream: None,
+            visual_epoch: 0,
+            last_transport_epoch: None,
             pattern_count: 1,
             player: SongPlayer::new(EngineConfig {
                 sample_rate,
@@ -553,6 +583,16 @@ impl RtAudioWorker {
             };
             command.apply_transport(&mut self.player, &self.patterns[..self.pattern_count]);
             match command {
+                AudioCommand::InstallVisualStream(producer) => self.visual_stream = Some(producer),
+                AudioCommand::SetVisualMode(mode) => {
+                    if self.visual_mode != mode {
+                        self.visual_mode = mode;
+                        self.visual_epoch = self.visual_epoch.wrapping_add(1);
+                        if mode == RunMode::Composition {
+                            self.scope_tap = AudioScopeTap::new(self.player.evaluator.config.sample_rate as f32);
+                        }
+                    }
+                }
                 AudioCommand::SetMasterSend(send) => self.synth.set_master_send(send),
                 AudioCommand::SetDelayMode(mode) => self.synth.set_delay_mode(mode),
                 AudioCommand::SetBenderParams(params) => self.synth.set_bender_params(params),
@@ -668,6 +708,9 @@ impl RtAudioWorker {
                     }
                 }
                 AudioCommand::ReplaceProject(project) => {
+                    self.visual_mode = project.visual_mode;
+                    self.visual_epoch = self.visual_epoch.wrapping_add(1);
+                    self.last_transport_epoch = None;
                     self.audition.start(None);
                     for (dest, source) in self.patterns.iter_mut().zip(&project.patterns) {
                         dest.clone_from(source);
@@ -1029,6 +1072,13 @@ impl RtAudioWorker {
         let (cv, retrigger) = self
             .player
             .step_sample(&self.patterns[..self.pattern_count]);
+        if self.last_transport_epoch != Some(cv.transport_epoch) {
+            self.last_transport_epoch = Some(cv.transport_epoch);
+            self.visual_epoch = self.visual_epoch.wrapping_add(1);
+            if self.visual_mode == RunMode::Composition {
+                self.scope_tap = AudioScopeTap::new(self.player.evaluator.config.sample_rate as f32);
+            }
+        }
         if cv.run_v > 2.5 {
             let high = cv.bytebus_v[8] > 5.0;
             if high && !self.bus_clock_high {
@@ -1085,6 +1135,10 @@ impl RtAudioWorker {
             ((pair.0 + audition[0]).clamp(-1.0, 1.0), (pair.1 + audition[1]).clamp(-1.0, 1.0))
         };
         self.scope_tap.push_stereo(pair.0, pair.1);
+        if let Some(stream) = &mut self.visual_stream {
+            stream.observe(self.visual_mode, self.visual_epoch, cv.sample_position,
+                self.player.evaluator.config.sample_rate as u32, cv, || self.scope_tap.snapshot());
+        }
         self.tel_divider = self.tel_divider.wrapping_add(1);
         let telemetry_due = shader_edge
             || retrigger
