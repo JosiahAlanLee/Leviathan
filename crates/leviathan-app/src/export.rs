@@ -319,6 +319,9 @@ fn render(
             .ok()
             .unwrap()
     });
+    let morph_bank = Box::new(project.instruments.performance_morph.to_bank());
+    let morph_active = morph_bank.has_active_targets();
+    let base_morph = project.instruments.performance_morph.live_morph.clamp(0.0, 1.0);
     for frame in 0..plan.frames {
         if frame == plan.music_frames {
             player.evaluator.playing = false;
@@ -329,10 +332,31 @@ fn render(
         if retrigger {
             rack.retrigger_gates();
         }
+        let morph_arg = morph_active.then(|| {
+            let eff_m = leviathan_dsp::control::resolve_morph_value(base_morph, &cv.controls);
+            (&*morph_bank, eff_m)
+        });
         let ((left, right), wet) = if let Some(delays) = &mut stem_delays {
-            rack.render_session_with_echo_stems(&cv, &samples, &mut stems, delays, &mut echo_storage)
+            rack.render_session_with_echo_stems_and_morph(
+                &cv,
+                &samples,
+                &mut stems,
+                delays,
+                &mut echo_storage,
+                morph_arg,
+            )
         } else {
-            (rack.render_session_with_echo(&cv, &samples, None, &mut echo_storage).0, [0.0; 2])
+            (
+                rack.render_session_with_echo_and_morph(
+                    &cv,
+                    &samples,
+                    None,
+                    &mut echo_storage,
+                    morph_arg,
+                )
+                .0,
+                [0.0; 2],
+            )
         };
         let mut master = [left, right];
         let mut wet = wet;
@@ -1129,5 +1153,65 @@ mod tests {
             });
             assert_eq!(hash, expected, "{name}");
         }
+    }
+
+    #[test]
+    fn offline_export_matches_live_morph_and_timeline_performance_morph_ramp() {
+        use leviathan_core::control::{ControlCell, ControlOp, ControlTarget};
+        use leviathan_core::morph::MorphEntry;
+
+        let build = |with_ramp: bool| {
+            let mut p = project();
+            p.patterns.truncate(1);
+            p.patterns[0].length = 8;
+            p.chain = PatternChain::default();
+            p.instruments.performance_morph.active_a = 0;
+            p.instruments.performance_morph.active_b = 1;
+            p.instruments.performance_morph.live_morph = 0.0;
+            p.instruments.performance_morph.snapshots[1].entries.push(MorphEntry {
+                target: ControlTarget::Mixer { lane: 0, parameter: leviathan_dsp::control::MIXER_LEVEL },
+                value: 0.15,
+                depth: 1.0,
+            });
+            p.instruments.performance_morph.snapshots[1].entries.push(MorphEntry {
+                target: ControlTarget::Master { parameter: leviathan_dsp::control::MASTER_DELAY_SEND },
+                value: 0.85,
+                depth: 1.0,
+            });
+            if with_ramp {
+                let lane = &mut p.patterns[0].controls.lanes[0];
+                lane.enabled = true;
+                lane.target = ControlTarget::Performance {
+                    parameter: leviathan_dsp::control::PERFORMANCE_MORPH,
+                };
+                lane.cells[0] = ControlCell { op: ControlOp::Set, value: 0.0, ..Default::default() };
+                lane.cells[2] = ControlCell { op: ControlOp::Ramp, value: 1.0, beats: 1.0 };
+            }
+            p
+        };
+        let base = build(false);
+        let ramped = build(true);
+
+        let render_samples = |project: &Project| {
+            let settings = ExportSettings { tail_seconds: 0.0, ..ExportSettings::default() };
+            let plan = RenderPlan::new(project, settings).unwrap();
+            let mut out = Vec::with_capacity(plan.frames as usize);
+            render(project, false, plan, &AtomicU32::new(0), |master, _, _, _| {
+                out.push(master);
+                Ok(())
+            })
+            .unwrap();
+            out
+        };
+
+        let dry = render_samples(&base);
+        let wet = render_samples(&ramped);
+        assert_eq!(dry.len(), wet.len());
+        let diff: f32 = dry
+            .iter()
+            .zip(&wet)
+            .map(|(a, b)| (a[0] - b[0]).abs() + (a[1] - b[1]).abs())
+            .sum();
+        assert!(diff > 5.0, "expected audible morph ramp divergence in WAV export, got {diff}");
     }
 }

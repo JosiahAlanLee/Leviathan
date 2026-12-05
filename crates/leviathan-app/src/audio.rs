@@ -5,6 +5,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
+use leviathan_core::morph::{MorphBank, MAX_MORPH_SNAPSHOTS};
 use leviathan_core::rack_routing::{ByteRoute, RackRouting};
 use leviathan_core::{
     AutomationRow, CvFrame, EngineConfig, LaunchTarget, NoteCell, Pattern, PatternChain,
@@ -72,6 +73,10 @@ pub enum AudioCommand {
     ClearShaderField,
     SetOpticalReader(OpticalParams),
     OpticalFrame(OpticalWaveFrame),
+    SetMorphBank(Arc<MorphBank>),
+    SetMorphValue(f32),
+    SetMorphPair { a: u8, b: u8 },
+    SetMorphMidiCc(Option<u8>),
     RecordShaderTake(Arc<shader_bus::Recorder>),
     FinishShaderTake,
     InstallTake(Arc<Take>),
@@ -174,6 +179,9 @@ pub struct AudioProject {
     routing: RackRouting,
     shader_route: shader_bus::Route,
     optical_reader: OpticalParams,
+    morph_bank: Box<MorphBank>,
+    live_morph: f32,
+    morph_midi_cc: Option<u8>,
     take: Option<Arc<Take>>,
     kit: Kit,
     echo: echo::Params,
@@ -213,6 +221,9 @@ impl AudioProject {
             routing: project.instruments.routing,
             shader_route: project.instruments.shader_bus.route,
             optical_reader: project.instruments.optical_reader.to_dsp_params(),
+            morph_bank: Box::new(project.instruments.performance_morph.to_bank()),
+            live_morph: project.instruments.performance_morph.live_morph.clamp(0.0, 1.0),
+            morph_midi_cc: project.instruments.performance_morph.midi_cc,
             take: project.instruments.take.clone(),
             kit: project.instruments.kit.clone(),
             echo: project.instruments.echo,
@@ -248,6 +259,7 @@ enum RetainedSnapshot {
     Kit(Arc<Kit>),
     Audition(Arc<audition::Request>),
     ShaderTake(Arc<shader_bus::Recorder>),
+    MorphBank(Arc<MorphBank>),
 }
 
 impl RetainedSnapshot {
@@ -262,6 +274,7 @@ impl RetainedSnapshot {
             Self::Kit(kit) => Arc::strong_count(kit) > 1,
             Self::Audition(audition) => Arc::strong_count(audition) > 1,
             Self::ShaderTake(take) => Arc::strong_count(take) > 1,
+            Self::MorphBank(bank) => Arc::strong_count(bank) > 1,
         }
     }
 }
@@ -327,6 +340,7 @@ impl AudioControl {
             AudioCommand::SetKit(kit) => Some(RetainedSnapshot::Kit(Arc::clone(kit))),
             AudioCommand::Audition(request) => Some(RetainedSnapshot::Audition(Arc::clone(request))),
             AudioCommand::RecordShaderTake(take) => Some(RetainedSnapshot::ShaderTake(Arc::clone(take))),
+            AudioCommand::SetMorphBank(bank) => Some(RetainedSnapshot::MorphBank(Arc::clone(bank))),
             AudioCommand::ReplaceProject(project) => {
                 Some(RetainedSnapshot::Project(Arc::clone(project)))
             }
@@ -390,6 +404,7 @@ pub struct AudioTelemetry {
     pub midi_clock_bpm: Option<f32>,
     pub shader: shader_bus::Status,
     pub patch: leviathan_dsp::patchbay::PatchTelemetry,
+    pub effective_morph: f32,
 }
 
 #[derive(Clone, Copy)]
@@ -445,6 +460,13 @@ struct RtAudioWorker {
     shader: shader_bus::Clock,
     shader_lookup: ByteRoute,
     optical_reader: OpticalReaderSynth,
+    optical_base_params: OpticalParams,
+    morph_bank: Box<MorphBank>,
+    live_morph: f32,
+    smooth_morph: f32,
+    morph_slew: f32,
+    morph_midi_cc: Option<u8>,
+    last_effective_morph: f32,
     /// Stamped MIDI events waiting for their sample within this block.
     pending_midi: Box<[(u32, MidiEvent)]>,
     pending_len: usize,
@@ -542,6 +564,13 @@ impl RtAudioWorker {
             shader: shader_bus::Clock::default(),
             shader_lookup: ByteRoute::default(),
             optical_reader: OpticalReaderSynth::new(),
+            optical_base_params: OpticalParams::default(),
+            morph_bank: Box::new(MorphBank { active_a: 0, active_b: 1, ..Default::default() }),
+            live_morph: 0.0,
+            smooth_morph: 0.0,
+            morph_slew: 1.0 - (-1.0_f32 / (0.004 * (sample_rate as f32).max(1_000.0))).exp(),
+            morph_midi_cc: None,
+            last_effective_morph: 0.0,
             pending_midi: vec![(0, MidiEvent::Stop); MIDI_QUEUE_CAPACITY].into_boxed_slice(),
             pending_len: 0,
             pending_next: 0,
@@ -627,10 +656,30 @@ impl RtAudioWorker {
                     self.tel_divider = 255;
                 }
                 AudioCommand::SetOpticalReader(params) => {
+                    self.optical_base_params = params;
                     self.optical_reader.set_params(params);
                 }
                 AudioCommand::OpticalFrame(frame) => {
                     self.optical_reader.push_frame(frame);
+                }
+                AudioCommand::SetMorphBank(bank) => {
+                    *self.morph_bank = *bank;
+                    self.tel_divider = 255;
+                }
+                AudioCommand::SetMorphValue(value) => {
+                    if value.is_finite() {
+                        self.live_morph = value.clamp(0.0, 1.0);
+                        self.tel_divider = 255;
+                    }
+                }
+                AudioCommand::SetMorphPair { a, b } => {
+                    let max_idx = (MAX_MORPH_SNAPSHOTS - 1) as u8;
+                    self.morph_bank.active_a = a.min(max_idx);
+                    self.morph_bank.active_b = b.min(max_idx);
+                    self.tel_divider = 255;
+                }
+                AudioCommand::SetMorphMidiCc(cc) => {
+                    self.morph_midi_cc = cc.filter(|&c| c <= 127);
                 }
                 AudioCommand::RecordShaderTake(take) => self.shader.record(take),
                 AudioCommand::FinishShaderTake
@@ -728,7 +777,13 @@ impl RtAudioWorker {
                     self.shader.set_route(project.shader_route);
                     self.shader_lookup = project.routing.bytebus;
                     self.optical_reader.reset();
+                    self.optical_base_params = project.optical_reader;
                     self.optical_reader.set_params(project.optical_reader);
+                    *self.morph_bank = *project.morph_bank;
+                    self.live_morph = project.live_morph.clamp(0.0, 1.0);
+                    self.smooth_morph = self.live_morph;
+                    self.last_effective_morph = self.live_morph;
+                    self.morph_midi_cc = project.morph_midi_cc;
                     self.synth.reset_voices();
                     self.synth.reset_byte_route();
                     self.takes
@@ -896,6 +951,12 @@ impl RtAudioWorker {
                     }
                 }
                 Some(MidiEvent::NoteOff(key)) => self.release_midi(Some(key)),
+                Some(MidiEvent::ControlChange { controller, value }) => {
+                    if self.morph_midi_cc == Some(controller) {
+                        self.live_morph = (f32::from(value) / 127.0).clamp(0.0, 1.0);
+                        self.tel_divider = 255;
+                    }
+                }
                 Some(MidiEvent::Clock) => self.on_clock(),
                 Some(event @ (MidiEvent::Start | MidiEvent::Continue))
                     if self.clock.active(self.sample_clock) =>
@@ -1106,13 +1167,39 @@ impl RtAudioWorker {
             samples.patch_host = Some(&self.patch_host);
         }
         samples.ot2_frame = shader_return.address;
-        let (pair, capture) = self.synth.render_session_with_lan_word(
-            &render_cv, &samples, tap, &mut self.echo_storage, self.lan_word,
+        let morph_delta = self.live_morph - self.smooth_morph;
+        if morph_delta.abs() < 1e-6 {
+            self.smooth_morph = self.live_morph;
+        } else {
+            self.smooth_morph += self.morph_slew * morph_delta;
+        }
+        let eff_morph = leviathan_dsp::control::resolve_morph_value(
+            self.smooth_morph,
+            &render_cv.controls,
+        );
+        self.last_effective_morph = eff_morph;
+        let morph_arg = self
+            .morph_bank
+            .has_active_targets()
+            .then_some((&*self.morph_bank, eff_morph));
+        let (pair, capture) = self.synth.render_session_with_lan_word_and_morph(
+            &render_cv, &samples, tap, &mut self.echo_storage, self.lan_word, morph_arg,
         );
         if let Some(recorder) = self.recorder.as_mut().filter(|_| tap.is_some()) {
             recorder.push(capture);
         }
         let audition = self.audition.step(self.player.evaluator.config.sample_rate);
+        if morph_arg.is_some() || !render_cv.controls.is_empty() {
+            let eff_opt = leviathan_dsp::control::resolve_optical_params(
+                self.optical_base_params,
+                &render_cv.controls,
+                morph_arg.map(|(bank, _)| bank),
+                eff_morph,
+            );
+            self.optical_reader.set_params(eff_opt);
+        } else {
+            self.optical_reader.set_params(self.optical_base_params);
+        }
         let optical = self
             .optical_reader
             .next_sample(self.player.evaluator.config.sample_rate as f32);
@@ -1165,6 +1252,7 @@ impl RtAudioWorker {
                 midi_clock_bpm: self.clock.bpm.filter(|_| self.clock.active(self.sample_clock)),
                 shader: self.shader.status(),
                 patch: self.patch_host.telemetry(),
+                effective_morph: self.last_effective_morph,
             };
             // Carry the interval's peaks forward if the UI hasn't drained its ring yet.
             if self.tel_tx.push(telemetry).is_ok() {
@@ -4079,6 +4167,64 @@ mod tests {
         control.send(AudioCommand::ClearShaderField);
         worker.drain_commands();
         assert_eq!(worker.next_stereo(), (0.0, 0.0));
+    }
+
+    #[test]
+    fn performance_morph_bank_slew_midi_cc_and_timeline_control_work_on_rt_worker() {
+        use leviathan_core::control::{ControlCell, ControlOp, ControlTarget};
+        use leviathan_core::morph::MorphEntry;
+
+        let (cmd_tx, cmd_rx) = rtrb::RingBuffer::new(32);
+        let (tel_tx, mut tel_rx) = rtrb::RingBuffer::new(32);
+        let mut control = AudioControl::new(cmd_tx);
+        let (mut midi, midi_rx) = MidiControls::new();
+        let mut worker = RtAudioWorker::new(Pattern::default(), 48_000.0, cmd_rx, tel_tx, Some(midi_rx));
+        let mut bank = MorphBank { active_a: 0, active_b: 1, ..Default::default() };
+        bank.snapshots[1].entries[0] = MorphEntry {
+            target: ControlTarget::Mixer { lane: 0, parameter: leviathan_dsp::control::MIXER_LEVEL },
+            value: 0.0,
+            depth: 1.0,
+        };
+        let shared = Arc::new(bank);
+        let weak = Arc::downgrade(&shared);
+        control.send(AudioCommand::SetMorphBank(shared));
+        control.send(AudioCommand::SetMorphMidiCc(Some(1)));
+        worker.drain_commands();
+        // Flush drops the retained snapshot once the RT worker has consumed the Arc.
+        control.flush();
+        assert_eq!(weak.strong_count(), 0);
+
+        // MIDI CC 1 at 127 drives live_morph to 1.0 and slews smooth_morph up.
+        midi.inject(MidiEvent::ControlChange { controller: 1, value: 127 });
+        worker.begin_block(1024, Instant::now());
+        for _ in 0..1024 {
+            let _ = worker.next_stereo();
+        }
+        let mut last_tel = None;
+        while let Ok(t) = tel_rx.pop() {
+            last_tel = Some(t);
+        }
+        let tel = last_tel.expect("expected telemetry after CC morph");
+        assert!(tel.effective_morph > 0.95, "effective_morph={}", tel.effective_morph);
+
+        // A ControlLane targeting Performance::Morph overrides live_morph cleanly.
+        let mut pattern = Pattern::default();
+        pattern.controls.lanes[0].enabled = true;
+        pattern.controls.lanes[0].target = ControlTarget::Performance {
+            parameter: leviathan_dsp::control::PERFORMANCE_MORPH,
+        };
+        pattern.controls.lanes[0].cells[0] = ControlCell {
+            op: ControlOp::Set,
+            value: 0.25,
+            ..Default::default()
+        };
+        control.send(AudioCommand::SetPattern { index: 0, pattern: Arc::new(pattern) });
+        control.send(AudioCommand::PlayFromRow { pattern: 0, row: 0, request: 1 });
+        worker.drain_commands();
+        for _ in 0..32 {
+            let _ = worker.next_stereo();
+        }
+        assert!((worker.last_effective_morph - 0.25).abs() < 1e-4);
     }
 }
 

@@ -168,6 +168,20 @@ impl MasterBus {
         }
     }
 
+    pub(super) fn base_send(&self) -> f32 {
+        self.send_target / MAX_SEND
+    }
+
+    pub(super) fn base_bender_params(&self) -> BenderParams {
+        self.bender_params
+    }
+
+    pub(super) fn set_effective_bender_params(&mut self, params: BenderParams) {
+        if params.is_valid() {
+            self.bender.set_params(params);
+        }
+    }
+
     pub(super) fn set_send(&mut self, send: f32) {
         self.send_target = finite_sample(send).clamp(0.0, 1.0) * MAX_SEND;
     }
@@ -244,9 +258,18 @@ impl MasterBus {
     }
 
     pub(super) fn next_send(&mut self) -> f32 {
-        let send_delta = self.send_target - self.send;
+        self.next_send_towards(self.send_target)
+    }
+
+    pub(super) fn next_send_override(&mut self, send_norm: f32) -> f32 {
+        let target = finite_sample(send_norm).clamp(0.0, 1.0) * MAX_SEND;
+        self.next_send_towards(target)
+    }
+
+    fn next_send_towards(&mut self, target: f32) -> f32 {
+        let send_delta = target - self.send;
         self.send = if send_delta.abs() < 1e-6 {
-            self.send_target
+            target
         } else {
             self.send + self.send_step * send_delta
         };

@@ -21,6 +21,11 @@ pub enum ControlTarget {
     Visual { parameter: u16 },
     Patch { node: u16, parameter: u16 },
     Voice { lane: u8, parameter: u16 },
+    Mixer { lane: u8, parameter: u16 },
+    LaneInsert { lane: u8, parameter: u16 },
+    Master { parameter: u16 },
+    Optical { parameter: u16 },
+    Performance { parameter: u16 },
 }
 
 impl ControlTarget {
@@ -28,15 +33,19 @@ impl ControlTarget {
         match self {
             Self::None => 0,
             Self::Visual { parameter } | Self::Patch { parameter, .. }
-            | Self::Voice { parameter, .. } => parameter,
+            | Self::Voice { parameter, .. } | Self::Mixer { parameter, .. }
+            | Self::LaneInsert { parameter, .. } | Self::Master { parameter }
+            | Self::Optical { parameter } | Self::Performance { parameter } => parameter,
         }
     }
     pub const fn is_valid(self) -> bool {
         match self {
             Self::None => true,
             Self::Visual { parameter } => parameter < 256,
+            Self::Master { .. } | Self::Optical { .. } | Self::Performance { .. } => true,
             Self::Patch { node, .. } => node > 0,
-            Self::Voice { lane, .. } => (lane as usize) < NUM_LANES,
+            Self::Voice { lane, .. } | Self::Mixer { lane, .. }
+            | Self::LaneInsert { lane, .. } => (lane as usize) < NUM_LANES,
         }
     }
 }

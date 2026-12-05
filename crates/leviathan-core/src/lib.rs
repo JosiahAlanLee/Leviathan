@@ -4,6 +4,7 @@
 mod pattern_serde;
 pub mod rack_routing;
 pub mod control;
+pub mod morph;
 mod song;
 
 pub use song::{ChainOverrides, LaunchTarget, PatternChain, SongPlayer, SongStatus, MAX_CHAIN_ENTRIES};

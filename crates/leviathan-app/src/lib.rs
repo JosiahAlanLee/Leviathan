@@ -37,6 +37,7 @@ mod locks_ui;
 mod master_ui;
 mod midi;
 mod mixer_ui;
+mod morph_ui;
 mod param_ui;
 mod pcm;
 mod project;
@@ -281,6 +282,8 @@ struct LeviathanApp {
     splice_ui: splice_ui::SpliceUi,
     perc_ui: perc_ui::PercUi,
     patch_studio_ui: patch_studio_ui::PatchStudioUi,
+    morph_ui: morph_ui::MorphUiState,
+    effective_morph: f32,
     latest_patch_tel: leviathan_dsp::patchbay::PatchTelemetry,
     capture_port: CapturePort,
     capture_review: capture_review::CaptureReview,
@@ -453,6 +456,8 @@ impl LeviathanApp {
             splice_ui: splice_ui::SpliceUi::default(),
             perc_ui: perc_ui::PercUi::default(),
             patch_studio_ui: patch_studio_ui::PatchStudioUi::default(),
+            morph_ui: morph_ui::MorphUiState::default(),
+            effective_morph: 0.0,
             latest_patch_tel: Default::default(),
             capture_port,
             capture_review: capture_review::CaptureReview::default(),
@@ -786,6 +791,12 @@ impl LeviathanApp {
                         row: update.row,
                         cell: update.cell,
                     });
+                }
+                Some(MidiEvent::ControlChange { controller, value }) => {
+                    if self.instruments.performance_morph.midi_cc == Some(controller) {
+                        self.instruments.performance_morph.live_morph =
+                            (f32::from(value) / 127.0).clamp(0.0, 1.0);
+                    }
                 }
                 Some(event) => {
                     if let Some(player) = &mut self.offline_player {
@@ -2041,6 +2052,7 @@ impl LeviathanApp {
         self.routed_byte = None;
         self.latest_shader = shader_bus::Status::default();
         self.latest_patch_tel = Default::default();
+        self.effective_morph = self.instruments.performance_morph.live_morph;
         self.shader_recording = None;
         self.master_meters = MasterMeters::default();
         self.histories = (0..project.patterns.len())
@@ -2155,6 +2167,7 @@ impl eframe::App for LeviathanApp {
                 self.routed_byte = telemetry.routed_byte;
                 self.latest_shader = telemetry.shader;
                 self.latest_patch_tel = telemetry.patch;
+                self.effective_morph = telemetry.effective_morph;
                 self.echo_timing = telemetry.echo_timing;
                 self.kit_sounding = telemetry.kit_sounding;
                 peaks.merge(telemetry.master);
@@ -2470,6 +2483,18 @@ impl eframe::App for LeviathanApp {
                 rotation: patch.rotation,
                 threshold: patch.threshold,
             });
+        let eff_morph = if self.offline_player.is_some() {
+            leviathan_dsp::control::resolve_morph_value(
+                self.instruments.performance_morph.live_morph,
+                &visual_cv.controls,
+            )
+        } else {
+            self.effective_morph
+        };
+        self.viewport.set_visual_morph(
+            &self.instruments.performance_morph.to_bank(),
+            eff_morph,
+        );
         self.viewport
             .set_optical_scan(self.instruments.optical_reader.scan_config());
         let preview = if cfg!(target_os = "android") && option_env!("LEVIATHAN_ANDROID_BACKEND") == Some("glow") {
@@ -2502,6 +2527,24 @@ impl eframe::App for LeviathanApp {
                     ui.separator();
                     if self.patch_studio_ui.draw_toolbar_controls(ui) {
                         self.deck = Deck::Grid;
+                    }
+                    ui.separator();
+                    let morph_bar_actions = self.morph_ui.draw_toolbar_strip(
+                        ui,
+                        &mut self.instruments.performance_morph,
+                        eff_morph,
+                    );
+                    if morph_bar_actions.value_changed {
+                        self.effective_morph = self.instruments.performance_morph.live_morph;
+                        self.send_audio(AudioCommand::SetMorphValue(
+                            self.instruments.performance_morph.live_morph,
+                        ));
+                    }
+                    if morph_bar_actions.pair_changed {
+                        self.send_audio(AudioCommand::SetMorphPair {
+                            a: self.instruments.performance_morph.active_a,
+                            b: self.instruments.performance_morph.active_b,
+                        });
                     }
                     ui.separator();
                     let arrangement = session_ui::draw_pattern_bar_inline(
@@ -2697,6 +2740,49 @@ impl eframe::App for LeviathanApp {
             }
             if patch_actions.reset_transport {
                 self.send_audio(AudioCommand::Reset);
+            }
+        }
+
+        if self.morph_ui.open {
+            let live_uniforms = leviathan_gpu::VisualUniforms::from_cv(&visual_cv, 0, 1, 1);
+            let live = morph_ui::LiveMorphSnapshot {
+                lane_patches: &self.lane_patches,
+                lane_channels: self.lane_mix.dsp_channels(),
+                lane_inserts: &self.instruments.lane_inserts,
+                master_send: self.master_send,
+                bender_params: self.bender_params,
+                optical: self.instruments.optical_reader,
+                visual_z: live_uniforms.z_norm,
+                visual_roll: live_uniforms.roll_rad,
+                visual_feedback: live_uniforms.feedback_norm,
+            };
+            let morph_actions = self.morph_ui.draw_editor_window(
+                ctx,
+                &mut self.instruments.performance_morph,
+                eff_morph,
+                &live,
+            );
+            if morph_actions.bank_changed {
+                self.send_audio(AudioCommand::SetMorphBank(Arc::new(
+                    self.instruments.performance_morph.to_bank(),
+                )));
+            }
+            if morph_actions.value_changed {
+                self.effective_morph = self.instruments.performance_morph.live_morph;
+                self.send_audio(AudioCommand::SetMorphValue(
+                    self.instruments.performance_morph.live_morph,
+                ));
+            }
+            if morph_actions.pair_changed {
+                self.send_audio(AudioCommand::SetMorphPair {
+                    a: self.instruments.performance_morph.active_a,
+                    b: self.instruments.performance_morph.active_b,
+                });
+            }
+            if morph_actions.midi_cc_changed {
+                self.send_audio(AudioCommand::SetMorphMidiCc(
+                    self.instruments.performance_morph.midi_cc,
+                ));
             }
         }
 
