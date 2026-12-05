@@ -437,4 +437,272 @@ mod tests {
         assert!(scan.left.iter().all(|v| v.is_finite() && (-1.0..=1.0).contains(v)));
         assert!(scan.right.iter().all(|v| v.is_finite() && (-1.0..=1.0).contains(v)));
     }
+
+    fn make_solid_rgba(w: usize, h: usize, value: u8) -> Vec<u8> {
+        let mut buf = vec![0u8; w * h * 4];
+        for y in 0..h {
+            for x in 0..w {
+                let i = (y * w + x) * 4;
+                buf[i] = value;
+                buf[i + 1] = value;
+                buf[i + 2] = value;
+                buf[i + 3] = 255;
+            }
+        }
+        buf
+    }
+
+    #[test]
+    fn default_config_selects_slit_mode() {
+        let config = OpticalScanConfig::default();
+        assert_eq!(config.mode, OpticalScanMode::Slit);
+        assert_eq!(config.slit_x, 0.5);
+        assert_eq!(config.slit_spread, 0.08);
+        assert_eq!(config.threshold, 0.42);
+    }
+
+    #[test]
+    fn default_result_is_silent() {
+        let out = OpticalScanResult::default();
+        assert!(out.left.iter().all(|&s| s == 0.0));
+        assert!(out.right.iter().all(|&s| s == 0.0));
+        assert_eq!(out.energy, 0.0);
+        assert_eq!(out.contour_points, 0);
+        assert_eq!(out.overlay_len, 0);
+        assert!(out.overlay_xy.iter().all(|p| p[0] == 0.5 && p[1] == 0.5));
+    }
+
+    #[test]
+    fn slit_rejects_too_small_or_undersized_input() {
+        let rgba = make_solid_rgba(8, 8, 128);
+        for (w, h, data) in [
+            (1usize, 8usize, rgba.as_slice()),
+            (8usize, 1usize, rgba.as_slice()),
+            (8usize, 8usize, &rgba[..rgba.len() - 4]),
+        ] {
+            let out = scan_vertical_slit(data, w, h, 0.5, 0.1);
+            assert_eq!(out.energy, 0.0);
+            assert!(out.left.iter().all(|&s| s == 0.0));
+            assert_eq!(out.overlay_len, 0);
+        }
+    }
+
+    #[test]
+    fn contour_rejects_too_small_or_undersized_input() {
+        let rgba = make_solid_rgba(8, 8, 128);
+        for (w, h, data) in [
+            (1usize, 8usize, rgba.as_slice()),
+            (8usize, 1usize, rgba.as_slice()),
+            (8usize, 8usize, &rgba[..rgba.len() - 4]),
+        ] {
+            let out = scan_contour_xy(data, w, h, 0.42);
+            assert_eq!(out.contour_points, 0);
+            assert_eq!(out.overlay_len, 0);
+            assert_eq!(out.energy, 0.0);
+        }
+    }
+
+    #[test]
+    fn slit_solid_frame_stays_silent() {
+        // No luminance variation -> DC removal wipes the signal, peak < floor.
+        let rgba = make_solid_rgba(32, 24, 200);
+        let out = scan_vertical_slit(&rgba, 32, 24, 0.5, 0.1);
+        assert_eq!(out.energy, 0.0);
+        assert!(out.left.iter().all(|&s| s == 0.0));
+        assert!(out.right.iter().all(|&s| s == 0.0));
+    }
+
+    #[test]
+    fn slit_clamps_out_of_range_x_and_spread() {
+        let rgba = make_ring_rgba(128, 72);
+        assert_eq!(
+            scan_vertical_slit(&rgba, 128, 72, -1.0, 0.1).energy,
+            scan_vertical_slit(&rgba, 128, 72, 0.0, 0.1).energy
+        );
+        assert_eq!(
+            scan_vertical_slit(&rgba, 128, 72, 2.0, 0.1).energy,
+            scan_vertical_slit(&rgba, 128, 72, 1.0, 0.1).energy
+        );
+        assert_eq!(
+            scan_vertical_slit(&rgba, 128, 72, 0.5, 2.0).energy,
+            scan_vertical_slit(&rgba, 128, 72, 0.5, 0.45).energy
+        );
+        assert_eq!(
+            scan_vertical_slit(&rgba, 128, 72, 0.5, -1.0).energy,
+            scan_vertical_slit(&rgba, 128, 72, 0.5, 0.0).energy
+        );
+    }
+
+    #[test]
+    fn slit_non_finite_inputs_fall_back_to_defaults() {
+        let rgba = make_ring_rgba(128, 72);
+        let out = scan_vertical_slit(&rgba, 128, 72, f32::NAN, f32::NAN);
+        let expected = scan_vertical_slit(&rgba, 128, 72, 0.5, 0.08);
+        assert_eq!(out.energy, expected.energy);
+        assert_eq!(out.left, expected.left);
+        assert_eq!(out.right, expected.right);
+    }
+
+    #[test]
+    fn slit_zero_spread_makes_left_right_identical() {
+        let rgba = make_ring_rgba(128, 72);
+        let out = scan_vertical_slit(&rgba, 128, 72, 0.5, 0.0);
+        assert_eq!(out.left, out.right);
+    }
+
+    #[test]
+    fn slit_outputs_are_finite_and_bounded() {
+        let rgba = make_ring_rgba(128, 72);
+        for x in [0.0_f32, 0.25, 0.5, 0.75, 1.0] {
+            let out = scan_vertical_slit(&rgba, 128, 72, x, 0.2);
+            assert!(out.left.iter().all(|v| v.is_finite() && (-1.0..=1.0).contains(v)));
+            assert!(out.right.iter().all(|v| v.is_finite() && (-1.0..=1.0).contains(v)));
+            assert!(out.energy.is_finite() && (0.0..=1.0).contains(&out.energy));
+        }
+    }
+
+    #[test]
+    fn slit_is_deterministic() {
+        let rgba = make_ring_rgba(128, 72);
+        let a = scan_vertical_slit(&rgba, 128, 72, 0.37, 0.13);
+        let b = scan_vertical_slit(&rgba, 128, 72, 0.37, 0.13);
+        assert_eq!(a.left, b.left);
+        assert_eq!(a.right, b.right);
+        assert_eq!(a.energy, b.energy);
+    }
+
+    #[test]
+    fn contour_uniform_frame_has_no_crossings() {
+        let rgba = make_solid_rgba(64, 36, 128);
+        let out = scan_contour_xy(&rgba, 64, 36, 0.42);
+        assert_eq!(out.contour_points, 0);
+        assert_eq!(out.overlay_len, 0);
+        assert_eq!(out.energy, 0.0);
+        assert!(out.left.iter().all(|&s| s == 0.0));
+        assert!(out.right.iter().all(|&s| s == 0.0));
+    }
+
+    #[test]
+    fn contour_clamps_threshold_into_supported_range() {
+        let rgba = make_ring_rgba(128, 72);
+        assert_eq!(
+            scan_contour_xy(&rgba, 128, 72, 0.0).contour_points,
+            scan_contour_xy(&rgba, 128, 72, 0.05).contour_points
+        );
+        assert_eq!(
+            scan_contour_xy(&rgba, 128, 72, 1.0).contour_points,
+            scan_contour_xy(&rgba, 128, 72, 0.95).contour_points
+        );
+    }
+
+    #[test]
+    fn contour_non_finite_threshold_falls_back_to_default() {
+        let rgba = make_ring_rgba(128, 72);
+        let out = scan_contour_xy(&rgba, 128, 72, f32::NAN);
+        let expected = scan_contour_xy(&rgba, 128, 72, 0.42);
+        assert_eq!(out.contour_points, expected.contour_points);
+        assert_eq!(out.energy, expected.energy);
+        assert_eq!(out.left, expected.left);
+        assert_eq!(out.right, expected.right);
+    }
+
+    #[test]
+    fn contour_outputs_are_finite_bounded_and_overlay_in_unit_square() {
+        let rgba = make_ring_rgba(160, 90);
+        let out = scan_contour_xy(&rgba, 160, 90, 0.45);
+        assert!(out.left.iter().all(|v| v.is_finite() && (-1.0..=1.0).contains(v)));
+        assert!(out.right.iter().all(|v| v.is_finite() && (-1.0..=1.0).contains(v)));
+        assert!(out.energy.is_finite() && (0.0..=1.0).contains(&out.energy));
+        assert!((out.overlay_len as usize) <= OPTICAL_OVERLAY_POINTS);
+        for i in 0..out.overlay_len as usize {
+            let [u, v] = out.overlay_xy[i];
+            assert!((0.0..=1.0).contains(&u) && (0.0..=1.0).contains(&v));
+        }
+        // Overlay length is min(points, cap) whenever points >= 3.
+        if out.contour_points >= 3 {
+            assert_eq!(
+                out.overlay_len as usize,
+                (out.contour_points as usize).min(OPTICAL_OVERLAY_POINTS)
+            );
+        }
+    }
+
+    #[test]
+    fn contour_is_deterministic() {
+        let rgba = make_ring_rgba(128, 72);
+        let a = scan_contour_xy(&rgba, 128, 72, 0.4);
+        let b = scan_contour_xy(&rgba, 128, 72, 0.4);
+        assert_eq!(a.left, b.left);
+        assert_eq!(a.right, b.right);
+        assert_eq!(a.energy, b.energy);
+        assert_eq!(a.contour_points, b.contour_points);
+        assert_eq!(a.overlay_len, b.overlay_len);
+    }
+
+    #[test]
+    fn extract_dispatches_slit_and_contour_modes() {
+        let rgba = make_ring_rgba(128, 72);
+        let slit = extract_optical_scan(
+            &rgba,
+            128,
+            72,
+            OpticalScanConfig {
+                mode: OpticalScanMode::Slit,
+                slit_x: 0.4,
+                slit_spread: 0.11,
+                threshold: 0.42,
+            },
+        );
+        let expected_slit = scan_vertical_slit(&rgba, 128, 72, 0.4, 0.11);
+        assert_eq!(slit.left, expected_slit.left);
+        assert_eq!(slit.right, expected_slit.right);
+        assert_eq!(slit.energy, expected_slit.energy);
+
+        let contour = extract_optical_scan(
+            &rgba,
+            128,
+            72,
+            OpticalScanConfig {
+                mode: OpticalScanMode::ContourXY,
+                slit_x: 0.0,
+                slit_spread: 0.0,
+                threshold: 0.5,
+            },
+        );
+        let expected_contour = scan_contour_xy(&rgba, 128, 72, 0.5);
+        assert_eq!(contour.left, expected_contour.left);
+        assert_eq!(contour.right, expected_contour.right);
+        assert_eq!(contour.energy, expected_contour.energy);
+        assert_eq!(contour.contour_points, expected_contour.contour_points);
+    }
+
+    #[test]
+    fn hybrid_is_finite_bounded_and_deterministic() {
+        let rgba = make_ring_rgba(128, 72);
+        let config = OpticalScanConfig {
+            mode: OpticalScanMode::Hybrid,
+            slit_x: 0.5,
+            slit_spread: 0.12,
+            threshold: 0.45,
+        };
+        let a = extract_optical_scan(&rgba, 128, 72, config);
+        let b = extract_optical_scan(&rgba, 128, 72, config);
+        assert_eq!(a.left, b.left);
+        assert_eq!(a.right, b.right);
+        assert_eq!(a.energy, b.energy);
+        assert!(a.left.iter().all(|v| v.is_finite() && (-1.0..=1.0).contains(v)));
+        assert!(a.right.iter().all(|v| v.is_finite() && (-1.0..=1.0).contains(v)));
+        assert!(a.energy.is_finite() && (0.0..=1.0).contains(&a.energy));
+        // Hybrid inherits contour overlay metadata.
+        assert_eq!(a.contour_points, b.contour_points);
+    }
+
+    #[test]
+    fn extract_with_degenerate_input_returns_silent_default() {
+        let out = extract_optical_scan(&[], 0, 0, OpticalScanConfig::default());
+        assert_eq!(out.energy, 0.0);
+        assert_eq!(out.contour_points, 0);
+        assert_eq!(out.overlay_len, 0);
+        assert!(out.left.iter().all(|&s| s == 0.0));
+    }
 }
