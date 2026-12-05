@@ -3,13 +3,14 @@ use leviathan_core::rack_routing::{ByteLookup, LaneInput, RackRouting};
 use leviathan_core::NUM_LANES;
 use leviathan_dsp::CaptureTap;
 
-use crate::capture::{Stage, Take, MAX_CAPTURE_BEATS};
+use crate::capture::{Plan, Stage, Take, Timing, MAX_CAPTURE_BEATS};
 
 pub struct RackPanel {
     source: CaptureTap,
     beats: u8,
     pub stage: Stage,
     pub beats_left: Option<f64>,
+    pub timing: Option<Timing>,
     pub status: &'static str,
     pub routing_error: bool,
 }
@@ -21,6 +22,7 @@ impl Default for RackPanel {
             beats: 4,
             stage: Stage::Idle,
             beats_left: None,
+            timing: None,
             status: "",
             routing_error: false,
         }
@@ -71,10 +73,25 @@ impl RackPanel {
                             .suffix(" beats"),
                     );
                 });
-                if let Some(slot) = kit_slot {
-                    ui.small(format!("Target · Kit {}", slot + 1));
+                let plan = Plan::new(self.beats, self.timing);
+                if let (Some(plan), Some(timing)) = (plan, self.timing) {
+                    ui.small(format!(
+                        "Requested {:.2} s · capacity {:.2} s (192,000 frames)",
+                        plan.requested_seconds, plan.capacity_seconds,
+                    ));
+                    ui.small(format!("Audio timing · {} Hz · {:.2} BPM", timing.sample_rate, timing.bpm));
+                    if !plan.fits {
+                        ui.label("Reduce beats to fit the capture buffer.");
+                    }
                 } else {
-                    ui.small("Target · Stereo take");
+                    ui.small("Waiting for valid audio sample rate and tempo.");
+                }
+                if let Some(slot) = kit_slot {
+                    ui.small(format!("Target · OtisKit slot {} · mono (L + R) / 2", slot + 1));
+                    ui.small("Replaces this slot only after a complete capture.");
+                } else {
+                    ui.small("Target · Stereo take · left and right preserved");
+                    ui.small("Replaces the previous take only after a complete capture.");
                     if let Some(take) = take {
                         ui.label(format!(
                             "{:.2} s stereo · {} Hz",
@@ -89,7 +106,7 @@ impl RackPanel {
                         return Some(CaptureAction::Cancel);
                     }
                 } else if ui
-                    .add_enabled(has_audio, egui::Button::new("Arm capture"))
+                    .add_enabled(has_audio && plan.is_some_and(|plan| plan.fits), egui::Button::new("Arm capture"))
                     .clicked()
                 {
                     return Some(CaptureAction::Arm(self.source, self.beats));
@@ -97,6 +114,7 @@ impl RackPanel {
                 if !self.status.is_empty() {
                     ui.label(self.status);
                 }
+                ui.small("If a tempo change makes the take too long, capture stops and keeps the previous target.");
                 None
             })
             .body_returned
@@ -108,6 +126,61 @@ fn tap_name(tap: CaptureTap) -> String {
     match tap {
         CaptureTap::Lane(lane) => format!("Lane {}", lane + 1),
         CaptureTap::Bend => "BEND return".to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn frame(ctx: &egui::Context, panel: &mut RackPanel, slot: Option<usize>, events: Vec<egui::Event>)
+        -> (egui::FullOutput, Option<CaptureAction>)
+    {
+        let mut action = None;
+        let output = ctx.run(egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(700.0, 500.0))),
+            events, ..Default::default()
+        }, |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                action = panel.draw_capture(ui, None, true, false, false, slot);
+            });
+        });
+        (output, action)
+    }
+
+    #[test]
+    fn arm_button_obeys_preflight_and_destination_labels_explain_conversion() {
+        for (timing, beats, slot, allowed) in [
+            (None, 4, None, false),
+            (Timing::new(48_000, 120.0), 16, None, false),
+            (Timing::new(96_000, 120.0), 4, Some(2), true),
+        ] {
+            let ctx = egui::Context::default();
+            let mut panel = RackPanel { timing, beats, ..Default::default() };
+            frame(&ctx, &mut panel, slot, Vec::new());
+            let (output, _) = frame(&ctx, &mut panel, slot, Vec::new());
+            let labels: Vec<_> = output.shapes.iter().filter_map(|shape| match &shape.shape {
+                egui::Shape::Text(text) => Some(text.galley.text()), _ => None,
+            }).collect();
+            assert!(labels.contains(&if slot.is_some() {
+                "Target · OtisKit slot 3 · mono (L + R) / 2"
+            } else { "Target · Stereo take · left and right preserved" }));
+            if timing.is_none() {
+                assert!(labels.contains(&"Waiting for valid audio sample rate and tempo."));
+            } else {
+                assert!(labels.iter().any(|label| label.starts_with("Requested ") && label.contains("capacity ")));
+            }
+            let position = output.shapes.iter().find_map(|shape| match &shape.shape {
+                egui::Shape::Text(text) if text.galley.text() == "Arm capture" =>
+                    Some(text.visual_bounding_rect().center()), _ => None,
+            }).expect("capture arm control");
+            let pointer = |pressed| vec![egui::Event::PointerMoved(position), egui::Event::PointerButton {
+                pos: position, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE,
+            }];
+            frame(&ctx, &mut panel, slot, pointer(true));
+            let (_, action) = frame(&ctx, &mut panel, slot, pointer(false));
+            assert_eq!(matches!(action, Some(CaptureAction::Arm(_, _))), allowed);
+        }
     }
 }
 

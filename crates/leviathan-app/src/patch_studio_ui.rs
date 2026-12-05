@@ -1853,6 +1853,36 @@ impl PatchStudioUi {
         true
     }
 
+    fn complete_wire(&mut self, source: PatchSource, dest: PatchDest) -> bool {
+        let already_connected = self.graph.cables[..usize::from(self.graph.cable_count)]
+            .iter().any(|cable| cable.source == source && cable.dest == dest);
+        let changed = self.connect(source, dest);
+        if changed || already_connected {
+            self.pending_wire = None;
+            if already_connected {
+                self.status_msg = "Already connected".into();
+            }
+        }
+        // Keep the selected endpoint after rejection so another port can be tried.
+        changed
+    }
+
+    fn connection_hint(&self, dest: PatchDest) -> &'static str {
+        let occupied = self.graph.cables[..usize::from(self.graph.cable_count)]
+            .iter().any(|cable| cable.dest == dest);
+        match (self.graph.dest_kind(dest), occupied) {
+            (Some(SignalKind::Gate | SignalKind::ByteBus), true) =>
+                "Replaces the existing cable: Gate and ByteBus inputs accept one source.",
+            (Some(SignalKind::Gate | SignalKind::ByteBus), false) =>
+                "One source per Gate or ByteBus input; later connections replace it.",
+            (Some(SignalKind::Audio | SignalKind::Cv), true) =>
+                "Adds another input: Audio and CV cables are summed.",
+            (Some(SignalKind::Audio | SignalKind::Cv), false) =>
+                "Audio and CV inputs sum their connected cables.",
+            _ => "Choose a compatible port to connect.",
+        }
+    }
+
     fn disconnect_source(&mut self, src: PatchSource) -> bool {
         let c = usize::from(self.graph.cable_count);
         let mut write = 0usize;
@@ -3590,8 +3620,7 @@ impl PatchStudioUi {
         if resp.clicked() {
             match self.pending_wire {
                 Some(PendingWire::FromDest(dst, _)) => {
-                    actions.graph_changed |= self.connect(src, dst);
-                    self.pending_wire = None;
+                    actions.graph_changed |= self.complete_wire(src, dst);
                 }
                 Some(PendingWire::FromSource(prev, _)) if prev == src => {
                     self.pending_wire = None;
@@ -3604,8 +3633,12 @@ impl PatchStudioUi {
         if resp.secondary_clicked() {
             actions.graph_changed |= self.disconnect_source(src);
         }
+        let consequence = match self.pending_wire {
+            Some(PendingWire::FromDest(dst, _)) => self.connection_hint(dst),
+            _ => "",
+        };
         resp.on_hover_text(format!(
-            "{label} ({kind:?} out) · Click to patch, right-click to clear"
+            "{label} ({kind:?} out) · Click to patch, right-click to clear\n{consequence}"
         ));
     }
 
@@ -3643,8 +3676,7 @@ impl PatchStudioUi {
         if resp.clicked() {
             match self.pending_wire {
                 Some(PendingWire::FromDest(dst, _)) => {
-                    actions.graph_changed |= self.connect(src, dst);
-                    self.pending_wire = None;
+                    actions.graph_changed |= self.complete_wire(src, dst);
                 }
                 _ => self.pending_wire = Some(PendingWire::FromSource(src, kind)),
             }
@@ -3652,6 +3684,11 @@ impl PatchStudioUi {
         if resp.secondary_clicked() {
             actions.graph_changed |= self.disconnect_source(src);
         }
+        let consequence = match self.pending_wire {
+            Some(PendingWire::FromDest(dst, _)) => self.connection_hint(dst),
+            _ => "Choose an input; incompatible attempts keep this source selected.",
+        };
+        resp.on_hover_text(format!("{short} ({kind:?} out)\n{consequence}"));
     }
 
     fn draw_dest_jack(
@@ -3683,8 +3720,7 @@ impl PatchStudioUi {
         if resp.clicked() {
             match self.pending_wire {
                 Some(PendingWire::FromSource(src, _)) => {
-                    actions.graph_changed |= self.connect(src, dst);
-                    self.pending_wire = None;
+                    actions.graph_changed |= self.complete_wire(src, dst);
                 }
                 Some(PendingWire::FromDest(prev, _)) if prev == dst => {
                     self.pending_wire = None;
@@ -3698,7 +3734,8 @@ impl PatchStudioUi {
             actions.graph_changed |= self.disconnect_dest(dst);
         }
         resp.on_hover_text(format!(
-            "{label} ({kind:?} in) · Click to patch, right-click to clear"
+            "{label} ({kind:?} in) · Click to patch, right-click to clear\n{}",
+            self.connection_hint(dst),
         ));
     }
 
@@ -4695,6 +4732,37 @@ mod tests {
     }
 
     #[test]
+    fn rejected_wires_keep_the_endpoint_and_replacement_differs_from_summing() {
+        let mut studio = PatchStudioUi::default();
+        let source = PatchSource::LaneAudio(0);
+        let pending = PendingWire::FromSource(source, SignalKind::Audio);
+        studio.pending_wire = Some(pending);
+        let before = studio.snapshot();
+        assert!(!studio.complete_wire(source, PatchDest::LaneGateOverride(1)));
+        assert_eq!(studio.pending_wire, Some(pending));
+        assert_eq!(studio.snapshot(), before);
+        assert!(studio.status_msg.starts_with("Connection rejected:"));
+        assert!(studio.complete_wire(source, PatchDest::MasterAuxReturn));
+        assert!(studio.pending_wire.is_none());
+        assert!(studio.connection_hint(PatchDest::MasterAuxReturn).contains("summed"));
+        assert!(studio.connect(PatchSource::LaneAudio(1), PatchDest::MasterAuxReturn));
+        assert_eq!(studio.graph.cable_count, 2);
+
+        let dest = PatchDest::LaneGateOverride(3);
+        assert!(studio.connect(PatchSource::LaneGate(0), dest));
+        assert!(studio.connection_hint(dest).starts_with("Replaces"));
+        assert!(studio.connect(PatchSource::LaneGate(1), dest));
+        assert_eq!(studio.graph.cable_count, 3);
+        assert_eq!(studio.graph.cables[2].source, PatchSource::LaneGate(1));
+        studio.pending_wire = Some(PendingWire::FromDest(dest, SignalKind::Gate));
+        assert!(!studio.complete_wire(PatchSource::LaneAudio(2), dest));
+        assert_eq!(studio.pending_wire, Some(PendingWire::FromDest(dest, SignalKind::Gate)));
+        assert_eq!(studio.graph.cables[2].source, PatchSource::LaneGate(1));
+        assert!(!studio.complete_wire(PatchSource::LaneGate(1), dest));
+        assert!(studio.pending_wire.is_none(), "an existing cable completes the gesture without duplicating it");
+    }
+
+    #[test]
     fn selecting_modules_preserves_split_width_and_tracker_budget() {
         for width in [800.0, 1024.0, 1280.0, 1920.0] {
             let ctx = egui::Context::default();
@@ -4770,6 +4838,13 @@ mod tests {
         let source = label_rect(&output, "A").center();
         for down in [true, false] { studio_frame(&ctx, &mut studio, size, pointer(source, down)); }
         assert_eq!(studio.pending_wire, Some(PendingWire::FromSource(PatchSource::LaneAudio(0), SignalKind::Audio)));
+        let incompatible = label_rect(&output, "Mask");
+        let incompatible = egui::pos2(incompatible.left() - 8.0 * studio.view_scale, incompatible.center().y);
+        for down in [true, false] { studio_frame(&ctx, &mut studio, size, pointer(incompatible, down)); }
+        assert_eq!(studio.graph.cable_count, 0);
+        assert_eq!(studio.pending_wire, Some(PendingWire::FromSource(PatchSource::LaneAudio(0), SignalKind::Audio)));
+        assert!(studio.status_msg.starts_with("Connection rejected:"));
+        let output = studio_frame(&ctx, &mut studio, size, Vec::new()).0;
         let label = label_rect(&output, "In A");
         let dest = egui::pos2(label.left() - 8.0 * studio.view_scale, label.center().y);
         let (preview, _, _) = studio_frame(&ctx, &mut studio, size, vec![egui::Event::PointerMoved(dest)]);

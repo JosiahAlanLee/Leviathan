@@ -17,7 +17,7 @@ use leviathan_dsp::{
 use leviathan_gpu::{AudioScopeSnapshot, AudioScopeTap};
 
 use crate::audition;
-use crate::capture::{Recorder, Stage, Take, TakeBank};
+use crate::capture::{Recorder, Stage, Take, TakeBank, Timing as CaptureTiming};
 use crate::kit::{Kit, KitBank, KitSample};
 use crate::midi::{MidiEvent, MidiKey, MidiReceiver, MidiTarget, MIDI_QUEUE_CAPACITY};
 use crate::project::{
@@ -82,7 +82,6 @@ pub enum AudioCommand {
         row: usize,
         cell: NoteCell,
     },
-    #[cfg(any(target_os = "android", test))]
     PreviewStep {
         lane: usize,
         cell: NoteCell,
@@ -363,6 +362,7 @@ pub struct AudioTelemetry {
     pub play_request: u64,
     pub capture_stage: Stage,
     pub capture_beats_left: Option<f64>,
+    pub capture_timing: Option<CaptureTiming>,
     pub transport_position: (f64, usize),
     pub routed_byte: Option<u8>,
     pub bus_publications: u64,
@@ -383,7 +383,6 @@ struct MidiPreview {
     retrigger: bool,
 }
 
-#[cfg(any(target_os = "android", test))]
 struct StepPreview {
     lane: usize,
     cell: NoteCell,
@@ -410,7 +409,6 @@ struct RtAudioWorker {
     midi_events: Option<MidiReceiver>,
     midi_target: MidiTarget,
     midi_preview: [Option<MidiPreview>; NUM_LANES],
-    #[cfg(any(target_os = "android", test))]
     step_preview: Option<StepPreview>,
     takes: TakeBank,
     kit: KitBank,
@@ -504,7 +502,6 @@ impl RtAudioWorker {
             midi_events,
             midi_target: MidiTarget::default(),
             midi_preview: [None; NUM_LANES],
-            #[cfg(any(target_os = "android", test))]
             step_preview: None,
             takes: TakeBank::default(),
             kit: KitBank::default(),
@@ -633,7 +630,6 @@ impl RtAudioWorker {
                         self.patterns[pattern].lanes[lane][row] = cell;
                     }
                 }
-                #[cfg(any(target_os = "android", test))]
                 AudioCommand::PreviewStep { lane, cell } => {
                     if !self.player.evaluator.playing
                         && lane < NUM_LANES
@@ -991,7 +987,6 @@ impl RtAudioWorker {
         cv
     }
 
-    #[cfg(any(target_os = "android", test))]
     fn preview_step_frame(&mut self, mut frame: CvFrame) -> CvFrame {
         let Some(preview) = &mut self.step_preview else { return frame };
         if self.player.evaluator.playing
@@ -1044,14 +1039,17 @@ impl RtAudioWorker {
             }
             cv
         };
-        #[cfg(any(target_os = "android", test))]
         let render_cv = self.preview_step_frame(render_cv);
+        let capture_timing = CaptureTiming::new(
+            self.player.evaluator.config.sample_rate as u32,
+            self.player.evaluator.config.bpm,
+        );
         let tap = self.recorder.as_mut().and_then(|recorder| {
             recorder.tap(
                 cv.beat,
                 self.last_playing_beat,
                 self.player.evaluator.playing,
-                self.player.evaluator.config.sample_rate as u32,
+                capture_timing,
             )
         });
         self.last_playing_beat = self.player.evaluator.playing.then_some(cv.beat);
@@ -1100,6 +1098,7 @@ impl RtAudioWorker {
                     .recorder
                     .as_ref()
                     .and_then(|recorder| recorder.beats_left(cv.beat)),
+                capture_timing,
                 transport_position: if self.player.evaluator.playing {
                     (cv.beat, cv.row)
                 } else {
@@ -1489,6 +1488,39 @@ mod tests {
     }
 
     #[test]
+    fn exact_capacity_capture_completes_on_real_worker_beat_boundaries() {
+        for (rate, beats) in [(48_000, 8), (96_000, 4)] {
+            for lead_in in [0, 12_345] {
+                let (tx, rx) = rtrb::RingBuffer::new(8);
+                let (tel_tx, mut telemetry) = rtrb::RingBuffer::new(8);
+                let (mut port, recorder) = Recorder::channel();
+                let mut audio = AudioControl::new(tx);
+                let mut worker = RtAudioWorker::new(Pattern::default(), f64::from(rate), rx, tel_tx, None);
+                worker.recorder = Some(recorder);
+                audio.send(AudioCommand::SetBpm(120.0));
+                audio.send(AudioCommand::SetPlaying { playing: true, request: 1 });
+                worker.drain_commands();
+                for _ in 0..lead_in { worker.next_stereo(); }
+                assert!(port.request(0, leviathan_dsp::CaptureTap::Bend, beats, CaptureTiming::new(rate, 120.0)));
+                audio.send(AudioCommand::ArmCapture);
+                worker.drain_commands();
+                let mut result = None;
+                for _ in 0..crate::capture::MAX_CAPTURE_FRAMES + rate as usize / 2 + 2 {
+                    worker.next_stereo();
+                    if let Some(done) = port.poll() { result = Some(done); break; }
+                }
+                let result = result.expect("capture finishes at its beat boundary");
+                assert!(matches!(result.outcome, crate::capture::Outcome::Complete(actual) if actual == rate),
+                    "{rate} Hz / {beats} beats / {lead_in} lead-in samples must fit exactly");
+                assert_eq!(result.frames.len(), crate::capture::MAX_CAPTURE_FRAMES);
+                while let Ok(frame) = telemetry.pop() {
+                    assert_eq!(frame.capture_timing, CaptureTiming::new(rate, 120.0));
+                }
+            }
+        }
+    }
+
+    #[test]
     fn captures_four_beats_in_stereo_then_loads_and_exports_the_same_take() {
         use leviathan_core::rack_routing::{ByteLookup, LaneInput};
         use leviathan_dsp::{default_lane_patches, CaptureTap, MachineKind};
@@ -1530,7 +1562,7 @@ mod tests {
         control.send(AudioCommand::ReplaceProject(Arc::new(
             AudioProject::prepare(&project, 3),
         )));
-        assert!(port.request(3, CaptureTap::Lane(0), 4));
+        assert!(port.request(3, CaptureTap::Lane(0), 4, CaptureTiming::new(48_000, 120.0)));
         control.send(AudioCommand::ArmCapture);
         control.send(AudioCommand::SetPlaying {
             playing: true,
@@ -3135,7 +3167,7 @@ mod tests {
     }
 
     #[test]
-    fn touch_note_preview_is_audible_then_sequence_plays_the_edited_note() {
+    fn note_preview_is_audible_then_sequence_plays_the_edited_note() {
         let (mut tx, rx) = rtrb::RingBuffer::new(8);
         let (tel_tx, mut telemetry) = rtrb::RingBuffer::new(128);
         let lane = 2;
@@ -3425,7 +3457,7 @@ mod tests {
         let mut audio = AudioControl::new(tx);
         let mut worker = RtAudioWorker::new(Pattern::default(), 48_000.0, rx, tel_tx, None);
         worker.recorder = Some(recorder);
-        assert!(port.request(0, leviathan_dsp::CaptureTap::Bend, 4));
+        assert!(port.request(0, leviathan_dsp::CaptureTap::Bend, 4, CaptureTiming::new(48_000, EngineConfig::default().bpm)));
         audio.send(AudioCommand::ArmCapture);
         audio.send(AudioCommand::SetPlaying {
             playing: true,
