@@ -168,4 +168,121 @@ mod tests {
             assert!(s.is_finite() && (-1.0..=1.0).contains(&s), "bad sample {s}");
         }
     }
+
+    fn run_voice(hz: f32, sample_rate: f32, velocity: f32, params: &[f32; SOUND_PARAMS], rng_seed: u32, steps: usize) -> Vec<f32> {
+        let mut voice = Voice::default();
+        let mut rng = rng_seed;
+        (0..steps)
+            .map(|i| voice.step(hz, sample_rate, (i == 0).then_some(velocity), params, &mut rng))
+            .collect()
+    }
+
+    #[test]
+    fn untriggered_voice_is_silent() {
+        let params = MachineKind::AnalogDrum.spec().default_params();
+        let mut voice = Voice::default();
+        let mut rng = 7;
+        for _ in 0..128 {
+            assert_eq!(voice.step(120.0, 48_000.0, None, &params, &mut rng), 0.0);
+        }
+    }
+
+    #[test]
+    fn retrigger_restarts_finished_drum() {
+        let params = MachineKind::AnalogDrum.spec().default_params();
+        let mut voice = Voice::default();
+        let mut rng = 11;
+        for _ in 0..24_000 {
+            voice.step(110.0, 48_000.0, None, &params, &mut rng);
+        }
+        let settled = voice.step(110.0, 48_000.0, None, &params, &mut rng);
+        assert_eq!(settled, 0.0, "drum should settle before re-trigger");
+        let retriggered = voice.step(110.0, 48_000.0, Some(0.9), &params, &mut rng);
+        assert!(retriggered.abs() > 0.0, "re-trigger should re-fire the voice");
+    }
+
+    #[test]
+    fn non_finite_hz_falls_back_to_default() {
+        let params = MachineKind::AnalogDrum.spec().default_params();
+        for hz in [f32::INFINITY, f32::NEG_INFINITY, f32::NAN] {
+            let default_run = run_voice(120.0, 48_000.0, 0.8, &params, 3, 128);
+            let fallback_run = run_voice(hz, 48_000.0, 0.8, &params, 3, 128);
+            assert_eq!(fallback_run, default_run, "hz {hz} should match 120.0");
+        }
+    }
+
+    #[test]
+    fn out_of_range_hz_is_clamped_not_panic() {
+        let params = MachineKind::AnalogDrum.spec().default_params();
+        let high = run_voice(1.0e9, 48_000.0, 0.8, &params, 3, 128);
+        let high_clamped = run_voice(20_000.0, 48_000.0, 0.8, &params, 3, 128);
+        let low = run_voice(-1.0e9, 48_000.0, 0.8, &params, 3, 128);
+        let low_clamped = run_voice(1.0, 48_000.0, 0.8, &params, 3, 128);
+        assert_eq!(high, high_clamped);
+        assert_eq!(low, low_clamped);
+    }
+
+    #[test]
+    fn invalid_sample_rate_falls_back_to_48k() {
+        let params = MachineKind::AnalogDrum.spec().default_params();
+        let reference = run_voice(120.0, 48_000.0, 0.8, &params, 4, 128);
+        for rate in [0.0, -1.0, 999.0, 1_000.0, f32::NAN, f32::INFINITY] {
+            let run = run_voice(120.0, rate, 0.8, &params, 4, 128);
+            assert_eq!(run, reference, "sample_rate {rate} should match 48_000.0");
+        }
+    }
+
+    #[test]
+    fn out_of_range_velocity_is_clamped() {
+        let params = MachineKind::AnalogDrum.spec().default_params();
+        let max = run_voice(120.0, 48_000.0, 1.0, &params, 5, 128);
+        let over = run_voice(120.0, 48_000.0, 5.0, &params, 5, 128);
+        let neg = run_voice(120.0, 48_000.0, -2.0, &params, 5, 128);
+        let zero = run_voice(120.0, 48_000.0, 0.0, &params, 5, 128);
+        assert_eq!(over, max);
+        assert_eq!(neg, zero);
+    }
+
+    #[test]
+    fn out_of_range_params_are_clamped() {
+        let mut params = MachineKind::AnalogDrum.spec().default_params();
+        let clamped_max = [1.0_f32; SOUND_PARAMS];
+        let clamped_min = [0.0_f32; SOUND_PARAMS];
+        for p in params.iter_mut() { *p = 5.0; }
+        let run_high = run_voice(120.0, 48_000.0, 0.8, &params, 6, 128);
+        assert_eq!(run_high, run_voice(120.0, 48_000.0, 0.8, &clamped_max, 6, 128));
+        for p in params.iter_mut() { *p = -3.0; }
+        let run_low = run_voice(120.0, 48_000.0, 0.8, &params, 6, 128);
+        assert_eq!(run_low, run_voice(120.0, 48_000.0, 0.8, &clamped_min, 6, 128));
+    }
+
+    #[test]
+    fn non_finite_params_are_treated_as_zero() {
+        let params = [0.0_f32; SOUND_PARAMS];
+        let mut bad = params;
+        for p in bad.iter_mut() { *p = f32::NAN; }
+        let clean = run_voice(120.0, 48_000.0, 0.8, &params, 7, 128);
+        let dirty = run_voice(120.0, 48_000.0, 0.8, &bad, 7, 128);
+        assert_eq!(dirty, clean);
+    }
+
+    #[test]
+    fn extreme_params_stay_bounded_and_finite() {
+        for v in [0.0_f32, 1.0] {
+            let params = [v; SOUND_PARAMS];
+            let run = run_voice(120.0, 48_000.0, 0.8, &params, 8, 2048);
+            assert!(run.iter().all(|s| s.is_finite() && (-1.0..=1.0).contains(s)));
+        }
+        let ones = [1.0_f32; SOUND_PARAMS];
+        let run = run_voice(120.0, 48_000.0, 0.8, &ones, 8, 2048);
+        assert!(run.iter().any(|s| s.abs() > 0.2));
+    }
+
+    #[test]
+    fn deterministic_across_fresh_voices() {
+        let params = MachineKind::AnalogDrum.spec().default_params();
+        let a = run_voice(96.0, 44_100.0, 0.7, &params, 99, 512);
+        let b = run_voice(96.0, 44_100.0, 0.7, &params, 99, 512);
+        assert_eq!(a, b);
+    }
 }
