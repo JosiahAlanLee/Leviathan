@@ -63,3 +63,14 @@ push. Normal publication resumes when the UI drains the ring.
 The code and regression tests establish which work is removed and which output
 is preserved. They do not establish a measured speedup or audio-device deadline
 guarantee.
+
+## Local verification
+
+The integrated release application-library suite passed **232 tests**, with
+two existing ignored tests and zero compiler warnings. The normally ignored
+wgpu probe was then run explicitly against Mesa lavapipe Vulkan and passed:
+both IDs stayed registered while alternating targets, feedback survived shader
+replacement, clearing reset the feedback, and both IDs were removed on drop.
+The native desktop flow is checked again on the combined series. The PR's CI
+runs the no-std checks and complete workspace build/tests on Linux, macOS and
+Windows, plus the Android preview build.

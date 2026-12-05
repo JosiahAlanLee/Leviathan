@@ -10,6 +10,8 @@ The [UI specification](docs/UI_SPEC.md) records the desktop workflow pass and th
 
 ## Creative Flow PR Series
 
+- **Host efficiency** — implemented in [`89c43c8`](https://github.com/JosiahAlanLee/Leviathan/commit/89c43c844c05149c725559b869f2367003156528): node layout updates avoid audio graph installs, feedback targets retain their egui bindings, and a full telemetry queue skips snapshot assembly. No new keyboard shortcuts or `AudioCommand` variants. [Behavior and verification](docs/FLOW_EFFICIENCY.md).
+
 - **Entry, capture and wiring** — implemented in [`70cb9b5`](https://github.com/JosiahAlanLee/Leviathan/commit/70cb9b555d95430d056d0c460446f912e45edd3b): paused note-entry previews and selected-step audition; actual-rate capture preflight; explicit stereo/mono destinations; retryable rejected cables with replace/sum feedback. Reuses `PreviewStep` on desktop; no new keyboard shortcuts or command variants. [Behavior and verification](docs/FLOW_ENTRY_CAPTURE.md).
 
 ## Completed Baseline (M1–M9 — Commit `27f1057`)
