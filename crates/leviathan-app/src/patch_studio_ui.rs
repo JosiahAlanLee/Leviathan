@@ -1507,6 +1507,8 @@ impl Default for PatchStudioUi {
 #[derive(Default)]
 pub struct StudioFrameActions {
     pub graph_changed: bool,
+    /// Saved node positions or window layout changed without changing audio.
+    pub layout_changed: bool,
     pub entered_right_window: bool,
     pub toggle_play: bool,
     pub play_from_cursor: bool,
@@ -1628,16 +1630,8 @@ impl PatchStudioUi {
         telemetry: &PatchTelemetry,
         bytebus_studio: &mut crate::bytebus_studio::StudioUi,
     ) -> StudioFrameActions {
-        let mut actions = StudioFrameActions {
-            graph_changed: false,
-            entered_right_window: false,
-            toggle_play: false,
-            play_from_cursor: false,
-            reset_transport: false,
-            open_scene_deck: false,
-            shader_route_update: None,
-            toggle_chladni_shader: false,
-        };
+        let mut actions = StudioFrameActions::default();
+        let previous_layout = self.layout;
 
         if cfg!(target_os = "android") && self.layout != PatchLayoutMode::Off {
             self.layout = PatchLayoutMode::RightSplit;
@@ -1659,6 +1653,7 @@ impl PatchStudioUi {
             if !open {
                 self.layout = PatchLayoutMode::Off;
             }
+            actions.layout_changed |= self.layout != previous_layout;
             return actions;
         }
         match self.layout {
@@ -1754,6 +1749,7 @@ impl PatchStudioUi {
             }
         }
 
+        actions.layout_changed |= self.layout != previous_layout;
         actions
     }
 
@@ -2939,11 +2935,15 @@ impl PatchStudioUi {
             }
             if drag_resp.dragged() {
                 let delta = drag_resp.drag_delta();
-                self.graph.nodes[ni].pos[0] =
-                    (self.graph.nodes[ni].pos[0] + delta.x).clamp(196.0, MAX_PATCH_POSITION);
-                self.graph.nodes[ni].pos[1] =
-                    (self.graph.nodes[ni].pos[1] + delta.y).clamp(10.0, MAX_PATCH_POSITION);
-                actions.graph_changed = true;
+                let node = &mut self.graph.nodes[ni];
+                let position = [
+                    (node.pos[0] + delta.x).clamp(196.0, MAX_PATCH_POSITION),
+                    (node.pos[1] + delta.y).clamp(10.0, MAX_PATCH_POSITION),
+                ];
+                if position != node.pos {
+                    node.pos = position;
+                    actions.layout_changed = true;
+                }
             }
 
             let word_badge =
@@ -4865,7 +4865,8 @@ mod tests {
         studio_frame(&ctx, &mut studio, size, pointer(header, true));
         let moved = header + egui::vec2(36.0, 12.0);
         let (_, actions, _) = studio_frame(&ctx, &mut studio, size, vec![egui::Event::PointerMoved(moved)]);
-        assert!(actions.graph_changed);
+        assert!(actions.layout_changed);
+        assert!(!actions.graph_changed, "moving a module must not reinstall its audio graph");
         studio_frame(&ctx, &mut studio, size, pointer(moved, false));
         assert!((studio.graph.nodes[0].pos[0] - old_position[0] - 36.0 / zoom).abs() < 1.0);
         assert!((studio.graph.nodes[0].pos[1] - old_position[1] - 12.0 / zoom).abs() < 1.0);
