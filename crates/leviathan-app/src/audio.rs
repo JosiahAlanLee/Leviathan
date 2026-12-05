@@ -353,6 +353,7 @@ impl AudioControl {
 
 #[derive(Clone, Copy, Default)]
 pub struct AudioTelemetry {
+    pub render_health: crate::audio_health::AudioRenderHealth,
     pub generation: u64,
     pub cv: CvFrame,
     pub song: SongStatus,
@@ -399,6 +400,9 @@ struct RtAudioWorker {
     cmd_rx: rtrb::Consumer<AudioCommand>,
     tel_tx: rtrb::Producer<AudioTelemetry>,
     tel_divider: u32,
+    render_health: crate::audio_health::AudioRenderHealth,
+    #[cfg(test)]
+    telemetry_snapshots: usize,
     last_reported_gates: [f32; NUM_LANES],
     lan_word: Option<u8>,
     lan_remaining: u32,
@@ -492,6 +496,9 @@ impl RtAudioWorker {
             cmd_rx,
             tel_tx,
             tel_divider: 0,
+            render_health: Default::default(),
+            #[cfg(test)]
+            telemetry_snapshots: 0,
             last_reported_gates: [0.0; NUM_LANES],
             lan_word: None,
             lan_remaining: 0,
@@ -1079,13 +1086,19 @@ impl RtAudioWorker {
         };
         self.scope_tap.push_stereo(pair.0, pair.1);
         self.tel_divider = self.tel_divider.wrapping_add(1);
-        if shader_edge
+        let telemetry_due = shader_edge
             || retrigger
             || cv.retrigger_mask != 0
             || cv.gate_v != self.last_reported_gates
-            || (self.tel_divider & 255) == 0
-        {
+            || (self.tel_divider & 255) == 0;
+        // Leave the FIFO, publication triggers and accumulated peaks intact.
+        // A stalled UI must not make us assemble a full scope snapshot for a
+        // push that is already known to fail. Only a successful push acks it.
+        if telemetry_due && !self.tel_tx.is_full() {
+            #[cfg(test)]
+            { self.telemetry_snapshots += 1; }
             let telemetry = AudioTelemetry {
+                render_health: self.render_health,
                 generation: self.generation,
                 cv,
                 song: self.player.status(),
@@ -1136,7 +1149,9 @@ impl RtAudioWorker {
         silence: T,
     ) {
         debug_assert!(channels > 0 && (!shader_cv || channels >= SHADER_CV_OUTPUT_CHANNELS));
-        self.begin_block(data.len() / channels, Instant::now());
+        let started = Instant::now();
+        let frames_in_block = data.len() / channels;
+        self.begin_block(frames_in_block, started);
         let used_channels = if shader_cv {
             SHADER_CV_OUTPUT_CHANNELS
         } else {
@@ -1160,6 +1175,8 @@ impl RtAudioWorker {
             frame[used_channels..].fill(silence);
         }
         frames.into_remainder().fill(silence);
+        self.render_health.observe(frames_in_block,
+            self.player.evaluator.config.sample_rate as u32, started.elapsed());
     }
 }
 
@@ -1383,13 +1400,13 @@ pub fn try_start_audio(
             other => Err(format!("Unsupported sample format: {other:?}")),
         }
     };
-    let mut block = "device default".to_string();
+    let mut block = "device-default buffer".to_string();
     let stream = match fixed {
         Some(frames) => {
             config.buffer_size = cpal::BufferSize::Fixed(frames);
             match build(&config) {
                 Ok(stream) => {
-                    block = format!("{frames}-frame blocks");
+                    block = format!("requested {frames}-frame buffer");
                     stream
                 }
                 Err(_) => {
@@ -3124,14 +3141,123 @@ mod tests {
 
         worker.tel_divider = 255;
         worker.next_stereo();
+        assert_eq!(worker.telemetry_snapshots, 0, "a full ring must skip snapshot assembly");
         let _ = tel_rx.pop().unwrap();
         worker.tel_divider = 255;
         worker.next_stereo();
+        assert_eq!(worker.telemetry_snapshots, 1);
         let reported = tel_rx.pop().unwrap().master;
         assert_eq!(reported.clipped, peaks.clipped);
         assert!(reported.output[0] >= peaks.output[0] && reported.output[1] >= peaks.output[1]);
         assert_eq!(worker.synth.master_peaks(), MasterPeaks::default());
     }
+
+    #[test]
+    fn render_health_counts_complete_frames_and_survives_telemetry_backpressure() {
+        let (_tx, rx) = rtrb::RingBuffer::new(1);
+        let (tel_tx, mut tel_rx) = rtrb::RingBuffer::new(1);
+        let mut worker = RtAudioWorker::new(Pattern::default(), 48_000.0, rx, tel_tx, None);
+        assert!(worker.tel_tx.push(AudioTelemetry { generation: 90, ..Default::default() }).is_ok());
+        // Three device channels and one incomplete frame distinguish observed
+        // audio frames from both the sample count and the requested block size.
+        let mut first = [1.0; 257 * 3 + 1];
+        worker.render_output(&mut first, 3, false, |sample| sample, -7.0);
+        let completed = worker.render_health;
+        assert_eq!(completed.sample_rate_hz, 48_000);
+        assert_eq!(completed.frames, 257);
+        assert_eq!(completed.frame_budget_ns, 5_354_166);
+        assert_eq!(completed.completed_callbacks, 1);
+        assert_eq!(worker.telemetry_snapshots, 0);
+        assert_eq!(first[first.len() - 1], -7.0);
+        assert_eq!(tel_rx.pop().unwrap().generation, 90);
+
+        worker.tel_divider = 255;
+        let mut second = [0.0; 32 * 2];
+        worker.render_output(&mut second, 2, false, |sample| sample, 0.0);
+        // In-render telemetry carries the last completed callback, never a
+        // partial duration. The next publication will carry this second block.
+        assert_eq!(tel_rx.pop().unwrap().render_health, completed);
+        assert_eq!(worker.render_health.frames, 32);
+        assert_eq!(worker.render_health.completed_callbacks, 2);
+        assert!(worker.render_health.peak_render_ns >= completed.peak_render_ns);
+        let before_empty = worker.render_health;
+        worker.render_output(&mut [], 2, false, |sample| sample, 0.0);
+        assert_eq!(worker.render_health, before_empty);
+    }
+
+    #[test]
+    fn telemetry_backpressure_preserves_audio_shader_clocks_and_acknowledgements() {
+        fn setup(capacity: usize) -> (RtAudioWorker, rtrb::Producer<AudioCommand>, rtrb::Consumer<AudioTelemetry>) {
+            let (mut tx, rx) = rtrb::RingBuffer::new(16);
+            let (tel_tx, tel_rx) = rtrb::RingBuffer::new(capacity);
+            let mut pattern = Pattern { length: 4, ..Pattern::default() };
+            pattern.lanes[0][0] = NoteCell { active: true, midi: 48, velocity: 110, ..NoteCell::default() };
+            pattern.lanes[1][1] = NoteCell { active: true, midi: 55, velocity: 96, ..NoteCell::default() };
+            let worker = RtAudioWorker::new(pattern, 48_000.0, rx, tel_tx, None);
+            assert!(tx.push(AudioCommand::SetBpm(240.0)).is_ok());
+            assert!(tx.push(AudioCommand::SetPlaying { playing: true, request: 17 }).is_ok());
+            assert!(tx.push(AudioCommand::SetShaderRoute(shader_bus::Route {
+                lane: Some(0), ..Default::default()
+            })).is_ok());
+            (worker, tx, tel_rx)
+        }
+
+        let (mut ready, mut ready_tx, mut ready_rx) = setup(256);
+        let (mut blocked, mut blocked_tx, mut blocked_rx) = setup(3);
+        for generation in [41, 42, 43] {
+            assert!(blocked.tel_tx.push(AudioTelemetry { generation, ..Default::default() }).is_ok());
+        }
+        let mut ready_audio = [0.0_f32; 64 * SHADER_CV_OUTPUT_CHANNELS];
+        let mut blocked_audio = ready_audio;
+        let mut heard_audio = false;
+        let mut saw_bytebus = false;
+        for block in 0..128 {
+            assert_eq!(ready.shader.status().request, blocked.shader.status().request);
+            if let Some(request) = ready.shader.status().request {
+                let reply = shader_bus::Reply { request, word: 0xa5, rotation: 0 };
+                assert!(ready_tx.push(AudioCommand::ShaderReply(reply)).is_ok());
+                assert!(blocked_tx.push(AudioCommand::ShaderReply(reply)).is_ok());
+            }
+            if block == 32 || block == 48 {
+                let playing = block == 48;
+                let request = block as u64;
+                assert!(ready_tx.push(AudioCommand::SetPlaying { playing, request }).is_ok());
+                assert!(blocked_tx.push(AudioCommand::SetPlaying { playing, request }).is_ok());
+            }
+            ready.render_output(&mut ready_audio, SHADER_CV_OUTPUT_CHANNELS, true, |sample| sample, 0.0);
+            blocked.render_output(&mut blocked_audio, SHADER_CV_OUTPUT_CHANNELS, true, |sample| sample, 0.0);
+            assert_eq!(ready_audio, blocked_audio, "backpressure changed audio or CV in block {block}");
+            for frame in ready_audio.chunks_exact(SHADER_CV_OUTPUT_CHANNELS) {
+                heard_audio |= frame[..2].iter().any(|sample| sample.abs() > 0.001);
+                saw_bytebus |= frame[2..].iter().any(|sample| *sample == 1.0);
+            }
+            while ready_rx.pop().is_ok() {}
+        }
+        assert!(heard_audio && saw_bytebus, "exercise audible stereo and returned digital rails");
+        assert!(ready.telemetry_snapshots > 0);
+        assert_eq!(blocked.telemetry_snapshots, 0);
+        assert_eq!(blocked.last_reported_gates, [0.0; NUM_LANES]);
+        assert_eq!(blocked.scope_tap.snapshot(), ready.scope_tap.snapshot());
+        assert_eq!(blocked.bus_publications, ready.bus_publications);
+        assert_eq!(blocked.shader.status().latched, ready.shader.status().latched);
+        for generation in [41, 42, 43] {
+            assert_eq!(blocked_rx.pop().unwrap().generation, generation, "queued information must stay FIFO");
+        }
+        assert!(blocked_rx.pop().is_err());
+
+        // Once the UI drains, ordinary event/periodic publication resumes and
+        // acknowledges the most recent transport request without replacing FIFO entries.
+        let mut recovered = Vec::new();
+        for _ in 0..4 {
+            blocked.render_output(&mut blocked_audio, SHADER_CV_OUTPUT_CHANNELS, true, |sample| sample, 0.0);
+            while let Ok(telemetry) = blocked_rx.pop() { recovered.push(telemetry); }
+        }
+        assert!(!recovered.is_empty());
+        assert!(recovered.iter().all(|telemetry| telemetry.playing && telemetry.play_request == 48));
+        assert!(recovered.windows(2).all(|pair| pair[0].cv.beat <= pair[1].cv.beat));
+        assert_eq!(blocked.last_reported_gates, recovered.last().unwrap().cv.gate_v);
+    }
+
     #[test]
     fn set_automation_updates_live_cv_and_bytebus_telemetry() {
         let (tx, rx) = rtrb::RingBuffer::new(8);

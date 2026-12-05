@@ -6,6 +6,7 @@
 //!   hosting the interactive node-and-Bezier-cable modular patchbay.
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use eframe::egui;
 use leviathan_core::NUM_LANES;
@@ -32,6 +33,7 @@ use crate::dual_av_osc_ui::{
     draw_dual_av_osc_editor, paint_mini_chladni_oled, StoredDualAvOsc,
 };
 use crate::perc_ui::{draw_beater_editor, draw_membrane_editor, StoredBeater, StoredMembrane};
+use crate::editing_history::{self, Action as HistoryAction, History, Scope as HistoryScope};
 
 pub(crate) fn describe_runtime_error(graph: &PatchGraph, error: &RuntimeError) -> String {
     let node_name = |id| {
@@ -1457,6 +1459,67 @@ struct PaletteMenuBar {
     last_pass: u64,
 }
 
+fn patch_change_label(before: &PatchGraph, after: &PatchGraph) -> String {
+    let old = &before.nodes[..usize::from(before.node_count)];
+    let new = &after.nodes[..usize::from(after.node_count)];
+    if new.is_empty() && (!old.is_empty() || before.cable_count > 0) && after.cable_count == 0 {
+        return "Clear patch".into();
+    }
+    if new.len() == old.len() + 1 && old.iter().all(|node| new.contains(node)) {
+        let node = new.iter().find(|node| !old.contains(node)).unwrap();
+        return format!("Add {} #{}", node.module.title(), node.id);
+    }
+    if old.len() == new.len() + 1 && new.iter().all(|node| old.contains(node)) {
+        let node = old.iter().find(|node| !new.contains(node)).unwrap();
+        return format!("Remove {} #{}", node.module.title(), node.id);
+    }
+    if old.len() != new.len() || old.iter().zip(new).any(|(a, b)| a.id != b.id) {
+        return "Load starter patch".into();
+    }
+    let old_cables = &before.cables[..usize::from(before.cable_count)];
+    let new_cables = &after.cables[..usize::from(after.cable_count)];
+    if old_cables != new_cables {
+        return if new_cables.len() < old_cables.len() { "Disconnect cables" } else { "Connect cable" }.into();
+    }
+    if before.enabled != after.enabled {
+        return if after.enabled { "Activate patch" } else { "Disable patch" }.into();
+    }
+    if before.aux_gain != after.aux_gain { return "Patch auxiliary gain".into(); }
+    for (a, b) in old.iter().zip(new) {
+        if a.module != b.module || a.bypassed != b.bypassed {
+            if let (PatchModule::MurzinAns { params: a }, PatchModule::MurzinAns { params: b }) = (a.module, b.module) {
+                if let Some(preset) = leviathan_dsp::murzin_ans::AnsPreset::ALL.into_iter().find(|p| p.params() == b) {
+                    return format!("ANS plate: {}", preset.label());
+                }
+                if a.stroke_count > 0 && b.stroke_count == 0 { return "Clear ANS plate".into(); }
+                if a.strokes != b.strokes || a.stroke_count != b.stroke_count {
+                    if b.stroke_count < a.stroke_count { return "Remove ANS stroke".into(); }
+                    let erased = b.stroke_count > 0 && b.strokes[usize::from(b.stroke_count) - 1].intensity == 0;
+                    return if erased { "Erase ANS stroke" } else { "Scratch ANS stroke" }.into();
+                }
+            }
+            return format!("Edit {} #{}", b.module.title(), b.id);
+        }
+        if a.pos != b.pos { return format!("Move {} #{}", b.module.title(), b.id); }
+    }
+    "Edit patch".into()
+}
+
+fn same_audio_configuration(before: &PatchGraph, after: &PatchGraph) -> bool {
+    let mut positions_ignored = *before;
+    for (old, new) in positions_ignored.nodes.iter_mut().zip(&after.nodes) {
+        old.pos = new.pos;
+    }
+    positions_ignored == *after
+}
+
+#[derive(Clone, PartialEq)]
+struct PatchEditState {
+    graph: PatchGraph,
+    shader: Option<Arc<crate::project::CustomShader>>,
+    route: crate::shader_bus::Route,
+}
+
 /// Ephemeral live A/V bridge state passed from `LeviathanApp` into Patch Studio.
 /// Never serialized into `PatchGraph` or sent to the 48 kHz RT audio thread.
 #[derive(Clone, Default)]
@@ -1483,6 +1546,12 @@ pub struct PatchStudioUi {
     inspector_height: f32,
     palette_menu_bar: Option<PaletteMenuBar>,
     av_state: AvPatchState,
+    history: History<PatchEditState>,
+    history_restored: bool,
+    history_layout_only: bool,
+    custom_shader: Option<Arc<crate::project::CustomShader>>,
+    history_shader_update: Option<Option<crate::project::CustomShader>>,
+    history_route_update: Option<crate::shader_bus::Route>,
 }
 
 impl Default for PatchStudioUi {
@@ -1500,6 +1569,12 @@ impl Default for PatchStudioUi {
             inspector_height: 250.0,
             palette_menu_bar: None,
             av_state: AvPatchState::default(),
+            history: History::default(),
+            history_restored: false,
+            history_layout_only: false,
+            custom_shader: None,
+            history_shader_update: None,
+            history_route_update: None,
         }
     }
 }
@@ -1507,6 +1582,8 @@ impl Default for PatchStudioUi {
 #[derive(Default)]
 pub struct StudioFrameActions {
     pub graph_changed: bool,
+    /// Saved node positions or window layout changed without changing audio.
+    pub layout_changed: bool,
     pub entered_right_window: bool,
     pub toggle_play: bool,
     pub play_from_cursor: bool,
@@ -1514,6 +1591,7 @@ pub struct StudioFrameActions {
     pub open_scene_deck: bool,
     pub shader_route_update: Option<crate::shader_bus::Route>,
     pub toggle_chladni_shader: bool,
+    pub custom_shader_update: Option<Option<crate::project::CustomShader>>,
 }
 
 impl PatchStudioUi {
@@ -1521,7 +1599,22 @@ impl PatchStudioUi {
         self.av_state = av_state;
     }
 
+    pub fn set_custom_shader(&mut self, shader: Option<&crate::project::CustomShader>) {
+        if self.custom_shader.as_deref() != shader {
+            self.custom_shader = shader.cloned().map(Arc::new);
+        }
+    }
+
+    fn edit_state(&self) -> PatchEditState {
+        PatchEditState { graph: self.graph, shader: self.custom_shader.clone(), route: self.av_state.shader_route }
+    }
+
     pub fn restore(&mut self, settings: &PatchSettings) {
+        self.history = History::default();
+        self.history_restored = false;
+        self.history_layout_only = false;
+        self.history_shader_update = None;
+        self.history_route_update = None;
         self.status_msg.clear();
         self.graph = settings.to_graph();
         if let Err(error) = leviathan_dsp::patchbay::validate_runtime(&self.graph) {
@@ -1548,6 +1641,48 @@ impl PatchStudioUi {
         PatchSettings::from_graph(&self.graph, self.layout)
     }
 
+    pub fn read_history_shortcut(&mut self, ctx: &egui::Context) {
+        if self.layout != PatchLayoutMode::Off
+            && editing_history::scope(ctx) == HistoryScope::Patch
+            && !self.menu_open(ctx)
+        {
+            if let Some(action) = HistoryAction::read(ctx) {
+                self.step_history(action);
+            }
+        }
+    }
+
+    fn step_history(&mut self, action: HistoryAction) {
+        let before = self.graph;
+        self.history.finish();
+        let (shader_changed, route_changed) = self.history.change_for(action)
+            .map(|(before, after)| (before.shader != after.shader, before.route != after.route))
+            .unwrap_or_default();
+        let mut restored = self.edit_state();
+        let label = match action {
+            HistoryAction::Undo => self.history.undo(&mut restored),
+            HistoryAction::Redo => self.history.redo(&mut restored),
+        };
+        if let Some(label) = label {
+            self.graph = restored.graph;
+            if shader_changed {
+                self.history_shader_update = Some(restored.shader.as_deref().cloned());
+            }
+            if route_changed {
+                self.history_route_update = Some(restored.route);
+            }
+            let verb = if action == HistoryAction::Undo { "Undid" } else { "Redid" };
+            self.status_msg = format!("{verb}: {label}");
+            self.pending_wire = None;
+            self.dragging_node = None;
+            if self.selected_node.is_none_or(|id| self.graph.node_index(id).is_none()) {
+                self.selected_node = (self.graph.node_count > 0).then(|| self.graph.nodes[0].id);
+            }
+            self.history_restored = true;
+            self.history_layout_only = same_audio_configuration(&before, &self.graph);
+        }
+    }
+
     /// egui 0.31 menu bars do not appear in Memory::any_popup_open(). Only
     /// count a palette drawn in this viewport during the current/previous
     /// pass, so a hidden or moved workspace cannot retain shortcut capture.
@@ -1572,6 +1707,9 @@ impl PatchStudioUi {
             } else {
                 PatchLayoutMode::RightWindow
             };
+            editing_history::set_scope(ctx, if self.layout == PatchLayoutMode::Off {
+                HistoryScope::Pattern
+            } else { HistoryScope::Patch });
             return self.layout == PatchLayoutMode::RightWindow;
         }
         if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::F8)) {
@@ -1580,6 +1718,9 @@ impl PatchStudioUi {
                 PatchLayoutMode::RightSplit => PatchLayoutMode::RightWindow,
                 PatchLayoutMode::RightWindow => PatchLayoutMode::Off,
             };
+            editing_history::set_scope(ctx, if self.layout == PatchLayoutMode::Off {
+                HistoryScope::Pattern
+            } else { HistoryScope::Patch });
             return self.layout == PatchLayoutMode::RightWindow;
         }
         false
@@ -1609,6 +1750,9 @@ impl PatchStudioUi {
                 if cfg!(target_os="android") && mode==PatchLayoutMode::RightWindow {continue;}
                 if ui.selectable_label(self.layout == mode, label).on_hover_text(tip).clicked() {
                     self.layout = mode;
+                    editing_history::set_scope(ui.ctx(), if mode == PatchLayoutMode::Off {
+                        HistoryScope::Pattern
+                    } else { HistoryScope::Patch });
                     ui.close_menu();
                 }
             }
@@ -1628,16 +1772,8 @@ impl PatchStudioUi {
         telemetry: &PatchTelemetry,
         bytebus_studio: &mut crate::bytebus_studio::StudioUi,
     ) -> StudioFrameActions {
-        let mut actions = StudioFrameActions {
-            graph_changed: false,
-            entered_right_window: false,
-            toggle_play: false,
-            play_from_cursor: false,
-            reset_transport: false,
-            open_scene_deck: false,
-            shader_route_update: None,
-            toggle_chladni_shader: false,
-        };
+        let mut actions = StudioFrameActions::default();
+        let previous_layout = self.layout;
 
         if cfg!(target_os = "android") && self.layout != PatchLayoutMode::Off {
             self.layout = PatchLayoutMode::RightSplit;
@@ -1659,10 +1795,12 @@ impl PatchStudioUi {
             if !open {
                 self.layout = PatchLayoutMode::Off;
             }
+            actions.layout_changed |= self.layout != previous_layout;
             return actions;
         }
         match self.layout {
             PatchLayoutMode::Off => {
+                self.history.finish();
                 if let Some(bar) = self.palette_menu_bar.take() {
                     egui::menu::BarState::default().store(ctx, bar.id);
                 }
@@ -1754,6 +1892,7 @@ impl PatchStudioUi {
             }
         }
 
+        actions.layout_changed |= self.layout != previous_layout;
         actions
     }
 
@@ -1926,11 +2065,73 @@ impl PatchStudioUi {
         bytebus_studio: &mut crate::bytebus_studio::StudioUi,
         actions: &mut StudioFrameActions,
     ) {
+        self.history.begin_frame(ui.ctx());
+        editing_history::mark_interaction(ui, HistoryScope::Patch);
+        if ui.ctx().viewport_id() != egui::ViewportId::ROOT {
+            editing_history::set_scope(ui.ctx(), HistoryScope::Patch);
+            self.read_history_shortcut(ui.ctx());
+        }
+        let before = self.edit_state();
+        self.draw_studio_contents_inner(ui, playing, bpm, telemetry, bytebus_studio, actions);
+        if std::mem::take(&mut self.history_restored) {
+            actions.graph_changed |= !self.history_layout_only;
+            actions.layout_changed |= self.history_layout_only;
+            actions.custom_shader_update = self.history_shader_update.take();
+            actions.shader_route_update = self.history_route_update.take();
+        } else if actions.graph_changed || actions.layout_changed || actions.toggle_chladni_shader || actions.shader_route_update.is_some() {
+            let mut after = self.edit_state();
+            if actions.toggle_chladni_shader {
+                after.shader = if self.av_state.chladni_shader_active { None } else {
+                    Some(Arc::new(crate::project::CustomShader {
+                        name: "chladni_av_feedback.wgsl".into(),
+                        wgsl: leviathan_gpu::CHLADNI_FEEDBACK_SHADER_WGSL.into(),
+                    }))
+                };
+            }
+            if let Some(route) = actions.shader_route_update { after.route = route; }
+            let label = if before.graph != after.graph {
+                patch_change_label(&before.graph, &after.graph)
+            } else if before.shader != after.shader { "Patch feedback shader".into() }
+            else { "Patch shader route".into() };
+            self.history.observe(&before, &after, label,
+                editing_history::gesture_active(ui.ctx()));
+        }
+        self.history.end_frame(ui.ctx());
+    }
+
+    fn draw_studio_contents_inner(
+        &mut self,
+        ui: &mut egui::Ui,
+        playing: bool,
+        bpm: f64,
+        telemetry: &PatchTelemetry,
+        bytebus_studio: &mut crate::bytebus_studio::StudioUi,
+        actions: &mut StudioFrameActions,
+    ) {
         ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
         // Keep transport in the main toolbar when docked; the second window
         // needs its own transport because it can be on another monitor.
         ui.horizontal_wrapped(|ui| {
             ui.strong("PATCH STUDIO");
+            let undo = self.history.undo_label().map(str::to_owned);
+            let redo = self.history.redo_label().map(str::to_owned);
+            if ui.add_enabled(undo.is_some(), egui::Button::new("Undo patch"))
+                .on_hover_text(undo.as_deref().unwrap_or("No patch edits to undo")).clicked()
+            {
+                editing_history::set_scope(ui.ctx(), HistoryScope::Patch);
+                self.step_history(HistoryAction::Undo);
+            }
+            if ui.add_enabled(redo.is_some(), egui::Button::new("Redo patch"))
+                .on_hover_text(redo.as_deref().unwrap_or("No patch edits to redo")).clicked()
+            {
+                editing_history::set_scope(ui.ctx(), HistoryScope::Patch);
+                self.step_history(HistoryAction::Redo);
+            }
+            if ui.selectable_label(editing_history::scope(ui.ctx()) == HistoryScope::Patch,
+                "Ctrl/Cmd+Z: Patch").on_hover_text("Target patch history for keyboard undo").clicked()
+            {
+                editing_history::set_scope(ui.ctx(), HistoryScope::Patch);
+            }
             if self.layout == PatchLayoutMode::RightWindow {
                 if ui.button(if playing { "Pause" } else { "Play" })
                     .on_hover_text("Play / pause (Space)").clicked()
@@ -2939,11 +3140,15 @@ impl PatchStudioUi {
             }
             if drag_resp.dragged() {
                 let delta = drag_resp.drag_delta();
-                self.graph.nodes[ni].pos[0] =
-                    (self.graph.nodes[ni].pos[0] + delta.x).clamp(196.0, MAX_PATCH_POSITION);
-                self.graph.nodes[ni].pos[1] =
-                    (self.graph.nodes[ni].pos[1] + delta.y).clamp(10.0, MAX_PATCH_POSITION);
-                actions.graph_changed = true;
+                let node = &mut self.graph.nodes[ni];
+                let position = [
+                    (node.pos[0] + delta.x).clamp(196.0, MAX_PATCH_POSITION),
+                    (node.pos[1] + delta.y).clamp(10.0, MAX_PATCH_POSITION),
+                ];
+                if position != node.pos {
+                    node.pos = position;
+                    actions.layout_changed = true;
+                }
             }
 
             let word_badge =
@@ -4706,6 +4911,7 @@ mod tests {
         }, |ctx| {
             if studio.layout != PatchLayoutMode::RightWindow {
                 studio.read_shortcut(ctx);
+                studio.read_history_shortcut(ctx);
             }
             actions = studio.show(ctx, false, 120.0, &PatchTelemetry::default(),
                 &mut crate::bytebus_studio::StudioUi::default());
@@ -4865,11 +5071,132 @@ mod tests {
         studio_frame(&ctx, &mut studio, size, pointer(header, true));
         let moved = header + egui::vec2(36.0, 12.0);
         let (_, actions, _) = studio_frame(&ctx, &mut studio, size, vec![egui::Event::PointerMoved(moved)]);
-        assert!(actions.graph_changed);
+        assert!(actions.layout_changed);
+        assert!(!actions.graph_changed, "moving a module must not reinstall its audio graph");
         studio_frame(&ctx, &mut studio, size, pointer(moved, false));
         assert!((studio.graph.nodes[0].pos[0] - old_position[0] - 36.0 / zoom).abs() < 1.0);
         assert!((studio.graph.nodes[0].pos[1] - old_position[1] - 12.0 / zoom).abs() < 1.0);
         assert_eq!(studio.scene_rect, old_view, "node drag must not also pan the view");
+        let moved_graph = studio.graph;
+        assert!(studio.history.undo_label().unwrap().starts_with("Move "));
+        let (_, undo_actions, _) = studio_frame(&ctx, &mut studio, size,
+            tap_key(egui::Key::Z, egui::Modifiers::COMMAND));
+        assert!(!undo_actions.graph_changed, "layout undo must not reinstall the DSP graph");
+        assert!(undo_actions.layout_changed);
+        assert_eq!(studio.graph.nodes[0].pos, old_position);
+        assert_eq!(studio.graph.cable_count, 1, "one undo ends at the start of the drag");
+        assert_eq!(studio.history.undo_label(), Some("Connect cable"));
+        studio_frame(&ctx, &mut studio, size,
+            tap_key(egui::Key::Z, egui::Modifiers::COMMAND | egui::Modifiers::SHIFT));
+        assert_eq!(studio.graph, moved_graph);
+        for _ in 0..2 {
+            studio_frame(&ctx, &mut studio, size, tap_key(egui::Key::Z, egui::Modifiers::COMMAND));
+        }
+        assert_eq!(studio.graph.cable_count, 0);
+        for _ in 0..2 {
+            studio_frame(&ctx, &mut studio, size, tap_key(egui::Key::Y, egui::Modifiers::CTRL));
+        }
+        assert_eq!(studio.graph, moved_graph);
+        let output = studio_frame(&ctx, &mut studio, size, Vec::new()).0;
+        let remove = label_rect(&output, "×").center();
+        studio_frame(&ctx, &mut studio, size, vec![egui::Event::PointerMoved(remove)]);
+        for down in [true, false] { studio_frame(&ctx, &mut studio, size, pointer(remove, down)); }
+        assert_eq!(studio.graph.node_count, 0);
+        assert_eq!(studio.graph.cable_count, 0);
+        studio_frame(&ctx, &mut studio, size, tap_key(egui::Key::Z, egui::Modifiers::COMMAND));
+        assert_eq!(studio.graph, moved_graph, "removing a node restores its attached cables too");
+    }
+
+    #[test]
+    fn patch_history_groups_numeric_text_and_parameter_drag() {
+        let ctx = egui::Context::default();
+        let mut studio = PatchStudioUi { layout: PatchLayoutMode::RightSplit, ..Default::default() };
+        let size = egui::vec2(1280.0, 840.0);
+        editing_history::set_scope(&ctx, HistoryScope::Patch);
+        let aux_pos = |studio: &mut PatchStudioUi| {
+            let output = studio_frame(&ctx, studio, size, Vec::new()).0;
+            output.shapes.iter().find_map(|shape| match &shape.shape {
+                egui::Shape::Text(text) if text.galley.text().starts_with("Aux ") => Some(text.visual_bounding_rect().center()),
+                _ => None,
+            }).expect("Aux gain control")
+        };
+        for _ in 0..3 { studio_frame(&ctx, &mut studio, size, Vec::new()); }
+        let original = studio.graph.aux_gain;
+        let pos = aux_pos(&mut studio);
+        studio_frame(&ctx, &mut studio, size, vec![egui::Event::PointerMoved(pos)]);
+        for down in [true, false] { studio_frame(&ctx, &mut studio, size, pointer(pos, down)); }
+        studio_frame(&ctx, &mut studio, size, tap_key(egui::Key::A, egui::Modifiers::COMMAND));
+        for text in ["0", ".", "6"] {
+            studio_frame(&ctx, &mut studio, size, vec![egui::Event::Text(text.into())]);
+        }
+        studio_frame(&ctx, &mut studio, size, tap_key(egui::Key::Enter, egui::Modifiers::NONE));
+        assert!((studio.graph.aux_gain - 0.6).abs() < 1e-6);
+        studio_frame(&ctx, &mut studio, size, tap_key(egui::Key::Z, egui::Modifiers::COMMAND));
+        assert_eq!(studio.graph.aux_gain, original);
+        assert!(studio.history.undo_label().is_none(), "all typed digits are one edit");
+        let pos = aux_pos(&mut studio);
+        studio_frame(&ctx, &mut studio, size, vec![egui::Event::PointerMoved(pos)]);
+        studio_frame(&ctx, &mut studio, size, pointer(pos, true));
+        for x in [12.0, 24.0, 36.0] {
+            studio_frame(&ctx, &mut studio, size, vec![egui::Event::PointerMoved(pos + egui::vec2(x, 0.0))]);
+        }
+        studio_frame(&ctx, &mut studio, size, pointer(pos + egui::vec2(36.0, 0.0), false));
+        assert_ne!(studio.graph.aux_gain, original);
+        studio_frame(&ctx, &mut studio, size, tap_key(egui::Key::Z, egui::Modifiers::COMMAND));
+        assert_eq!(studio.graph.aux_gain, original);
+        assert!(studio.history.undo_label().is_none(), "all drag frames are one edit");
+    }
+
+    #[test]
+    fn patch_history_restores_ans_strokes_clear_and_presets() {
+        use leviathan_dsp::murzin_ans::{AnsParams, AnsPreset, AnsStroke, MAX_ANS_STROKES};
+        let ctx = egui::Context::default();
+        let mut params = AnsParams::default();
+        params.clear_plate();
+        for n in 0..MAX_ANS_STROKES {
+            params.push_stroke(AnsStroke::new(n as u8 * 5, 90, n as u8 * 5 + 3, 110, 3, 180));
+        }
+        let mut studio = PatchStudioUi { layout: PatchLayoutMode::RightSplit,
+            selected_node: Some(1), inspector_height: 1000.0, ..Default::default() };
+        studio.graph.node_count = 1;
+        studio.graph.nodes[0] = PatchNodeDef { id: 1, pos: [240.0, 30.0], bypassed: false,
+            module: PatchModule::MurzinAns { params } };
+        assert!(studio.graph.compile());
+        let original = studio.graph;
+        let size = egui::vec2(1280.0, 1500.0);
+        let mut output = studio_frame(&ctx, &mut studio, size, Vec::new()).0;
+        for _ in 0..3 { output = studio_frame(&ctx, &mut studio, size, Vec::new()).0; }
+        let hud = output.shapes.iter().find_map(|shape| match &shape.shape {
+            egui::Shape::Text(text) if text.galley.job.text.starts_with("ANS ") =>
+                Some(egui::Rect::from_min_size(text.pos, text.galley.size())),
+            _ => None,
+        }).expect("ANS plate is visible");
+        let start = hud.left_bottom() + egui::vec2(25.0, 30.0);
+        studio_frame(&ctx, &mut studio, size, pointer(start, true));
+        let end = start + egui::vec2(90.0, 15.0);
+        studio_frame(&ctx, &mut studio, size, vec![egui::Event::PointerMoved(start + egui::vec2(35.0, 5.0))]);
+        studio_frame(&ctx, &mut studio, size, vec![egui::Event::PointerMoved(end)]);
+        studio_frame(&ctx, &mut studio, size, pointer(end, false));
+        assert_ne!(studio.graph, original);
+        assert_eq!(studio.history.undo_label(), Some("Scratch ANS stroke"));
+        studio_frame(&ctx, &mut studio, size, tap_key(egui::Key::Z, egui::Modifiers::COMMAND));
+        assert_eq!(studio.graph, original, "undo also restores a stroke displaced at capacity");
+        let click = |studio: &mut PatchStudioUi, label: &str| {
+            let output = studio_frame(&ctx, studio, size, Vec::new()).0;
+            let pos = label_rect(&output, label).center();
+            studio_frame(&ctx, studio, size, vec![egui::Event::PointerMoved(pos)]);
+            for down in [true, false] { studio_frame(&ctx, studio, size, pointer(pos, down)); }
+        };
+        click(&mut studio, "Clear");
+        assert_eq!(studio.history.undo_label(), Some("Clear ANS plate"));
+        studio_frame(&ctx, &mut studio, size, tap_key(egui::Key::Z, egui::Modifiers::COMMAND));
+        assert_eq!(studio.graph, original);
+        click(&mut studio, AnsPreset::SolarisOcean.label());
+        assert_eq!(studio.graph.nodes[0].module, PatchModule::MurzinAns { params: AnsPreset::SolarisOcean.params() });
+        studio_frame(&ctx, &mut studio, size, tap_key(egui::Key::Z, egui::Modifiers::COMMAND));
+        assert_eq!(studio.graph, original);
+        studio_frame(&ctx, &mut studio, size, tap_key(egui::Key::Y, egui::Modifiers::CTRL));
+        assert_eq!(studio.graph.nodes[0].module, PatchModule::MurzinAns { params: AnsPreset::SolarisOcean.params() });
     }
 
     #[test]

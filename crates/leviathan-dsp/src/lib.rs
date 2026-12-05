@@ -2037,9 +2037,11 @@ impl SynthRack {
         // Legacy lane-to-lane sources above see the original immediate dry
         // tap. Patch audio runs after the lane pass and before summation;
         // returns are pre-fader replacements, never a second slew.
+        let mut patch_aux = [0.0; 2];
         if let Some(host) = samples.patch_host {
             let original = lane_pre_fader;
             let aux = host.process_frame(cv,120.0,self.sample_rate,&mut lane_pre_fader,kit_sum,&self.sample_bank,samples.extended_sampler);
+            patch_aux = aux;
             for lane in self.render_order {
                 if lane_pre_fader[lane] == original[lane] { continue; }
                 let v=&self.voices[lane];
@@ -2076,6 +2078,8 @@ impl SynthRack {
                 lane_dry.get(usize::from(lane)).copied().unwrap_or_default()
             }
             Some(CaptureTap::Bend) => wet,
+            Some(CaptureTap::Master) => [left, right],
+            Some(CaptureTap::PatchAux) => patch_aux,
             None => [0.0; 2],
         };
         ((left, right), wet, captured)
@@ -2093,6 +2097,44 @@ fn lane_target(audible_mask: u8, lane: usize) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn master_and_modular_capture_taps_preserve_stereo_and_do_not_change_the_mix() {
+        struct Aux;
+        impl crate::patchbay::PatchHost for Aux {
+            fn pre_voice(&self) -> crate::patchbay::PreVoiceOverrides { Default::default() }
+            fn process_frame(
+                &self, _: &CvFrame, _: f64, _: f32, _: &mut [[f32; 2]; NUM_LANES],
+                _: [f32; 2], _: &sampler::SampleBank, _: Option<&dyn sampler::ExtendedMemory>,
+            ) -> [f32; 2] { [0.27, -0.13] }
+        }
+        let host = Aux;
+        let samples = CaptureSamples { patch_host: Some(&host), ..Default::default() };
+        for tap in [CaptureTap::Master, CaptureTap::PatchAux] {
+            let mut capture = SynthRack::new(48_000.0);
+            let mut reference = SynthRack::new(48_000.0);
+            let mut cv = CvFrame::default();
+            cv.gate_v[2] = 10.0;
+            cv.velocity_v[2] = 8.0;
+            for frame in 0..512 {
+                cv.retrigger_mask = if frame == 0 { 1 << 2 } else { 0 };
+                let (master, recorded) = capture.render_session(&cv, &samples, Some(tap));
+                let (expected, none) = reference.render_session(&cv, &samples, None);
+                assert_eq!(master, expected, "tap cannot alter master at frame {frame}");
+                assert_eq!(none, [0.0; 2]);
+                assert_eq!(recorded, match tap {
+                    CaptureTap::Master => [master.0, master.1],
+                    CaptureTap::PatchAux => [0.27, -0.13],
+                    _ => unreachable!(),
+                });
+                assert_ne!(recorded[0], recorded[1], "stereo must remain independent");
+            }
+        }
+        let (_, aux) = SynthRack::new(48_000.0).render_session(
+            &CvFrame::default(), &CaptureSamples::default(), Some(CaptureTap::PatchAux),
+        );
+        assert_eq!(aux, [0.0; 2], "an absent patch has no aux output");
+    }
 
     #[test]
     fn patch_gate_override_owns_retriggers_instead_of_destination_pattern() {

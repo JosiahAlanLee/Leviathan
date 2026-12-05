@@ -3,9 +3,12 @@ mod android_files;
 #[cfg(target_os = "android")]
 mod android_orientation;
 mod audio;
+mod audio_health;
 mod audio_widgets;
 mod audition;
 mod capture;
+mod capture_review;
+mod chain_edit;
 mod cz_ui;
 mod opm_ui;
 mod jungle_ui;
@@ -17,6 +20,7 @@ mod patch_host;
 mod dual_av_osc_ui;
 mod export;
 mod export_ui;
+mod editing_history;
 mod heavy;
 mod heavy_ui;
 mod gen_ui;
@@ -218,6 +222,8 @@ struct LeviathanApp {
     histories: Vec<EditHistory>,
     selected_pattern: usize,
     chain: PatternChain,
+    chain_history: editing_history::History<PatternChain>,
+    chain_status: String,
     project_ui: ProjectUi,
     menu_bar_ids: [Option<egui::Id>; 3],
     export_ui: ExportUi,
@@ -276,6 +282,7 @@ struct LeviathanApp {
     patch_studio_ui: patch_studio_ui::PatchStudioUi,
     latest_patch_tel: leviathan_dsp::patchbay::PatchTelemetry,
     capture_port: CapturePort,
+    capture_review: capture_review::CaptureReview,
     rack_panel: rack_ui::RackPanel,
     kit_ui: kit_ui::KitUi,
     rework: rework_ui::ReworkUi,
@@ -294,6 +301,7 @@ struct LeviathanApp {
     offline_player: Option<SongPlayer>,
     offline_clock: Option<f64>,
     audio_status: String,
+    audio_render_health: audio_health::AudioRenderHealth,
     latest_cv: CvFrame,
     latest_scope: leviathan_gpu::AudioScopeSnapshot,
     latest_song: SongStatus,
@@ -373,6 +381,8 @@ impl LeviathanApp {
             histories: vec![EditHistory::default()],
             selected_pattern: 0,
             chain: PatternChain::default(),
+            chain_history: editing_history::History::default(),
+            chain_status: String::new(),
             project_ui: ProjectUi::default(),
             menu_bar_ids: [None; 3],
             export_ui: ExportUi::default(),
@@ -444,6 +454,7 @@ impl LeviathanApp {
             patch_studio_ui: patch_studio_ui::PatchStudioUi::default(),
             latest_patch_tel: Default::default(),
             capture_port,
+            capture_review: capture_review::CaptureReview::default(),
             rack_panel: rack_ui::RackPanel::default(),
             kit_ui: kit_ui::KitUi::default(),
             rework: rework_ui::ReworkUi::default(),
@@ -462,6 +473,7 @@ impl LeviathanApp {
             offline_player,
             offline_clock: None,
             audio_status,
+            audio_render_health: Default::default(),
             latest_cv: CvFrame::default(),
             latest_scope: leviathan_gpu::AudioScopeSnapshot::default(),
             latest_song: SongStatus::default(),
@@ -505,6 +517,7 @@ impl LeviathanApp {
                 self.send_audio(AudioCommand::SetFill(self.fill_active));
                 log::info!("Started {label}");
                 self.audio_status = label;
+                self.audio_render_health = Default::default();
             }
             Err(error) => {
                 log::error!("AAudio start failed: {error}");
@@ -531,6 +544,7 @@ impl LeviathanApp {
                 egui::Button::new(KEYS[semitone]).min_size(egui::vec2(width, 44.0)),
             ).clicked() {
                 let midi = ((app.cursor.base_octave + 1) * 12 + semitone as i32) as u8;
+                editing_history::set_scope(ui.ctx(), editing_history::Scope::Pattern);
                 app.enter_touch_note(pattern, midi);
             }
         };
@@ -566,6 +580,7 @@ impl LeviathanApp {
         let key = |app: &mut Self, ui: &mut egui::Ui, semitone: usize| {
             if ui.add_enabled(enabled, button(KEYS[semitone])).clicked() {
                 let midi = ((app.cursor.base_octave + 1) * 12 + semitone as i32) as u8;
+                editing_history::set_scope(ui.ctx(), editing_history::Scope::Pattern);
                 app.enter_touch_note(pattern, midi);
             }
         };
@@ -631,6 +646,7 @@ impl LeviathanApp {
         {
             self.apply_tablet_scrub(pattern, lane, row, &mut drag, up);
             if drag.recorded_undo {
+                editing_history::set_scope(ui.ctx(), editing_history::Scope::Pattern);
                 self.tablet_scrub.mark_edit_recorded();
             }
         }
@@ -754,6 +770,7 @@ impl LeviathanApp {
         for _ in 0..count {
             match self.midi.events.pop() {
                 Some(MidiEvent::NoteOn { key, velocity }) if record => {
+                    editing_history::set_scope(ctx, editing_history::Scope::Pattern);
                     let pattern = self.selected_pattern;
                     let update = self.cursor.enter_note(
                         &mut self.patterns[pattern],
@@ -832,6 +849,9 @@ impl LeviathanApp {
                 format!("Imported pattern {selected:02X}")
             }
             MidiDestination::AppendChain => {
+                if !self.chain_editable() {
+                    return Err("Pause playback before appending a MIDI chain".into());
+                }
                 let start = self.patterns.len();
                 let count = import.patterns.len();
                 let entries = import.chain.as_slice();
@@ -844,6 +864,7 @@ impl LeviathanApp {
                         entries.len()
                     ));
                 }
+                let before_chain = self.chain;
                 for pattern in import.patterns {
                     let index = self.patterns.len();
                     self.patterns.push(pattern);
@@ -853,7 +874,8 @@ impl LeviathanApp {
                 for &index in entries {
                     self.chain.push((start + usize::from(index)) as u8);
                 }
-                self.send_audio(AudioCommand::SetChain(self.chain));
+                self.chain_history.observe(&before_chain, &self.chain, "Append MIDI chain".into(), false);
+                self.publish_chain_edit();
                 format!(
                     "Appended {} chain entries in {count} patterns",
                     entries.len()
@@ -1192,17 +1214,21 @@ impl LeviathanApp {
 
     fn draw_samples_deck(&mut self, ui: &mut egui::Ui, hovering_wav: bool) -> Vec<BankAction> {
         let selected = self.show_kit.then_some(self.kit_ui.slot);
-        match self.rack_panel.draw_capture(
-            ui,
-            self.instruments.take.as_deref(),
-            self._audio_stream.is_some(),
-            self.capture_port.busy(),
-            self.playing,
-            if self.capture_port.busy() { self.capture_kit_slot } else { selected },
-        ) {
+        let capture_action = ui.add_enabled_ui(!self.capture_review.has_pending(), |ui| {
+            self.rack_panel.draw_capture(
+                ui,
+                self.instruments.take.as_deref(),
+                self._audio_stream.is_some(),
+                self.capture_port.busy(),
+                self.playing,
+                if self.capture_port.busy() { self.capture_kit_slot } else { selected },
+            )
+        }).inner;
+        match capture_action {
             Some(rack_ui::CaptureAction::Arm(source, beats)) => {
                 if self.capture_port.request(self.project_generation, source, beats, self.rack_panel.timing) {
                     self.capture_kit_slot = selected;
+                    self.capture_review.arm(self.project_generation, source, selected, &self.instruments);
                     self.rack_panel.status = "";
                     self.rack_panel.stage = capture::Stage::Armed;
                     self.rack_panel.beats_left = None;
@@ -1211,6 +1237,9 @@ impl LeviathanApp {
             }
             Some(rack_ui::CaptureAction::Cancel) => self.send_audio(AudioCommand::CancelCapture),
             None => {}
+        }
+        if let Some(action) = self.capture_review.draw(ui, self._audio_stream.is_some()) {
+            self.apply_capture_review(action);
         }
         ui.separator();
         if self.show_kit {
@@ -1264,6 +1293,37 @@ impl LeviathanApp {
             Vec::new()
         } else {
             self.sampler_ui.draw(ui, hovering_wav)
+        }
+    }
+
+    fn apply_capture_review(&mut self, action: capture_review::Action) {
+        use capture_review::{Action, Target};
+        match action {
+            Action::Audition(request) => self.send_audio(AudioCommand::Audition(Arc::new(request))),
+            Action::Stop => self.send_audio(AudioCommand::StopAudition),
+            Action::Keep => {
+                if let Some(target) = self.capture_review.keep(self.project_generation, &mut self.instruments) {
+                    match target {
+                        Target::Stereo => {
+                            if let Some(take) = self.instruments.take.clone() {
+                                self.send_audio(AudioCommand::InstallTake(take));
+                            }
+                            self.rack_panel.status = "Stereo capture kept";
+                        }
+                        Target::Kit(slot) => {
+                            self.publish_kit();
+                            self.kit_ui.status = format!("Capture saved to Slot {}", slot + 1);
+                            self.rack_panel.status = "Kit capture kept";
+                        }
+                    }
+                    self.send_audio(AudioCommand::StopAudition);
+                }
+            }
+            Action::Discard => {
+                self.capture_review.discard();
+                self.rack_panel.status = "Capture discarded";
+                self.send_audio(AudioCommand::StopAudition);
+            }
         }
     }
 
@@ -1382,7 +1442,10 @@ impl LeviathanApp {
         }
         if actions.enter {
             self.visual_sampler.status = match self.enter_visual_hit(slot) {
-                Ok(()) => format!("Entered slot {}.", slot + 1),
+                Ok(()) => {
+                    editing_history::set_scope(ui.ctx(), editing_history::Scope::Pattern);
+                    format!("Entered slot {}.", slot + 1)
+                }
                 Err(error) => error,
             };
         }
@@ -1636,6 +1699,7 @@ impl LeviathanApp {
     }
 
     fn record_inspector_undo_once(&mut self, ctx: &egui::Context, selected: usize) {
+        editing_history::set_scope(ctx, editing_history::Scope::Pattern);
         if !self.inspector_drag_recorded {
             self.histories[selected].record_before_edit(&self.patterns[selected]);
             if ctx.input(|i| i.pointer.any_down()) {
@@ -1647,6 +1711,8 @@ impl LeviathanApp {
     fn apply_arrangement_action(&mut self, ctx: &egui::Context, action: ArrangementAction) {
         let index = self.selected_pattern;
         match action {
+            ArrangementAction::EditChain(edit) => self.apply_chain_edit(ctx, edit),
+            ArrangementAction::ChainHistory(action) => self.step_chain_history(action),
             ArrangementAction::Select(index) => {
                 self.follow_playback = false;
                 self.select_pattern(index);
@@ -1671,6 +1737,7 @@ impl LeviathanApp {
                 self.push_full_pattern(index);
             }
             ArrangementAction::SetRate(rate) => {
+                editing_history::set_scope(ctx, editing_history::Scope::Pattern);
                 let pattern = &mut self.patterns[index];
                 self.histories[index].record_before_edit(pattern);
                 pattern.rate = rate;
@@ -1683,21 +1750,67 @@ impl LeviathanApp {
             }
             ArrangementAction::Launch(target) => self.send_audio(AudioCommand::Launch(target)),
             ArrangementAction::AppendToChain => {
-                self.chain.push(index as u8);
-                self.send_audio(AudioCommand::SetChain(self.chain));
+                self.apply_chain_edit(ctx, chain_edit::Edit::Insert { at: self.chain.as_slice().len(), pattern: index as u8 });
             }
             ArrangementAction::PopChain => {
-                self.chain.pop();
-                self.send_audio(AudioCommand::SetChain(self.chain));
+                if let Some(at) = self.chain.as_slice().len().checked_sub(1) {
+                    self.apply_chain_edit(ctx, chain_edit::Edit::Remove(at));
+                }
             }
             ArrangementAction::ClearChain => {
-                self.chain = PatternChain::default();
-                self.send_audio(AudioCommand::SetChain(self.chain));
+                self.apply_chain_edit(ctx, chain_edit::Edit::Clear);
             }
             ArrangementAction::SetEntryOverrides(entry, overrides) => {
-                self.chain.set_entry_overrides(entry, overrides);
-                self.send_audio(AudioCommand::SetChain(self.chain));
+                self.apply_chain_edit(ctx, chain_edit::Edit::Overrides(entry, overrides));
             }
+        }
+    }
+
+    fn chain_editable(&self) -> bool {
+        !self.playing && self.applied_play_request == self.play_request
+    }
+
+    fn publish_chain_edit(&mut self) {
+        self.send_audio(AudioCommand::SetChain(self.chain));
+        // Re-cue while paused so a removed/moved entry cannot leave a stale
+        // transport index. This does not reset DSP voices or feedback buffers.
+        let target = if self.chain.as_slice().is_empty() {
+            LaunchTarget::Pattern(self.selected_pattern)
+        } else { LaunchTarget::Chain };
+        self.send_audio(AudioCommand::Launch(target));
+    }
+
+    fn apply_chain_edit(&mut self, ctx: &egui::Context, edit: chain_edit::Edit) {
+        if !self.chain_editable() {
+            self.chain_status = "Pause playback before editing the chain.".into();
+            return;
+        }
+        if let chain_edit::Edit::Insert { pattern, .. } = edit {
+            if usize::from(pattern) >= self.patterns.len() { return; }
+        }
+        let before = self.chain;
+        if let Some(after) = edit.apply(before) {
+            let label = edit.label();
+            self.chain_history.observe(&before, &after, label.clone(), ctx.input(|i| i.pointer.any_down()));
+            self.chain = after;
+            self.chain_status = label;
+            self.publish_chain_edit();
+        }
+    }
+
+    fn step_chain_history(&mut self, action: editing_history::Action) {
+        if !self.chain_editable() {
+            self.chain_status = "Pause playback before using chain undo / redo.".into();
+            return;
+        }
+        let label = match action {
+            editing_history::Action::Undo => self.chain_history.undo(&mut self.chain),
+            editing_history::Action::Redo => self.chain_history.redo(&mut self.chain),
+        };
+        if let Some(label) = label {
+            let verb = if action == editing_history::Action::Undo { "Undid" } else { "Redid" };
+            self.chain_status = format!("{verb}: {label}");
+            self.publish_chain_edit();
         }
     }
 
@@ -1770,6 +1883,7 @@ impl LeviathanApp {
         self.rework.reset();
         self.echo_timing = Default::default();
         self.capture_kit_slot = None;
+        self.capture_review.reset();
         self.rack_panel.stage = capture::Stage::Idle;
         self.rack_panel.beats_left = None;
         self.rack_panel.timing = None;
@@ -1785,6 +1899,8 @@ impl LeviathanApp {
         self.patterns = project.patterns;
         self.selected_pattern = project.selected_pattern;
         self.chain = project.chain;
+        self.chain_history = editing_history::History::default();
+        self.chain_status.clear();
         self.sampler_ui
             .restore(project.samples, project.sample_regions, self.instruments.extended_sampler.clone(), self.instruments.sampler_window);
         self.viewport.restore_custom_shader(project.custom_shader);
@@ -1819,6 +1935,7 @@ impl LeviathanApp {
             || ctx.memory(|memory| memory.any_popup_open())
             || self.project_ui.menu_open(ctx)
             || self.patch_studio_ui.menu_open(ctx)
+            || (self.deck == Deck::Song && session_ui::song_menu_open(ctx))
             || self.menu_bar_ids.iter().flatten()
                 .any(|id| egui::menu::BarState::load(ctx, *id).is_some())
     }
@@ -1833,6 +1950,7 @@ impl eframe::App for LeviathanApp {
 
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.tracker_focus.deliver_navigation(ctx);
+        self.chain_history.begin_frame(ctx);
         #[cfg(target_os = "android")]
         if let Some(system_bars) = &mut self.system_bars {
             system_bars.update(ctx).reserve(ctx);
@@ -1863,6 +1981,7 @@ impl eframe::App for LeviathanApp {
         let telemetry_generation = self.project_generation;
         while let Ok(telemetry) = self.tel_rx.pop() {
             if telemetry.generation == self.project_generation {
+                self.audio_render_health = telemetry.render_health;
                 if telemetry.play_request == self.play_request {
                     self.playing = telemetry.playing;
                     self.applied_play_request = telemetry.play_request;
@@ -1909,35 +2028,38 @@ impl eframe::App for LeviathanApp {
             .poll()
             .filter(|result| result.project == self.project_generation)
         {
-            let destination = self.capture_kit_slot.take();
+            self.capture_kit_slot = None;
             self.rack_panel.status = match result.outcome {
                 Outcome::Complete(rate) => {
                     if let Some(take) = Take::new(rate, result.frames) {
-                        if let Some(slot) = destination {
-                            match self.instruments.kit.capture_into(slot, &take) {
-                                Ok(()) => {
-                                    self.publish_kit();
-                                    self.kit_ui.status = format!("Capture saved to Slot {}", slot + 1);
-                                    "Kit capture ready"
-                                }
-                                Err(error) => {
-                                    self.kit_ui.status = error;
-                                    "Kit capture could not fit"
-                                }
+                        match self.capture_review.finish(self.project_generation, take) {
+                            Ok(()) => "Review capture (F5)",
+                            Err(error) => {
+                                self.kit_ui.status = error;
+                                "Capture could not be prepared for review"
                             }
-                        } else {
-                            self.instruments.take = Some(take.clone());
-                            self.send_audio(AudioCommand::InstallTake(take));
-                            "Capture sample ready"
                         }
                     } else {
+                        self.capture_review.cancel();
                         "Capture had no audio frames"
                     }
                 }
-                Outcome::Cancelled => "Capture canceled",
-                Outcome::Full => "Capture exceeded 192,000 frames",
-                Outcome::CapacityChanged => "Tempo changed: capture no longer fits; previous target kept",
-                Outcome::TimingChanged => "Audio timing changed or became unavailable; previous target kept",
+                Outcome::Cancelled => {
+                    self.capture_review.cancel();
+                    "Capture canceled"
+                }
+                Outcome::Full => {
+                    self.capture_review.cancel();
+                    "Capture exceeded 192,000 frames"
+                }
+                Outcome::CapacityChanged => {
+                    self.capture_review.cancel();
+                    "Tempo changed: capture no longer fits; previous target kept"
+                }
+                Outcome::TimingChanged => {
+                    self.capture_review.cancel();
+                    "Audio timing changed or became unavailable; previous target kept"
+                }
             };
         }
         self.rework.poll(ctx, self.project_generation, &self.instruments);
@@ -2061,6 +2183,9 @@ impl eframe::App for LeviathanApp {
                     ui.menu_button(egui::RichText::new(alabel).color(acolor), |ui| {
                         ui.set_max_width(360.0);
                         ui.label(&self.audio_status);
+                        if audio_ready {
+                            self.audio_render_health.show(ui);
+                        }
                         if !audio_ready {
                             ui.separator();
                             ui.label("The transport display can run without an audio output.");
@@ -2088,6 +2213,12 @@ impl eframe::App for LeviathanApp {
         let editor_has_keys = !self.editor_input_blocked(ctx)
             && tracker_focus::owns_keyboard(ctx);
         if editor_has_keys {
+            let scope = editing_history::scope(ctx);
+            if (scope == editing_history::Scope::Patch && self.patch_studio_ui.layout == patch_studio_ui::PatchLayoutMode::Off)
+                || (scope == editing_history::Scope::Song && self.deck != Deck::Song)
+            {
+                editing_history::set_scope(ctx, editing_history::Scope::Pattern);
+            }
             self.deck.read_shortcuts(ctx);
             if self.patch_studio_ui.read_shortcut(ctx) {
                 self.deck = Deck::Grid;
@@ -2101,6 +2232,15 @@ impl eframe::App for LeviathanApp {
         }
 
         if editor_has_keys {
+            match editing_history::scope(ctx) {
+                editing_history::Scope::Patch => self.patch_studio_ui.read_history_shortcut(ctx),
+                editing_history::Scope::Song => {
+                    if let Some(action) = editing_history::Action::read(ctx) {
+                        self.step_chain_history(action);
+                    }
+                }
+                editing_history::Scope::Pattern => {}
+            }
             match self.cursor.handle_input(
                 ctx,
                 &mut self.patterns[selected],
@@ -2108,6 +2248,7 @@ impl eframe::App for LeviathanApp {
             ) {
                 PatternSync::None => {}
                 PatternSync::Single(upd) => {
+                    editing_history::set_scope(ctx, editing_history::Scope::Pattern);
                     self.send_audio(AudioCommand::SetCell {
                         pattern: selected,
                         lane: upd.lane,
@@ -2116,6 +2257,7 @@ impl eframe::App for LeviathanApp {
                     });
                 }
                 PatternSync::NoteEntry(upd) => {
+                    editing_history::set_scope(ctx, editing_history::Scope::Pattern);
                     self.send_audio(AudioCommand::SetCell {
                         pattern: selected,
                         lane: upd.lane,
@@ -2124,7 +2266,10 @@ impl eframe::App for LeviathanApp {
                     });
                     self.preview_entered_note(upd.lane, upd.cell);
                 }
-                PatternSync::FullPattern => self.push_full_pattern(selected),
+                PatternSync::FullPattern => {
+                    editing_history::set_scope(ctx, editing_history::Scope::Pattern);
+                    self.push_full_pattern(selected);
+                }
                 PatternSync::Undo => self.step_history(selected, false),
                 PatternSync::Redo => self.step_history(selected, true),
             }
@@ -2330,6 +2475,7 @@ impl eframe::App for LeviathanApp {
         }
 
         if !modal_open {
+            self.patch_studio_ui.set_custom_shader(self.viewport.custom_shader());
             self.patch_studio_ui.set_av_state(patch_studio_ui::AvPatchState {
                 preview_tex: preview,
                 shader_route: self.instruments.shader_bus.route,
@@ -2351,6 +2497,9 @@ impl eframe::App for LeviathanApp {
             if patch_actions.toggle_chladni_shader {
                 self.viewport.toggle_chladni_shader();
             }
+            if let Some(shader) = patch_actions.custom_shader_update {
+                self.viewport.restore_custom_shader(shader);
+            }
             if let Some(route) = patch_actions.shader_route_update {
                 if route.lane != self.instruments.shader_bus.route.lane {
                     self.latest_shader = shader_bus::Status::default();
@@ -2367,7 +2516,11 @@ impl eframe::App for LeviathanApp {
                     self.patch_studio_ui.graph.enabled=false;
                     self.patch_studio_ui.status_msg=format!("Graph disabled: {reason}");
                 }
+            }
+            if patch_actions.graph_changed || patch_actions.layout_changed {
                 self.instruments.patch_studio = self.patch_studio_ui.snapshot();
+            }
+            if patch_actions.graph_changed {
                 self.send_audio(AudioCommand::SetPatchGraph(self.patch_studio_ui.graph));
             }
             if patch_actions.toggle_play {
@@ -2388,6 +2541,9 @@ impl eframe::App for LeviathanApp {
                 && (self.patch_studio_ui.layout == patch_studio_ui::PatchLayoutMode::RightSplit
                     || workspace.width() < 950.0);
             let draw_deck = |ui: &mut egui::Ui| {
+                if self.deck != Deck::Song {
+                    editing_history::mark_interaction(ui, editing_history::Scope::Pattern);
+                }
                 let scroll = if portrait || drawer {
                     egui::ScrollArea::both()
                 } else {
@@ -2418,6 +2574,9 @@ impl eframe::App for LeviathanApp {
                                 &self.chain,
                                 self.latest_song,
                                 self.playing,
+                                self.chain_editable(),
+                                &self.chain_history,
+                                &self.chain_status,
                             );
                         }
                     });
@@ -2479,6 +2638,7 @@ impl eframe::App for LeviathanApp {
         }
 
         let tracker = egui::CentralPanel::default().show(ctx, |ui| {
+            editing_history::mark_interaction(ui, editing_history::Scope::Pattern);
             if waveform_deck {
                 egui::ScrollArea::vertical().id_salt("waveform_deck").show(ui, |ui| {
                     ui.add_enabled_ui(!modal_open, |ui| self.draw_visual_sampler(ui));
@@ -2503,18 +2663,24 @@ impl eframe::App for LeviathanApp {
                     self.menu_bar_ids[2] = Some(ui.id());
                     let undo_n = self.histories[selected].undo_len();
                     let redo_n = self.histories[selected].redo_len();
+                    let undo_label = if portrait { format!("Undo ({undo_n})") }
+                        else { format!("Undo pattern ({undo_n})") };
+                    let redo_label = if portrait { format!("Redo ({redo_n})") }
+                        else { format!("Redo pattern ({redo_n})") };
                     if ui
-                        .add_enabled(undo_n > 0, egui::Button::new(format!("Undo ({undo_n})")))
-                        .on_hover_text("Ctrl+Z / Cmd+Z")
+                        .add_enabled(undo_n > 0, egui::Button::new(undo_label))
+                        .on_hover_text("Undo pattern · Ctrl+Z / Cmd+Z")
                         .clicked()
                     {
+                        editing_history::set_scope(ui.ctx(), editing_history::Scope::Pattern);
                         self.step_history(selected, false);
                     }
                     if ui
-                        .add_enabled(redo_n > 0, egui::Button::new(format!("Redo ({redo_n})")))
-                        .on_hover_text("Ctrl+Y / Ctrl+Shift+Z")
+                        .add_enabled(redo_n > 0, egui::Button::new(redo_label))
+                        .on_hover_text("Redo pattern · Ctrl+Y / Ctrl+Shift+Z")
                         .clicked()
                     {
+                        editing_history::set_scope(ui.ctx(), editing_history::Scope::Pattern);
                         self.step_history(selected, true);
                     }
                     ui.separator();
@@ -2648,6 +2814,9 @@ impl eframe::App for LeviathanApp {
             self.send_audio(AudioCommand::SetLaneChannels(self.lane_mix.dsp_channels()));
         }
         self.sync_midi_target();
+        if !ctx.input(|i| i.pointer.any_down()) {
+            self.chain_history.finish();
+        }
         if self.audio.has_pending() {
             ctx.request_repaint();
         }
@@ -3003,6 +3172,218 @@ mod tests {
     }
 
     #[test]
+    fn capture_review_publishes_only_after_keep_and_discard_preserves_the_existing_take() {
+        let ctx = egui::Context::default();
+        let mut app = offline_app(&ctx);
+        app.offline_player = None;
+        let (tx, mut rx) = rtrb::RingBuffer::new(16);
+        app.audio = AudioControl::new(tx);
+        let original = Take::new(48_000, vec![[100, -300]; 16]).unwrap();
+        app.instruments.take = Some(original.clone());
+        for keep in [false, true] {
+            let candidate = Take::new(48_000, vec![[700, -900]; 16]).unwrap();
+            app.capture_review.arm(app.project_generation, leviathan_dsp::CaptureTap::Master, None, &app.instruments);
+            app.capture_review.finish(app.project_generation, candidate.clone()).unwrap();
+            assert!(rx.pop().is_err(), "recording alone does not install the candidate");
+            app.apply_capture_review(if keep { capture_review::Action::Keep } else { capture_review::Action::Discard });
+            if keep {
+                assert!(matches!(rx.pop(), Ok(AudioCommand::InstallTake(take)) if Arc::ptr_eq(&take, &candidate)));
+                assert!(Arc::ptr_eq(app.instruments.take.as_ref().unwrap(), &candidate));
+            } else {
+                assert!(Arc::ptr_eq(app.instruments.take.as_ref().unwrap(), &original));
+            }
+            assert!(matches!(rx.pop(), Ok(AudioCommand::StopAudition)));
+            assert!(rx.pop().is_err());
+        }
+    }
+
+    #[test]
+    fn history_shortcuts_follow_song_patch_and_tracker_without_crossing_scopes() {
+        for passes in [1, 2] {
+            let ctx = egui::Context::default();
+            ctx.options_mut(|options| options.max_passes = std::num::NonZeroUsize::new(passes).unwrap());
+            let mut app = offline_app(&ctx);
+            app.deck = Deck::Grid;
+            app.cursor.select(0, 0, SubColumn::Note, false);
+            let original_pattern = app.patterns[0].clone();
+            frame(&ctx, &mut app, Vec::new());
+            frame(&ctx, &mut app, Vec::new());
+            frame(&ctx, &mut app, tap(Key::Q, Modifiers::NONE));
+            let written = app.patterns[0].clone();
+            assert_ne!(written.lanes[0][0], original_pattern.lanes[0][0]);
+            frame(&ctx, &mut app, tap(Key::F7, Modifiers::NONE));
+            click_text(&ctx, &mut app, "Add 00");
+            assert_eq!(editing_history::scope(&ctx), editing_history::Scope::Song);
+            assert_eq!(app.chain.as_slice(), &[0]);
+            frame(&ctx, &mut app, tap(Key::Z, Modifiers::COMMAND));
+            assert!(app.chain.as_slice().is_empty());
+            assert_eq!(app.patterns[0].lanes, written.lanes);
+            frame(&ctx, &mut app, tap(Key::Z, Modifiers::COMMAND | Modifiers::SHIFT));
+            assert_eq!(app.chain.as_slice(), &[0]);
+            let header = format!("1 {}", app.lane_patches[0].machine.short_name());
+            click_text(&ctx, &mut app, &header);
+            assert_eq!(editing_history::scope(&ctx), editing_history::Scope::Pattern);
+            frame(&ctx, &mut app, tap(Key::Z, Modifiers::COMMAND));
+            assert!(app.patterns[0].lanes == original_pattern.lanes, "pattern undo restores the note");
+            assert_eq!(app.chain.as_slice(), &[0]);
+
+            frame(&ctx, &mut app, tap(Key::F8, Modifiers::NONE));
+            click_text(&ctx, &mut app, "Starter Patches");
+            click_text(&ctx, &mut app, "1 · OTIS × Séance Spectral Byte Feedback");
+            let loaded = app.patch_studio_ui.graph;
+            assert!(loaded.node_count > 0);
+            frame(&ctx, &mut app, tap(Key::Z, Modifiers::COMMAND));
+            assert_eq!(app.patch_studio_ui.graph.node_count, 0, "passes={passes}");
+            assert_eq!(app.patterns[0].lanes, original_pattern.lanes);
+            assert_eq!(app.chain.as_slice(), &[0]);
+            frame(&ctx, &mut app, tap(Key::Y, Modifiers::CTRL));
+            assert_eq!(app.patch_studio_ui.graph, loaded);
+
+            frame(&ctx, &mut app, tap(Key::S, Modifiers::COMMAND | Modifiers::SHIFT));
+            frame(&ctx, &mut app, vec![Event::Text("scratch-name.json".into())]);
+            frame(&ctx, &mut app, tap(Key::Z, Modifiers::COMMAND));
+            assert!(app.project_ui.dialog_open());
+            assert_eq!(app.patch_studio_ui.graph, loaded, "text entry keeps native undo");
+        }
+    }
+
+    #[test]
+    fn history_follows_real_pattern_edits_from_patch_and_song() {
+        let ctx = egui::Context::default();
+        let mut app = offline_app(&ctx);
+        app.cursor.select(0, 0, SubColumn::Note, false);
+        for _ in 0..3 { frame(&ctx, &mut app, Vec::new()); }
+        frame(&ctx, &mut app, tap(Key::F8, Modifiers::NONE));
+        click_text(&ctx, &mut app, "Active");
+        let patch = app.patch_studio_ui.graph;
+        assert_eq!(editing_history::scope(&ctx), editing_history::Scope::Patch);
+        let before = app.patterns[0].lanes[0][0];
+        click_text(&ctx, &mut app, "Air");
+        assert_ne!(app.patterns[0].lanes[0][0], before);
+        frame(&ctx, &mut app, tap(Key::Z, Modifiers::COMMAND));
+        assert_eq!(app.patterns[0].lanes[0][0], before);
+        assert_eq!(app.patch_studio_ui.graph, patch);
+
+        for owner in [Key::F7, Key::F8] {
+            frame(&ctx, &mut app, tap(owner, Modifiers::NONE));
+            let lane = app.cursor.lane;
+            let row = app.cursor.row;
+            let before = app.patterns[0].lanes[lane][row];
+            frame(&ctx, &mut app, tap(Key::Q, Modifiers::NONE));
+            assert_eq!(editing_history::scope(&ctx), editing_history::Scope::Pattern);
+            assert_ne!(app.patterns[0].lanes[lane][row], before);
+            frame(&ctx, &mut app, tap(Key::Z, Modifiers::COMMAND));
+            assert_eq!(app.patterns[0].lanes[lane][row], before);
+            assert_eq!(app.patch_studio_ui.graph, patch);
+        }
+    }
+
+    #[test]
+    fn history_restores_hybrid_preset_shader_but_leaves_unrelated_scene_edits() {
+        let ctx = egui::Context::default();
+        let mut app = offline_app(&ctx);
+        let original = project::CustomShader { name: "existing.wgsl".into(), wgsl: leviathan_gpu::FEEDBACK_SHADER_WGSL.into() };
+        app.viewport.restore_custom_shader(Some(original.clone()));
+        for _ in 0..3 { frame(&ctx, &mut app, Vec::new()); }
+        frame(&ctx, &mut app, tap(Key::F8, Modifiers::NONE));
+        click_text(&ctx, &mut app, "Starter Patches");
+        click_text(&ctx, &mut app, "6 · Chladni A/V Optical Feedback Loop");
+        let graph = app.patch_studio_ui.graph;
+        assert!(app.viewport.is_chladni_shader());
+        frame(&ctx, &mut app, tap(Key::Z, Modifiers::COMMAND));
+        assert_eq!(app.patch_studio_ui.graph.node_count, 0);
+        assert_eq!(app.viewport.custom_shader(), Some(&original));
+        frame(&ctx, &mut app, tap(Key::Y, Modifiers::CTRL));
+        assert_eq!(app.patch_studio_ui.graph, graph);
+        assert!(app.viewport.is_chladni_shader());
+        click_text(&ctx, &mut app, "Active");
+        assert!(!app.patch_studio_ui.graph.enabled);
+        let external = project::CustomShader { name: "scene-edit.wgsl".into(), ..original };
+        app.viewport.restore_custom_shader(Some(external.clone()));
+        frame(&ctx, &mut app, Vec::new());
+        frame(&ctx, &mut app, tap(Key::Z, Modifiers::COMMAND));
+        assert_eq!(app.patch_studio_ui.graph, graph);
+        assert_eq!(app.viewport.custom_shader(), Some(&external));
+        frame(&ctx, &mut app, tap(Key::Y, Modifiers::CTRL));
+        assert!(!app.patch_studio_ui.graph.enabled);
+        assert_eq!(app.viewport.custom_shader(), Some(&external));
+    }
+
+    #[test]
+    fn history_chain_entry_menu_moves_duplicates_and_keeps_shortcuts_inside_menu() {
+        use chain_edit::Edit;
+        let ctx = egui::Context::default();
+        let mut app = offline_app(&ctx);
+        app.apply_arrangement_action(&ctx, ArrangementAction::AddPattern { clone: true });
+        app.apply_chain_edit(&ctx, Edit::Insert { at: 0, pattern: 0 });
+        app.apply_chain_edit(&ctx, Edit::Insert { at: 1, pattern: 1 });
+        app.apply_chain_edit(&ctx, Edit::Overrides(0, leviathan_core::ChainOverrides { mute_mask: 5, transpose: 7 }));
+        let original = app.chain;
+        app.deck = Deck::Song;
+        for _ in 0..3 { frame(&ctx, &mut app, Vec::new()); }
+        click_text(&ctx, &mut app, "+7 st · 2 muted");
+        assert!(session_ui::song_menu_open(&ctx));
+        for (key, modifiers) in [(Key::F3, Modifiers::NONE), (Key::Space, Modifiers::NONE), (Key::Z, Modifiers::COMMAND)] {
+            frame(&ctx, &mut app, tap(key, modifiers));
+            assert_eq!(app.chain, original);
+            assert_eq!(app.deck, Deck::Song);
+            assert!(!app.playing);
+        }
+        click_text(&ctx, &mut app, "Move down");
+        assert_eq!(app.chain.as_slice(), &[1, 0]);
+        assert_eq!(app.chain.entry_overrides(1), original.entry_overrides(0));
+        click_text(&ctx, &mut app, "Undo chain");
+        assert_eq!(app.chain, original);
+        click_text(&ctx, &mut app, "+7 st · 2 muted");
+        click_text(&ctx, &mut app, "Duplicate entry");
+        assert_eq!(app.chain.as_slice(), &[0, 0, 1]);
+        assert_eq!(app.chain.entry_overrides(1), original.entry_overrides(0));
+    }
+
+    #[test]
+    fn chain_history_rejects_running_edits_and_recues_paused_structure() {
+        use chain_edit::Edit;
+        let ctx = egui::Context::default();
+        let mut app = offline_app(&ctx);
+        app.apply_arrangement_action(&ctx, ArrangementAction::AddPattern { clone: true });
+        app.apply_chain_edit(&ctx, Edit::Insert { at: 0, pattern: 0 });
+        app.apply_chain_edit(&ctx, Edit::Insert { at: 1, pattern: 1 });
+        app.apply_chain_edit(&ctx, Edit::Overrides(1, leviathan_core::ChainOverrides { mute_mask: 5, transpose: -7 }));
+        let before = app.chain;
+        app.set_playing(true);
+        let transport = app.latest_song;
+        app.apply_chain_edit(&ctx, Edit::Move { from: 0, to: 1 });
+        app.step_chain_history(editing_history::Action::Undo);
+        assert_eq!(app.chain, before);
+        assert_eq!(app.latest_song, transport);
+        app.set_playing(false);
+        app.apply_chain_edit(&ctx, Edit::Move { from: 1, to: 0 });
+        assert_eq!(app.chain.as_slice(), &[1, 0]);
+        assert_eq!(app.chain.entry_overrides(0), before.entry_overrides(1));
+        assert_eq!(app.latest_song.chain_entry, Some(0));
+        assert_eq!(app.latest_song.pattern, 1);
+        assert_eq!(app.transport_position.1, 0);
+        assert!(!app.playing);
+        app.step_chain_history(editing_history::Action::Undo);
+        assert_eq!(app.chain, before);
+        assert_eq!(app.latest_song.pattern, 0);
+        app.step_chain_history(editing_history::Action::Redo);
+        assert_eq!(app.latest_song.pattern, 1);
+        let saved = app.project_snapshot();
+        app.install_project(saved);
+        assert!(app.chain_history.undo_label().is_none(), "a loaded project starts a new history");
+        app.offline_player = None;
+        app.set_playing(true);
+        app.set_playing(false);
+        assert!(!app.playing && !app.chain_editable(), "the pause must be acknowledged first");
+        let waiting = app.chain;
+        app.apply_chain_edit(&ctx, Edit::Clear);
+        assert_eq!(app.chain, waiting);
+        app.applied_play_request = app.play_request;
+        assert!(app.chain_editable());
+    }
+
+    #[test]
     fn tracker_navigation_survives_startup_and_immediate_focus_acquisition() {
         for passes in [1, 2] {
             for clicked in [false, true] {
@@ -3124,6 +3505,75 @@ mod tests {
                 assert!(inspector.top() > last.bottom() + 80.0, "Inspector must be below the tracker");
             }
         }
+    }
+
+    #[test]
+    fn dragging_patch_nodes_saves_positions_without_sending_audio_graph_commands() {
+        use leviathan_dsp::patchbay::{PatchGraph, PatchModule, SeanceSlotConfig};
+        use leviathan_dsp::seance::FftSize;
+        let ctx = egui::Context::default();
+        let mut app = offline_app(&ctx);
+        let (tx, mut rx) = rtrb::RingBuffer::new(16);
+        app.audio = AudioControl::new(tx);
+        app.offline_player = None;
+        app.deck = Deck::Grid;
+        let mut graph = PatchGraph { node_count: 1, ..PatchGraph::default() };
+        graph.nodes[0].id = 1;
+        graph.nodes[0].pos = [260.0, 100.0];
+        graph.nodes[0].module = PatchModule::Seance {
+            size: FftSize::S2048, seed: 0, mix: 1.0,
+            slots: [SeanceSlotConfig::Off; 4],
+        };
+        assert!(graph.compile());
+        app.patch_studio_ui.graph = graph;
+        app.patch_studio_ui.layout = patch_studio_ui::PatchLayoutMode::RightSplit;
+        app.instruments.patch_studio = app.patch_studio_ui.snapshot();
+        let mut output = frame(&ctx, &mut app, Vec::new());
+        for _ in 0..3 { output = frame(&ctx, &mut app, Vec::new()); }
+        while rx.pop().is_ok() {}
+        let header = output.shapes.iter().find_map(|shape| match &shape.shape {
+            egui::Shape::Text(text) if text.galley.text() == "SEANCE #1" => {
+                Some(text.visual_bounding_rect().center())
+            }
+            _ => None,
+        }).expect("visible module header");
+        let pointer = |pos, pressed| Event::PointerButton {
+            pos, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE,
+        };
+        frame(&ctx, &mut app, vec![Event::PointerMoved(header), pointer(header, true)]);
+        let moved = header + egui::vec2(36.0, 12.0);
+        frame(&ctx, &mut app, vec![Event::PointerMoved(moved)]);
+        frame(&ctx, &mut app, vec![pointer(moved, false)]);
+        assert_ne!(app.patch_studio_ui.graph.nodes[0].pos, graph.nodes[0].pos);
+        assert_eq!(app.patch_studio_ui.graph.nodes[0].module, graph.nodes[0].module);
+        assert_eq!(app.instruments.patch_studio, app.patch_studio_ui.snapshot());
+        while let Ok(command) = rx.pop() {
+            assert!(!matches!(command, AudioCommand::SetPatchGraph(_)), "layout drag reached the audio graph");
+        }
+        let saved = project::decode(&project::encode(app.project_snapshot()).unwrap()).unwrap();
+        assert_eq!(saved.instruments.patch_studio.nodes[0].pos, app.patch_studio_ui.graph.nodes[0].pos);
+        let moved_position = app.patch_studio_ui.graph.nodes[0].pos;
+        for (key, modifiers, expected) in [
+            (Key::Z, Modifiers::COMMAND, graph.nodes[0].pos),
+            (Key::Y, Modifiers::CTRL, moved_position),
+        ] {
+            frame(&ctx, &mut app, tap(key, modifiers));
+            assert_eq!(app.patch_studio_ui.graph.nodes[0].pos, expected);
+            assert_eq!(app.instruments.patch_studio, app.patch_studio_ui.snapshot());
+            while let Ok(command) = rx.pop() {
+                assert!(!matches!(command, AudioCommand::SetPatchGraph(_)), "layout undo/redo reached the audio graph");
+            }
+        }
+
+        // A real graph edit still follows the ordinary command path.
+        click_text(&ctx, &mut app, "Active");
+        let installed = std::iter::from_fn(|| rx.pop().ok()).filter_map(|command| match command {
+            AudioCommand::SetPatchGraph(graph) => Some(graph),
+            _ => None,
+        }).collect::<Vec<_>>();
+        assert_eq!(installed.len(), 1);
+        assert!(!installed[0].enabled);
+        assert_eq!(installed[0].nodes[0].pos, app.patch_studio_ui.graph.nodes[0].pos);
     }
 
     fn click_text(ctx: &egui::Context, app: &mut LeviathanApp, label: &str) {
