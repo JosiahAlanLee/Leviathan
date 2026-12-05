@@ -1124,10 +1124,15 @@ impl LeviathanApp {
 
     fn draw_mixer_deck(&mut self, ui: &mut egui::Ui) {
         mixer_ui::draw(ui, &mut self.lane_mix, &self.lane_patches);
+        let lane = self.cursor.lane;
         ui.horizontal_wrapped(|ui| {
-            ui.label(format!("Lane {} insert", self.cursor.lane + 1));
-            self.splice_ui.button(ui,self.cursor.lane,&self.instruments.splice);
+            ui.label(format!("Lane {} insert", lane + 1));
+            self.splice_ui.button(ui, lane, &self.instruments.splice);
         });
+        if mixer_ui::draw_lane_insert(ui, lane, &mut self.instruments.lane_inserts[lane]) {
+            let insert = self.instruments.lane_inserts[lane];
+            self.send_audio(AudioCommand::SetLaneInsert { lane, insert });
+        }
         ui.separator();
         ui.horizontal(|ui| {
             ui.label("Master delay send");

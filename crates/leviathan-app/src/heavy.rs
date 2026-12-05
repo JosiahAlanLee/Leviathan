@@ -825,6 +825,7 @@ fn measure_reference_loudness(
     rack.set_voice_calibration(project.voice_calibration);
     rack.set_note_release_lanes(gates.release_lanes());
     rack.set_lane_sweeps(project.instruments.lane_sweeps);
+    rack.set_lane_inserts(project.instruments.lane_inserts);
     rack.set_release_spillover(project.instruments.release_spillover);
     rack.set_bbus_grit_lanes(project.instruments.bbus.grit_lanes());
     rack.set_otis_warm_tables(project.instruments.otis.warm_tables);
@@ -1822,6 +1823,10 @@ fn build_machine_voice(
     let machine = match machine {
         MachineKind::AnalogDrum => MachineKind::SubBass,
         MachineKind::DigitalWave => MachineKind::FourOpFm,
+        MachineKind::FmPercussion => MachineKind::ElectroPerc,
+        MachineKind::Ensemble => MachineKind::FourOpFm,
+        MachineKind::Bass => MachineKind::SubBass,
+        MachineKind::Sid => MachineKind::FourOpFm,
         other => other,
     };
 
@@ -3654,8 +3659,13 @@ fn build_machine_voice(
             patch.connect(vca, 0, out, 0);
             (unpack, out, None)
         }
-        MachineKind::AnalogDrum | MachineKind::DigitalWave => {
-            unreachable!("AnalogDrum and DigitalWave are remapped above")
+        MachineKind::AnalogDrum
+        | MachineKind::DigitalWave
+        | MachineKind::FmPercussion
+        | MachineKind::Ensemble
+        | MachineKind::Bass
+        | MachineKind::Sid => {
+            unreachable!("clean-room compact machines 18..23 are remapped above")
         }
     }
 }
@@ -5367,8 +5377,9 @@ mod tests {
 
     #[test]
     fn all_eighteen_machines_export_valid_pd_graphs() {
-        let stage = StagingDirectory::new(&std::env::temp_dir().join("leviathan-heavy-18m")).unwrap();
-        for chunk_idx in 0..3 {
+        let stage = StagingDirectory::new(&std::env::temp_dir().join("leviathan-heavy-24m")).unwrap();
+        let chunks = leviathan_dsp::MACHINE_COUNT / NUM_LANES;
+        for chunk_idx in 0..chunks {
             let mut project = sample_project();
             project.patterns.truncate(1);
             project.patterns[0] = Pattern {

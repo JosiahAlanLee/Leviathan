@@ -15,6 +15,7 @@ use leviathan_dsp::otis_kit::{
     FilterTaper, Lane as KitLane, Slot as KitSlot, VelocityCurve, MAX_FRAMES as MAX_KIT_FRAMES,
     CLASSIC_SLOTS, SLOTS,
 };
+use leviathan_dsp::lane_fx::{InsertKind, LaneInsert};
 use leviathan_dsp::optical_reader::{OpticalMode, OpticalParams};
 use leviathan_dsp::{default_lane_patches, echo, esp, BenderParams, DelayMode, LanePatch, LaneSweep, MachineKind};
 use leviathan_gpu::optical::{OpticalScanConfig, OpticalScanMode};
@@ -82,6 +83,7 @@ pub struct InstrumentSettings {
     pub extended_sampler: Option<Arc<ExtendedSampler>>,
     pub sampler_window: SamplerWindow,
     pub lane_sweeps: [Option<LaneSweep>; NUM_LANES],
+    pub lane_inserts: [LaneInsert; NUM_LANES],
     pub release_spillover: u8,
     pub heavy_calibration: bool,
 }
@@ -414,6 +416,8 @@ struct InstrumentFile {
     sampler_window: SamplerWindow,
     #[serde(skip_serializing_if = "lane_sweeps_empty")]
     lane_sweeps: [Option<StoredLaneSweep>; NUM_LANES],
+    #[serde(skip_serializing_if = "lane_inserts_default")]
+    lane_inserts: [StoredLaneInsert; NUM_LANES],
     #[serde(skip_serializing_if = "is_zero_mask")]
     release_spillover: u8,
     #[serde(skip_serializing_if = "is_false")]
@@ -441,6 +445,7 @@ impl InstrumentFile {
             && self.extended_sampler.is_none()
             && sampler_window_off(&self.sampler_window)
             && lane_sweeps_empty(&self.lane_sweeps)
+            && lane_inserts_default(&self.lane_inserts)
             && is_zero_mask(&self.release_spillover)
             && !self.heavy_calibration
     }
@@ -466,6 +471,34 @@ struct StoredLaneSweep(#[serde(with = "LaneSweepDef")] LaneSweep);
 
 fn lane_sweeps_empty(sweeps: &[Option<StoredLaneSweep>; NUM_LANES]) -> bool {
     sweeps.iter().all(Option::is_none)
+}
+
+#[derive(Clone, Copy, Serialize, Deserialize)]
+#[serde(remote = "InsertKind", rename_all = "snake_case")]
+enum InsertKindDef {
+    Off,
+    Chorus,
+    Phaser,
+    RingMod,
+}
+
+#[derive(Clone, Copy, Serialize, Deserialize)]
+#[serde(remote = "LaneInsert")]
+struct LaneInsertDef {
+    #[serde(with = "InsertKindDef")]
+    kind: InsertKind,
+    mix: f32,
+    rate: f32,
+    depth: f32,
+    tone: f32,
+}
+
+#[derive(Clone, Copy, Default, Serialize, Deserialize)]
+#[serde(transparent)]
+struct StoredLaneInsert(#[serde(with = "LaneInsertDef")] LaneInsert);
+
+fn lane_inserts_default(inserts: &[StoredLaneInsert; NUM_LANES]) -> bool {
+    inserts.iter().all(|slot| slot.0.is_default())
 }
 
 fn is_zero_mask(mask: &u8) -> bool { *mask == 0 }
@@ -912,6 +945,10 @@ impl ProjectFile {
         if lane_sweeps.iter().flatten().any(|sweep| !sweep.is_valid()) {
             return Err("Invalid lane sweep period, cutoff or level".into());
         }
+        let lane_inserts = self.instruments.lane_inserts.map(|stored| stored.0);
+        if lane_inserts.iter().any(|insert| !insert.is_valid()) {
+            return Err("Invalid lane FX insert settings".into());
+        }
         let mut lane_patches = default_lane_patches();
         if let Some(stored) = &self.lane_patches {
             for (patch, stored) in lane_patches.iter_mut().zip(stored) {
@@ -994,6 +1031,7 @@ impl ProjectFile {
                 extended_sampler: self.instruments.extended_sampler.map(ExtendedSamplerFile::decode).transpose()?,
                 sampler_window: self.instruments.sampler_window,
                 lane_sweeps,
+                lane_inserts,
                 release_spillover: self.instruments.release_spillover,
                 heavy_calibration: self.instruments.heavy_calibration,
             },
@@ -1199,6 +1237,7 @@ pub fn encode(project: Project) -> Result<Vec<u8>, String> {
             extended_sampler: project.instruments.extended_sampler.as_deref().map(ExtendedSamplerFile::from),
             sampler_window: project.instruments.sampler_window,
             lane_sweeps: project.instruments.lane_sweeps.map(|slot| slot.map(StoredLaneSweep)),
+            lane_inserts: project.instruments.lane_inserts.map(StoredLaneInsert),
             release_spillover: project.instruments.release_spillover,
             heavy_calibration: project.instruments.heavy_calibration,
         },
@@ -1950,6 +1989,32 @@ mod tests {
 
         json["instruments"]["optical_reader"]["scan_hz"] = serde_json::json!(9999.0);
         assert!(project_error(&json).contains("optical"));
+
+        let mut custom_inserts = [LaneInsert::default(); NUM_LANES];
+        custom_inserts[0] = LaneInsert {
+            kind: InsertKind::Chorus,
+            mix: 0.65,
+            rate: 0.35,
+            depth: 0.7,
+            tone: 0.5,
+        };
+        custom_inserts[2] = LaneInsert {
+            kind: InsertKind::RingMod,
+            mix: 0.4,
+            rate: 0.25,
+            depth: 0.5,
+            tone: 0.8,
+        };
+        let mut with_inserts = make(OpticalReaderSettings::default());
+        with_inserts.instruments.lane_inserts = custom_inserts;
+        save(&path, with_inserts).unwrap();
+        let restored = load(&path).unwrap();
+        assert_eq!(restored.instruments.lane_inserts, custom_inserts);
+
+        let mut bad_json: serde_json::Value =
+            serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        bad_json["instruments"]["lane_inserts"][0]["mix"] = serde_json::json!(2.5);
+        assert!(project_error(&bad_json).contains("insert"));
 
         let _ = fs::remove_file(&path);
     }

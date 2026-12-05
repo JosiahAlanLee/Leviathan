@@ -113,3 +113,50 @@ principles:
 
 Zero source code, expressions, or algorithms were copied or translated from
 `hydrapy` (AGPL-3.0) or `VCV Rack` (GPL-3.0).
+
+## FmPercussion and Ensemble voices
+
+`crates/leviathan-dsp/src/fm_perc.rs` and
+`crates/leviathan-dsp/src/ensemble.rs` are original clean-room voices added as
+compact machines 20 and 21. `FmPercussion` is assembled from a two-operator
+phase-modulation drum with separate carrier-pitch and modulation-index
+envelopes, a noise click and a saturating output stage. `Ensemble` is assembled
+from three detuned oscillators whose spread is swept by a slow chorus LFO, a
+selectable waveform, a lowpass and a saturating output stage.
+
+No code, tables or samples are copied or translated from the Machinemodule or
+Monomodule Rack plugins, the dsp56300 / Machinemodule / Monomodule emulator
+cores, HydraPy, VCV Rack, or any Elektron firmware. These voices use Leviathan's
+own compact machine IDs and original names; no Elektron product or machine names
+appear in the code, UI or saved projects. They are not parity models of any
+specific instrument, and no hardware comparison has established sample parity.
+
+## Bass voice and lane insert effects
+
+`crates/leviathan-dsp/src/bass.rs` (compact machine 22) and
+`crates/leviathan-dsp/src/lane_fx.rs` (per-lane chorus, phaser and ring-mod
+inserts) are original clean-room implementations. The bass is a selectable
+waveform oscillator with a detuned twin and sub octave through a resonant,
+envelope-swept lowpass and a saturating output stage. The inserts are a short
+modulated-delay chorus, a four-stage one-pole-allpass phaser, and an oscillator
+ring mod.
+
+No code, tables or samples are copied or translated from the Machinemodule or
+Monomodule Rack plugins, the dsp56300 / Machinemodule / Monomodule emulator
+cores, HydraPy, VCV Rack, or any Elektron firmware. These voices use Leviathan's
+own compact machine IDs and original names; no Elektron product or machine names
+appear in the code, UI or saved projects. They are not parity models of any
+specific instrument, and no hardware comparison has established sample parity.
+
+## SID voice
+
+`crates/leviathan-dsp/src/sid.rs` (compact machine 23) is an original clean-room
+single-channel SID-style voice: a 24-bit phase accumulator drives a 12-bit
+triangle/saw/pulse generator and the documented 23-bit noise LFSR, with ring
+modulation against a fixed 2:1 source, an attack/decay/sustain/release envelope
+and a multimode filter. It is written from the MOS 6581/8580 chip's documented
+behavior and public knowledge; no code is copied or translated from reSID or any
+other GPL or emulator source, and the combined-waveform bits are approximated
+with blends rather than the chip's analog DAC table. It is a behavioral model,
+not an analog-accurate emulation, and no sample parity with the chip has been
+established.

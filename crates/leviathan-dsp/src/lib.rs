@@ -28,6 +28,7 @@ pub mod jungle_sampler;
 pub mod esp;
 pub mod echo;
 mod fs77;
+pub mod lane_fx;
 mod master;
 mod otis;
 pub mod otis_kit;
@@ -35,6 +36,10 @@ mod oversample;
 mod otis_twin;
 mod analog_drum;
 mod digital_wave;
+mod fm_perc;
+mod ensemble;
+mod bass;
+mod sid;
 mod perc;
 pub mod bessel_membrane;
 pub mod beater_impulse;
@@ -69,6 +74,7 @@ pub use sweep::LaneSweep;
 
 pub use bbus::{ByteBusReceiver, ByteBusSource};
 pub use bender::{BenderParams, BENDER_MAX_SHIFT_HZ};
+pub use lane_fx::{InsertKind, LaneInsert};
 pub use captured::{CaptureSample, CaptureSamples, CaptureTap};
 pub use master::{DelayMode, MasterPeaks, StereoDelay};
 pub use otis::transwave_frame;
@@ -78,7 +84,7 @@ pub use spec::{
     DEFAULT_LANE_PATCHES, MACHINE_SPECS,
 };
 
-pub const MACHINE_COUNT: usize = 20;
+pub const MACHINE_COUNT: usize = 24;
 pub const ALL_LANES_AUDIBLE: u8 = (1 << NUM_LANES) - 1;
 const NOTE_RELEASE_SECONDS: f32 = 0.004;
 
@@ -180,6 +186,10 @@ pub enum MachineKind {
     OtisKit = 17,
     AnalogDrum = 18,
     DigitalWave = 19,
+    FmPercussion = 20,
+    Ensemble = 21,
+    Bass = 22,
+    Sid = 23,
 }
 
 impl MachineKind {
@@ -216,6 +226,10 @@ impl MachineKind {
         Self::OtisKit,
         Self::AnalogDrum,
         Self::DigitalWave,
+        Self::FmPercussion,
+        Self::Ensemble,
+        Self::Bass,
+        Self::Sid,
     ];
 
     pub const fn from_id(id: usize) -> Self {
@@ -246,6 +260,10 @@ impl MachineKind {
                 | Self::OtisKit
                 | Self::AnalogDrum
                 | Self::DigitalWave
+                | Self::FmPercussion
+                | Self::Ensemble
+                | Self::Bass
+                | Self::Sid
         )
     }
 
@@ -693,6 +711,10 @@ struct VoiceState {
     fs77: fs77::Voice,
     analog_drum: analog_drum::Voice,
     digital_wave: digital_wave::Voice,
+    fm_perc: fm_perc::Voice,
+    ensemble: ensemble::Voice,
+    bass: bass::Voice,
+    sid: sid::Voice,
     active_machine: Option<MachineKind>,
     note_pitch: f32,
     note_lock: SoundLock,
@@ -741,6 +763,10 @@ impl Default for VoiceState {
             fs77: fs77::Voice::default(),
             analog_drum: analog_drum::Voice::default(),
             digital_wave: digital_wave::Voice::default(),
+            fm_perc: fm_perc::Voice::default(),
+            ensemble: ensemble::Voice::default(),
+            bass: bass::Voice::default(),
+            sid: sid::Voice::default(),
             active_machine: None,
             note_pitch: 0.0,
             note_lock: SoundLock::default(),
@@ -775,6 +801,10 @@ impl VoiceState {
         self.fs77 = fs77::Voice::default();
         self.analog_drum = analog_drum::Voice::default();
         self.digital_wave = digital_wave::Voice::default();
+        self.fm_perc = fm_perc::Voice::default();
+        self.ensemble = ensemble::Voice::default();
+        self.bass = bass::Voice::default();
+        self.sid = sid::Voice::default();
         self.active_machine = None;
     }
 
@@ -917,6 +947,18 @@ impl VoiceState {
                 }
                 MachineKind::DigitalWave => {
                     self.digital_wave.step(hz, sample_rate, gate, trigger, &params, &mut self.rng)
+                }
+                MachineKind::FmPercussion => {
+                    self.fm_perc.step(hz, sample_rate, trigger, &params, &mut self.rng)
+                }
+                MachineKind::Ensemble => {
+                    self.ensemble.step(hz, sample_rate, gate, trigger, &params, &mut self.rng)
+                }
+                MachineKind::Bass => {
+                    self.bass.step(hz, sample_rate, gate, trigger, &params, &mut self.rng)
+                }
+                MachineKind::Sid => {
+                    self.sid.step(hz, sample_rate, gate, trigger, &params, &mut self.rng)
                 }
                 _ => 0.0,
             };
@@ -1339,12 +1381,15 @@ pub struct SynthRack {
     kit_voices: [otis_kit::Voice; NUM_LANES],
     kit_lanes: [otis_kit::Lane; NUM_LANES],
     kit_bytebus: bool,
+    lane_inserts: [LaneInsert; NUM_LANES],
+    insert_fx: [lane_fx::InsertFx; NUM_LANES],
 }
 
 // Leave stack headroom for worker initialization and Windows test threads.
 // Rate-scaled compact membrane delay storage brings the rack to 262,256 bytes
-// on 64-bit targets; keep a bounded 258 KiB budget instead of reducing its rate range.
-const _: () = assert!(core::mem::size_of::<SynthRack>() < 264_192);
+// on 64-bit targets; the per-lane insert effects add their short chorus delay
+// pool on top. Keep a bounded 266 KiB budget instead of reducing its rate range.
+const _: () = assert!(core::mem::size_of::<SynthRack>() < 272_384);
 
 impl SynthRack {
     pub fn new(sample_rate: f32) -> Self {
@@ -1383,6 +1428,8 @@ impl SynthRack {
             kit_voices: Default::default(),
             kit_lanes: [otis_kit::Lane::default(); NUM_LANES],
             kit_bytebus: false,
+            lane_inserts: [LaneInsert::default(); NUM_LANES],
+            insert_fx: Default::default(),
         }
     }
     pub fn lane_patches(&self) -> &[LanePatch; NUM_LANES] {
@@ -1407,6 +1454,22 @@ impl SynthRack {
         for (lane, patch) in patches.into_iter().enumerate() {
             self.set_lane_patch(lane, patch);
         }
+    }
+
+    pub fn set_lane_insert(&mut self, lane: usize, insert: LaneInsert) {
+        if lane < NUM_LANES {
+            self.lane_inserts[lane] = insert.sanitized();
+        }
+    }
+
+    pub fn set_lane_inserts(&mut self, inserts: [LaneInsert; NUM_LANES]) {
+        for (lane, insert) in inserts.into_iter().enumerate() {
+            self.lane_inserts[lane] = insert.sanitized();
+        }
+    }
+
+    pub fn lane_inserts(&self) -> &[LaneInsert; NUM_LANES] {
+        &self.lane_inserts
     }
 
     fn fresh_voices(
@@ -1440,6 +1503,7 @@ impl SynthRack {
         for epoch in &mut self.splice_epochs { *epoch = epoch.wrapping_add(1); }
         self.splice_note_cvs = [None; NUM_LANES];
         self.kit_voices = Default::default();
+        self.insert_fx = Default::default();
     }
 
     /// Opt-in bank-sampler processing; default is exactly the classic path.
@@ -2100,7 +2164,8 @@ impl SynthRack {
                 }
             }
 
-            lane_pre_fader[lane] = voice;
+            let insert = self.lane_inserts[lane];
+            lane_pre_fader[lane] = self.insert_fx[lane].step(voice, insert, self.sample_rate);
 
             // Keep the voice running under the mute so it resumes at the same phase.
             v.output_gain = slew(
