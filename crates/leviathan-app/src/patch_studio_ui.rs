@@ -25,7 +25,9 @@ use leviathan_dsp::patchbay::{
 };
 use leviathan_dsp::seance::{CrossMode, FftSize, MAX_FREEZE_SLOTS};
 use serde::{Deserialize, Serialize};
-use crate::ans_ui::{draw_ans_editor, paint_mini_ans_oled, StoredAns};
+use crate::ans_ui::{
+    draw_ans_editor, draw_kb3_editor, paint_mini_ans_oled, paint_mini_kb3_oled, StoredAns,
+};
 use crate::dual_av_osc_ui::{
     draw_dual_av_osc_editor, paint_mini_chladni_oled, StoredDualAvOsc,
 };
@@ -495,6 +497,14 @@ pub enum StoredModule {
     MurzinAns {
         params: StoredAns,
     },
+    K2600Kb3 {
+        drawbars: [u8; 9],
+        percussion: bool,
+        percussion_high: bool,
+        percussion_fast: bool,
+        keyclick: u8,
+        gain: f32,
+    },
 }
 
 fn enc_clk(s: ClockSource) -> u8 {
@@ -911,6 +921,21 @@ impl From<PatchModule> for StoredModule {
             PatchModule::MurzinAns { params } => Self::MurzinAns {
                 params: params.into(),
             },
+            PatchModule::K2600Kb3 {
+                drawbars,
+                percussion,
+                percussion_high,
+                percussion_fast,
+                keyclick,
+                gain,
+            } => Self::K2600Kb3 {
+                drawbars,
+                percussion,
+                percussion_high,
+                percussion_fast,
+                keyclick,
+                gain,
+            },
         }
     }
 }
@@ -1308,6 +1333,21 @@ impl From<StoredModule> for PatchModule {
             },
             StoredModule::MurzinAns { params } => Self::MurzinAns {
                 params: params.into(),
+            },
+            StoredModule::K2600Kb3 {
+                drawbars,
+                percussion,
+                percussion_high,
+                percussion_fast,
+                keyclick,
+                gain,
+            } => Self::K2600Kb3 {
+                drawbars,
+                percussion,
+                percussion_high,
+                percussion_fast,
+                keyclick,
+                gain,
             },
         }
     }
@@ -2154,6 +2194,20 @@ impl PatchStudioUi {
                     ui.close_menu();
                 }
                 if ui
+                    .button("K2600 KB3 Tonewheel Organ (79 Wheels)")
+                    .clicked()
+                {
+                    actions.graph_changed |= self.add_module(PatchModule::K2600Kb3 {
+                        drawbars: [8, 0, 8, 6, 0, 4, 0, 5, 7],
+                        percussion: true,
+                        percussion_high: true,
+                        percussion_fast: false,
+                        keyclick: 44,
+                        gain: 0.95,
+                    });
+                    ui.close_menu();
+                }
+                if ui
                     .button("Otis Capture (Beat-Loop -> OtisKit Slot)")
                     .clicked()
                 {
@@ -2268,6 +2322,17 @@ impl PatchStudioUi {
                 }
                 if ui.button("7 · Coil ANS Photosynth × Chladni Loop").clicked() {
                     self.graph = PatchGraph::preset_ans_chladni_optical_loop();
+                    self.selected_node = Some(2);
+                    self.pending_wire = None;
+                    self.canvas_action = CanvasAction::Fit;
+                    actions.graph_changed = true;
+                    if !self.av_state.chladni_shader_active {
+                        actions.toggle_chladni_shader = true;
+                    }
+                    ui.close_menu();
+                }
+                if ui.button("8 · Twin Tonewheels: K2600 KB3 × Murzin ANS").clicked() {
+                    self.graph = PatchGraph::preset_twin_tonewheels_kb3_ans();
                     self.selected_node = Some(2);
                     self.pending_wire = None;
                     self.canvas_action = CanvasAction::Fit;
@@ -3084,6 +3149,9 @@ impl PatchStudioUi {
             PatchModule::MurzinAns { params } => {
                 paint_mini_ans_oled(painter, rect, params, bus_word);
             }
+            PatchModule::K2600Kb3 { drawbars, percussion, .. } => {
+                paint_mini_kb3_oled(painter, rect, drawbars, *percussion);
+            }
             _ => {
                 let has_bus = bus_word.is_some()
                     || def.module.input_ports().iter().any(|(_, k)| *k == SignalKind::ByteBus)
@@ -3684,6 +3752,9 @@ impl PatchStudioUi {
             }
             PatchModule::MurzinAns { .. } => {
                 ui.small("1957 Soviet ANS optical synthesizer (72 pure-sine tracks). Scratch glowing filaments on the mastic glass plate, or patch Field Bus / Lamp In to shutter partials optically.");
+            }
+            PatchModule::K2600Kb3 { .. } => {
+                ui.small("Kurzweil K2600 KB3 79-wheel electromagnetic tonewheel organ. Patch Field Bus from ANS or GPU Probe to pull upper drawbars optically.");
             }
             PatchModule::CrtSpeaker {
                 model: CrtModel::Bedroom13Inch,
@@ -4501,6 +4572,26 @@ impl PatchStudioUi {
             PatchModule::MurzinAns { params } => {
                 let time = ui.input(|i| i.time);
                 if draw_ans_editor(ui, def.id, params, telemetry.node_bus_words[ni], time) {
+                    changed = true;
+                }
+            }
+            PatchModule::K2600Kb3 {
+                drawbars,
+                percussion,
+                percussion_high,
+                percussion_fast,
+                keyclick,
+                gain,
+            } => {
+                if draw_kb3_editor(
+                    ui,
+                    drawbars,
+                    percussion,
+                    percussion_high,
+                    percussion_fast,
+                    keyclick,
+                    gain,
+                ) {
                     changed = true;
                 }
             }

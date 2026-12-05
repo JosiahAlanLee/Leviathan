@@ -575,6 +575,129 @@ pub fn paint_mini_ans_oled(
     );
 }
 
+const KB3_LABELS: [&str; 9] = ["16'", "5⅓'", "8'", "4'", "2⅔'", "2'", "1⅗'", "1⅓'", "1'"];
+
+fn kb3_drawbar_color(idx: usize) -> Color32 {
+    match idx {
+        0 | 1 => Color32::from_rgb(184, 118, 68), // brown sub-octave drawbars
+        2 | 3 | 5 | 8 => Color32::from_rgb(226, 222, 210), // ivory octave drawbars
+        _ => Color32::from_rgb(112, 138, 162),    // slate/black mutation drawbars
+    }
+}
+
+/// Miniature 9-drawbar OLED for `K2600Kb3` module faceplates.
+pub fn paint_mini_kb3_oled(painter: &egui::Painter, rect: Rect, drawbars: &[u8; 9], percussion: bool) {
+    let x0 = rect.left() + 6.0;
+    let bar_w = 6.0_f32;
+    let gap = 2.5_f32;
+    let top = rect.top() + 3.0;
+    let max_h = (rect.height() - 6.0).max(8.0);
+    for (i, &stop) in drawbars.iter().enumerate() {
+        let bx = x0 + i as f32 * (bar_w + gap);
+        let h = ((f32::from(stop.min(8)) / 8.0) * max_h).max(1.5);
+        let col = kb3_drawbar_color(i);
+        painter.rect_filled(
+            Rect::from_min_size(Pos2::new(bx, top), egui::vec2(bar_w, h)),
+            1.0,
+            col,
+        );
+    }
+    painter.text(
+        Pos2::new(x0 + 9.0 * (bar_w + gap) + 6.0, rect.center().y),
+        egui::Align2::LEFT_CENTER,
+        if percussion { "79W PERC" } else { "79W ORGAN" },
+        FontId::monospace(8.4),
+        ui_style::ACCENT_AMBER,
+    );
+}
+
+/// Hardware-studio 9-drawbar inspector for Kurzweil K2600 KB3 Electromagnetic Tonewheel Organ.
+pub fn draw_kb3_editor(
+    ui: &mut egui::Ui,
+    drawbars: &mut [u8; 9],
+    percussion: &mut bool,
+    percussion_high: &mut bool,
+    percussion_fast: &mut bool,
+    keyclick: &mut u8,
+    gain: &mut f32,
+) -> bool {
+    let mut changed = false;
+    ui.horizontal_wrapped(|ui| {
+        ui.label(egui::RichText::new("Registrations").small().color(ui_style::TEXT_MUTED));
+        for (name, bars, perc, hi, fast) in [
+            ("Coil Ghost", [8, 0, 8, 6, 0, 4, 0, 5, 7], true, true, false),
+            ("Cathedral Full", [8, 8, 8, 8, 8, 8, 8, 8, 8], false, false, true),
+            ("Jazz 888", [8, 8, 8, 0, 0, 0, 0, 0, 0], true, false, true),
+            ("Glass Flute", [0, 0, 8, 8, 0, 4, 0, 2, 0], true, true, true),
+            ("Sub Pedal", [8, 4, 6, 0, 0, 0, 0, 0, 2], false, false, false),
+        ] {
+            if ui.button(name).clicked() {
+                *drawbars = bars;
+                *percussion = perc;
+                *percussion_high = hi;
+                *percussion_fast = fast;
+                changed = true;
+            }
+        }
+    });
+
+    audio_widgets::section_card(ui, "K2600 KB3 Tonewheel Drawbars (79 Wheels)", ui_style::ACCENT_AMBER, |ui| {
+        ui.columns(9, |cols| {
+            for i in 0..9 {
+                let col = kb3_drawbar_color(i);
+                cols[i].vertical_centered(|ui| {
+                    ui.label(egui::RichText::new(KB3_LABELS[i]).monospace().size(9.5).color(ui_style::TEXT_MUTED));
+                    let (rect, resp) = ui.allocate_exact_size(egui::vec2(18.0, 68.0), Sense::click_and_drag());
+                    if resp.clicked() || resp.dragged() {
+                        if let Some(p) = resp.interact_pointer_pos() {
+                            let norm = ((p.y - rect.top()) / rect.height()).clamp(0.0, 1.0);
+                            let next = (norm * 8.0).round() as u8;
+                            if next != drawbars[i] {
+                                drawbars[i] = next;
+                                changed = true;
+                            }
+                        }
+                    }
+                    let painter = ui.painter_at(rect);
+                    painter.rect_filled(rect, 2.0, ui_style::BG_WELL);
+                    let pull_h = (f32::from(drawbars[i].min(8)) / 8.0) * (rect.height() - 10.0) + 8.0;
+                    let shaft = Rect::from_min_size(Pos2::new(rect.left() + 5.0, rect.top() + 1.0), egui::vec2(8.0, pull_h - 6.0));
+                    painter.rect_filled(shaft, 1.0, Color32::from_rgb(76, 84, 94));
+                    let cap = Rect::from_min_size(Pos2::new(rect.left() + 2.0, rect.top() + pull_h - 8.0), egui::vec2(14.0, 9.0));
+                    painter.rect_filled(cap, 2.0, col);
+                    painter.rect_stroke(rect, 2.0, Stroke::new(1.0_f32, ui_style::BORDER_SUBTLE), StrokeKind::Inside);
+                    ui.label(egui::RichText::new(format!("{}", drawbars[i])).monospace().size(10.0).color(ui_style::TEXT_PRIMARY));
+                });
+            }
+        });
+        ui.add_space(4.0);
+        ui.horizontal_wrapped(|ui| {
+            if audio_widgets::accent_button(ui, "Percussion", *percussion, ui_style::ACCENT_AMBER_BG, ui_style::ACCENT_AMBER, Color32::WHITE).clicked() {
+                *percussion = !*percussion;
+                changed = true;
+            }
+            if audio_widgets::accent_button(ui, if *percussion_high { "3rd Harm" } else { "2nd Harm" }, *percussion_high, ui_style::ACCENT_CYAN_DIM, ui_style::ACCENT_CYAN, Color32::WHITE).clicked() {
+                *percussion_high = !*percussion_high;
+                changed = true;
+            }
+            if audio_widgets::accent_button(ui, if *percussion_fast { "Fast Decay" } else { "Slow Decay" }, *percussion_fast, ui_style::ACCENT_CYAN_DIM, ui_style::ACCENT_CYAN, Color32::WHITE).clicked() {
+                *percussion_fast = !*percussion_fast;
+                changed = true;
+            }
+            let mut kc = f32::from(*keyclick);
+            if ui.add(egui::Slider::new(&mut kc, 0.0..=127.0).fixed_decimals(0).text("Keyclick")).changed() {
+                *keyclick = kc.round() as u8;
+                changed = true;
+            }
+            if ui.add(egui::Slider::new(gain, 0.1..=2.0).text("Gain")).changed() {
+                changed = true;
+            }
+        });
+    });
+
+    changed
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
