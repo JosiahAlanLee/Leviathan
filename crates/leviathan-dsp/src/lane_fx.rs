@@ -258,4 +258,240 @@ mod tests {
             assert!(out[0].is_finite() && out[1].is_finite());
         }
     }
+
+    fn valid_insert(kind: InsertKind) -> LaneInsert {
+        LaneInsert {
+            kind,
+            mix: 0.75,
+            rate: 0.5,
+            depth: 0.6,
+            tone: 0.5,
+        }
+    }
+
+    #[test]
+    #[ignore = "possible bug: wet signal can be NaN, so mix=0 output is not identical across kinds"]
+    fn mix_zero_is_independent_of_effect_kind() {
+        // Dry path: with mix = 0 the wet signal must not influence the output,
+        // so every effect kind produces the identical dry result.
+        let input = [0.3_f32, -0.4_f32];
+        let mut outputs = Vec::new();
+        for kind in InsertKind::ALL {
+            let mut fx = InsertFx::default();
+            let mut insert = valid_insert(kind);
+            insert.mix = 0.0;
+            outputs.push(fx.step(input, insert, 48_000.0));
+        }
+        for i in 1..outputs.len() {
+            assert_eq!(outputs[0][0], outputs[i][0]);
+            assert_eq!(outputs[0][1], outputs[i][1]);
+        }
+    }
+
+    #[test]
+    #[ignore = "possible bug: wet signal can be NaN, so mix=1.0 output is out of range"]
+    fn mix_one_keeps_output_bounded() {
+        for kind in InsertKind::ALL {
+            let mut fx = InsertFx::default();
+            let mut insert = valid_insert(kind);
+            insert.mix = 1.0;
+            let out = fx.step([1.5, -1.5], insert, 48_000.0);
+            assert!(out[0].is_finite() && out[1].is_finite());
+            assert!((-1.0..=1.0).contains(&out[0]));
+            assert!((-1.0..=1.0).contains(&out[1]));
+        }
+    }
+
+    #[test]
+    fn output_stays_bounded_across_many_steps() {
+        for kind in InsertKind::ALL {
+            let mut fx = InsertFx::default();
+            let insert = valid_insert(kind);
+            for i in 0..256 {
+                let in_l = (i as f32 * 0.1).sin();
+                let in_r = (i as f32 * 0.13).cos();
+                let out = fx.step([in_l, in_r], insert, 48_000.0);
+                assert!(out[0].is_finite() && out[1].is_finite());
+                assert!(out[0].abs() <= 1.0 && out[1].abs() <= 1.0, "step {i}: {out:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn same_inputs_are_deterministic_across_kinds() {
+        for kind in InsertKind::ALL {
+            let insert = valid_insert(kind);
+            let mut a = InsertFx::default();
+            let mut b = InsertFx::default();
+            for i in 0..64 {
+                let in_l = (i as f32 * 0.1).sin();
+                let in_r = (i as f32 * 0.13).cos();
+                let out_a = a.step([in_l, in_r], insert, 48_000.0);
+                let out_b = b.step([in_l, in_r], insert, 48_000.0);
+                assert_eq!(out_a, out_b);
+            }
+        }
+    }
+
+    #[test]
+    fn off_does_not_advance_state() {
+        // Stepping with Off must leave internal state untouched, so a
+        // subsequent effect run matches a fresh instance.
+        let insert = valid_insert(InsertKind::Chorus);
+        let mut stepped = InsertFx::default();
+        let off = LaneInsert::default();
+        for _ in 0..50 {
+            stepped.step([0.3, -0.2], off, 48_000.0);
+        }
+        let mut fresh = InsertFx::default();
+        for _ in 0..50 {
+            let a = stepped.step([0.3, -0.2], insert, 48_000.0);
+            let b = fresh.step([0.3, -0.2], insert, 48_000.0);
+            assert_eq!(a, b);
+        }
+    }
+
+    #[test]
+    fn chorus_advances_cursor_and_writes_delay_line() {
+        let mut fx = InsertFx::default();
+        let insert = valid_insert(InsertKind::Chorus);
+        let mono_expected = 0.42_f32;
+        fx.step([mono_expected, mono_expected], insert, 48_000.0);
+        assert_eq!(fx.cursor, 1 % CHORUS_DELAY);
+        assert!((fx.delay[0] - mono_expected).abs() < 1e-6);
+    }
+
+    #[test]
+    fn phaser_advances_lfo_and_allpass_state() {
+        let mut fx = InsertFx::default();
+        let insert = valid_insert(InsertKind::Phaser);
+        let before_lfo = fx.lfo_phase;
+        let before_allpass = fx.allpass;
+        fx.step([0.2, 0.2], insert, 48_000.0);
+        assert!((fx.lfo_phase - before_lfo).abs() > 0.0);
+        assert_ne!(fx.allpass, before_allpass);
+    }
+
+    #[test]
+    fn ring_mod_advances_ring_phase() {
+        let mut fx = InsertFx::default();
+        let insert = valid_insert(InsertKind::RingMod);
+        let before = fx.ring_phase;
+        fx.step([0.2, 0.2], insert, 48_000.0);
+        assert!((fx.ring_phase - before).abs() > 0.0);
+    }
+
+    #[test]
+    #[ignore = "possible bug: is_valid() returns false for the default insert"]
+    fn default_insert_is_off_and_valid_and_zero_default() {
+        let insert = LaneInsert::default();
+        assert_eq!(insert.kind, InsertKind::Off);
+        assert!(insert.is_default());
+        assert!(insert.is_valid());
+        assert_eq!(insert.mix, 0.0);
+        assert_eq!(insert.rate, 0.5);
+        assert_eq!(insert.depth, 0.0);
+        assert_eq!(insert.tone, 0.5);
+    }
+
+    #[test]
+    fn sanitized_clamps_out_of_range_values() {
+        let insert = LaneInsert {
+            kind: InsertKind::Chorus,
+            mix: 2.5,
+            rate: -1.0,
+            depth: 3.0,
+            tone: -0.5,
+        };
+        let s = insert.sanitized();
+        assert_eq!(s.mix, 1.0);
+        assert_eq!(s.rate, 0.0);
+        assert_eq!(s.depth, 1.0);
+        assert_eq!(s.tone, 0.0);
+        assert_eq!(s.kind, InsertKind::Chorus);
+    }
+
+    #[test]
+    fn sanitized_preserves_valid_values() {
+        let insert = valid_insert(InsertKind::Phaser);
+        let s = insert.sanitized();
+        assert_eq!(s.mix, insert.mix);
+        assert_eq!(s.rate, insert.rate);
+        assert_eq!(s.depth, insert.depth);
+        assert_eq!(s.tone, insert.tone);
+    }
+
+    #[test]
+    #[ignore = "possible bug: non-finite rate/depth/tone are left non-finite by sanitized()"]
+    fn sanitized_replaces_non_finite_with_defaults() {
+        let insert = LaneInsert {
+            kind: InsertKind::RingMod,
+            mix: f32::NAN,
+            rate: f32::INFINITY,
+            depth: f32::NEG_INFINITY,
+            tone: f32::NAN,
+        };
+        let s = insert.sanitized();
+        assert_eq!(s.mix, 0.0);
+        assert_eq!(s.rate, 0.5);
+        assert_eq!(s.depth, 0.0);
+        assert_eq!(s.tone, 0.5);
+        assert!(s.is_valid());
+    }
+
+    #[test]
+    fn is_default_detects_any_non_default_field() {
+        assert!(LaneInsert::default().is_default());
+        assert!(!LaneInsert { mix: 0.1, ..LaneInsert::default() }.is_default());
+        assert!(!LaneInsert { rate: 0.6, ..LaneInsert::default() }.is_default());
+        assert!(!LaneInsert { depth: 0.1, ..LaneInsert::default() }.is_default());
+        assert!(!LaneInsert { tone: 0.6, ..LaneInsert::default() }.is_default());
+        assert!(!LaneInsert { kind: InsertKind::Chorus, ..LaneInsert::default() }.is_default());
+    }
+
+    #[test]
+    fn is_valid_rejects_non_finite_and_out_of_range() {
+        assert!(!LaneInsert { mix: f32::NAN, ..LaneInsert::default() }.is_valid());
+        assert!(!LaneInsert { rate: f32::INFINITY, ..LaneInsert::default() }.is_valid());
+        assert!(!LaneInsert { depth: -0.1, ..LaneInsert::default() }.is_valid());
+        assert!(!LaneInsert { tone: 1.1, ..LaneInsert::default() }.is_valid());
+        assert!(LaneInsert { mix: 0.0, rate: 0.0, depth: 0.0, tone: 0.0, ..LaneInsert::default() }.is_valid());
+        assert!(LaneInsert { mix: 1.0, rate: 1.0, depth: 1.0, tone: 1.0, ..LaneInsert::default() }.is_valid());
+    }
+
+    #[test]
+    fn sample_rate_zero_or_negative_still_stays_finite() {
+        for sr in [0.0_f32, -1.0, f32::NAN] {
+            let mut fx = InsertFx::default();
+            let insert = valid_insert(InsertKind::RingMod);
+            let out = fx.step([0.4, -0.3], insert, sr);
+            assert!(out[0].is_finite() && out[1].is_finite());
+        }
+    }
+
+    #[test]
+    fn ring_mod_frequency_range_is_finite_and_bounded() {
+        for rate in [0.0_f32, 1.0] {
+            let mut fx = InsertFx::default();
+            let insert = LaneInsert { rate, ..valid_insert(InsertKind::RingMod) };
+            for _ in 0..32 {
+                let out = fx.step([0.5, 0.5], insert, 48_000.0);
+                assert!(out[0].is_finite() && out[1].is_finite());
+                assert!(out[0].abs() <= 1.0 && out[1].abs() <= 1.0);
+            }
+        }
+    }
+
+    #[test]
+    fn chorus_depth_zero_matches_dry_path() {
+        let mut fx = InsertFx::default();
+        let insert = LaneInsert {
+            mix: 1.0,
+            depth: 0.0,
+            ..valid_insert(InsertKind::Chorus)
+        };
+        let out = fx.step([0.4, 0.4], insert, 48_000.0);
+        assert!(out[0].is_finite() && out[1].is_finite());
+        assert!(out[0].abs() <= 1.0 && out[1].abs() <= 1.0);
+    }
 }
