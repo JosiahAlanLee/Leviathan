@@ -6,6 +6,7 @@ mod audio;
 mod audio_widgets;
 mod audition;
 mod capture;
+mod capture_review;
 mod cz_ui;
 mod opm_ui;
 mod jungle_ui;
@@ -276,6 +277,7 @@ struct LeviathanApp {
     patch_studio_ui: patch_studio_ui::PatchStudioUi,
     latest_patch_tel: leviathan_dsp::patchbay::PatchTelemetry,
     capture_port: CapturePort,
+    capture_review: capture_review::CaptureReview,
     rack_panel: rack_ui::RackPanel,
     kit_ui: kit_ui::KitUi,
     rework: rework_ui::ReworkUi,
@@ -444,6 +446,7 @@ impl LeviathanApp {
             patch_studio_ui: patch_studio_ui::PatchStudioUi::default(),
             latest_patch_tel: Default::default(),
             capture_port,
+            capture_review: capture_review::CaptureReview::default(),
             rack_panel: rack_ui::RackPanel::default(),
             kit_ui: kit_ui::KitUi::default(),
             rework: rework_ui::ReworkUi::default(),
@@ -1192,17 +1195,21 @@ impl LeviathanApp {
 
     fn draw_samples_deck(&mut self, ui: &mut egui::Ui, hovering_wav: bool) -> Vec<BankAction> {
         let selected = self.show_kit.then_some(self.kit_ui.slot);
-        match self.rack_panel.draw_capture(
-            ui,
-            self.instruments.take.as_deref(),
-            self._audio_stream.is_some(),
-            self.capture_port.busy(),
-            self.playing,
-            if self.capture_port.busy() { self.capture_kit_slot } else { selected },
-        ) {
+        let capture_action = ui.add_enabled_ui(!self.capture_review.has_pending(), |ui| {
+            self.rack_panel.draw_capture(
+                ui,
+                self.instruments.take.as_deref(),
+                self._audio_stream.is_some(),
+                self.capture_port.busy(),
+                self.playing,
+                if self.capture_port.busy() { self.capture_kit_slot } else { selected },
+            )
+        }).inner;
+        match capture_action {
             Some(rack_ui::CaptureAction::Arm(source, beats)) => {
                 if self.capture_port.request(self.project_generation, source, beats, self.rack_panel.timing) {
                     self.capture_kit_slot = selected;
+                    self.capture_review.arm(self.project_generation, source, selected, &self.instruments);
                     self.rack_panel.status = "";
                     self.rack_panel.stage = capture::Stage::Armed;
                     self.rack_panel.beats_left = None;
@@ -1211,6 +1218,9 @@ impl LeviathanApp {
             }
             Some(rack_ui::CaptureAction::Cancel) => self.send_audio(AudioCommand::CancelCapture),
             None => {}
+        }
+        if let Some(action) = self.capture_review.draw(ui, self._audio_stream.is_some()) {
+            self.apply_capture_review(action);
         }
         ui.separator();
         if self.show_kit {
@@ -1264,6 +1274,37 @@ impl LeviathanApp {
             Vec::new()
         } else {
             self.sampler_ui.draw(ui, hovering_wav)
+        }
+    }
+
+    fn apply_capture_review(&mut self, action: capture_review::Action) {
+        use capture_review::{Action, Target};
+        match action {
+            Action::Audition(request) => self.send_audio(AudioCommand::Audition(Arc::new(request))),
+            Action::Stop => self.send_audio(AudioCommand::StopAudition),
+            Action::Keep => {
+                if let Some(target) = self.capture_review.keep(self.project_generation, &mut self.instruments) {
+                    match target {
+                        Target::Stereo => {
+                            if let Some(take) = self.instruments.take.clone() {
+                                self.send_audio(AudioCommand::InstallTake(take));
+                            }
+                            self.rack_panel.status = "Stereo capture kept";
+                        }
+                        Target::Kit(slot) => {
+                            self.publish_kit();
+                            self.kit_ui.status = format!("Capture saved to Slot {}", slot + 1);
+                            self.rack_panel.status = "Kit capture kept";
+                        }
+                    }
+                    self.send_audio(AudioCommand::StopAudition);
+                }
+            }
+            Action::Discard => {
+                self.capture_review.discard();
+                self.rack_panel.status = "Capture discarded";
+                self.send_audio(AudioCommand::StopAudition);
+            }
         }
     }
 
@@ -1770,6 +1811,7 @@ impl LeviathanApp {
         self.rework.reset();
         self.echo_timing = Default::default();
         self.capture_kit_slot = None;
+        self.capture_review.reset();
         self.rack_panel.stage = capture::Stage::Idle;
         self.rack_panel.beats_left = None;
         self.rack_panel.timing = None;
@@ -1909,35 +1951,38 @@ impl eframe::App for LeviathanApp {
             .poll()
             .filter(|result| result.project == self.project_generation)
         {
-            let destination = self.capture_kit_slot.take();
+            self.capture_kit_slot = None;
             self.rack_panel.status = match result.outcome {
                 Outcome::Complete(rate) => {
                     if let Some(take) = Take::new(rate, result.frames) {
-                        if let Some(slot) = destination {
-                            match self.instruments.kit.capture_into(slot, &take) {
-                                Ok(()) => {
-                                    self.publish_kit();
-                                    self.kit_ui.status = format!("Capture saved to Slot {}", slot + 1);
-                                    "Kit capture ready"
-                                }
-                                Err(error) => {
-                                    self.kit_ui.status = error;
-                                    "Kit capture could not fit"
-                                }
+                        match self.capture_review.finish(self.project_generation, take) {
+                            Ok(()) => "Review capture (F5)",
+                            Err(error) => {
+                                self.kit_ui.status = error;
+                                "Capture could not be prepared for review"
                             }
-                        } else {
-                            self.instruments.take = Some(take.clone());
-                            self.send_audio(AudioCommand::InstallTake(take));
-                            "Capture sample ready"
                         }
                     } else {
+                        self.capture_review.cancel();
                         "Capture had no audio frames"
                     }
                 }
-                Outcome::Cancelled => "Capture canceled",
-                Outcome::Full => "Capture exceeded 192,000 frames",
-                Outcome::CapacityChanged => "Tempo changed: capture no longer fits; previous target kept",
-                Outcome::TimingChanged => "Audio timing changed or became unavailable; previous target kept",
+                Outcome::Cancelled => {
+                    self.capture_review.cancel();
+                    "Capture canceled"
+                }
+                Outcome::Full => {
+                    self.capture_review.cancel();
+                    "Capture exceeded 192,000 frames"
+                }
+                Outcome::CapacityChanged => {
+                    self.capture_review.cancel();
+                    "Tempo changed: capture no longer fits; previous target kept"
+                }
+                Outcome::TimingChanged => {
+                    self.capture_review.cancel();
+                    "Audio timing changed or became unavailable; previous target kept"
+                }
             };
         }
         self.rework.poll(ctx, self.project_generation, &self.instruments);
@@ -3004,6 +3049,32 @@ mod tests {
     fn offline_app(ctx: &egui::Context) -> LeviathanApp {
         let cc = eframe::CreationContext::_new_kittest(ctx.clone());
         LeviathanApp::with_audio(&cc, |_, _, _, _, _| Err("Offline test clock".to_string()))
+    }
+
+    #[test]
+    fn capture_review_publishes_only_after_keep_and_discard_preserves_the_existing_take() {
+        let ctx = egui::Context::default();
+        let mut app = offline_app(&ctx);
+        app.offline_player = None;
+        let (tx, mut rx) = rtrb::RingBuffer::new(16);
+        app.audio = AudioControl::new(tx);
+        let original = Take::new(48_000, vec![[100, -300]; 16]).unwrap();
+        app.instruments.take = Some(original.clone());
+        for keep in [false, true] {
+            let candidate = Take::new(48_000, vec![[700, -900]; 16]).unwrap();
+            app.capture_review.arm(app.project_generation, leviathan_dsp::CaptureTap::Master, None, &app.instruments);
+            app.capture_review.finish(app.project_generation, candidate.clone()).unwrap();
+            assert!(rx.pop().is_err(), "recording alone does not install the candidate");
+            app.apply_capture_review(if keep { capture_review::Action::Keep } else { capture_review::Action::Discard });
+            if keep {
+                assert!(matches!(rx.pop(), Ok(AudioCommand::InstallTake(take)) if Arc::ptr_eq(&take, &candidate)));
+                assert!(Arc::ptr_eq(app.instruments.take.as_ref().unwrap(), &candidate));
+            } else {
+                assert!(Arc::ptr_eq(app.instruments.take.as_ref().unwrap(), &original));
+            }
+            assert!(matches!(rx.pop(), Ok(AudioCommand::StopAudition)));
+            assert!(rx.pop().is_err());
+        }
     }
 
     #[test]

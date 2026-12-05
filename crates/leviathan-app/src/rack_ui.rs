@@ -59,6 +59,7 @@ impl RackPanel {
             .show(ui, |ui| {
                 ui.add_enabled_ui(!busy, |ui| {
                     egui::ComboBox::from_label("Capture source")
+                        .height(300.0)
                         .selected_text(tap_name(self.source))
                         .show_ui(ui, |ui| {
                             for lane in 0..NUM_LANES as u8 {
@@ -66,7 +67,14 @@ impl RackPanel {
                                 ui.selectable_value(&mut self.source, tap, tap_name(tap));
                             }
                             ui.selectable_value(&mut self.source, CaptureTap::Bend, "BEND return");
+                            ui.selectable_value(&mut self.source, CaptureTap::Master, "Master mix");
+                            ui.selectable_value(&mut self.source, CaptureTap::PatchAux, "Modular aux");
                         });
+                    match self.source {
+                        CaptureTap::Master => { ui.small("Stereo master after effects and limiter; excludes monitor audition."); }
+                        CaptureTap::PatchAux => { ui.small("Stereo modular aux at its current gain, before master effects and limiter. Audio above full scale clips in the recording."); }
+                        _ => {}
+                    }
                     ui.add(
                         egui::DragValue::new(&mut self.beats)
                             .range(1..=MAX_CAPTURE_BEATS)
@@ -88,10 +96,10 @@ impl RackPanel {
                 }
                 if let Some(slot) = kit_slot {
                     ui.small(format!("Target · OtisKit slot {} · mono (L + R) / 2", slot + 1));
-                    ui.small("Replaces this slot only after a complete capture.");
+                    ui.small("Replaces this slot only when you Keep capture after review.");
                 } else {
                     ui.small("Target · Stereo take · left and right preserved");
-                    ui.small("Replaces the previous take only after a complete capture.");
+                    ui.small("Replaces the previous take only when you Keep capture after review.");
                     if let Some(take) = take {
                         ui.label(format!(
                             "{:.2} s stereo · {} Hz",
@@ -122,10 +130,12 @@ impl RackPanel {
     }
 }
 
-fn tap_name(tap: CaptureTap) -> String {
+pub(crate) fn tap_name(tap: CaptureTap) -> String {
     match tap {
         CaptureTap::Lane(lane) => format!("Lane {}", lane + 1),
         CaptureTap::Bend => "BEND return".to_string(),
+        CaptureTap::Master => "Master mix".to_string(),
+        CaptureTap::PatchAux => "Modular aux".to_string(),
     }
 }
 

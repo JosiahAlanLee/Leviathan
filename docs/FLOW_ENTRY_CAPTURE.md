@@ -61,10 +61,11 @@ there is no new allocation, locking or file I/O in that path.
 The target label is visible before arming:
 
 - **Stereo take** keeps separate left and right channels and replaces the
-  previous take only after a complete successful capture.
+  previous take only after a complete successful capture and **Keep capture**.
 - **OtisKit slot N** replaces that slot with mono PCM calculated as
   `(L + R) / 2`, using the existing conversion. It does not change the stereo
-  take, a lane's machine, its pan or its routing.
+  take, a lane's machine, its pan or its routing. The same review/Keep step
+  applies to newly recorded kit samples.
 
 In the kit editor, **Copy take as mono** states the same conversion and
 replacement before the action. It leaves the source stereo take unchanged.
@@ -98,7 +99,7 @@ enabled arm controls and retry an incompatible cable on the rendered canvas.
 These automated checks do not substitute for physical-device latency,
 subjective audition or native window/clipboard verification.
 
-### Local native desktop check
+### Local native desktop check of the entry/capture PR
 
 The release application was driven through its actual X11 window at 1600×1000,
 with a live CPAL/PulseAudio output and the software Vulkan renderer. Three
