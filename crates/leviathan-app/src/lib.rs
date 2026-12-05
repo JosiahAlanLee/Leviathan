@@ -290,6 +290,7 @@ struct LeviathanApp {
     morph_ui: morph_ui::MorphUiState,
     control_lanes_ui: control_lanes_ui::ControlLanesUiState,
     effective_morph: f32,
+    latest_analysis: leviathan_dsp::AudioAnalysis,
     latest_patch_tel: leviathan_dsp::patchbay::PatchTelemetry,
     capture_port: CapturePort,
     capture_review: capture_review::CaptureReview,
@@ -465,6 +466,7 @@ impl LeviathanApp {
             morph_ui: morph_ui::MorphUiState::default(),
             control_lanes_ui: control_lanes_ui::ControlLanesUiState::default(),
             effective_morph: 0.0,
+            latest_analysis: leviathan_dsp::AudioAnalysis::default(),
             latest_patch_tel: Default::default(),
             capture_port,
             capture_review: capture_review::CaptureReview::default(),
@@ -1658,6 +1660,27 @@ impl LeviathanApp {
         }
         self.draw_shader_bus(ui);
         self.draw_optical_reader(ui);
+        ui.horizontal_wrapped(|ui| {
+            let mut reactive = self.instruments.audio_reactive;
+            if ui
+                .checkbox(&mut reactive, "Audio-reactive shader (@group(1) @binding(1))")
+                .on_hover_text("Enable block-rate master level, 3-band energy (250 Hz / 4 kHz), and onset AudioUniforms")
+                .changed()
+            {
+                self.instruments.audio_reactive = reactive;
+                if !reactive {
+                    self.latest_analysis = leviathan_dsp::AudioAnalysis::default();
+                }
+                self.send_audio(AudioCommand::SetAudioReactive(reactive));
+            }
+            if self.instruments.audio_reactive {
+                let a = self.latest_analysis;
+                ui.monospace(format!(
+                    "Lvl {:.2} · Lo {:.2} · Mid {:.2} · Hi {:.2} · On {:.2}",
+                    a.level, a.low, a.mid, a.high, a.onset
+                ));
+            }
+        });
         ui.small(self.viewport.status_label());
         ui.monospace(format!(
             "Z {:.2} V · Roll {:+.2} V · Feedback {:.2} V",
@@ -2060,6 +2083,7 @@ impl LeviathanApp {
         self.latest_shader = shader_bus::Status::default();
         self.latest_patch_tel = Default::default();
         self.effective_morph = self.instruments.performance_morph.live_morph;
+        self.latest_analysis = leviathan_dsp::AudioAnalysis::default();
         self.shader_recording = None;
         self.master_meters = MasterMeters::default();
         self.histories = (0..project.patterns.len())
@@ -2175,6 +2199,7 @@ impl eframe::App for LeviathanApp {
                 self.latest_shader = telemetry.shader;
                 self.latest_patch_tel = telemetry.patch;
                 self.effective_morph = telemetry.effective_morph;
+                self.latest_analysis = telemetry.analysis;
                 self.echo_timing = telemetry.echo_timing;
                 self.kit_sounding = telemetry.kit_sounding;
                 peaks.merge(telemetry.master);
@@ -2501,6 +2526,16 @@ impl eframe::App for LeviathanApp {
         self.viewport.set_visual_morph(
             &self.instruments.performance_morph.to_bank(),
             eff_morph,
+        );
+        self.viewport.set_audio_uniforms(
+            leviathan_gpu::AudioUniforms::from_analysis(
+                self.latest_analysis.level,
+                self.latest_analysis.low,
+                self.latest_analysis.mid,
+                self.latest_analysis.high,
+                self.latest_analysis.onset,
+                self.instruments.audio_reactive,
+            ),
         );
         self.viewport
             .set_optical_scan(self.instruments.optical_reader.scan_config());

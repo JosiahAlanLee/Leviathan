@@ -77,6 +77,53 @@ impl AudioScopeSnapshot {
     }
 }
 
+/// Optional 32-byte block-rate audio analysis uniform block bound at `@group(1) @binding(1)`.
+///
+/// Keeps the 64-byte `VisualUniforms` (`@group(0) @binding(0)`) frozen. When the
+/// project's `audio_reactive` toggle is off, `reactive == 0.0` and all analysis
+/// fields stay zero.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Pod, Zeroable)]
+pub struct AudioUniforms {
+    pub level: f32,
+    pub low: f32,
+    pub mid: f32,
+    pub high: f32,
+    pub onset: f32,
+    pub reactive: f32,
+    pub _pad: [f32; 2],
+}
+
+const _: () = assert!(core::mem::size_of::<AudioUniforms>() == 32);
+
+impl AudioUniforms {
+    pub fn from_analysis(
+        level: f32,
+        low: f32,
+        mid: f32,
+        high: f32,
+        onset: f32,
+        reactive: bool,
+    ) -> Self {
+        if !reactive {
+            return Self::default();
+        }
+        Self {
+            level: sanitize_unit(level),
+            low: sanitize_unit(low),
+            mid: sanitize_unit(mid),
+            high: sanitize_unit(high),
+            onset: sanitize_unit(onset),
+            reactive: 1.0,
+            _pad: [0.0; 2],
+        }
+    }
+
+    pub fn as_bytes(&self) -> &[u8] {
+        bytemuck::bytes_of(self)
+    }
+}
+
 #[inline]
 fn sanitize_unit(v: f32) -> f32 {
     if v.is_finite() {
@@ -305,6 +352,17 @@ struct VisualUniforms {
     height: f32,
 };
 
+struct AudioUniforms {
+    level: f32,
+    low: f32,
+    mid: f32,
+    high: f32,
+    onset: f32,
+    reactive: f32,
+    _pad0: f32,
+    _pad1: f32,
+};
+
 @group(0) @binding(0)
 var<uniform> u: VisualUniforms;
 @group(0) @binding(1)
@@ -313,6 +371,8 @@ var prev_tex: texture_2d<f32>;
 var prev_sampler: sampler;
 @group(1) @binding(0)
 var audio_tex: texture_2d<f32>;
+@group(1) @binding(1)
+var<uniform> audio: AudioUniforms;
 
 struct VertexOut {
     @builtin(position) pos: vec4<f32>,
@@ -349,12 +409,18 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
     let ring = sin(10.0 * r - u.beat * 6.2831853 + 3.0 * sin(4.0 * a));
     let grid = cos(p.x * (6.0 + 8.0 * u.gate_energy.y)) * cos(p.y * (6.0 + 8.0 * u.gate_energy.z));
     let byte_pulse = f32(u.byte_mask & 255u) / 255.0;
-    let kick = max(u.gate_energy.x, spec_sample.g * 0.85);
+    let react = clamp(audio.reactive, 0.0, 1.0);
+    let kick = max(u.gate_energy.x, max(spec_sample.g * 0.85, audio.low * react));
+    let react_rgb = vec3<f32>(
+        audio.low * 0.24 + audio.onset * 0.22,
+        audio.mid * 0.22 + audio.level * 0.10,
+        audio.high * 0.26,
+    ) * react;
     let excite = vec3<f32>(
         0.08 + 0.55 * max(ring, 0.0) + 0.35 * kick + 0.25 * scope_line,
         0.10 + 0.45 * abs(grid) + 0.18 * byte_pulse + 0.55 * scope_line,
         0.16 + 0.65 * max(-ring, 0.0) + 0.25 * u.gate_energy.w + 0.35 * spec_sample.a + 0.40 * scope_line
-    );
+    ) + react_rgb;
 
     let fb_rot = 0.035 * sin(u.roll_rad) + 0.015 * (u.pitch_norm.x * 0.2);
     let fc = cos(fb_rot);
@@ -389,6 +455,17 @@ struct VisualUniforms {
     height: f32,
 };
 
+struct AudioUniforms {
+    level: f32,
+    low: f32,
+    mid: f32,
+    high: f32,
+    onset: f32,
+    reactive: f32,
+    _pad0: f32,
+    _pad1: f32,
+};
+
 @group(0) @binding(0)
 var<uniform> u: VisualUniforms;
 @group(0) @binding(1)
@@ -397,6 +474,8 @@ var prev_tex: texture_2d<f32>;
 var prev_sampler: sampler;
 @group(1) @binding(0)
 var audio_tex: texture_2d<f32>;
+@group(1) @binding(1)
+var<uniform> audio: AudioUniforms;
 
 struct VertexOut {
     @builtin(position) pos: vec4<f32>,
@@ -495,6 +574,17 @@ struct VisualUniforms {
     height: f32,
 };
 
+struct AudioUniforms {
+    level: f32,
+    low: f32,
+    mid: f32,
+    high: f32,
+    onset: f32,
+    reactive: f32,
+    _pad0: f32,
+    _pad1: f32,
+};
+
 @group(0) @binding(0)
 var<uniform> u: VisualUniforms;
 @group(0) @binding(1)
@@ -503,6 +593,8 @@ var prev_tex: texture_2d<f32>;
 var prev_sampler: sampler;
 @group(1) @binding(0)
 var audio_tex: texture_2d<f32>;
+@group(1) @binding(1)
+var<uniform> audio: AudioUniforms;
 
 struct VertexOut {
     @builtin(position) pos: vec4<f32>,
@@ -623,6 +715,17 @@ struct VisualUniforms {
     height: f32,
 };
 
+struct AudioUniforms {
+    level: f32,
+    low: f32,
+    mid: f32,
+    high: f32,
+    onset: f32,
+    reactive: f32,
+    _pad0: f32,
+    _pad1: f32,
+};
+
 @group(0) @binding(0)
 var<uniform> u: VisualUniforms;
 @group(0) @binding(1)
@@ -631,6 +734,8 @@ var prev_tex: texture_2d<f32>;
 var prev_sampler: sampler;
 @group(1) @binding(0)
 var audio_tex: texture_2d<f32>;
+@group(1) @binding(1)
+var<uniform> audio: AudioUniforms;
 
 struct VertexOut {
     @builtin(position) pos: vec4<f32>,
@@ -795,11 +900,22 @@ pub fn validate_wgsl_contract(source: &str) -> Result<(), String> {
         }
     }
 
-    if stripped.contains("@group(1)") && !stripped.contains("texture_2d<f32>") {
-        return Err(
-            "WGSL @group(1) @binding(0) `audio_tex` must be declared as `texture_2d<f32>`"
-                .to_string(),
-        );
+    if stripped.contains("@group(1)") {
+        let compact: String = stripped.chars().filter(|c| !c.is_whitespace()).collect();
+        let has_g1_b0 = compact.contains("@group(1)@binding(0)");
+        let has_g1_b1 = compact.contains("@group(1)@binding(1)");
+        if has_g1_b0 && !stripped.contains("texture_2d<f32>") {
+            return Err(
+                "WGSL @group(1) @binding(0) `audio_tex` must be declared as `texture_2d<f32>`"
+                    .to_string(),
+            );
+        }
+        if !has_g1_b0 && !has_g1_b1 {
+            return Err(
+                "WGSL @group(1) only supports @binding(0) `audio_tex` and optional @binding(1) `AudioUniforms`"
+                    .to_string(),
+            );
+        }
     }
 
     Ok(())
@@ -1050,7 +1166,43 @@ mod tests {
 
         let mut texels = [0u8; AUDIO_TEX_BYTES];
         low_snap.pack_rgba8(&mut texels);
-        assert!(texels[..1024].chunks_exact(4).all(|px| px[3] == 255));
+        assert_eq!(texels[..1024].chunks_exact(4).all(|px| px[3] == 255), true);
         assert!(texels[1024] > texels[1024 + 255 * 4]);
+    }
+
+    #[test]
+    fn audio_uniforms_abi_and_optional_group1_binding1_contract() {
+        assert_eq!(core::mem::size_of::<VisualUniforms>(), 64);
+        assert_eq!(core::mem::size_of::<AudioUniforms>(), 32);
+
+        assert_eq!(
+            AudioUniforms::from_analysis(0.8, 0.5, 0.4, 0.3, 0.9, false),
+            AudioUniforms::default()
+        );
+        let active = AudioUniforms::from_analysis(1.5, f32::NAN, 0.4, -0.2, 0.75, true);
+        assert_eq!(active.level, 1.0);
+        assert_eq!(active.low, 0.0);
+        assert_eq!(active.mid, 0.4);
+        assert_eq!(active.high, 0.0);
+        assert_eq!(active.onset, 0.75);
+        assert_eq!(active.reactive, 1.0);
+
+        let audio_uniform_only = r#"
+            struct VisualUniforms { beat: f32, z_norm: f32, roll_rad: f32, feedback_norm: f32,
+                gate_energy: vec4<f32>, pitch_norm: vec4<f32>, byte_mask: u32, frame_index: u32,
+                width: f32, height: f32 };
+            struct AudioUniforms { level: f32, low: f32, mid: f32, high: f32,
+                onset: f32, reactive: f32, _pad0: f32, _pad1: f32 };
+            @group(0) @binding(0) var<uniform> u: VisualUniforms;
+            @group(1) @binding(1) var<uniform> audio: AudioUniforms;
+            @vertex fn vs_main(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
+                return vec4<f32>(0.0, 0.0, 0.0, 1.0);
+            }
+            @fragment fn fs_main() -> @location(0) vec4<f32> {
+                return vec4<f32>(audio.level, audio.low, audio.high, 1.0);
+            }
+        "#;
+        validate_wgsl_contract(audio_uniform_only)
+            .expect("@group(1) @binding(1) AudioUniforms-only shader must validate");
     }
 }
