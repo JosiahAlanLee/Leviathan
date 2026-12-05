@@ -55,3 +55,24 @@ the lane's machine or routing.
   callback transitions.
 
 No project-format changes, keyboard shortcuts, or new `AudioCommand` variants.
+
+## Native and automated verification
+
+The integrated release app suite passed **237 tests**, with two existing ignored
+tests and zero warnings. Both no-std checks and the stereo master/aux DSP
+regression passed. A final release build also passed after shortening the status
+label and enlarging the source menu to show all choices at normal desktop size.
+
+The native X11 app was driven with a live CPAL/PulseAudio output and Mesa Vulkan
+renderer. In the existing Glass Registers session, both Master mix and Modular
+aux completed four-beat captures at the reported 44,100 Hz and 104 BPM. The
+review's Audition and Stop controls were exercised. Saving before Keep wrote no
+take; Discard returned to capture without installing that candidate. A subsequent
+Modular aux recording was kept and saved through the GUI.
+
+The saved take contained **101,770 stereo frames** (about 2.30771 seconds).
+101,750 frames had different left and right samples; the two channel peaks were
+8,278 and 8,656 in signed 16-bit PCM. The saved project's channel settings,
+patterns and lane patches matched the source project. This checks preservation
+of stereo and musical configuration through capture, review, Keep and save.
+It does not measure physical audio-device latency.
