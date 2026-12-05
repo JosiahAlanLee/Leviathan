@@ -8,6 +8,7 @@ mod audio_widgets;
 mod audition;
 mod capture;
 mod capture_review;
+mod control_ui;
 mod chain_edit;
 mod cz_ui;
 mod opm_ui;
@@ -233,6 +234,7 @@ struct LeviathanApp {
     project_generation: u64,
     voice_calibration: bool,
     inspector_drag_recorded: bool,
+    control_editor: control_ui::ControlEditor,
     deck: Deck,
     edit_lane_patch: bool,
     preview_edits: bool,
@@ -393,6 +395,7 @@ impl LeviathanApp {
             // New sessions use calibrated voicing; saved projects keep theirs.
             voice_calibration: true,
             inspector_drag_recorded: false,
+            control_editor: Default::default(),
             deck: Deck::default(),
             edit_lane_patch: false,
             preview_edits: true,
@@ -1917,6 +1920,7 @@ impl LeviathanApp {
         }
         self.inspector_drag_recorded = false;
         self.cursor = TrackerCursor::default();
+        self.control_editor = Default::default();
         self.latest_cv = CvFrame::default();
         self.latest_scope = leviathan_gpu::AudioScopeSnapshot::default();
         self.offline_clock = None;
@@ -2243,7 +2247,7 @@ impl eframe::App for LeviathanApp {
                 }
                 editing_history::Scope::Pattern => {}
             }
-            match self.cursor.handle_input(
+            if !self.handle_control_keys(ctx, selected) { match self.cursor.handle_input(
                 ctx,
                 &mut self.patterns[selected],
                 &mut self.histories[selected],
@@ -2274,7 +2278,7 @@ impl eframe::App for LeviathanApp {
                 }
                 PatternSync::Undo => self.step_history(selected, false),
                 PatternSync::Redo => self.step_history(selected, true),
-            }
+            } }
         }
 
         self.cursor.moved_this_frame |= pattern_changed;
@@ -2664,6 +2668,7 @@ impl eframe::App for LeviathanApp {
             }
             let pattern_length = self.patterns[selected].length;
             let has_chain = !self.chain.as_slice().is_empty();
+            let audio_selection = self.control_editor.selection.is_none();
             let (generate, midi_file) = ui
                 .horizontal_wrapped(|ui| {
                     self.menu_bar_ids[2] = Some(ui.id());
@@ -2690,12 +2695,14 @@ impl eframe::App for LeviathanApp {
                         self.step_history(selected, true);
                     }
                     ui.separator();
-                    if ui.button("Copy").on_hover_text("Ctrl+C").clicked() {
+                    if ui.add_enabled(audio_selection, egui::Button::new("Copy")).on_hover_text("Copy audio notes · Ctrl+C")
+                        .on_disabled_hover_text("Use Copy controls below, or select an audio lane.").clicked() {
                         if let Some(text) = self.cursor.copy_selection(&self.patterns[selected]) {
                             ui.ctx().copy_text(text);
                         }
                     }
-                    if ui.button("Cut").on_hover_text("Ctrl+X").clicked() {
+                    if ui.add_enabled(audio_selection, egui::Button::new("Cut")).on_hover_text("Cut audio notes · Ctrl+X")
+                        .on_disabled_hover_text("Use Cut controls below, or select an audio lane.").clicked() {
                         if let Some(text) = self.cursor.cut_selection(
                             &mut self.patterns[selected],
                             &mut self.histories[selected],
@@ -2705,7 +2712,7 @@ impl eframe::App for LeviathanApp {
                         }
                     }
                     if ui
-                        .add_enabled(self.cursor.clipboard.is_some(), egui::Button::new("Paste"))
+                        .add_enabled(audio_selection && self.cursor.clipboard.is_some(), egui::Button::new("Paste"))
                         .on_hover_text("Ctrl+V")
                         .clicked()
                         && self.cursor.paste_selection(
@@ -2722,7 +2729,8 @@ impl eframe::App for LeviathanApp {
                         ("+1", 1, "Ctrl+Up (+1 semitone)"),
                         ("+12", 12, "Ctrl+Shift+Up (+1 octave)"),
                     ] {
-                        if ui.button(label).on_hover_text(tip).clicked() {
+                        if ui.add_enabled(audio_selection, egui::Button::new(label)).on_hover_text(tip)
+                            .on_disabled_hover_text("Select an audio lane to transpose notes.").clicked() {
                             self.cursor.transpose_selection(
                                 &mut self.patterns[selected],
                                 &mut self.histories[selected],
@@ -2735,8 +2743,8 @@ impl eframe::App for LeviathanApp {
                     let (gen_act, midi_act) = ui
                         .add_enabled_ui(!modal_open, |ui| {
                             (
-                                self.gen_ui
-                                    .pattern_tools(ui, &mut self.cursor, pattern_length),
+                                ui.add_enabled_ui(audio_selection, |ui| self.gen_ui
+                                    .pattern_tools(ui, &mut self.cursor, pattern_length)).inner,
                                 self.gen_ui.midi_files(ui, has_chain),
                             )
                         })
@@ -2747,7 +2755,7 @@ impl eframe::App for LeviathanApp {
                     if !touch_layout {
                         ui.checkbox(&mut self.preview_edits, "Preview edits")
                             .on_hover_text("Audition each entered note while paused. Playback, deletes, velocity edits and pasted blocks do not audition.");
-                        if ui.add_enabled(!modal_open && self.can_audition_step(), egui::Button::new("Audition step"))
+                        if ui.add_enabled(!modal_open && audio_selection && self.can_audition_step(), egui::Button::new("Audition step"))
                             .on_hover_text("Hear the selected active note while paused without changing it or moving the cursor.")
                             .clicked()
                         {

@@ -6,6 +6,52 @@ use leviathan_dsp::{LanePatch, MachineKind, MACHINE_SPECS};
 
 use crate::param_ui;
 
+/// A control cell is meaningful without an audio note. Its target and source
+/// are chosen on the lane; values always remain in the named parameter's units.
+pub fn draw_control_cell(
+    ui: &mut egui::Ui,
+    lane: usize,
+    cell: &mut leviathan_core::control::ControlCell,
+    choice: Option<&crate::control_ui::TargetChoice>,
+) {
+    use leviathan_core::control::ControlOp;
+    let previous = cell.op;
+    egui::ComboBox::from_id_salt(("control_cell_operation", lane))
+        .selected_text(match cell.op {
+            ControlOp::Empty => "Empty / hold", ControlOp::Set => "Set / hold",
+            ControlOp::Ramp => "Ramp", ControlOp::Return => "Return to base",
+            ControlOp::Trigger => "Trigger", ControlOp::Reset => "Reset",
+        }).show_ui(ui, |ui| {
+            ui.selectable_value(&mut cell.op, ControlOp::Empty, "Empty / hold");
+            ui.add_enabled_ui(choice.is_some(), |ui| {
+                ui.add_enabled_ui(choice.is_some_and(|choice| choice.scalar), |ui| {
+                    ui.selectable_value(&mut cell.op, ControlOp::Set, "Set / hold");
+                    ui.selectable_value(&mut cell.op, ControlOp::Ramp, "Ramp");
+                    ui.selectable_value(&mut cell.op, ControlOp::Return, "Return to base");
+                });
+                if choice.is_some_and(|choice| choice.can_trigger) {
+                    ui.selectable_value(&mut cell.op, ControlOp::Trigger, "Trigger");
+                }
+                if choice.is_some_and(|choice| choice.permits(ControlOp::Reset)) {
+                    ui.selectable_value(&mut cell.op, ControlOp::Reset, "Reset");
+                }
+            });
+        });
+    if previous == ControlOp::Empty && matches!(cell.op, ControlOp::Set | ControlOp::Ramp) {
+        if let Some(choice) = choice { cell.value = choice.base.clamp(choice.min, choice.max); }
+    }
+    if let Some(choice) = choice {
+        if matches!(cell.op, ControlOp::Set | ControlOp::Ramp) {
+            ui.add(egui::DragValue::new(&mut cell.value)
+                .speed(((choice.max - choice.min) / 500.0).max(0.001))
+                .range(choice.min..=choice.max).suffix(format!(" {}", choice.unit)));
+        }
+    }
+    if cell.op == ControlOp::Ramp {
+        ui.add(egui::DragValue::new(&mut cell.beats).speed(0.125).range(0.001..=256.0).suffix(" beats"));
+    }
+}
+
 const ALL_FILLS: [(FillCondition, &str, &str); 3] = [
     (
         FillCondition::Always,
@@ -333,6 +379,41 @@ pub fn draw_automation(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn control_operation_menu_omits_visual_reset_but_retains_instrument_reset() {
+        use leviathan_core::control::{ControlCell, ControlTarget};
+        let catalog = crate::control_ui::TargetCatalog::new(
+            &leviathan_dsp::patchbay::PatchGraph::default(), &crate::project::InstrumentSettings::default(),
+            &[LanePatch::default(); leviathan_core::NUM_LANES], &leviathan_core::CvFrame::default());
+        for (target, expect_reset) in [(ControlTarget::Visual { parameter: 1 }, false),
+            (ControlTarget::Voice { lane: 0, parameter: 0 }, true)] {
+            let ctx = egui::Context::default();
+            let mut cell = ControlCell::default();
+            let choice = catalog.choice(target).unwrap();
+            let frame = |cell: &mut ControlCell, events| ctx.run(egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 400.0))),
+                events, ..Default::default()
+            }, |ctx| { egui::CentralPanel::default().show(ctx, |ui| draw_control_cell(ui, 0, cell, Some(choice))); });
+            let output = frame(&mut cell, Vec::new());
+            let button = output.shapes.iter().find_map(|shape| match &shape.shape {
+                egui::Shape::Text(text) if text.galley.text() == "Empty / hold" => Some(text.visual_bounding_rect().center()),
+                _ => None,
+            }).expect("operation selector is visible");
+            frame(&mut cell, vec![egui::Event::PointerMoved(button), egui::Event::PointerButton {
+                pos: button, button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::NONE,
+            }]);
+            frame(&mut cell, vec![egui::Event::PointerButton {
+                pos: button, button: egui::PointerButton::Primary, pressed: false, modifiers: egui::Modifiers::NONE,
+            }]);
+            let output = frame(&mut cell, Vec::new());
+            let has_text = |label| output.shapes.iter().any(|shape| matches!(&shape.shape,
+                egui::Shape::Text(text) if text.galley.text() == label));
+            assert!(has_text("Return to base"), "operation popup must be open");
+            assert_eq!(has_text("Reset"), expect_reset);
+            assert_eq!(cell, ControlCell::default());
+        }
+    }
 
     #[test]
     fn step_marker_distinguishes_locks_and_conditions() {
