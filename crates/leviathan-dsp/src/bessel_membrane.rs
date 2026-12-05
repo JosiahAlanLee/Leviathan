@@ -1045,4 +1045,148 @@ mod tests {
         }
         assert_eq!((full.wg_write, compact.shell_pos, full.rng, rng), (0, 0, full_rng, 1234));
     }
+
+    #[test]
+    fn sanitized_clamps_known_fields_and_replaces_non_finite() {
+        let p = MembraneParams {
+            decay: 5.0,
+            strike_radius: -1.0,
+            strike_azimuth: f32::NAN,
+            tension_glide: f32::INFINITY,
+            snare_wire: 2.0,
+            shell_mix: f32::NEG_INFINITY,
+            shell_depth: 1.0e9,
+            shell_reflect: -3.0,
+            air_cavity: 0.5,
+            beater_hardness: f32::NAN,
+            rim_asymmetry: 1.0e30,
+            sympathetic_gain: 0.5,
+        };
+        let s = p.sanitized();
+        assert!((0.0_f32..=1.0_f32).contains(&s.decay));
+        assert!((0.0_f32..=0.95_f32).contains(&s.strike_radius));
+        assert!((0.0_f32..=1.0_f32).contains(&s.strike_azimuth));
+        assert!(s.tension_glide.is_finite());
+        assert!(s.snare_wire.is_finite());
+        assert!(s.shell_mix.is_finite());
+        assert!(s.shell_depth.is_finite());
+        assert!(s.shell_reflect.is_finite());
+        assert!(s.air_cavity.is_finite());
+        assert!(s.beater_hardness.is_finite());
+        assert!(s.rim_asymmetry.is_finite());
+        assert!(s.sympathetic_gain.is_finite());
+    }
+
+    #[test]
+    fn preset_labels_and_params_are_finite() {
+        for preset in MembranePreset::ALL {
+            assert!(!preset.label().is_empty());
+            let p = preset.params();
+            assert!(p.decay.is_finite());
+            assert!(p.strike_radius.is_finite());
+            assert!(p.strike_azimuth.is_finite());
+            assert!(p.tension_glide.is_finite());
+            assert!(p.snare_wire.is_finite());
+            assert!(p.shell_mix.is_finite());
+            assert!(p.shell_depth.is_finite());
+            assert!(p.shell_reflect.is_finite());
+            assert!(p.air_cavity.is_finite());
+            assert!(p.beater_hardness.is_finite());
+            assert!(p.rim_asymmetry.is_finite());
+            assert!(p.sympathetic_gain.is_finite());
+        }
+    }
+
+    #[test]
+    fn compact_voice_is_silent_when_inactive_and_no_trigger() {
+        let mut voice = CompactMembraneVoice::default();
+        let mut rng = 7u32;
+        let p = MembraneParams::default();
+        assert_eq!(voice.step(100.0, 48_000.0, None, &p, &mut rng), 0.0);
+        assert!(!voice.active);
+    }
+
+    #[test]
+    fn compact_voice_trigger_produces_finite_output_and_resets_to_silence() {
+        let mut voice = CompactMembraneVoice::default();
+        let mut rng = 42u32;
+        let p = MembraneParams::default();
+        let out = voice.step(100.0, 48_000.0, Some(1.0), &p, &mut rng);
+        assert!(out.is_finite());
+        for _ in 0..2000 {
+            let _ = voice.step(100.0, 48_000.0, None, &p, &mut rng);
+        }
+        voice.reset();
+        assert!(!voice.active);
+        assert_eq!(voice.step(100.0, 48_000.0, None, &p, &mut rng), 0.0);
+    }
+
+    #[test]
+    fn compact_voice_is_deterministic_for_same_inputs() {
+        let mut a = CompactMembraneVoice::default();
+        let mut b = CompactMembraneVoice::default();
+        let mut rng_a = 99u32;
+        let mut rng_b = 99u32;
+        let p = MembraneParams::default();
+        for i in 0..500 {
+            let trigger = if i == 0 { Some(0.9) } else { None };
+            let oa = a.step(80.0, 48_000.0, trigger, &p, &mut rng_a);
+            let ob = b.step(80.0, 48_000.0, trigger, &p, &mut rng_b);
+            assert_eq!(oa, ob);
+        }
+    }
+
+    #[test]
+    fn compact_voice_handles_invalid_sample_rates_without_nan() {
+        let mut voice = CompactMembraneVoice::default();
+        let mut rng = 5u32;
+        let p = MembraneParams::default();
+        for sr in [0.0_f32, -1.0_f32, f32::NAN, f32::INFINITY, 1.0e12_f32, 1.0_f32] {
+            let out = voice.step(100.0, sr, Some(1.0), &p, &mut rng);
+            assert!(out.is_finite(), "sample rate {sr} gave non-finite output");
+            voice.reset();
+        }
+    }
+
+    #[test]
+    fn full_voice_is_silent_when_inactive_and_no_trigger() {
+        let mut voice = MembraneVoice::default();
+        let p = MembraneParams::default();
+        assert_eq!(voice.step_stereo(100.0, 48_000.0, None, 0.0, &p), [0.0; 2]);
+    }
+
+    #[test]
+    fn full_voice_trigger_produces_finite_output_and_resets_to_silence() {
+        let mut voice = MembraneVoice::default();
+        let p = MembraneParams::default();
+        let out = voice.step_stereo(100.0, 48_000.0, Some(1.0), 0.0, &p);
+        assert!(out[0].is_finite() && out[1].is_finite());
+        voice.reset();
+        assert!(!voice.active);
+        assert_eq!(voice.step_stereo(100.0, 48_000.0, None, 0.0, &p), [0.0; 2]);
+    }
+
+    #[test]
+    fn full_voice_is_deterministic_for_same_inputs() {
+        let mut a = MembraneVoice::default();
+        let mut b = MembraneVoice::default();
+        let p = MembraneParams::default();
+        for i in 0..500 {
+            let trigger = if i == 0 { Some(0.9) } else { None };
+            let oa = a.step_stereo(80.0, 48_000.0, trigger, 0.0, &p);
+            let ob = b.step_stereo(80.0, 48_000.0, trigger, 0.0, &p);
+            assert_eq!(oa, ob);
+        }
+    }
+
+    #[test]
+    fn full_voice_handles_non_finite_ext_excite_without_nan() {
+        let mut voice = MembraneVoice::default();
+        let p = MembraneParams::default();
+        for excite in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            let out = voice.step_stereo(100.0, 48_000.0, None, excite, &p);
+            assert!(out[0].is_finite() && out[1].is_finite(), "excite {excite} gave non-finite output");
+            voice.reset();
+        }
+    }
 }
