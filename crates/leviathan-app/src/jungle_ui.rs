@@ -58,6 +58,7 @@ impl JungleSettings{
     pub fn is_valid(&self)->bool{self.version==1&&self.lanes.iter().all(|l|l.valid())}
     pub fn active(&self,lane:usize)->bool{self.lanes.get(lane).is_some_and(|l|l.runtime().active())}
     pub fn grain(&self,lane:usize)->bool{self.lanes.get(lane).is_some_and(|l|l.source!=Source::Classic)}
+    pub fn lane(&self,lane:usize)->Option<JungleLane>{self.lanes.get(lane).map(|l|l.runtime())}
     pub fn apply(self,rack:&mut SynthRack){for (i,l) in self.lanes.into_iter().enumerate(){rack.set_jungle_lane(i,l.runtime());}}
     #[cfg(test)]
     pub fn test_cyclic(&mut self,lane:usize){self.lanes[lane]=LaneSettings{source:Source::Cyclic,converter:Converter::Linear16,..Default::default()};}

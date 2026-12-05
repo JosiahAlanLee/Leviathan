@@ -1,0 +1,501 @@
+//! Named score controls share the tracker rows while retaining their own cursor.
+//! Editing changes the score, never the saved parameter base or live graph.
+use eframe::egui;
+use leviathan_core::control::{ControlCell, ControlLane, ControlOp, ControlSource, ControlTarget, MAX_CONTROL_LANES};
+use leviathan_core::{CvFrame, Pattern, NUM_LANES, ROWS_PER_PATTERN};
+use leviathan_dsp::{LanePatch, MachineKind};
+use leviathan_dsp::control::{self, ParameterUpdate};
+use leviathan_dsp::patchbay::{PatchGraph, MAX_PATCH_NODES};
+
+use crate::tracker_edit::{clear_control_rows, ControlClipboard, EditHistory};
+
+#[derive(Clone)]
+pub struct TargetChoice {
+    pub target: ControlTarget,
+    pub label: String,
+    pub short_label: String,
+    pub unit: &'static str,
+    pub min: f32,
+    pub max: f32,
+    pub base: f32,
+    pub on_trigger: bool,
+    pub scalar: bool,
+    pub can_trigger: bool,
+}
+
+impl TargetChoice {
+    pub fn permits(&self, op: ControlOp) -> bool {
+        match op {
+            ControlOp::Empty => true,
+            ControlOp::Set | ControlOp::Ramp | ControlOp::Return => self.scalar,
+            ControlOp::Trigger => self.can_trigger,
+            // Visual history resets require the later visual timeline runtime.
+            ControlOp::Reset => !matches!(self.target, ControlTarget::Visual { .. }),
+        }
+    }
+}
+
+pub struct TargetCatalog { pub choices: Vec<TargetChoice> }
+
+impl TargetCatalog {
+    pub fn new(graph: &PatchGraph, instruments: &crate::project::InstrumentSettings,
+        voices: &[LanePatch; NUM_LANES], cv: &CvFrame) -> Self {
+        let mut choices = Vec::new();
+        for descriptor in leviathan_gpu::visual_control::VISUAL_PARAMETERS {
+            choices.push(TargetChoice {
+                target: ControlTarget::Visual { parameter: descriptor.id },
+                label: format!("Visual · {}", descriptor.label), short_label: descriptor.label.into(),
+                unit: descriptor.unit, min: descriptor.min, max: descriptor.max,
+                base: leviathan_gpu::visual_control::base_value(descriptor.id, cv).unwrap_or(descriptor.min),
+                on_trigger: false,
+                scalar: true, can_trigger: false,
+            });
+        }
+        for node in &graph.nodes[..usize::from(graph.node_count).min(MAX_PATCH_NODES)] {
+            choices.push(TargetChoice {
+                target: ControlTarget::Patch { node: node.id, parameter: 0 },
+                label: format!("{} #{} · Trigger / reset", node.module.title(), node.id),
+                short_label: format!("#{} events", node.id), unit: "", min: 0.0, max: 0.0, base: 0.0,
+                on_trigger: false, scalar: false,
+                can_trigger: control::patch_supports_action(&node.module, leviathan_core::control::ControlAction::Trigger),
+            });
+            for descriptor in control::PARAMETERS {
+                if let Some(base) = control::patch_parameter_base(&node.module, descriptor.id) {
+                    choices.push(TargetChoice {
+                        target: ControlTarget::Patch { node: node.id, parameter: descriptor.id },
+                        label: format!("{} #{} · {}", node.module.title(), node.id, descriptor.name),
+                        short_label: format!("#{} {}", node.id, descriptor.name),
+                        unit: descriptor.unit, min: descriptor.min, max: descriptor.max, base,
+                        on_trigger: descriptor.update == ParameterUpdate::OnTrigger,
+                        scalar: true, can_trigger: true,
+                    });
+                }
+            }
+        }
+        for (lane, voice) in voices.iter().enumerate() {
+            choices.push(TargetChoice {
+                target: ControlTarget::Voice { lane: lane as u8, parameter: 0 },
+                label: format!("Lane {} {} · Trigger / reset", lane + 1, voice.machine.short_name()),
+                short_label: format!("L{} events", lane + 1), unit: "", min: 0.0, max: 0.0, base: 0.0,
+                on_trigger: false, scalar: false, can_trigger: true,
+            });
+            for descriptor in control::PARAMETERS {
+                let base = match voice.machine {
+                    MachineKind::VarSampler => instruments.jungle.lane(lane)
+                        .and_then(|settings| control::jungle_parameter_base(&settings, descriptor.id)),
+                    MachineKind::ElectroPerc => control::perc_parameter_base(instruments.perc.lanes[lane].runtime(), descriptor.id),
+                    MachineKind::FourOpFm if !instruments.opm.legacy(lane) => {
+                        if instruments.opm.opz(lane) { control::opz_parameter_base(&instruments.opm.opz_patch(lane), descriptor.id) }
+                        else { control::opm_parameter_base(&instruments.opm.patch(lane), descriptor.id) }
+                    }
+                    _ => None,
+                };
+                if let Some(base) = base {
+                    choices.push(TargetChoice {
+                        target: ControlTarget::Voice { lane: lane as u8, parameter: descriptor.id },
+                        label: format!("Lane {} {} · {}", lane + 1, voice.machine.short_name(), descriptor.name),
+                        short_label: format!("L{} {}", lane + 1, descriptor.name),
+                        unit: descriptor.unit, min: descriptor.min, max: descriptor.max, base,
+                        on_trigger: descriptor.update == ParameterUpdate::OnTrigger,
+                        scalar: true, can_trigger: true,
+                    });
+                }
+            }
+        }
+        Self { choices }
+    }
+
+    pub fn choice(&self, target: ControlTarget) -> Option<&TargetChoice> {
+        self.choices.iter().find(|choice| choice.target == target)
+    }
+
+    pub fn label(&self, target: ControlTarget) -> String {
+        self.choice(target).map_or_else(|| match target {
+            ControlTarget::None => "Bind a target…".into(),
+            ControlTarget::Patch { node, parameter } => format!("Missing module #{node} / parameter {parameter:04X}"),
+            ControlTarget::Voice { lane, parameter } => format!("Unavailable lane {} / parameter {parameter:04X}", lane + 1),
+            ControlTarget::Visual { parameter } => format!("Unavailable visual parameter {parameter}"),
+        }, |choice| choice.label.clone())
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ControlSelection {
+    pub lane: usize,
+    pub row: usize,
+    pub anchor: usize,
+}
+
+impl ControlSelection {
+    pub fn rows(self) -> (usize, usize) { (self.row.min(self.anchor), self.row.max(self.anchor)) }
+}
+
+#[derive(Default)]
+pub struct ControlEditor {
+    pub selection: Option<ControlSelection>,
+    pub moved: bool,
+    clipboard: Option<ControlClipboard>,
+    status: String,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum EditAction { Copy, Cut, Paste, Clear, Undo, Redo }
+
+impl ControlEditor {
+    pub fn select(&mut self, lane: usize, row: usize, extend: bool) {
+        let anchor = self.selection.filter(|old| extend && old.lane == lane).map_or(row, |old| old.anchor);
+        self.selection = Some(ControlSelection { lane: lane.min(MAX_CONTROL_LANES - 1), row: row.min(ROWS_PER_PATTERN - 1), anchor });
+        self.moved = true;
+    }
+
+    pub fn clear_selection(&mut self) { self.selection = None; self.moved = false; }
+
+    pub fn header(&mut self, ui: &mut egui::Ui, index: usize, lane: &ControlLane,
+        catalog: &TargetCatalog, current_row: usize, width: f32, height: f32) {
+        let choice = catalog.choice(lane.target);
+        let missing = lane.target != ControlTarget::None && choice.is_none();
+        let source = match lane.source { ControlSource::Rows => "ROWS".to_owned(), ControlSource::Notes(n) => format!("NOTE {}", n + 1) };
+        let name = choice.map_or_else(|| if missing { "MISSING".into() } else { "Unbound".into() }, |choice| choice.short_label.clone());
+        let text = format!("C{} {} · {source}", index + 1, if lane.enabled { "ON" } else { "OFF" });
+        let color = if missing { crate::ui_style::ACCENT_AMBER } else { crate::ui_style::ACCENT_CYAN };
+        let (rect, response) = ui.allocate_exact_size(egui::vec2(width, height), egui::Sense::click());
+        let selected = self.selection.is_some_and(|selection| selection.lane == index);
+        let visuals = if selected { &ui.style().visuals.widgets.active } else if response.hovered() {
+            &ui.style().visuals.widgets.hovered
+        } else { &ui.style().visuals.widgets.inactive };
+        ui.painter().rect_filled(rect, 3.0, visuals.bg_fill);
+        ui.painter().rect_stroke(rect, 3.0, visuals.bg_stroke, egui::StrokeKind::Inside);
+        let painter = ui.painter().with_clip_rect(rect.shrink(5.0).intersect(ui.clip_rect()));
+        painter.text(egui::pos2(rect.left() + 7.0, rect.top() + 11.0), egui::Align2::LEFT_CENTER,
+            text, egui::FontId::monospace(9.0), color);
+        painter.text(egui::pos2(rect.left() + 7.0, rect.bottom() - 12.0), egui::Align2::LEFT_CENTER,
+            name, egui::FontId::monospace(11.0), if lane.enabled { crate::ui_style::TEXT_PRIMARY } else { crate::ui_style::TEXT_MUTED });
+        let response = response.on_hover_text(catalog.label(lane.target));
+        if response.clicked() {
+            crate::tracker_focus::acquire(ui.ctx());
+            self.select(index, self.selection.map_or(current_row, |selection| selection.row), false);
+        }
+    }
+
+    pub fn cell(&mut self, ui: &mut egui::Ui, lane: usize, row: usize, control: &ControlLane,
+        catalog: &TargetCatalog, width: f32, height: f32) -> (egui::Response, Option<ControlCell>) {
+        let cell = control.cells[row];
+        let selected = self.selection.is_some_and(|selection| {
+            let (first, last) = selection.rows(); selection.lane == lane && (first..=last).contains(&row)
+        });
+        let missing = control.target != ControlTarget::None && catalog.choice(control.target).is_none();
+        let color = if missing { crate::ui_style::ACCENT_AMBER } else if !control.enabled || cell.op == ControlOp::Empty {
+            crate::ui_style::TEXT_DIM
+        } else { crate::ui_style::ACCENT_CYAN };
+        let response = ui.add_sized([width, height], egui::SelectableLabel::new(selected,
+            egui::RichText::new(cell_label(cell)).monospace().color(color)))
+            .on_hover_text(format!("{} · row {row:02X}\n{}", catalog.label(control.target), source_help(control.source)));
+        if response.clicked() {
+            crate::tracker_focus::acquire(ui.ctx());
+            self.select(lane, row, ui.input(|input| input.modifiers.shift));
+        }
+        let edit = if response.double_clicked() && cell.op == ControlOp::Empty {
+            catalog.choice(control.target).map(|choice| ControlCell {
+                op: if choice.scalar { ControlOp::Set } else if choice.can_trigger { ControlOp::Trigger } else { ControlOp::Reset },
+                value: choice.base.clamp(choice.min, choice.max), beats: 1.0,
+            })
+        } else { None };
+        (response, edit)
+    }
+
+    pub fn inspector(&mut self, ui: &mut egui::Ui, pattern: &Pattern, catalog: &TargetCatalog)
+        -> Option<(usize, ControlLane)> {
+        let selection = self.selection?;
+        let index = selection.lane;
+        let row = selection.row.min(pattern.length.saturating_sub(1));
+        let original = pattern.controls.lanes[index];
+        let mut lane = original;
+        ui.group(|ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.strong(format!("CONTROL {} · ROW {row:02X}", index + 1));
+                let occupied = pattern.controls.lanes.iter().enumerate().find(|(other, control)|
+                    *other != index && control.enabled && control.target == lane.target);
+                ui.add_enabled(lane.target != ControlTarget::None && occupied.is_none(), egui::Checkbox::new(&mut lane.enabled, "Enabled"));
+                if let Some((other, _)) = occupied { ui.colored_label(crate::ui_style::ACCENT_AMBER, format!("Target is already enabled in C{}", other + 1)); }
+                let previous_target = lane.target;
+                egui::ComboBox::from_id_salt(("control_target", index)).width(310.0)
+                    .selected_text(catalog.label(lane.target)).show_ui(ui, |ui| {
+                        ui.selectable_value(&mut lane.target, ControlTarget::None, "Unbound");
+                        for choice in &catalog.choices { ui.selectable_value(&mut lane.target, choice.target, &choice.label); }
+                    });
+                if lane.target != previous_target {
+                    if catalog.choice(lane.target).is_some_and(|choice| lane.cells.iter().any(|cell| !choice.permits(cell.op))) {
+                        self.status = "Target unchanged: clear cells unsupported by this target before rebinding.".into();
+                        lane.target = previous_target;
+                    }
+                    lane.enabled = lane.target != ControlTarget::None && !pattern.controls.lanes.iter().enumerate()
+                        .any(|(other, control)| other != index && control.enabled && control.target == lane.target);
+                    // Existing cells retain their authored values. Clamp to the
+                    // newly selected parameter's domain only on explicit rebind.
+                    if let Some(choice) = catalog.choice(lane.target) {
+                        for cell in &mut lane.cells {
+                            if matches!(cell.op, ControlOp::Set | ControlOp::Ramp) { cell.value = cell.value.clamp(choice.min, choice.max); }
+                        }
+                    }
+                }
+                egui::ComboBox::from_id_salt(("control_source", index)).selected_text(match lane.source {
+                    ControlSource::Rows => "Independent rows".into(), ControlSource::Notes(note) => format!("Note locks · lane {}", note + 1),
+                }).show_ui(ui, |ui| {
+                    ui.selectable_value(&mut lane.source, ControlSource::Rows, "Independent rows");
+                    for note in 0..NUM_LANES { ui.selectable_value(&mut lane.source, ControlSource::Notes(note as u8), format!("Note locks · lane {}", note + 1)); }
+                });
+            });
+            if lane.target != ControlTarget::None && catalog.choice(lane.target).is_none() {
+                ui.colored_label(crate::ui_style::ACCENT_AMBER, "Missing target — this lane is retained but has no effect. Undo the module removal or explicitly choose a new target.");
+            }
+            ui.horizontal_wrapped(|ui| {
+                let choice = catalog.choice(lane.target);
+                let cell = &mut lane.cells[row];
+                crate::inspector_ui::draw_control_cell(ui, index, cell, choice);
+                if let Some(choice) = choice.filter(|choice| choice.scalar) {
+                    let base_name = if matches!(lane.target, ControlTarget::Visual { .. }) { "Base from current row/CV" } else { "Saved base" };
+                    ui.label(format!("{base_name}: {:.4} {}", choice.base, choice.unit));
+                    if choice.on_trigger { ui.colored_label(crate::ui_style::ACCENT_AMBER, "Value takes effect at the next trigger"); }
+                }
+            });
+            ui.small(source_help(lane.source));
+            if !self.status.is_empty() { ui.small(&self.status); }
+        });
+        (lane != original).then_some((index, lane))
+    }
+
+    pub fn toolbar(&mut self, ui: &mut egui::Ui, pattern: &mut Pattern, history: &mut EditHistory) -> bool {
+        let Some(selection) = self.selection else { return false; };
+        let (first, last) = selection.rows();
+        let mut action = None;
+        ui.horizontal_wrapped(|ui| {
+            ui.monospace(format!("C{} · {first:02X}–{last:02X}", selection.lane + 1));
+            for (name, command) in [("Copy controls", EditAction::Copy), ("Cut controls", EditAction::Cut), ("Clear controls", EditAction::Clear)] {
+                if ui.button(name).clicked() { action = Some(command); }
+            }
+            if ui.add_enabled(self.clipboard.is_some(), egui::Button::new("Paste controls")).clicked() { action = Some(EditAction::Paste); }
+            if ui.button("Back to notes").clicked() { self.clear_selection(); }
+        });
+        action.is_some_and(|action| self.edit(ui.ctx(), action, pattern, history))
+    }
+
+    fn import_clipboard(&mut self, text: &str) -> bool {
+        if let Some(clipboard) = ControlClipboard::from_text(text) {
+            self.clipboard = Some(clipboard);
+            true
+        } else {
+            self.status = "Clipboard text is not valid Leviathan control rows.".into();
+            false
+        }
+    }
+
+    fn edit(&mut self, ctx: &egui::Context, action: EditAction, pattern: &mut Pattern, history: &mut EditHistory) -> bool {
+        let Some(selection) = self.selection else { return false; };
+        let (first, last) = selection.rows();
+        match action {
+            EditAction::Copy | EditAction::Cut => {
+                self.clipboard = ControlClipboard::capture(pattern, selection.lane, first, last);
+                if let Some(text) = self.clipboard.as_ref().and_then(ControlClipboard::to_text) {
+                    ctx.copy_text(text);
+                }
+                self.status = format!("Copied control C{} rows {first:02X}–{last:02X} with its target binding", selection.lane + 1);
+                matches!(action, EditAction::Cut) && history.edit(pattern, |pattern| clear_control_rows(pattern, selection.lane, first, last))
+            }
+            EditAction::Clear => history.edit(pattern, |pattern| clear_control_rows(pattern, selection.lane, first, last)),
+            EditAction::Paste => {
+                let Some(clipboard) = &self.clipboard else { return false; };
+                let target = pattern.controls.lanes[selection.lane].target;
+                if target != ControlTarget::None && target != clipboard.target {
+                    self.status = "Paste retained: select a lane with the same named target, or an unbound control lane.".into();
+                    return false;
+                }
+                history.edit(pattern, |pattern| clipboard.paste(pattern, selection.lane, selection.row))
+            }
+            EditAction::Undo | EditAction::Redo => false,
+        }
+    }
+}
+
+pub fn cell_label(cell: ControlCell) -> String {
+    match cell.op {
+        ControlOp::Empty => "···".into(),
+        ControlOp::Set => format!("= {}", value_label(cell.value)),
+        ControlOp::Ramp => format!("/ {} :{}", value_label(cell.value), value_label(cell.beats)),
+        ControlOp::Return => "BASE".into(),
+        ControlOp::Trigger => "TRIG".into(),
+        ControlOp::Reset => "RESET".into(),
+    }
+}
+
+fn value_label(value: f32) -> String {
+    if value.abs() >= 1000.0 { format!("{value:.0}") }
+    else if value.abs() >= 10.0 { format!("{value:.1}") }
+    else { format!("{value:.2}") }
+}
+
+fn source_help(source: ControlSource) -> &'static str {
+    match source {
+        ControlSource::Rows => "Independent row controls work without a note. Empty rows hold; BASE restores the authored base. Ramp duration is in quarter-note beats.",
+        ControlSource::Notes(_) => "Note locks follow accepted notes, including probability, FILL, nudges and retriggers. An empty lock on the next accepted note restores the base.",
+    }
+}
+
+impl crate::LeviathanApp {
+    pub(super) fn handle_control_keys(&mut self, ctx: &egui::Context, pattern: usize) -> bool {
+        let Some(mut selection) = self.control_editor.selection else { return false; };
+        if !crate::tracker_focus::owns_keyboard(ctx) || ctx.memory(|memory| memory.any_popup_open()) { return false; }
+        let mut actions = Vec::new();
+        let mut navigation = Vec::new();
+        let mut pasted_text = None;
+        ctx.input_mut(|input| input.events.retain(|event| {
+            let action = match event {
+                egui::Event::Copy => Some(EditAction::Copy),
+                egui::Event::Cut => Some(EditAction::Cut),
+                egui::Event::Paste(text) => { pasted_text = Some(text.clone()); Some(EditAction::Paste) },
+                egui::Event::Key { key, pressed: true, modifiers, .. } => {
+                    if modifiers.command || modifiers.ctrl {
+                        match key {
+                            egui::Key::C => Some(EditAction::Copy), egui::Key::X => Some(EditAction::Cut), egui::Key::V => Some(EditAction::Paste),
+                            egui::Key::Z if modifiers.shift => Some(EditAction::Redo), egui::Key::Z => Some(EditAction::Undo), egui::Key::Y => Some(EditAction::Redo), _ => None,
+                        }
+                    } else {
+                        match key {
+                            egui::Key::Delete | egui::Key::Backspace => Some(EditAction::Clear),
+                            egui::Key::ArrowUp | egui::Key::ArrowDown | egui::Key::ArrowLeft | egui::Key::ArrowRight | egui::Key::Tab | egui::Key::Escape => {
+                                navigation.push((*key, modifiers.shift)); return false;
+                            }
+                            _ => None,
+                        }
+                    }
+                }
+                _ => None,
+            };
+            if let Some(action) = action { actions.push(action); false } else { true }
+        }));
+        // Native integrations may deliver both a semantic clipboard event and
+        // its key chord. Apply each command once, especially Cut and Undo.
+        actions.dedup();
+        if let Some(text) = pasted_text {
+            if !self.control_editor.import_clipboard(&text) {
+                actions.retain(|action| *action != EditAction::Paste);
+            }
+        }
+        for (key, shift) in navigation {
+            let length = self.patterns[pattern].length.max(1);
+            match key {
+                egui::Key::Escape => { self.control_editor.clear_selection(); return true; }
+                egui::Key::ArrowUp => selection.row = selection.row.saturating_sub(1),
+                egui::Key::ArrowDown => selection.row = (selection.row + 1).min(length - 1),
+                egui::Key::ArrowLeft => selection.lane = selection.lane.saturating_sub(1),
+                egui::Key::ArrowRight => selection.lane = (selection.lane + 1).min(MAX_CONTROL_LANES - 1),
+                egui::Key::Tab => selection.lane = if shift { selection.lane.saturating_sub(1) } else { (selection.lane + 1).min(MAX_CONTROL_LANES - 1) },
+                _ => {}
+            }
+            self.control_editor.select(selection.lane, selection.row, shift && matches!(key, egui::Key::ArrowUp | egui::Key::ArrowDown));
+            self.cursor.row = selection.row;
+        }
+        let mut changed = false;
+        for action in actions {
+            match action {
+                EditAction::Undo => self.step_history(pattern, false),
+                EditAction::Redo => self.step_history(pattern, true),
+                _ => changed |= self.control_editor.edit(ctx, action, &mut self.patterns[pattern], &mut self.histories[pattern]),
+            }
+        }
+        if changed { self.push_full_pattern(pattern); }
+        true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn visual_catalog_exposes_scalars_without_unimplemented_reset_actions() {
+        let catalog = TargetCatalog::new(&PatchGraph::default(), &crate::project::InstrumentSettings::default(),
+            &[LanePatch::default(); NUM_LANES], &CvFrame::default());
+        assert!(catalog.choice(ControlTarget::Visual { parameter: 0 }).is_none());
+        for descriptor in leviathan_gpu::visual_control::VISUAL_PARAMETERS {
+            let choice = catalog.choice(ControlTarget::Visual { parameter: descriptor.id }).unwrap();
+            assert!(choice.permits(ControlOp::Set));
+            assert!(choice.permits(ControlOp::Ramp));
+            assert!(choice.permits(ControlOp::Return));
+            assert!(!choice.permits(ControlOp::Reset), "A Reset-bearing lane must not rebind to a visual target");
+            assert!(!choice.permits(ControlOp::Trigger));
+        }
+        let voice = catalog.choice(ControlTarget::Voice { lane: 0, parameter: 0 }).unwrap();
+        assert!(voice.permits(ControlOp::Trigger));
+        assert!(voice.permits(ControlOp::Reset));
+        assert!(!voice.permits(ControlOp::Set));
+    }
+
+    #[test]
+    fn missing_target_is_named_without_rebinding_or_erasing_cells() {
+        let catalog = TargetCatalog { choices: Vec::new() };
+        let target = ControlTarget::Patch { node: 37, parameter: 0x105 };
+        assert!(catalog.label(target).contains("Missing module #37"));
+        let mut pattern = Pattern::default();
+        pattern.controls.lanes[0].target = target;
+        pattern.controls.lanes[0].enabled = true;
+        pattern.controls.lanes[0].cells[3] = ControlCell { op: ControlOp::Ramp, value: 0.8, beats: 4.0 };
+        let before = pattern.controls;
+        let mut editor = ControlEditor::default();
+        editor.select(0, 3, false);
+        let ctx = egui::Context::default();
+        let _ = ctx.run(egui::RawInput::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                assert!(editor.inspector(ui, &pattern, &catalog).is_none());
+            });
+        });
+        assert_eq!(pattern.controls, before);
+    }
+
+    #[test]
+    fn row_selection_extends_only_inside_one_control_lane() {
+        let mut editor = ControlEditor::default();
+        editor.select(2, 10, false);
+        editor.select(2, 14, true);
+        assert_eq!(editor.selection.unwrap().rows(), (10, 14));
+        editor.select(3, 7, true);
+        assert_eq!(editor.selection.unwrap().rows(), (7, 7));
+    }
+
+    #[test]
+    fn control_actions_remain_legible_without_audio_notes() {
+        assert_eq!(cell_label(ControlCell { op: ControlOp::Trigger, ..Default::default() }), "TRIG");
+        assert_eq!(cell_label(ControlCell { op: ControlOp::Return, ..Default::default() }), "BASE");
+        assert!(cell_label(ControlCell { op: ControlOp::Ramp, value: 0.8, beats: 4.0 }).contains(":4.00"));
+    }
+
+    #[test]
+    fn control_copy_and_cut_publish_native_clipboard_payloads() {
+        for action in [EditAction::Copy, EditAction::Cut] {
+            let ctx = egui::Context::default();
+            let mut pattern = Pattern::default();
+            pattern.controls.lanes[0].target = ControlTarget::Visual { parameter: 1 };
+            pattern.controls.lanes[0].enabled = true;
+            pattern.controls.lanes[0].cells[0] = ControlCell { op: ControlOp::Ramp, value: 0.72, beats: 6.0 };
+            let source = pattern.controls.lanes[0].cells[0];
+            let notes = pattern.lanes;
+            let mut editor = ControlEditor::default();
+            editor.select(0, 0, false);
+            let mut history = EditHistory::default();
+            let output = ctx.run(egui::RawInput::default(), |ctx| {
+                assert_eq!(editor.edit(ctx, action, &mut pattern, &mut history), action == EditAction::Cut);
+            });
+            let text = output.platform_output.commands.into_iter().find_map(|command| {
+                if let egui::OutputCommand::CopyText(text) = command { Some(text) } else { None }
+            }).expect("Copy publishes real text for native Paste events");
+            let mut receiver = ControlEditor::default();
+            receiver.select(0, 4, false);
+            assert!(receiver.import_clipboard(&text));
+            assert!(receiver.edit(&ctx, EditAction::Paste, &mut pattern, &mut history));
+            assert_eq!(pattern.controls.lanes[0].cells[4], source);
+            assert_eq!(pattern.lanes, notes);
+            let before = pattern.controls;
+            assert!(!receiver.import_clipboard("a project filename"));
+            assert_eq!(pattern.controls, before);
+        }
+    }
+}
