@@ -1542,11 +1542,12 @@ impl LeviathanApp {
         ui.heading("Feedback");
         let width = ui.available_width();
         let field = ui.image((preview, egui::vec2(width, width * 9.0 / 16.0)));
+        let field_rect = field.rect;
         if self.instruments.shader_bus.route.lane.is_some() {
             let accepted = self.latest_shader.latched;
             let rotation =
                 accepted.map_or(self.instruments.shader_bus.rotation, |reply| reply.rotation);
-            let painter = ui.painter_at(field.rect);
+            let painter = ui.painter_at(field_rect);
             let points = shader_bus::Probe::points(rotation);
             for (bit, ([x, y], label)) in points
                 .into_iter()
@@ -1554,7 +1555,7 @@ impl LeviathanApp {
                 .enumerate()
             {
                 let position =
-                    field.rect.min + egui::vec2(x * field.rect.width(), y * field.rect.height());
+                    field_rect.min + egui::vec2(x * field_rect.width(), y * field_rect.height());
                 let lit = accepted.is_some_and(|reply| reply.word & (1 << bit) != 0);
                 let fill = if lit {
                     egui::Color32::from_rgb(212, 233, 157)
@@ -1582,7 +1583,58 @@ impl LeviathanApp {
             }
             field.on_hover_text("The numbered probes show the bits of the last latched return.");
         }
+        if self.instruments.optical_reader.enabled {
+            let opt = self.instruments.optical_reader;
+            let painter = ui.painter_at(field_rect);
+            if matches!(
+                opt.mode,
+                project::OpticalReaderMode::Slit | project::OpticalReaderMode::Hybrid
+            ) {
+                let slit_stroke = egui::Stroke::new(
+                    1.25_f32,
+                    egui::Color32::from_rgba_unmultiplied(240, 178, 72, 185),
+                );
+                let u_l = (opt.slit_x - opt.slit_spread).clamp(0.0, 1.0);
+                let u_r = (opt.slit_x + opt.slit_spread).clamp(0.0, 1.0);
+                for u in [u_l, u_r] {
+                    let x = field_rect.left() + u * field_rect.width();
+                    painter.line_segment(
+                        [
+                            egui::pos2(x, field_rect.top()),
+                            egui::pos2(x, field_rect.bottom()),
+                        ],
+                        slit_stroke,
+                    );
+                }
+            }
+            if matches!(
+                opt.mode,
+                project::OpticalReaderMode::ContourXy | project::OpticalReaderMode::Hybrid
+            ) {
+                if let Some(scan) = self.viewport.latest_optical_scan() {
+                    let count = usize::from(scan.overlay_len);
+                    let dot_color = egui::Color32::from_rgba_unmultiplied(92, 232, 245, 210);
+                    let beam_stroke = egui::Stroke::new(
+                        1.0_f32,
+                        egui::Color32::from_rgba_unmultiplied(92, 232, 245, 115),
+                    );
+                    let mut prev: Option<egui::Pos2> = None;
+                    for &[u, v] in &scan.overlay_xy[..count] {
+                        let p = field_rect.min
+                            + egui::vec2(u * field_rect.width(), v * field_rect.height());
+                        if let Some(a) = prev {
+                            if a.distance(p) < field_rect.width() * 0.28 {
+                                painter.line_segment([a, p], beam_stroke);
+                            }
+                        }
+                        painter.circle_filled(p, 2.0_f32, dot_color);
+                        prev = Some(p);
+                    }
+                }
+            }
+        }
         self.draw_shader_bus(ui);
+        self.draw_optical_reader(ui);
         ui.small(self.viewport.status_label());
         ui.monospace(format!(
             "Z {:.2} V · Roll {:+.2} V · Feedback {:.2} V",
@@ -1601,6 +1653,97 @@ impl LeviathanApp {
                 row,
                 automation,
             });
+        }
+    }
+
+    fn draw_optical_reader(&mut self, ui: &mut egui::Ui) {
+        let opt = &mut self.instruments.optical_reader;
+        let previous = *opt;
+        ui.horizontal_wrapped(|ui| {
+            ui.checkbox(&mut opt.enabled, "Optical Visual → Audio")
+                .on_hover_text(
+                    "Scan the live WGSL feedback viewport back into stereo audio (closes the A/V feedback loop via audio_tex).",
+                );
+            if opt.enabled {
+                egui::ComboBox::from_id_salt("optical_reader_mode")
+                    .selected_text(opt.mode.label())
+                    .show_ui(ui, |ui| {
+                        for mode in project::OpticalReaderMode::ALL {
+                            ui.selectable_value(&mut opt.mode, mode, mode.label());
+                        }
+                    });
+            }
+        });
+        if opt.enabled {
+            ui.horizontal_wrapped(|ui| {
+                ui.add(
+                    egui::DragValue::new(&mut opt.gain)
+                        .speed(0.01)
+                        .range(0.0_f32..=1.0_f32)
+                        .prefix("Gain ")
+                        .fixed_decimals(2),
+                );
+                ui.add(
+                    egui::DragValue::new(&mut opt.scan_hz)
+                        .speed(1.0)
+                        .range(20.0_f32..=440.0_f32)
+                        .prefix("Scan ")
+                        .suffix(" Hz")
+                        .fixed_decimals(0),
+                );
+                ui.add(
+                    egui::DragValue::new(&mut opt.tone_hz)
+                        .speed(25.0)
+                        .range(250.0_f32..=8_000.0_f32)
+                        .prefix("Tone ")
+                        .suffix(" Hz")
+                        .fixed_decimals(0),
+                );
+            });
+            ui.horizontal_wrapped(|ui| {
+                if matches!(
+                    opt.mode,
+                    project::OpticalReaderMode::Slit | project::OpticalReaderMode::Hybrid
+                ) {
+                    ui.add(
+                        egui::DragValue::new(&mut opt.slit_x)
+                            .speed(0.005)
+                            .range(0.0_f32..=1.0_f32)
+                            .prefix("Slit X ")
+                            .fixed_decimals(2),
+                    );
+                    ui.add(
+                        egui::DragValue::new(&mut opt.slit_spread)
+                            .speed(0.005)
+                            .range(0.0_f32..=0.45_f32)
+                            .prefix("Spread ")
+                            .fixed_decimals(2),
+                    );
+                }
+                if matches!(
+                    opt.mode,
+                    project::OpticalReaderMode::ContourXy | project::OpticalReaderMode::Hybrid
+                ) {
+                    ui.add(
+                        egui::DragValue::new(&mut opt.threshold)
+                            .speed(0.005)
+                            .range(0.05_f32..=0.95_f32)
+                            .prefix("Iso ")
+                            .fixed_decimals(2),
+                    );
+                }
+            });
+            if let Some(scan) = self.viewport.latest_optical_scan() {
+                ui.monospace(format!(
+                    "Optical energy {:.0}% · contour {} pts",
+                    scan.energy * 100.0,
+                    scan.contour_points
+                ));
+            }
+        }
+        let updated = *opt;
+        if updated != previous {
+            self.send_audio(AudioCommand::SetOpticalReader(updated.to_dsp_params()));
         }
     }
 
@@ -2322,6 +2465,8 @@ impl eframe::App for LeviathanApp {
                 rotation: patch.rotation,
                 threshold: patch.threshold,
             });
+        self.viewport
+            .set_optical_scan(self.instruments.optical_reader.scan_config());
         let preview = if cfg!(target_os = "android") && option_env!("LEVIATHAN_ANDROID_BACKEND") == Some("glow") {
             None
         } else {
@@ -2329,6 +2474,16 @@ impl eframe::App for LeviathanApp {
         };
         if let Some(reply) = self.viewport.take_probe_result() {
             self.send_audio(AudioCommand::ShaderReply(reply));
+        }
+        if let Some(scan) = self.viewport.take_optical_scan() {
+            self.audio.send_optical_frame(
+                leviathan_dsp::optical_reader::OpticalWaveFrame {
+                    left: scan.left,
+                    right: scan.right,
+                    energy: scan.energy,
+                    contour_points: scan.contour_points,
+                },
+            );
         }
 
         let follow_row = self.follow_row(ctx, modal_open);

@@ -42,6 +42,7 @@ pub mod dual_av_osc;
 pub mod murzin_ans;
 pub mod aquifer_swarm;
 pub mod control;
+pub mod optical_reader;
 mod polyphase;
 mod pvx;
 pub mod rework;

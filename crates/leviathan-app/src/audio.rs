@@ -11,6 +11,7 @@ use leviathan_core::{
     SongPlayer, SongStatus, SoundLock, NUM_LANES, ROWS_PER_PATTERN,
 };
 use leviathan_dsp::{
+    optical_reader::{OpticalParams, OpticalReaderSynth, OpticalWaveFrame},
     sampler::{SampleBank, SampleRegion, SamplerWindow},
     echo, otis_kit, BenderParams, DelayMode, LaneChannel, LanePatch, LaneSweep, MasterPeaks, SynthRack,
 };
@@ -67,6 +68,8 @@ pub enum AudioCommand {
     SetShaderRoute(shader_bus::Route),
     ShaderReply(shader_bus::Reply),
     ClearShaderField,
+    SetOpticalReader(OpticalParams),
+    OpticalFrame(OpticalWaveFrame),
     RecordShaderTake(Arc<shader_bus::Recorder>),
     FinishShaderTake,
     InstallTake(Arc<Take>),
@@ -167,6 +170,7 @@ pub struct AudioProject {
     patch_graph: leviathan_dsp::patchbay::PatchGraph,
     routing: RackRouting,
     shader_route: shader_bus::Route,
+    optical_reader: OpticalParams,
     take: Option<Arc<Take>>,
     kit: Kit,
     echo: echo::Params,
@@ -204,6 +208,7 @@ impl AudioProject {
             patch_graph: project.instruments.patch_studio.to_graph(),
             routing: project.instruments.routing,
             shader_route: project.instruments.shader_bus.route,
+            optical_reader: project.instruments.optical_reader.to_dsp_params(),
             take: project.instruments.take.clone(),
             kit: project.instruments.kit.clone(),
             echo: project.instruments.echo,
@@ -349,6 +354,14 @@ impl AudioControl {
     pub fn has_pending(&self) -> bool {
         !self.pending.is_empty()
     }
+
+    /// Best-effort non-blocking push for 60 Hz visual-to-audio optical frames.
+    /// Drops silently if the RT command ring is full so video frames never delay transport commands.
+    pub fn send_optical_frame(&mut self, frame: OpticalWaveFrame) {
+        if !self.tx.is_abandoned() {
+            let _ = self.tx.push(AudioCommand::OpticalFrame(frame));
+        }
+    }
 }
 
 #[derive(Clone, Copy, Default)]
@@ -427,6 +440,7 @@ struct RtAudioWorker {
     last_playing_beat: Option<f64>,
     shader: shader_bus::Clock,
     shader_lookup: ByteRoute,
+    optical_reader: OpticalReaderSynth,
     /// Stamped MIDI events waiting for their sample within this block.
     pending_midi: Box<[(u32, MidiEvent)]>,
     pending_len: usize,
@@ -523,6 +537,7 @@ impl RtAudioWorker {
             last_playing_beat: None,
             shader: shader_bus::Clock::default(),
             shader_lookup: ByteRoute::default(),
+            optical_reader: OpticalReaderSynth::new(),
             pending_midi: vec![(0, MidiEvent::Stop); MIDI_QUEUE_CAPACITY].into_boxed_slice(),
             pending_len: 0,
             pending_next: 0,
@@ -601,7 +616,14 @@ impl RtAudioWorker {
                 AudioCommand::ShaderReply(reply) => self.shader.reply(reply),
                 AudioCommand::ClearShaderField => {
                     self.shader.clear_field();
+                    self.optical_reader.reset();
                     self.tel_divider = 255;
+                }
+                AudioCommand::SetOpticalReader(params) => {
+                    self.optical_reader.set_params(params);
+                }
+                AudioCommand::OpticalFrame(frame) => {
+                    self.optical_reader.push_frame(frame);
                 }
                 AudioCommand::RecordShaderTake(take) => self.shader.record(take),
                 AudioCommand::FinishShaderTake
@@ -697,6 +719,8 @@ impl RtAudioWorker {
                     self.shader.reset_transport();
                     self.shader.set_route(project.shader_route);
                     self.shader_lookup = project.routing.bytebus;
+                    self.optical_reader.reset();
+                    self.optical_reader.set_params(project.optical_reader);
                     self.synth.reset_voices();
                     self.synth.reset_byte_route();
                     self.takes
@@ -1081,8 +1105,16 @@ impl RtAudioWorker {
             recorder.push(capture);
         }
         let audition = self.audition.step(self.player.evaluator.config.sample_rate);
-        let pair = if audition == [0.0; 2] { pair } else {
-            ((pair.0 + audition[0]).clamp(-1.0, 1.0), (pair.1 + audition[1]).clamp(-1.0, 1.0))
+        let optical = self
+            .optical_reader
+            .next_sample(self.player.evaluator.config.sample_rate as f32);
+        let pair = if audition == [0.0; 2] && optical == (0.0, 0.0) {
+            pair
+        } else {
+            (
+                (pair.0 + audition[0] + optical.0).clamp(-1.0, 1.0),
+                (pair.1 + audition[1] + optical.1).clamp(-1.0, 1.0),
+            )
         };
         self.scope_tap.push_stereo(pair.0, pair.1);
         self.tel_divider = self.tel_divider.wrapping_add(1);
@@ -3986,6 +4018,59 @@ mod tests {
             }
         }
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn optical_reader_closes_visual_to_audio_loop_into_scope_tap() {
+        use leviathan_dsp::optical_reader::{OpticalMode, OpticalParams, OpticalWaveFrame, OPTICAL_TABLE_LEN};
+
+        let (cmd_tx, cmd_rx) = rtrb::RingBuffer::new(32);
+        let (tel_tx, _tel_rx) = rtrb::RingBuffer::new(16);
+        let mut control = AudioControl::new(cmd_tx);
+        let mut worker = RtAudioWorker::new(Pattern::default(), 48_000.0, cmd_rx, tel_tx, None);
+
+        control.send(AudioCommand::SetOpticalReader(OpticalParams {
+            enabled: true,
+            mode: OpticalMode::ContourXY,
+            gain: 0.55,
+            scan_hz: 110.0,
+            tone_hz: 3_000.0,
+            ..OpticalParams::default()
+        }));
+        let mut frame = OpticalWaveFrame::default();
+        for i in 0..OPTICAL_TABLE_LEN {
+            let phase = (i as f32 / OPTICAL_TABLE_LEN as f32) * core::f32::consts::TAU;
+            frame.left[i] = phase.sin();
+            frame.right[i] = phase.cos();
+        }
+        frame.energy = 0.8;
+        frame.contour_points = 48;
+        control.send_optical_frame(frame);
+        worker.drain_commands();
+
+        let mut peak_l = 0.0_f32;
+        let mut peak_r = 0.0_f32;
+        for _ in 0..2_048 {
+            let (l, r) = worker.next_stereo();
+            assert!(l.is_finite() && r.is_finite());
+            peak_l = peak_l.max(l.abs());
+            peak_r = peak_r.max(r.abs());
+        }
+        assert!(peak_l > 0.15 && peak_r > 0.15, "peak=({peak_l}, {peak_r})");
+
+        // Closed loop verification: optical audio must appear inside audio_tex scope_tap.
+        let snap = worker.scope_tap.snapshot();
+        let wave_spread = snap
+            .wave_l
+            .iter()
+            .map(|&v| (i16::from(v) - 128).abs())
+            .max()
+            .unwrap_or(0);
+        assert!(wave_spread > 15, "optical signal did not feed audio_tex scope_tap: {wave_spread}");
+
+        control.send(AudioCommand::ClearShaderField);
+        worker.drain_commands();
+        assert_eq!(worker.next_stereo(), (0.0, 0.0));
     }
 }
 

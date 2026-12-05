@@ -8,7 +8,9 @@ use std::time::{Duration, SystemTime};
 use eframe::{egui, egui_wgpu, wgpu};
 use leviathan_core::{CvFrame, NUM_LANES};
 use leviathan_gpu::{
-    is_wgsl_filename, validate_wgsl_contract, AudioScopeSnapshot, FeedbackSurface, VisualUniforms,
+    is_wgsl_filename,
+    optical::{extract_optical_scan, OpticalScanConfig, OpticalScanResult},
+    validate_wgsl_contract, AudioScopeSnapshot, FeedbackSurface, VisualUniforms,
     AQUIFER_SWARM_SHADER_WGSL, AUDIO_TEX_BYTES, AUDIO_TEX_HEIGHT, AUDIO_TEX_WIDTH,
     CHLADNI_FEEDBACK_SHADER_WGSL, FEEDBACK_SHADER_WGSL, MAX_CUSTOM_WGSL_BYTES,
     STARTER_SHADER_TEMPLATE_WGSL,
@@ -146,6 +148,97 @@ impl ProbeReadback {
     }
 }
 
+/// Non-blocking staging buffer for async full-frame RGBA8 optical slit / contour X/Y readback.
+struct OpticalReadback {
+    buffer: wgpu::Buffer,
+    width: u32,
+    height: u32,
+    bytes_per_row: u32,
+    pending: Option<(
+        OpticalScanConfig,
+        mpsc::Receiver<Result<(), wgpu::BufferAsyncError>>,
+    )>,
+}
+
+impl OpticalReadback {
+    fn new(device: &wgpu::Device, width: u32, height: u32) -> Self {
+        let unaligned = width * 4;
+        let align = wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
+        let bytes_per_row = unaligned.div_ceil(align) * align;
+        Self {
+            buffer: device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("optical visual-to-audio readback"),
+                size: u64::from(bytes_per_row) * u64::from(height),
+                usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+                mapped_at_creation: false,
+            }),
+            width,
+            height,
+            bytes_per_row,
+            pending: None,
+        }
+    }
+
+    fn copy(&self, encoder: &mut wgpu::CommandEncoder, texture: &wgpu::Texture) {
+        encoder.copy_texture_to_buffer(
+            texture.as_image_copy(),
+            wgpu::TexelCopyBufferInfo {
+                buffer: &self.buffer,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(self.bytes_per_row),
+                    rows_per_image: Some(self.height),
+                },
+            },
+            wgpu::Extent3d {
+                width: self.width,
+                height: self.height,
+                depth_or_array_layers: 1,
+            },
+        );
+    }
+
+    fn map(&mut self, config: OpticalScanConfig) {
+        let (send, receive) = mpsc::channel();
+        self.buffer
+            .slice(..)
+            .map_async(wgpu::MapMode::Read, move |result| {
+                let _ = send.send(result);
+            });
+        self.pending = Some((config, receive));
+    }
+
+    fn poll(&mut self, device: &wgpu::Device) -> Option<OpticalScanResult> {
+        let (config, receive) = self.pending.as_ref()?;
+        let _ = device.poll(wgpu::Maintain::Poll);
+        let result = receive.try_recv();
+        if matches!(result, Err(mpsc::TryRecvError::Empty)) {
+            return None;
+        }
+        let config = *config;
+        self.pending = None;
+        result.ok()?.ok()?;
+        let mapped = self.buffer.slice(..).get_mapped_range();
+        let w = self.width as usize;
+        let h = self.height as usize;
+        let row_bytes = w * 4;
+        let stride = self.bytes_per_row as usize;
+        let scan = if stride == row_bytes {
+            extract_optical_scan(&mapped[..row_bytes * h], w, h, config)
+        } else {
+            let mut packed = Vec::with_capacity(row_bytes * h);
+            for y in 0..h {
+                let start = y * stride;
+                packed.extend_from_slice(&mapped[start..start + row_bytes]);
+            }
+            extract_optical_scan(&packed, w, h, config)
+        };
+        drop(mapped);
+        self.buffer.unmap();
+        Some(scan)
+    }
+}
+
 struct GpuPingPong {
     render_state: egui_wgpu::RenderState,
     pipeline_layout: wgpu::PipelineLayout,
@@ -163,6 +256,7 @@ struct GpuPingPong {
     width: u32,
     height: u32,
     readback: Option<ProbeReadback>,
+    optical_readback: Option<OpticalReadback>,
 }
 
 impl GpuPingPong {
@@ -430,6 +524,7 @@ impl GpuPingPong {
             width,
             height,
             readback: None,
+            optical_readback: None,
         }
     }
 
@@ -449,6 +544,7 @@ impl GpuPingPong {
         uniforms: &VisualUniforms,
         scope: &AudioScopeSnapshot,
         probe: Option<crate::shader_bus::Probe>,
+        optical: Option<OpticalScanConfig>,
     ) -> egui::TextureId {
         self.render_state
             .queue
@@ -504,11 +600,26 @@ impl GpuPingPong {
                 .get_or_insert_with(|| ProbeReadback::new(&self.render_state.device))
                 .copy(&mut encoder, &self.textures[dst], probe);
         }
+        let optical_ready = optical.filter(|_| {
+            self.optical_readback
+                .as_ref()
+                .is_none_or(|rb| rb.pending.is_none())
+        });
+        if optical_ready.is_some() {
+            let width = self.width;
+            let height = self.height;
+            self.optical_readback
+                .get_or_insert_with(|| OpticalReadback::new(&self.render_state.device, width, height))
+                .copy(&mut encoder, &self.textures[dst]);
+        }
         self.render_state
             .queue
             .submit(std::iter::once(encoder.finish()));
         if let Some(probe) = probe {
             self.readback.as_mut().unwrap().map(probe);
+        }
+        if let Some(config) = optical_ready {
+            self.optical_readback.as_mut().unwrap().map(config);
         }
 
         self.front_idx = dst;
@@ -575,6 +686,9 @@ pub struct FeedbackViewport {
     sampled: Option<crate::shader_bus::Request>,
     probe_epoch: Option<u64>,
     probe_result: Option<crate::shader_bus::Reply>,
+    optical_config: Option<OpticalScanConfig>,
+    optical_result: Option<OpticalScanResult>,
+    latest_optical: Option<OpticalScanResult>,
 }
 
 impl FeedbackViewport {
@@ -597,6 +711,9 @@ impl FeedbackViewport {
             sampled: None,
             probe_epoch: None,
             probe_result: None,
+            optical_config: None,
+            optical_result: None,
+            latest_optical: None,
         }
     }
 
@@ -997,6 +1114,16 @@ impl FeedbackViewport {
                 .readback
                 .as_mut()
                 .and_then(|readback| readback.poll(&gpu.render_state.device));
+            if let Some(scan) = gpu
+                .optical_readback
+                .as_mut()
+                .and_then(|readback| readback.poll(&gpu.render_state.device))
+            {
+                if self.optical_config.is_some() {
+                    self.latest_optical = Some(scan);
+                    self.optical_result = Some(scan);
+                }
+            }
         }
         self.latest_scope = *scope;
         if self.watched_path.is_some() {
@@ -1038,7 +1165,7 @@ impl FeedbackViewport {
                 if let Some(probe) = probe {
                     self.sampled = Some(probe.request);
                 }
-                gpu.step(&uniforms, scope, probe)
+                gpu.step(&uniforms, scope, probe, self.optical_config)
             }
             Backend::Software {
                 surface,
@@ -1057,6 +1184,11 @@ impl FeedbackViewport {
                     });
                     self.sampled = Some(probe.request);
                     self.probe_result = Some(probe.reply(&pixels));
+                }
+                if let Some(config) = self.optical_config {
+                    let scan = extract_optical_scan(rgba, surf_w, surf_h, config);
+                    self.latest_optical = Some(scan);
+                    self.optical_result = Some(scan);
                 }
                 let color_img = egui::ColorImage::from_rgba_unmultiplied([surf_w, surf_h], rgba);
                 let tex = preview_tex.get_or_insert_with(|| {
@@ -1078,6 +1210,22 @@ impl FeedbackViewport {
         self.probe_result.take()
     }
 
+    pub fn set_optical_scan(&mut self, config: Option<OpticalScanConfig>) {
+        if config.is_none() {
+            self.optical_result = None;
+            self.latest_optical = None;
+        }
+        self.optical_config = config;
+    }
+
+    pub fn take_optical_scan(&mut self) -> Option<OpticalScanResult> {
+        self.optical_result.take()
+    }
+
+    pub fn latest_optical_scan(&self) -> Option<&OpticalScanResult> {
+        self.latest_optical.as_ref()
+    }
+
     pub fn clear_feedback(&mut self) {
         match &mut self.backend {
             Backend::Hardware(gpu) => {
@@ -1090,6 +1238,8 @@ impl FeedbackViewport {
         self.sampled = None;
         self.pending_gates = [0.0; NUM_LANES];
         self.probe_result = None;
+        self.optical_result = None;
+        self.latest_optical = None;
     }
 
     pub fn request_next_frame(&self, ctx: &egui::Context, now: f64) {
@@ -1341,7 +1491,7 @@ mod tests {
             byte_mask: 1,
             ..Default::default()
         };
-        assert_eq!(gpu.step(&uniforms, &AudioScopeSnapshot::default(), Some(probe)), ids[1]);
+        assert_eq!(gpu.step(&uniforms, &AudioScopeSnapshot::default(), Some(probe), None), ids[1]);
         let _ = rs.device.poll(wgpu::Maintain::Wait);
         let first = gpu.readback.as_mut().unwrap().poll(&rs.device).unwrap();
         assert_eq!(first.request, probe.request);
@@ -1362,6 +1512,7 @@ mod tests {
             },
             &AudioScopeSnapshot::default(),
             Some(dark),
+            None,
         );
         assert_eq!(second_id, ids[0]);
         let _ = rs.device.poll(wgpu::Maintain::Wait);
@@ -1395,14 +1546,14 @@ mod tests {
                 threshold: 160,
                 ..probe
             };
-            assert_eq!(gpu.step(&uniforms, &AudioScopeSnapshot::default(), Some(next)), id);
+            assert_eq!(gpu.step(&uniforms, &AudioScopeSnapshot::default(), Some(next), None), id);
             let _ = rs.device.poll(wgpu::Maintain::Wait);
             assert_eq!(gpu.readback.as_mut().unwrap().poll(&rs.device).unwrap().word, word);
             assert_eq!(gpu.texture_ids, ids);
             for id in &ids { assert!(rs.renderer.read().texture(id).is_some()); }
         }
         clear_feedback(&rs, [&gpu.views[0], &gpu.views[1]]);
-        assert_eq!(gpu.step(&uniforms, &AudioScopeSnapshot::default(), Some(dark)), ids[0]);
+        assert_eq!(gpu.step(&uniforms, &AudioScopeSnapshot::default(), Some(dark), None), ids[0]);
         let _ = rs.device.poll(wgpu::Maintain::Wait);
         assert_eq!(gpu.readback.as_mut().unwrap().poll(&rs.device).unwrap().word, 0);
         drop(gpu);
@@ -1506,5 +1657,48 @@ mod tests {
         assert!(vp.watched_path.is_none());
 
         let _ = fs::remove_file(&path);
+    }
+
+    #[test]
+    fn optical_scan_extracts_slit_and_contour_from_feedback_viewport() {
+        use leviathan_gpu::optical::{OpticalScanConfig, OpticalScanMode};
+
+        let ctx = egui::Context::default();
+        let mut vp = FeedbackViewport::new_software();
+        let scope = AudioScopeSnapshot::default();
+        let mut cv = CvFrame::default();
+        cv.gate_v[0] = 10.0;
+        cv.gate_v[1] = 10.0;
+        cv.gate_v[3] = 10.0;
+        cv.feedback_v = 7.5;
+        cv.z_v = 6.0;
+
+        // Disabled by default: emits no optical frames.
+        vp.render_frame(&ctx, 0.0, &cv, &scope, None);
+        assert!(vp.take_optical_scan().is_none());
+
+        // Enable Hybrid mode and step several feedback frames.
+        vp.set_optical_scan(Some(OpticalScanConfig {
+            mode: OpticalScanMode::Hybrid,
+            slit_x: 0.5,
+            slit_spread: 0.12,
+            threshold: 0.25,
+        }));
+        let mut last = None;
+        for step in 1..=6 {
+            cv.beat = step as f64 * 0.25;
+            vp.render_frame(&ctx, step as f64 * FRAME_PERIOD, &cv, &scope, None);
+            if let Some(scan) = vp.take_optical_scan() {
+                last = Some(scan);
+            }
+        }
+        let scan = last.expect("software viewport should produce optical scan frames");
+        assert!(scan.energy > 0.05, "energy={}", scan.energy);
+        assert!(scan.left.iter().all(|v| v.is_finite()));
+        assert!(scan.right.iter().all(|v| v.is_finite()));
+        assert!(vp.latest_optical_scan().is_some());
+
+        vp.set_optical_scan(None);
+        assert!(vp.latest_optical_scan().is_none());
     }
                              }
