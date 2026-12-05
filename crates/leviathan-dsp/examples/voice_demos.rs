@@ -41,6 +41,10 @@ fn trim(machine: MachineKind) -> f32 {
         OtisKit => -34.0,
         AnalogDrum => -20.0,
         DigitalWave => -26.0,
+        FmPercussion => -22.0,
+        Ensemble => -24.0,
+        Bass => -25.0,
+        Sid => -23.0,
     };
     10f32.powf((-29.0 - rms_db) / 20.0)
 }
@@ -112,8 +116,12 @@ fn tour(e: usize) -> (Pattern, Scene) {
         OtisKit => (1, 3),
         AnalogDrum => (0, 2),
         DigitalWave => (0, 1),
+        FmPercussion => (1, 2),
+        Ensemble => (0, 1),
+        Bass => (0, 3),
+        Sid => (0, 1),
     };
-    let drum = matches!(machine, KickDrum | ElectroPerc | NoiseWash | AnalogDrum);
+    let drum = matches!(machine, KickDrum | ElectroPerc | NoiseWash | AnalogDrum | FmPercussion);
     let mut p = empty();
     let mut k = 0;
     let rhythm = if drum { "x.x.x.xxx.x.xx.x" } else { "x.x.x..xx.x..x.." };

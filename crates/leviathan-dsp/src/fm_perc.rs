@@ -1,0 +1,160 @@
+// SPDX-License-Identifier: BSD-3-Clause
+// Original clean-room FM percussion voice.
+//
+// Assembled from first principles only: a two-operator phase-modulation drum
+// whose carrier pitch and modulation index fall with separate envelopes, plus a
+// noise click and a saturating output stage. No code or data is derived from any
+// Machinemodule, Monomodule, VCV Rack, HydraPy or Elektron source; see
+// CLEANROOM.md.
+use crate::voice::{approach, noise, phase_step, sine, rate_g, StateVariable};
+use crate::{fast_tanh, wrap_turns};
+use leviathan_core::SOUND_PARAMS;
+
+#[derive(Clone, Debug, Default)]
+pub(super) struct Voice {
+    carrier_phase: f32,
+    modulator_phase: f32,
+    body: f32,
+    noise_env: f32,
+    click: f32,
+    index_env: f32,
+    pitch_env: f32,
+    lowpass: StateVariable,
+}
+
+const _: () = assert!(core::mem::size_of::<Voice>() <= 128);
+
+impl Voice {
+    #[inline]
+    pub(super) fn step(
+        &mut self,
+        hz: f32,
+        sample_rate: f32,
+        trigger: Option<f32>,
+        params: &[f32; SOUND_PARAMS],
+        rng: &mut u32,
+    ) -> f32 {
+        let unit = |v: f32| if v.is_finite() { v.clamp(0.0, 1.0) } else { 0.0 };
+        let [tune, ratio, index, decay, noise_mix, tone, punch, drive] = [
+            unit(params[0]),
+            unit(params[1]),
+            unit(params[2]),
+            unit(params[3]),
+            unit(params[4]),
+            unit(params[5]),
+            unit(params[6]),
+            unit(params[7]),
+        ];
+        let sr = if sample_rate.is_finite() && sample_rate > 1_000.0 {
+            sample_rate
+        } else {
+            48_000.0
+        };
+        let hz = if hz.is_finite() { hz.clamp(1.0, 20_000.0) } else { 160.0 };
+        if let Some(velocity) = trigger {
+            let velocity = unit(velocity);
+            self.carrier_phase = 0.0;
+            self.modulator_phase = 0.0;
+            self.body = velocity;
+            self.noise_env = velocity;
+            self.click = velocity;
+            self.index_env = velocity;
+            self.pitch_env = if velocity > 0.0 { 1.0 } else { 0.0 };
+        }
+        if self.body == 0.0 && self.noise_env == 0.0 && self.click == 0.0 {
+            return 0.0;
+        }
+        let base_hz = (hz * (0.5 + 2.0 * tune)).clamp(20.0, 9000.0);
+        let ratio_hz = base_hz * (0.25 + 8.0 * ratio);
+        let swept = base_hz * (1.0 + 6.0 * self.pitch_env);
+        let carrier_step = phase_step(swept, sr);
+        let modulator_step = phase_step(ratio_hz, sr);
+        self.carrier_phase = wrap_turns(self.carrier_phase + carrier_step);
+        self.modulator_phase = wrap_turns(self.modulator_phase + modulator_step);
+        let modulation = sine(self.modulator_phase) * self.index_env * (0.5 + 5.0 * index);
+        let carrier = sine(self.carrier_phase + modulation);
+        let body = self.lowpass.step(
+            carrier,
+            rate_g(0.03 + 0.9 * tone * tone, sr),
+            0.6,
+            0.0,
+        ).low;
+        let click = noise(rng) * self.click * (0.25 + 0.75 * punch);
+        let membrane = noise(rng) * self.noise_env * noise_mix;
+        self.body = approach(self.body, 0.0, 0.015 + 0.4 * decay, sr);
+        self.index_env = approach(self.index_env, 0.0, 0.004 + 0.12 * decay, sr);
+        self.noise_env = approach(self.noise_env, 0.0, 0.01 + 0.25 * decay, sr);
+        self.click = approach(self.click, 0.0, 0.0012, sr);
+        self.pitch_env = approach(self.pitch_env, 0.0, 0.006 + 0.05 * decay, sr);
+        for env in [
+            &mut self.body,
+            &mut self.index_env,
+            &mut self.noise_env,
+            &mut self.click,
+            &mut self.pitch_env,
+        ] {
+            if *env <= 1e-6 {
+                *env = 0.0;
+            }
+        }
+        let raw = body * self.body + click + 0.8 * membrane;
+        fast_tanh(raw * (1.0 + 5.0 * drive)).clamp(-1.0, 1.0)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::MachineKind;
+
+    #[test]
+    fn hit_is_audible_bounded_and_deterministic() {
+        let params = MachineKind::FmPercussion.spec().default_params();
+        let run = || {
+            let mut voice = Voice::default();
+            let mut rng = 21;
+            core::array::from_fn::<_, 2048, _>(|i| {
+                voice.step(160.0, 48_000.0, (i == 0).then_some(0.8), &params, &mut rng)
+            })
+        };
+        let first = run();
+        let second = run();
+        assert_eq!(first, second);
+        assert!(first.iter().all(|sample| (-1.0..=1.0).contains(sample)));
+        assert!(first.iter().any(|sample| sample.abs() > 0.15));
+    }
+
+    #[test]
+    fn zero_velocity_trigger_is_silent() {
+        let params = MachineKind::FmPercussion.spec().default_params();
+        let mut voice = Voice::default();
+        let mut rng = 1;
+        for i in 0..64 {
+            assert_eq!(voice.step(160.0, 48_000.0, (i == 0).then_some(0.0), &params, &mut rng), 0.0);
+        }
+    }
+
+    #[test]
+    fn ratio_changes_the_wave() {
+        let base = MachineKind::FmPercussion.spec().default_params();
+        let render = |ratio: f32| {
+            let mut params = base;
+            params[1] = ratio;
+            let mut voice = Voice::default();
+            let mut rng = 4;
+            (0..512)
+                .map(|i| voice.step(160.0, 48_000.0, (i == 0).then_some(0.8), &params, &mut rng))
+                .fold(0.0_f32, |acc, s| acc + s)
+        };
+        assert!(render(0.1) != render(0.9));
+    }
+
+    #[test]
+    fn non_finite_inputs_stay_finite() {
+        let mut voice = Voice::default();
+        let mut rng = 7;
+        let nan_params = [f32::NAN; SOUND_PARAMS];
+        let s = voice.step(f32::NAN, f32::INFINITY, Some(f32::NAN), &nan_params, &mut rng);
+        assert!(s.is_finite());
+    }
+}

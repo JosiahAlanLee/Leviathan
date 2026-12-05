@@ -11,6 +11,7 @@ use leviathan_core::{
     SongPlayer, SongStatus, SoundLock, NUM_LANES, ROWS_PER_PATTERN,
 };
 use leviathan_dsp::{
+    lane_fx::LaneInsert,
     optical_reader::{OpticalParams, OpticalReaderSynth, OpticalWaveFrame},
     sampler::{SampleBank, SampleRegion, SamplerWindow},
     echo, otis_kit, BenderParams, DelayMode, LaneChannel, LanePatch, LaneSweep, MasterPeaks, SynthRack,
@@ -51,6 +52,7 @@ pub enum AudioCommand {
     },
     SetLaneAudibleMask(u8),
     SetLaneChannels([LaneChannel; NUM_LANES]),
+    SetLaneInsert { lane: usize, insert: LaneInsert },
     SetLanePatch { lane: usize, patch: LanePatch },
     SetVoiceCalibration(bool),
     SetNoteGates(NoteGateSettings),
@@ -156,6 +158,7 @@ pub struct AudioProject {
     extended_sampler: Option<Arc<ExtendedSampler>>,
     sampler_window: SamplerWindow,
     lane_sweeps: [Option<LaneSweep>; NUM_LANES],
+    lane_inserts: [LaneInsert; NUM_LANES],
     release_spillover: u8,
     voice_calibration: bool,
     note_gates: NoteGateSettings,
@@ -194,6 +197,7 @@ impl AudioProject {
             extended_sampler: project.instruments.extended_sampler.clone(),
             sampler_window: project.instruments.sampler_window,
             lane_sweeps: project.instruments.lane_sweeps,
+            lane_inserts: project.instruments.lane_inserts,
             release_spillover: project.instruments.release_spillover,
             voice_calibration: project.voice_calibration,
             note_gates: project.instruments.note_gates,
@@ -584,6 +588,9 @@ impl RtAudioWorker {
                 }
                 AudioCommand::SetLaneAudibleMask(mask) => self.synth.set_lane_audible_mask(mask),
                 AudioCommand::SetLaneChannels(channels) => self.synth.set_lane_channels(channels),
+                AudioCommand::SetLaneInsert { lane, insert } => {
+                    self.synth.set_lane_insert(lane, insert);
+                }
                 AudioCommand::SetLanePatch { lane, patch } => self.synth.set_lane_patch(lane, patch),
                 AudioCommand::SetVoiceCalibration(enabled) => {
                     self.synth.set_voice_calibration(enabled);
@@ -704,6 +711,7 @@ impl RtAudioWorker {
                     self.synth.set_voice_calibration(project.voice_calibration);
                     self.synth.set_note_release_lanes(project.note_gates.release_lanes());
                     self.synth.set_lane_sweeps(project.lane_sweeps);
+                    self.synth.set_lane_inserts(project.lane_inserts);
                     self.synth.set_release_spillover(project.release_spillover);
                     self.synth.set_bbus_grit_lanes(project.bbus.grit_lanes());
                     self.synth.set_otis_warm_tables(project.otis.warm_tables);

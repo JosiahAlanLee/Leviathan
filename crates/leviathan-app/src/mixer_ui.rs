@@ -1,5 +1,6 @@
 use eframe::egui;
 use leviathan_core::NUM_LANES;
+use leviathan_dsp::lane_fx::{InsertKind, LaneInsert};
 use leviathan_dsp::LanePatch;
 
 use crate::lane_mix::LaneMix;
@@ -195,6 +196,36 @@ pub fn draw(ui: &mut egui::Ui, mix: &mut LaneMix, patches: &[LanePatch; NUM_LANE
                 });
             });
     });
+}
+
+pub fn draw_lane_insert(ui: &mut egui::Ui, lane: usize, insert: &mut LaneInsert) -> bool {
+    let previous = *insert;
+    ui.horizontal_wrapped(|ui| {
+        egui::ComboBox::from_id_salt(("lane_fx_insert", lane))
+            .width(76.0)
+            .selected_text(insert.kind.label())
+            .show_ui(ui, |ui| {
+                for kind in InsertKind::ALL {
+                    ui.selectable_value(&mut insert.kind, kind, kind.label());
+                }
+            });
+        if insert.kind != InsertKind::Off {
+            ui.label(egui::RichText::new("Mix").small().color(crate::ui_style::TEXT_MUTED));
+            percent_control(ui, &mut insert.mix, 1.0);
+            ui.label(egui::RichText::new("Rate").small().color(crate::ui_style::TEXT_MUTED));
+            percent_control(ui, &mut insert.rate, 1.0);
+            if insert.kind != InsertKind::RingMod {
+                ui.label(egui::RichText::new("Depth").small().color(crate::ui_style::TEXT_MUTED));
+                percent_control(ui, &mut insert.depth, 1.0);
+            }
+            if insert.kind == InsertKind::Phaser {
+                ui.label(egui::RichText::new("Tone").small().color(crate::ui_style::TEXT_MUTED));
+                percent_control(ui, &mut insert.tone, 1.0);
+            }
+        }
+    });
+    *insert = insert.sanitized();
+    *insert != previous
 }
 
 #[cfg(test)]
