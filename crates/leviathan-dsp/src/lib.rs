@@ -33,6 +33,8 @@ mod otis;
 pub mod otis_kit;
 mod oversample;
 mod otis_twin;
+mod analog_drum;
+mod digital_wave;
 mod perc;
 pub mod bessel_membrane;
 pub mod beater_impulse;
@@ -74,7 +76,7 @@ pub use spec::{
     DEFAULT_LANE_PATCHES, MACHINE_SPECS,
 };
 
-pub const MACHINE_COUNT: usize = 18;
+pub const MACHINE_COUNT: usize = 20;
 pub const ALL_LANES_AUDIBLE: u8 = (1 << NUM_LANES) - 1;
 const NOTE_RELEASE_SECONDS: f32 = 0.004;
 
@@ -174,6 +176,8 @@ pub enum MachineKind {
     Fs77FormantFm = 15,
     VastTriple = 16,
     OtisKit = 17,
+    AnalogDrum = 18,
+    DigitalWave = 19,
 }
 
 impl MachineKind {
@@ -208,6 +212,8 @@ impl MachineKind {
         Self::Fs77FormantFm,
         Self::VastTriple,
         Self::OtisKit,
+        Self::AnalogDrum,
+        Self::DigitalWave,
     ];
 
     pub const fn from_id(id: usize) -> Self {
@@ -236,6 +242,8 @@ impl MachineKind {
                 | Self::Fs77FormantFm
                 | Self::VastTriple
                 | Self::OtisKit
+                | Self::AnalogDrum
+                | Self::DigitalWave
         )
     }
 
@@ -667,6 +675,8 @@ struct VoiceState {
     oversample: bool,
     decimator: oversample::Decimator4,
     fs77: fs77::Voice,
+    analog_drum: analog_drum::Voice,
+    digital_wave: digital_wave::Voice,
     active_machine: Option<MachineKind>,
     note_pitch: f32,
     note_lock: SoundLock,
@@ -713,6 +723,8 @@ impl Default for VoiceState {
             oversample: true,
             decimator: oversample::Decimator4::default(),
             fs77: fs77::Voice::default(),
+            analog_drum: analog_drum::Voice::default(),
+            digital_wave: digital_wave::Voice::default(),
             active_machine: None,
             note_pitch: 0.0,
             note_lock: SoundLock::default(),
@@ -745,6 +757,8 @@ impl VoiceState {
         self.bbus = bbus::Voice::default();
         self.decimator = oversample::Decimator4::default();
         self.fs77 = fs77::Voice::default();
+        self.analog_drum = analog_drum::Voice::default();
+        self.digital_wave = digital_wave::Voice::default();
         self.active_machine = None;
     }
 
@@ -871,6 +885,12 @@ impl VoiceState {
                 }
                 MachineKind::Fs77FormantFm => {
                     self.fs77.step(hz, sample_rate, gate, trigger, &params, &mut self.rng)
+                }
+                MachineKind::AnalogDrum => {
+                    self.analog_drum.step(hz, sample_rate, trigger, &params, &mut self.rng)
+                }
+                MachineKind::DigitalWave => {
+                    self.digital_wave.step(hz, sample_rate, gate, trigger, &params, &mut self.rng)
                 }
                 _ => 0.0,
             };

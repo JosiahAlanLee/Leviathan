@@ -78,3 +78,21 @@ resonators. Presets are authored synthesis settings. No hardware, acoustic or
 external plug-in parity is asserted for either engine. See
 [the percussion review](docs/PERCUSSION_REVIEW.md) for the concrete behavior,
 corrections and verification scope.
+
+## AnalogDrum and DigitalWave voices
+
+`crates/leviathan-dsp/src/analog_drum.rs` and
+`crates/leviathan-dsp/src/digital_wave.rs` are original clean-room voices added
+as compact machines 18 and 19. Each is assembled from first principles only:
+`AnalogDrum` from a pitch-swept two-shape oscillator, a noise membrane, a
+transient click and a saturating output stage; `DigitalWave` from two
+phase-distorted oscillators with selectable waveform, bit-depth reduction,
+sample-hold, a lowpass and a saturating output stage.
+
+No code, tables or samples are copied or translated from the Machinemodule or
+Monomodule Rack plugins, the dsp56300 / Machinemodule / Monomodule emulator
+cores, HydraPy, VCV Rack, or any Elektron firmware. These voices use
+Leviathan's own compact machine IDs and original names; no Elektron product or
+machine names appear in the code, UI or saved projects. They are not parity
+models of any specific instrument, and no hardware comparison has established
+sample parity.

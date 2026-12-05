@@ -346,6 +346,40 @@ pub const MACHINE_SPECS: [MachineSpec; MACHINE_COUNT] = [
             ParamSpec::new("Level offset", 0.5),
         ],
     },
+    MachineSpec {
+        kind: MachineKind::AnalogDrum,
+        id: 18,
+        slug: "anadrum",
+        badge: "ANDR",
+        name: "Analog Drum",
+        params: [
+            ParamSpec::new("Tune", 0.5),
+            ParamSpec::new("Sweep", 0.5),
+            ParamSpec::new("Decay", 0.35),
+            ParamSpec::new("Noise", 0.25),
+            ParamSpec::new("Drive", 0.25),
+            ParamSpec::new("Tone", 0.5),
+            ParamSpec::new("Punch", 0.5),
+            ParamSpec::new("Body", 0.5),
+        ],
+    },
+    MachineSpec {
+        kind: MachineKind::DigitalWave,
+        id: 19,
+        slug: "digiwave",
+        badge: "DGWV",
+        name: "Digital Wave",
+        params: [
+            ParamSpec::new("Wave", 0.0),
+            ParamSpec::new("Fold", 0.0),
+            ParamSpec::new("Bits", 0.75),
+            ParamSpec::new("Down", 0.0),
+            ParamSpec::new("Decay", 0.4),
+            ParamSpec::new("Filter", 0.5),
+            ParamSpec::new("Detune", 0.0),
+            ParamSpec::new("Drive", 0.25),
+        ],
+    },
 ];
 
 #[inline]
