@@ -8,6 +8,10 @@ The [UI specification](docs/UI_SPEC.md) records the desktop workflow pass and th
 
 - **Implemented** in [`2e5f332`](https://github.com/JosiahAlanLee/Leviathan/commit/2e5f332f8103fd65de4e2ac3cd620ef5130394fd): tracker keyboard ownership, native block clipboard, editing bounded by active Rows, and an optional WAV end fade. Tab/arrows and Ctrl/Cmd+C/X/V retain their documented actions; no new `AudioCommand` variants. See the [native regression checks and local gate results](docs/GUI_WORKFLOW_VERIFICATION.md).
 
+## Creative Flow PR Series
+
+- **Entry, capture and wiring** — implemented in [`70cb9b5`](https://github.com/JosiahAlanLee/Leviathan/commit/70cb9b555d95430d056d0c460446f912e45edd3b): paused note-entry previews and selected-step audition; actual-rate capture preflight; explicit stereo/mono destinations; retryable rejected cables with replace/sum feedback. Reuses `PreviewStep` on desktop; no new keyboard shortcuts or command variants. [Behavior and verification](docs/FLOW_ENTRY_CAPTURE.md).
+
 ## Completed Baseline (M1–M9 — Commit `27f1057`)
 
 - [x] **M1–M2**: Cargo workspace, `BSD-3-Clause` [CLEANROOM.md](CLEANROOM.md), and Linux/macOS/Windows GitHub Actions CI (`0` warnings).

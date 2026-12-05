@@ -97,3 +97,21 @@ enabled arm controls and retry an incompatible cable on the rendered canvas.
 
 These automated checks do not substitute for physical-device latency,
 subjective audition or native window/clipboard verification.
+
+### Local native desktop check
+
+The release application was driven through its actual X11 window at 1600×1000,
+with a live CPAL/PulseAudio output and the software Vulkan renderer. Three
+paused piano-key entries produced nonzero stereo monitor output and advanced
+the edit cursor while transport stayed paused. In Samples, the panel reported
+the device's actual 44,100 Hz rate and 132 BPM: 16 beats requested 7.27 seconds
+against a 4.35-second capacity, leaving Arm disabled. Reducing to four beats,
+arming and starting playback completed a 1.82-second stereo take through the
+normal application flow. This validates the native input/output path, not
+physical-device latency.
+
+The local release build and both no-std checks completed with zero warnings.
+The initial application-library run passed 229 tests with two existing ignored
+tests; the added exact-capacity worker regression passed separately at 48 kHz
+and 96 kHz, with zero and nonzero arm positions. Both Python ByteBus suites
+passed (13 tests). Cross-platform workspace checks run on the pull request.
