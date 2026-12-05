@@ -85,5 +85,26 @@ chain edits; paused re-cueing; native egui input ordering for independent
 tracker/patch/song shortcuts; numeric-text grouping and text-field ownership;
 hybrid preset shader restoration; and ANS stroke, Clear and preset restoration.
 Pointer-driven patch tests cover layout undo without a DSP
-graph installation. Native cross-platform interaction and device timing remain
-separate verification tasks.
+graph installation.
+
+## Native verification
+
+The integrated application suite passed 248 tests with two existing manual
+probes ignored and zero compiler warnings. The Linux release application was
+then exercised through its native window with Xvfb, Mesa Vulkan and a real CPAL
+stream through PulseAudio.
+
+- In Song, duplicating entry 1 changed the two-entry chain to three entries;
+  Ctrl+Z restored two, Ctrl+Y restored three, and **Undo chain** restored two.
+- In Patch Studio, dragging the KB3 module changed its position. Ctrl+Z restored
+  the original position, Ctrl+Y restored the drag, and **Undo patch** restored
+  the original again.
+- Removing the wired KB3 module removed it and its attached cables. Ctrl+Z
+  restored the module and cables, with the completed action named in the panel.
+- Saving a separate project copy after these undos preserved the chain,
+  patterns, channel settings, lane patches, samples, shader, patch graph and
+  node positions exactly. The only serialized difference was the intentionally
+  opened Patch Studio view (`off` to `right_split`).
+
+This verifies native Linux interaction and saved configuration restoration.
+Physical-device timing and native macOS/Windows interaction were not measured.
