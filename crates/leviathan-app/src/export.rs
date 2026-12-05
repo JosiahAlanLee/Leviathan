@@ -510,11 +510,18 @@ impl Drop for MobileStage {
     }
 }
 
+fn is_empty_dir(path: &Path) -> io::Result<bool> {
+    if !path.is_dir() {
+        return Ok(false);
+    }
+    Ok(fs::read_dir(path)?.next().is_none())
+}
+
 fn require_new_folder(path: &Path) -> io::Result<()> {
-    if path.try_exists()? {
+    if path.try_exists()? && !is_empty_dir(path)? {
         return Err(io::Error::new(
             io::ErrorKind::AlreadyExists,
-            "Choose a new folder for multiple WAV files",
+            "Choose a new or empty folder for multiple WAV files",
         ));
     }
     Ok(())
@@ -542,6 +549,10 @@ impl StagingDirectory {
 
     fn publish(mut self, destination: &Path) -> io::Result<()> {
         require_new_folder(destination)?;
+        if destination.is_dir() {
+            // Atomic empty-directory check: remove_dir fails if any entry appeared.
+            fs::remove_dir(destination)?;
+        }
         fs::rename(&self.path, destination)?;
         self.path.clear();
         Ok(())
@@ -996,6 +1007,13 @@ mod tests {
             io::ErrorKind::AlreadyExists
         );
         assert_eq!(fs::read(stems.join("master.wav")).unwrap(), master);
+
+        // Pre-created empty directories are accepted cleanly for scripted stem exports.
+        let empty_dir = temp.path.join("empty-stems");
+        fs::create_dir(&empty_dir).unwrap();
+        let plan = RenderPlan::new(&snapshot, settings).unwrap();
+        write_outputs(&snapshot, false, plan, &empty_dir, &AtomicU32::new(0)).unwrap();
+        assert_eq!(fs::read(empty_dir.join("master.wav")).unwrap(), master);
     }
     #[test]
     fn stem_export_respects_dynamic_lane_patches_and_slug_names() {
