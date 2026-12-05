@@ -94,6 +94,7 @@ pub fn build_catalog(section: Option<&str>) -> Result<Value, String> {
                 0x820..=0x82F => "master",
                 0x830..=0x83F => "optical",
                 0x840..=0x84F => "performance",
+                0x900..=0x9FF => "patch_pickup_looper",
                 _ => "other",
             };
             json!({

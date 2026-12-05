@@ -3,8 +3,9 @@
 use leviathan_core::{CvFrame, NUM_LANES};
 use leviathan_dsp::patchbay::{
     PatchGraph, PatchHost, PatchState, PatchTelemetry, PreVoiceOverrides, RuntimeError,
-    MAX_SEANCE_SLOTS,
+    MAX_PICKUP_SLOTS, MAX_SEANCE_SLOTS,
 };
+use leviathan_dsp::pickup_loop_capacity;
 use leviathan_dsp::sampler::{ExtendedMemory, SampleBank};
 use leviathan_dsp::seance::SeanceRow;
 use std::cell::RefCell;
@@ -12,6 +13,7 @@ use std::cell::RefCell;
 struct Storage {
     state: Box<PatchState>,
     rows: Box<[SeanceRow]>,
+    loop_storage: Box<[[f32; 2]]>,
 }
 pub(crate) struct PatchHostBox {
     storage: RefCell<Storage>,
@@ -29,7 +31,13 @@ impl PatchHostBox {
                     .map(|_| SeanceRow::default())
                     .collect::<Vec<_>>()
                     .into_boxed_slice();
-                Storage { state, rows }
+                let loop_storage = vec![[0.0; 2]; MAX_PICKUP_SLOTS * pickup_loop_capacity(rate)]
+                    .into_boxed_slice();
+                Storage {
+                    state,
+                    rows,
+                    loop_storage,
+                }
             })
             .expect("patch runtime setup thread")
             .join()
@@ -40,15 +48,23 @@ impl PatchHostBox {
     }
     pub(crate) fn set_graph(&self, graph: PatchGraph) -> Result<(), RuntimeError> {
         let mut storage = self.storage.borrow_mut();
-        let Storage { state, rows } = &mut *storage;
+        let Storage {
+            state,
+            rows,
+            loop_storage,
+        } = &mut *storage;
         match state.set_graph(graph, rows) {
-            Ok(()) => Ok(()),
+            Ok(()) => {
+                state.clear_pending_loops(loop_storage);
+                Ok(())
+            }
             Err(e) => {
                 // Do not leave a previous song's graph running after a failed load.
                 // Preserve the UI draft, but explicitly disarm runtime and report.
                 let mut disabled = PatchGraph::default();
                 disabled.enabled = false;
                 let _ = state.set_graph(disabled, rows);
+                state.clear_pending_loops(loop_storage);
                 state.telemetry.runtime_error = Some(e);
                 Err(e)
             }
@@ -56,9 +72,14 @@ impl PatchHostBox {
     }
     pub(crate) fn reset_transport(&self) {
         let mut storage = self.storage.borrow_mut();
-        let Storage { state, rows } = &mut *storage;
+        let Storage {
+            state,
+            rows,
+            loop_storage,
+        } = &mut *storage;
         let error = state.telemetry.runtime_error;
         state.reset_transport(rows);
+        state.clear_pending_loops(loop_storage);
         // A transport reset does not make a rejected installation runnable.
         // Keep its diagnostic until a valid graph is explicitly installed.
         state.telemetry.runtime_error = error;
@@ -85,8 +106,12 @@ impl PatchHost for PatchHostBox {
         extended: Option<&dyn ExtendedMemory>,
     ) -> [f32; 2] {
         let mut storage = self.storage.borrow_mut();
-        let Storage { state, rows } = &mut *storage;
-        state.step_frame(cv, bpm, rate, lanes, kit, bank, extended, rows)
+        let Storage {
+            state,
+            rows,
+            loop_storage,
+        } = &mut *storage;
+        state.step_frame_with_loop(cv, bpm, rate, lanes, kit, bank, extended, rows, loop_storage)
     }
 }
 
