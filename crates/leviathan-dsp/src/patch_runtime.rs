@@ -4,6 +4,7 @@ use super::*;
 use crate::beater_impulse::{BeaterAlgebra, BeaterVoice};
 use crate::bessel_membrane::MembraneVoice;
 use crate::dual_av_osc::{DualAvOsc, DualAvOscInputs};
+use crate::murzin_ans::{AnsInputs, MurzinAnsVoice};
 use crate::bytebus_lab::{
     byte_from_bipolar, byte_to_bipolar, byte_to_volts, eval_lookup, eval_lookup2, eval_switch,
     AdapterNode, BusSignal, ConverterNode, Counter2Node, CounterNode, FanNode, LatticeNode,
@@ -239,9 +240,11 @@ pub struct PatchState {
     k2000_owner: [Option<u16>; MAX_K2000_SLOTS],
     crt_owner: [Option<u16>; MAX_CRT_SLOTS],
     membrane_owner: [Option<u16>; MAX_MEMBRANE_SLOTS],
+    ans_owner: [Option<u16>; MAX_ANS_SLOTS],
     k2000_pool: [K2000SlotState; MAX_K2000_SLOTS],
     crt_pool: [CrtSpeaker; MAX_CRT_SLOTS],
     membrane_pool: [MembraneVoice; MAX_MEMBRANE_SLOTS],
+    ans_pool: [MurzinAnsVoice; MAX_ANS_SLOTS],
 }
 
 fn reconcile_owners<const N: usize>(
@@ -306,9 +309,11 @@ impl PatchState {
             k2000_owner: [None; MAX_K2000_SLOTS],
             crt_owner: [None; MAX_CRT_SLOTS],
             membrane_owner: [None; MAX_MEMBRANE_SLOTS],
+            ans_owner: [None; MAX_ANS_SLOTS],
             k2000_pool: core::array::from_fn(|_| K2000SlotState::new(rate)),
             crt_pool: core::array::from_fn(|_| CrtSpeaker::default()),
             membrane_pool: core::array::from_fn(|_| MembraneVoice::default()),
+            ans_pool: core::array::from_fn(|_| MurzinAnsVoice::default()),
         }
     }
     pub fn graph(&self) -> &PatchGraph {
@@ -334,6 +339,7 @@ impl PatchState {
             self.k2000_owner = [None; MAX_K2000_SLOTS];
             self.crt_owner = [None; MAX_CRT_SLOTS];
             self.membrane_owner = [None; MAX_MEMBRANE_SLOTS];
+            self.ans_owner = [None; MAX_ANS_SLOTS];
             self.reset_transport(rows);
             return Ok(());
         }
@@ -442,6 +448,20 @@ impl PatchState {
                 self.membrane_pool[i].reset();
             }
         }
+        let ar = reconcile_owners(&mut self.ans_owner, &next, |m| {
+            matches!(m, PatchModule::MurzinAns { .. })
+        });
+        for (i, reset) in ar.into_iter().enumerate() {
+            if reset
+                || self.ans_owner[i].is_some_and(|id| {
+                    old.node_index(id).is_some_and(|j| {
+                        old.nodes[j].bypassed != next.nodes[next.node_index(id).unwrap()].bypassed
+                    })
+                })
+            {
+                self.ans_pool[i].reset();
+            }
+        }
         // Retain outputs for stable delayed wires; discard previous rail overrides
         // when a graph changes its actual routing or processor configuration.
         let same = old.enabled == next.enabled
@@ -488,6 +508,9 @@ impl PatchState {
         }
         for membrane in &mut self.membrane_pool {
             membrane.reset();
+        }
+        for ans in &mut self.ans_pool {
+            ans.reset();
         }
     }
 
@@ -1473,6 +1496,30 @@ impl PatchState {
                     out.audio[2] = [res.osc_b, res.osc_b];
                     out.cv[3] = res.nodal_cv;
                     out.bus[4] = Some(BusSignal::unclocked(res.optic_word));
+                }
+                PatchModule::MurzinAns { params } => {
+                    let lamp = in_a.map_or(0.0, |pair| 0.5 * (pair[0] + pair[1]));
+                    if let Some(i) = self.ans_owner.iter().position(|&id| id == Some(def.id)) {
+                        let res = self.ans_pool[i].process(
+                            sr,
+                            &params,
+                            AnsInputs {
+                                lamp_audio: lamp,
+                                lamp_patched: in_a.is_some(),
+                                voct: cv1.unwrap_or(0.0),
+                                scan_cv: cv2.unwrap_or(0.0),
+                                scan_cv_patched: cv2.is_some(),
+                                speed_cv: cv3.unwrap_or(0.0),
+                                slew_cv: cv4.unwrap_or(0.0),
+                                field_bus_word: bus5.map_or(0, |b| b.word),
+                                field_bus_patched: bus5.is_some(),
+                            },
+                        );
+                        out.audio[0] = [res.out_l, res.out_r];
+                        out.audio[1] = [res.low_mono, res.low_mono];
+                        out.audio[2] = [res.high_mono, res.high_mono];
+                        out.bus[3] = Some(BusSignal::unclocked(res.spec_word));
+                    }
                 }
                 PatchModule::OtisCapture { .. } => unreachable!("validated runtime"),
             }

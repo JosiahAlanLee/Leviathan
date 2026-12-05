@@ -12,6 +12,7 @@ mod jungle_ui;
 mod splice_ui;
 mod perc_ui;
 mod patch_studio_ui;
+mod ans_ui;
 mod patch_host;
 mod dual_av_osc_ui;
 mod export;

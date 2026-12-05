@@ -37,6 +37,7 @@ mod perc;
 pub mod bessel_membrane;
 pub mod beater_impulse;
 pub mod dual_av_osc;
+pub mod murzin_ans;
 mod polyphase;
 mod pvx;
 pub mod rework;
