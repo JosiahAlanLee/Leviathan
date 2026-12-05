@@ -96,3 +96,20 @@ Leviathan's own compact machine IDs and original names; no Elektron product or
 machine names appear in the code, UI or saved projects. They are not parity
 models of any specific instrument, and no hardware comparison has established
 sample parity.
+
+## Optical Visual-to-Audio Reader (`optical_reader.rs`, `optical.rs`)
+
+`crates/leviathan-dsp/src/optical_reader.rs` and `crates/leviathan-gpu/src/optical.rs`
+are original BSD-3-Clause clean-room implementations assembled strictly from first
+principles:
+
+- Variable-density optical slit scanning reads Rec.709 luminance vertically along
+  stereo left/right columns with DC removal and a raised-cosine boundary taper.
+- Iso-luminance contour X/Y tracing detects horizontal and vertical threshold
+  crossings on a 64×36 strided luminance grid, orders crossings via a greedy
+  nearest-neighbor walk, and resamples uniformly to a 128-sample stereo beam.
+- The `#![no_std]` real-time scanner crossfades incoming 60 Hz visual tables with
+  DC blocking, two-pole lowpass optical-cell smoothing, and soft saturation.
+
+Zero source code, expressions, or algorithms were copied or translated from
+`hydrapy` (AGPL-3.0) or `VCV Rack` (GPL-3.0).

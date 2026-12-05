@@ -15,7 +15,9 @@ use leviathan_dsp::otis_kit::{
     FilterTaper, Lane as KitLane, Slot as KitSlot, VelocityCurve, MAX_FRAMES as MAX_KIT_FRAMES,
     CLASSIC_SLOTS, SLOTS,
 };
+use leviathan_dsp::optical_reader::{OpticalMode, OpticalParams};
 use leviathan_dsp::{default_lane_patches, echo, esp, BenderParams, DelayMode, LanePatch, LaneSweep, MachineKind};
+use leviathan_gpu::optical::{OpticalScanConfig, OpticalScanMode};
 use serde::{Deserialize, Serialize};
 
 use crate::capture::{Take, MAX_CAPTURE_FRAMES};
@@ -76,6 +78,7 @@ pub struct InstrumentSettings {
     pub perc: crate::perc_ui::PercSettings,
     pub patch_studio: crate::patch_studio_ui::PatchSettings,
     pub shader_bus: shader_bus::Patch,
+    pub optical_reader: OpticalReaderSettings,
     pub extended_sampler: Option<Arc<ExtendedSampler>>,
     pub sampler_window: SamplerWindow,
     pub lane_sweeps: [Option<LaneSweep>; NUM_LANES],
@@ -209,6 +212,111 @@ impl NoteGateSettings {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OpticalReaderMode {
+    #[default]
+    Slit,
+    ContourXy,
+    Hybrid,
+}
+
+impl OpticalReaderMode {
+    pub const ALL: [Self; 3] = [Self::Slit, Self::ContourXy, Self::Hybrid];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Slit => "Optical Slit",
+            Self::ContourXy => "Contour X/Y",
+            Self::Hybrid => "Hybrid",
+        }
+    }
+
+    pub const fn to_dsp(self) -> OpticalMode {
+        match self {
+            Self::Slit => OpticalMode::Slit,
+            Self::ContourXy => OpticalMode::ContourXY,
+            Self::Hybrid => OpticalMode::Hybrid,
+        }
+    }
+
+    pub const fn to_scan(self) -> OpticalScanMode {
+        match self {
+            Self::Slit => OpticalScanMode::Slit,
+            Self::ContourXy => OpticalScanMode::ContourXY,
+            Self::Hybrid => OpticalScanMode::Hybrid,
+        }
+    }
+}
+
+/// Persistent settings for the clean-room closed-loop visual-to-audio optical reader.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct OpticalReaderSettings {
+    pub enabled: bool,
+    pub mode: OpticalReaderMode,
+    pub gain: f32,
+    pub scan_hz: f32,
+    pub tone_hz: f32,
+    pub slit_x: f32,
+    pub slit_spread: f32,
+    pub threshold: f32,
+}
+
+impl Default for OpticalReaderSettings {
+    fn default() -> Self {
+        let d = OpticalParams::default();
+        Self {
+            enabled: d.enabled,
+            mode: OpticalReaderMode::Slit,
+            gain: d.gain,
+            scan_hz: d.scan_hz,
+            tone_hz: d.tone_hz,
+            slit_x: d.slit_x,
+            slit_spread: d.slit_spread,
+            threshold: d.threshold,
+        }
+    }
+}
+
+impl OpticalReaderSettings {
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+
+    pub fn is_valid(&self) -> bool {
+        (0.0..=1.0).contains(&self.gain)
+            && (20.0..=440.0).contains(&self.scan_hz)
+            && (250.0..=8_000.0).contains(&self.tone_hz)
+            && (0.0..=1.0).contains(&self.slit_x)
+            && (0.0..=0.45).contains(&self.slit_spread)
+            && (0.05..=0.95).contains(&self.threshold)
+    }
+
+    pub fn to_dsp_params(self) -> OpticalParams {
+        OpticalParams {
+            enabled: self.enabled,
+            mode: self.mode.to_dsp(),
+            gain: self.gain,
+            scan_hz: self.scan_hz,
+            tone_hz: self.tone_hz,
+            slit_x: self.slit_x,
+            slit_spread: self.slit_spread,
+            threshold: self.threshold,
+        }
+        .sanitized()
+    }
+
+    pub fn scan_config(self) -> Option<OpticalScanConfig> {
+        self.enabled.then(|| OpticalScanConfig {
+            mode: self.mode.to_scan(),
+            slit_x: self.slit_x.clamp(0.0, 1.0),
+            slit_spread: self.slit_spread.clamp(0.0, 0.45),
+            threshold: self.threshold.clamp(0.05, 0.95),
+        })
+    }
+}
+
 impl Project {
     pub fn sample_bank(&self) -> SampleBank {
         let mut bank = SampleBank::new();
@@ -298,6 +406,8 @@ struct InstrumentFile {
     patch_studio: crate::patch_studio_ui::PatchSettings,
     #[serde(skip_serializing_if = "shader_bus::Patch::is_default")]
     shader_bus: shader_bus::Patch,
+    #[serde(skip_serializing_if = "OpticalReaderSettings::is_default")]
+    optical_reader: OpticalReaderSettings,
     #[serde(skip_serializing_if = "Option::is_none")]
     extended_sampler: Option<ExtendedSamplerFile>,
     #[serde(with = "SamplerWindowDef", skip_serializing_if = "sampler_window_off")]
@@ -327,6 +437,7 @@ impl InstrumentFile {
             && self.perc.is_default()
             && self.patch_studio.is_default()
             && self.shader_bus.is_default()
+            && self.optical_reader.is_default()
             && self.extended_sampler.is_none()
             && sampler_window_off(&self.sampler_window)
             && lane_sweeps_empty(&self.lane_sweeps)
@@ -815,6 +926,9 @@ impl ProjectFile {
         if !self.instruments.shader_bus.is_valid(self.patterns.len()) {
             return Err("Invalid ByteBus shader route or take".into());
         }
+        if !self.instruments.optical_reader.is_valid() {
+            return Err("Invalid optical visual-to-audio reader settings".into());
+        }
         if self.chain.len() > MAX_CHAIN_ENTRIES {
             return Err("Invalid pattern chain".to_string());
         }
@@ -876,6 +990,7 @@ impl ProjectFile {
                 perc: self.instruments.perc,
                 patch_studio: self.instruments.patch_studio,
                 shader_bus: self.instruments.shader_bus,
+                optical_reader: self.instruments.optical_reader,
                 extended_sampler: self.instruments.extended_sampler.map(ExtendedSamplerFile::decode).transpose()?,
                 sampler_window: self.instruments.sampler_window,
                 lane_sweeps,
@@ -1080,6 +1195,7 @@ pub fn encode(project: Project) -> Result<Vec<u8>, String> {
             perc: project.instruments.perc,
             patch_studio: project.instruments.patch_studio,
             shader_bus: project.instruments.shader_bus,
+            optical_reader: project.instruments.optical_reader,
             extended_sampler: project.instruments.extended_sampler.as_deref().map(ExtendedSamplerFile::from),
             sampler_window: project.instruments.sampler_window,
             lane_sweeps: project.instruments.lane_sweeps.map(|slot| slot.map(StoredLaneSweep)),
@@ -1775,6 +1891,65 @@ mod tests {
             "wgsl": "fn fs_main() {"
         });
         assert!(project_error(&json).contains("Unclosed"));
+
+        let _ = fs::remove_file(&path);
+    }
+
+    #[test]
+    fn optical_reader_settings_round_trip_and_reject_out_of_range() {
+        let make = |optical_reader: OpticalReaderSettings| Project {
+            bpm: 120.0,
+            master_send: 0.0,
+            delay_mode: Default::default(),
+            bender_params: Default::default(),
+            lane_patches: default_lane_patches(),
+            lane_mix: LaneMix::default(),
+            patterns: vec![Pattern::default()],
+            selected_pattern: 0,
+            chain: PatternChain::default(),
+            samples: core::array::from_fn(|_| None),
+            sample_regions: Default::default(),
+            custom_shader: None,
+            voice_calibration: false,
+            instruments: InstrumentSettings {
+                optical_reader,
+                ..InstrumentSettings::default()
+            },
+        };
+
+        let path = std::env::temp_dir().join(format!(
+            "leviathan-optical-rt-{}.json",
+            std::process::id()
+        ));
+        save(&path, make(OpticalReaderSettings::default())).unwrap();
+        let baseline_json: serde_json::Value =
+            serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        assert!(
+            baseline_json
+                .get("instruments")
+                .and_then(|v| v.get("optical_reader"))
+                .is_none(),
+            "default optical_reader should be omitted from JSON"
+        );
+
+        let custom = OpticalReaderSettings {
+            enabled: true,
+            mode: OpticalReaderMode::Hybrid,
+            gain: 0.42,
+            scan_hz: 90.0,
+            tone_hz: 2_400.0,
+            slit_x: 0.35,
+            slit_spread: 0.14,
+            threshold: 0.55,
+        };
+        save(&path, make(custom)).unwrap();
+        let mut json: serde_json::Value =
+            serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        let restored = load(&path).unwrap();
+        assert_eq!(restored.instruments.optical_reader, custom);
+
+        json["instruments"]["optical_reader"]["scan_hz"] = serde_json::json!(9999.0);
+        assert!(project_error(&json).contains("optical"));
 
         let _ = fs::remove_file(&path);
     }
