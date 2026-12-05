@@ -1,11 +1,13 @@
 use std::fs;
 use std::future::Future;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{mpsc, Arc};
 use std::task::{Context, Poll, Wake, Waker};
 use std::time::{Duration, SystemTime};
 
 use eframe::{egui, egui_wgpu, wgpu};
+use leviathan_core::control::RunMode;
 use leviathan_core::{CvFrame, NUM_LANES};
 use leviathan_gpu::{
     is_wgsl_filename, validate_wgsl_contract, AudioScopeSnapshot, FeedbackSurface, VisualUniforms,
@@ -15,6 +17,7 @@ use leviathan_gpu::{
 };
 
 use crate::project::CustomShader;
+use crate::visual_timeline::{VisualConsumer, MAX_TICKS_PER_PRESENTATION, QUEUE_CAPACITY};
 
 const GPU_WIDTH: u32 = 640;
 const GPU_HEIGHT: u32 = 360;
@@ -23,6 +26,8 @@ const CPU_FALLBACK_HEIGHT: usize = 90;
 const HOT_RELOAD_POLL_SECS: f64 = 0.5;
 const FRAME_PERIOD: f64 = 1.0 / 60.0;
 const DEFAULT_STARTER_PATH: &str = "custom_feedback.wgsl";
+const MAX_GPU_TICKS_IN_FLIGHT: usize = 16;
+const LIVE_RETURN_NOTICE: &str = "Composition uses live GPU return; audio still depends on readback arrival. Record the return for repeatable export.";
 
 fn is_wgsl_drop(name: &str, path: Option<&Path>) -> bool {
     is_wgsl_filename(name)
@@ -163,6 +168,7 @@ struct GpuPingPong {
     width: u32,
     height: u32,
     readback: Option<ProbeReadback>,
+    composition_in_flight: Arc<AtomicUsize>,
 }
 
 impl GpuPingPong {
@@ -430,6 +436,7 @@ impl GpuPingPong {
             width,
             height,
             readback: None,
+            composition_in_flight: Arc::new(AtomicUsize::new(0)),
         }
     }
 
@@ -514,6 +521,17 @@ impl GpuPingPong {
         self.front_idx = dst;
         self.texture_ids[dst]
     }
+
+    fn step_composition(&mut self, uniforms: &VisualUniforms, scope: &AudioScopeSnapshot,
+        probe: Option<crate::shader_bus::Probe>) -> egui::TextureId {
+        self.composition_in_flight.fetch_add(1, Ordering::AcqRel);
+        let id = self.step(uniforms, scope, probe);
+        let outstanding = Arc::clone(&self.composition_in_flight);
+        self.render_state.queue.on_submitted_work_done(move || {
+            outstanding.fetch_sub(1, Ordering::AcqRel);
+        });
+        id
+    }
 }
 
 impl Drop for GpuPingPong {
@@ -575,6 +593,12 @@ pub struct FeedbackViewport {
     sampled: Option<crate::shader_bus::Request>,
     probe_epoch: Option<u64>,
     probe_result: Option<crate::shader_bus::Reply>,
+    timeline_mode: RunMode,
+    timeline_epoch: Option<u64>,
+    timeline_next_tick: Option<u64>,
+    timeline_error: Option<&'static str>,
+    timeline_pending: usize,
+    timeline_live_return: bool,
 }
 
 impl FeedbackViewport {
@@ -597,6 +621,12 @@ impl FeedbackViewport {
             sampled: None,
             probe_epoch: None,
             probe_result: None,
+            timeline_mode: RunMode::Free,
+            timeline_epoch: None,
+            timeline_next_tick: None,
+            timeline_error: None,
+            timeline_pending: 0,
+            timeline_live_return: false,
         }
     }
 
@@ -624,6 +654,10 @@ impl FeedbackViewport {
 
     pub fn status_label(&self) -> &str {
         &self.status_label
+    }
+
+    pub fn timeline_status(&self) -> Option<&'static str> {
+        self.timeline_error.or_else(|| (self.timeline_mode == RunMode::Composition && self.timeline_live_return).then_some(LIVE_RETURN_NOTICE))
     }
 
     pub fn custom_shader(&self) -> Option<&CustomShader> {
@@ -899,6 +933,14 @@ impl FeedbackViewport {
 
     pub fn draw_shader_controls(&mut self, ui: &mut egui::Ui, hovering_wgsl: bool) {
         ui.label(egui::RichText::new("Custom WGSL Shader & Audio Scope").strong());
+        if self.timeline_mode == RunMode::Composition {
+            if let Some(error) = self.timeline_error {
+                ui.colored_label(egui::Color32::from_rgb(255, 115, 115), error);
+            } else {
+                ui.small(format!("Composition · audio-owned 60 Hz · {} queued ticks", self.timeline_pending));
+            }
+            if self.timeline_live_return { ui.small(LIVE_RETURN_NOTICE); }
+        }
         if hovering_wgsl {
             ui.colored_label(
                 egui::Color32::from_rgb(130, 235, 175),
@@ -978,6 +1020,130 @@ impl FeedbackViewport {
         }
     }
 
+    /// Free preserves the original render cadence. Composition advances only
+    /// from audio-owned snapshots and can catch up without dropping simulation
+    /// ticks when presentation stalls. GPU work and CPU backlog are bounded.
+    pub fn render_with_timeline(
+        &mut self,
+        ctx: &egui::Context,
+        now: f64,
+        cv: &CvFrame,
+        scope: &AudioScopeSnapshot,
+        probe: Option<crate::shader_bus::Probe>,
+        mode: RunMode,
+        stream: &mut VisualConsumer,
+    ) -> egui::TextureId {
+        if mode == RunMode::Free {
+            if self.timeline_mode != mode {
+                self.clear_feedback();
+                self.timeline_epoch = None;
+                self.timeline_next_tick = None;
+                self.timeline_error = None;
+            }
+            self.timeline_mode = mode;
+            self.timeline_live_return = false;
+            let epoch = stream.epoch();
+            let mut reset = false;
+            for _ in 0..QUEUE_CAPACITY {
+                let Some(snapshot) = stream.pop() else { break; };
+                reset |= snapshot.epoch == epoch && snapshot.reset;
+            }
+            if reset { self.clear_feedback(); }
+            self.timeline_pending = stream.pending();
+            return self.render_frame(ctx, now, cv, scope, probe);
+        }
+
+        self.timeline_mode = mode;
+        self.timeline_live_return = probe.is_some();
+        self.begin_timeline_epoch(stream.epoch());
+        if let Some(probe) = probe {
+            if self.probe_epoch != Some(probe.request.epoch) {
+                self.clear_feedback();
+                self.probe_epoch = Some(probe.request.epoch);
+            }
+        }
+        if let Backend::Hardware(gpu) = &mut self.backend {
+            // Poll callbacks without waiting for a fence or blocking audio.
+            let _ = gpu.render_state.device.poll(wgpu::Maintain::Poll);
+            // Keep existing live GPU-to-audio routing. Arrival timing remains an
+            // external input; only recorded replay can remove that dependency.
+            if let Some(readback) = gpu.readback.as_mut() {
+                self.probe_result = readback.poll(&gpu.render_state.device);
+            }
+        }
+        let mut processed = 0;
+        for _ in 0..QUEUE_CAPACITY {
+            let epoch = stream.epoch();
+            self.begin_timeline_epoch(epoch);
+            if stream.overflowed(epoch) {
+                self.timeline_error = Some("Visual timeline overflow or missing audio input. Reset transport to restart Composition.");
+            }
+            if self.timeline_error.is_some() {
+                // Make room for the next explicitly restarted epoch. No partial
+                // catch-up is passed off as a complete composition after loss.
+                let Some(_) = stream.pop() else { break; };
+                continue;
+            }
+            if processed == MAX_TICKS_PER_PRESENTATION { break; }
+            if let Backend::Hardware(gpu) = &self.backend {
+                if gpu.composition_in_flight.load(Ordering::Acquire) >= MAX_GPU_TICKS_IN_FLIGHT { break; }
+            }
+            let Some(snapshot) = stream.pop() else { break; };
+            let current_epoch = stream.epoch();
+            self.begin_timeline_epoch(current_epoch);
+            if snapshot.epoch != current_epoch { continue; }
+            if self.timeline_next_tick.is_some_and(|expected| snapshot.tick != expected)
+                || snapshot.sample_rate_hz == 0
+                || snapshot.tick != snapshot.sample_position.saturating_mul(crate::visual_timeline::TICKS_PER_SECOND)
+                    / u64::from(snapshot.sample_rate_hz.max(1))
+            {
+                self.timeline_error = Some("Visual timeline discontinuity. Reset transport to restart Composition.");
+                continue;
+            }
+            if snapshot.reset { self.clear_feedback(); }
+            self.latest_scope = snapshot.scope;
+            let id = self.step_frame(ctx, &snapshot.cv, &snapshot.scope, snapshot.tick as u32, probe, true);
+            self.frame_index = (snapshot.tick as u32).wrapping_add(1);
+            self.timeline_next_tick = Some(snapshot.tick.wrapping_add(1));
+            self.preview = Some((now + FRAME_PERIOD, id));
+            processed += 1;
+        }
+        self.timeline_pending = stream.pending();
+        if self.timeline_pending > 0 && self.timeline_error.is_none() && processed > 0 { ctx.request_repaint(); }
+        if self.watched_path.is_some() { ctx.request_repaint_after(Duration::from_secs_f64(HOT_RELOAD_POLL_SECS)); }
+        // Keep polling a playing stream without generating a feedback step. A
+        // pause therefore preserves both the displayed image and frame_index.
+        ctx.request_repaint_after(Duration::from_secs_f64(FRAME_PERIOD));
+        let id = self.texture_without_step(ctx);
+        // The next presentation deadline still advances during a pause. Leaving
+        // a past deadline here would make request_next_frame spin on an idle
+        // composition, and repeatedly upload an unchanged software image.
+        self.preview = Some((now + FRAME_PERIOD, id));
+        id
+    }
+
+    fn begin_timeline_epoch(&mut self, epoch: u64) {
+        if self.timeline_epoch != Some(epoch) {
+            self.clear_feedback();
+            self.timeline_epoch = Some(epoch);
+            self.timeline_next_tick = None;
+            self.timeline_error = None;
+        }
+    }
+
+    fn texture_without_step(&mut self, ctx: &egui::Context) -> egui::TextureId {
+        if let Some((_, id)) = self.preview { return id; }
+        match &mut self.backend {
+            Backend::Hardware(gpu) => gpu.texture_ids[gpu.front_idx],
+            Backend::Software { surface, preview_tex } => {
+                let image = egui::ColorImage::from_rgba_unmultiplied([surface.width, surface.height], surface.pixels());
+                let tex = preview_tex.get_or_insert_with(|| ctx.load_texture("feedback_surface_cpu", image.clone(), egui::TextureOptions::LINEAR));
+                tex.set(image, egui::TextureOptions::LINEAR);
+                tex.id()
+            }
+        }
+    }
+
     pub fn render_frame(
         &mut self,
         ctx: &egui::Context,
@@ -1021,12 +1187,26 @@ impl FeedbackViewport {
         cv.gate_v = std::mem::take(&mut self.pending_gates);
         let frame = self.frame_index;
         self.frame_index = self.frame_index.wrapping_add(1);
+        let id = self.step_frame(ctx, &cv, scope, frame, probe, false);
+        self.preview = Some((next, id));
+        id
+    }
+
+    fn step_frame(
+        &mut self,
+        ctx: &egui::Context,
+        cv: &CvFrame,
+        scope: &AudioScopeSnapshot,
+        frame: u32,
+        probe: Option<crate::shader_bus::Probe>,
+        composition: bool,
+    ) -> egui::TextureId {
         let word = probe.map(|probe| probe.request.word);
         let probe = probe.filter(|probe| self.sampled != Some(probe.request));
 
-        let id = match &mut self.backend {
+        match &mut self.backend {
             Backend::Hardware(gpu) => {
-                let mut uniforms = VisualUniforms::from_cv(&cv, frame, gpu.width, gpu.height);
+                let mut uniforms = VisualUniforms::from_cv(cv, frame, gpu.width, gpu.height);
                 if let Some(word) = word {
                     uniforms.byte_mask = leviathan_gpu::visual_control::byte_mask(&cv.controls, u32::from(word));
                 }
@@ -1038,7 +1218,7 @@ impl FeedbackViewport {
                 if let Some(probe) = probe {
                     self.sampled = Some(probe.request);
                 }
-                gpu.step(&uniforms, scope, probe)
+                if composition { gpu.step_composition(&uniforms, scope, probe) } else { gpu.step(&uniforms, scope, probe) }
             }
             Backend::Software {
                 surface,
@@ -1046,7 +1226,7 @@ impl FeedbackViewport {
             } => {
                 let surf_w = surface.width;
                 let surf_h = surface.height;
-                let uniforms = VisualUniforms::from_cv(&cv, frame, surf_w as u32, surf_h as u32);
+                let uniforms = VisualUniforms::from_cv(cv, frame, surf_w as u32, surf_h as u32);
                 let word = word.map(|word| leviathan_gpu::visual_control::byte_mask(&cv.controls, u32::from(word)) as u8)
                     .or_else(|| leviathan_gpu::visual_control::has_byte_overlay(&cv.controls).then_some(uniforms.byte_mask as u8));
                 let rgba = surface.step_with_bus(&uniforms, word);
@@ -1069,9 +1249,7 @@ impl FeedbackViewport {
                 tex.set(color_img, egui::TextureOptions::LINEAR);
                 tex.id()
             }
-        };
-        self.preview = Some((next, id));
-        id
+        }
     }
 
     pub fn take_probe_result(&mut self) -> Option<crate::shader_bus::Reply> {
@@ -1102,6 +1280,182 @@ impl FeedbackViewport {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn composition_viewport() -> FeedbackViewport {
+        FeedbackViewport::from_backend(Backend::Software {
+            surface: FeedbackSurface::new(32, 18), preview_tex: None,
+        }, "CPU composition test".to_string())
+    }
+
+    fn pixels(viewport: &FeedbackViewport) -> Vec<u8> {
+        match &viewport.backend {
+            Backend::Software { surface, .. } => surface.pixels().to_vec(),
+            Backend::Hardware(_) => unreachable!(),
+        }
+    }
+
+    fn composition_input(position: u64) -> CvFrame {
+        use leviathan_core::control::{ControlAction, ControlTarget, ControlValue};
+        let mut cv = CvFrame {
+            sample_position: position, run_v: 10.0, beat: position as f64 / 24_000.0,
+            feedback_v: 8.9, z_v: 2.0, roll_v: 0.3, ..CvFrame::default()
+        };
+        cv.gate_v[0] = if position % 10_000 < 20 { 10.0 } else { 0.0 };
+        cv.controls.values[0] = ControlValue {
+            target: ControlTarget::Visual { parameter: 1 }, base_mix: 0.25,
+            offset: position as f32 / 192_000.0,
+            action: if position == 12_345 { ControlAction::Reset } else { ControlAction::None },
+        };
+        cv
+    }
+
+    fn scope_at(position: u64) -> AudioScopeSnapshot {
+        let mut scope = AudioScopeSnapshot::default();
+        scope.wave_l[0] = (position / 800) as u8;
+        scope.bands[0] = position as f32 / 96_000.0;
+        scope
+    }
+
+    #[test]
+    fn composition_survives_presentation_stalls_with_identical_feedback_history() {
+        let ctx = egui::Context::default();
+        let (mut live_producer, mut live_stream) = crate::visual_timeline::channel();
+        let (mut stalled_producer, mut stalled_stream) = crate::visual_timeline::channel();
+        let mut live = composition_viewport();
+        let mut stalled = composition_viewport();
+        for position in 0..96_000 {
+            let cv = composition_input(position);
+            live_producer.observe(RunMode::Composition, 1, position, 48_000, cv, || scope_at(position));
+            stalled_producer.observe(RunMode::Composition, 1, position, 48_000, cv, || scope_at(position));
+            if position % 800 == 0 {
+                live.render_with_timeline(&ctx, position as f64 / 48_000.0, &cv, &scope_at(position), None,
+                    RunMode::Composition, &mut live_stream);
+            }
+        }
+        assert_eq!(stalled_stream.pending(), 120);
+        // Catch up using the same wall time for every presentation. Only audio
+        // timestamps determine the simulation, and each update remains bounded.
+        while stalled_stream.pending() > 0 {
+            let before = stalled.frame_index;
+            stalled.render_with_timeline(&ctx, 80.0, &CvFrame::default(), &AudioScopeSnapshot::default(), None,
+                RunMode::Composition, &mut stalled_stream);
+            assert!(stalled.frame_index - before <= MAX_TICKS_PER_PRESENTATION as u32);
+        }
+        assert_eq!(live.frame_index, 120);
+        assert_eq!(stalled.frame_index, live.frame_index);
+        assert_eq!(stalled.latest_scope, live.latest_scope);
+        assert_eq!(pixels(&stalled), pixels(&live));
+        assert!(stalled.timeline_status().is_none());
+    }
+
+    #[test]
+    fn composition_pause_preserves_image_and_explicit_restart_repeats_inputs() {
+        let ctx = egui::Context::default();
+        let (mut producer, mut stream) = crate::visual_timeline::channel();
+        let mut viewport = composition_viewport();
+        let mut reference = None;
+        for epoch in 1..=2 {
+            let paused = CvFrame::default();
+            producer.observe(RunMode::Composition, epoch, 0, 48_000, paused, AudioScopeSnapshot::default);
+            viewport.render_with_timeline(&ctx, 0.0, &paused, &AudioScopeSnapshot::default(), None,
+                RunMode::Composition, &mut stream);
+            assert_eq!(viewport.frame_index, 0);
+            assert!(pixels(&viewport).iter().all(|&v| v == 0));
+            for position in 0..16_000 {
+                producer.observe(RunMode::Composition, epoch, position, 48_000,
+                    composition_input(position), || scope_at(position));
+            }
+            while stream.pending() > 0 {
+                viewport.render_with_timeline(&ctx, 1.0, &paused, &AudioScopeSnapshot::default(), None,
+                    RunMode::Composition, &mut stream);
+            }
+            let image = pixels(&viewport);
+            if let Some(reference) = &reference { assert_eq!(&image, reference); }
+            else { reference = Some(image.clone()); }
+            let before = viewport.frame_index;
+            for now in [2.0, 10.0, 1000.0] {
+                viewport.render_with_timeline(&ctx, now, &paused, &AudioScopeSnapshot::default(), None,
+                    RunMode::Composition, &mut stream);
+                assert!(viewport.preview.unwrap().0 > now, "paused presentation must not request a busy repaint loop");
+            }
+            assert_eq!(viewport.frame_index, before);
+            assert_eq!(pixels(&viewport), image);
+        }
+    }
+
+    #[test]
+    fn composition_overflow_is_visible_and_requires_a_transport_epoch_restart() {
+        let ctx = egui::Context::default();
+        let (mut producer, mut stream) = crate::visual_timeline::channel();
+        let mut viewport = composition_viewport();
+        for position in 0..=(QUEUE_CAPACITY as u64 * 800) {
+            producer.observe(RunMode::Composition, 1, position, 48_000,
+                composition_input(position), AudioScopeSnapshot::default);
+        }
+        viewport.render_with_timeline(&ctx, 10.0, &CvFrame::default(), &AudioScopeSnapshot::default(), None,
+            RunMode::Composition, &mut stream);
+        assert_eq!(viewport.frame_index, 0);
+        assert!(viewport.timeline_status().unwrap().contains("Reset transport"));
+        assert_eq!(stream.pending(), 0);
+        producer.observe(RunMode::Composition, 2, 0, 48_000, composition_input(0), AudioScopeSnapshot::default);
+        viewport.render_with_timeline(&ctx, 11.0, &CvFrame::default(), &AudioScopeSnapshot::default(), None,
+            RunMode::Composition, &mut stream);
+        assert!(viewport.timeline_status().is_none());
+        assert_eq!(viewport.frame_index, 1);
+    }
+
+    #[test]
+    fn composition_keeps_live_probe_routing_and_discloses_arrival_timing() {
+        let ctx = egui::Context::default();
+        let (mut producer, mut stream) = crate::visual_timeline::channel();
+        let mut viewport = composition_viewport();
+        let probe = crate::shader_bus::Probe {
+            request: crate::shader_bus::Request { epoch: 1, pulse: 0, word: 255 },
+            rotation: 0, threshold: 96,
+        };
+        producer.observe(RunMode::Composition, 1, 0, 48_000, composition_input(0), AudioScopeSnapshot::default);
+        viewport.render_with_timeline(&ctx, 1.0, &CvFrame::default(), &AudioScopeSnapshot::default(), Some(probe),
+            RunMode::Composition, &mut stream);
+        assert_eq!(viewport.take_probe_result().unwrap().request, probe.request);
+        assert!(viewport.timeline_status().unwrap().contains("readback arrival"));
+        viewport.render_with_timeline(&ctx, 10.0, &CvFrame::default(), &AudioScopeSnapshot::default(), Some(probe),
+            RunMode::Composition, &mut stream);
+        assert!(viewport.take_probe_result().is_none());
+        assert_eq!(viewport.frame_index, 1);
+    }
+
+    #[test]
+    fn scheduled_visual_reset_clears_history_without_removing_scalar_overlays() {
+        use leviathan_core::control::{ControlAction, ControlTarget, ControlValue};
+        let ctx = egui::Context::default();
+        let (mut producer, mut stream) = crate::visual_timeline::channel();
+        let (mut fresh_producer, mut fresh_stream) = crate::visual_timeline::channel();
+        let mut viewport = composition_viewport();
+        let mut fresh = composition_viewport();
+        let mut cv = composition_input(0);
+        cv.controls.values[0] = ControlValue { target: ControlTarget::Visual { parameter: 1 },
+            base_mix: 0.0, offset: 0.9, ..ControlValue::default() };
+        producer.observe(RunMode::Composition, 1, 0, 48_000, cv, AudioScopeSnapshot::default);
+        viewport.render_with_timeline(&ctx, 0.0, &cv, &AudioScopeSnapshot::default(), None,
+            RunMode::Composition, &mut stream);
+        assert!(pixels(&viewport).iter().any(|&value| value != 0));
+        for position in 1..=800 {
+            cv.sample_position = position;
+            cv.controls.values[1] = if position == 123 {
+                ControlValue { target: ControlTarget::Visual { parameter: 0 },
+                    action: ControlAction::Reset, ..ControlValue::default() }
+            } else { ControlValue::default() };
+            producer.observe(RunMode::Composition, 1, position, 48_000, cv, AudioScopeSnapshot::default);
+        }
+        fresh_producer.observe(RunMode::Composition, 1, 800, 48_000, cv, AudioScopeSnapshot::default);
+        viewport.render_with_timeline(&ctx, 1.0, &cv, &AudioScopeSnapshot::default(), None,
+            RunMode::Composition, &mut stream);
+        fresh.render_with_timeline(&ctx, 1.0, &cv, &AudioScopeSnapshot::default(), None,
+            RunMode::Composition, &mut fresh_stream);
+        assert_eq!(viewport.frame_index, 2);
+        assert_eq!(VisualUniforms::from_cv(&cv, 1, 32, 18).z_norm, 0.9);
+        assert_eq!(pixels(&viewport), pixels(&fresh));
+    }
 
     #[test]
     fn software_viewport_steps_headlessly_and_updates_audio_scope() {

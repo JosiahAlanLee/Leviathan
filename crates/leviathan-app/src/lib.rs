@@ -56,6 +56,7 @@ mod tracker_focus;
 mod tracker_grid;
 mod tracker_keys;
 mod visual_sampler;
+mod visual_timeline;
 mod wav;
 mod workflow_ui;
 mod ui_style;
@@ -486,6 +487,7 @@ impl LeviathanApp {
         };
         // The audio engine starts from the rack's legacy defaults: give it
         // the session's calibrated voicing and factory patches.
+        if app._audio_stream.is_some() { app.audio.enable_visual_stream(); }
         app.send_audio(AudioCommand::SetVoiceCalibration(app.voice_calibration));
         for (lane, patch) in app.lane_patches.into_iter().enumerate() {
             app.send_audio(AudioCommand::SetLanePatch { lane, patch });
@@ -506,6 +508,7 @@ impl LeviathanApp {
             Ok((stream, label)) => {
                 self._audio_stream = Some(stream);
                 self.audio = AudioControl::new(cmd_tx);
+                self.audio.enable_visual_stream();
                 self.tel_rx = tel_rx;
                 self.capture_port = capture_port;
                 self.rack_panel.timing = None;
@@ -1536,6 +1539,26 @@ impl LeviathanApp {
         self.send_audio(AudioCommand::SetKit(Arc::new(self.instruments.kit.clone())));
     }
 
+    fn draw_visual_run_mode(&mut self, ui: &mut egui::Ui) {
+        use leviathan_core::control::RunMode;
+        let previous = self.instruments.visual_mode;
+        ui.horizontal_wrapped(|ui| {
+            ui.label("Visual clock");
+            ui.selectable_value(&mut self.instruments.visual_mode, RunMode::Free, "Free running");
+            ui.selectable_value(&mut self.instruments.visual_mode, RunMode::Composition, "Composition");
+        });
+        if previous != self.instruments.visual_mode {
+            self.send_audio(AudioCommand::SetVisualMode(self.instruments.visual_mode));
+        }
+        if self.instruments.visual_mode == RunMode::Composition {
+            ui.small("Follows audio transport at 60 simulation steps per second. Pause holds the field; Restart clears its history.");
+            if self._audio_stream.is_none() { ui.colored_label(ui_style::ACCENT_AMBER, "Start audio to use the composition clock."); }
+        }
+        if let Some(status) = self.viewport.timeline_status() {
+            ui.colored_label(ui_style::ACCENT_AMBER, status);
+        }
+    }
+
     fn draw_scene_deck(
         &mut self,
         ui: &mut egui::Ui,
@@ -2329,7 +2352,12 @@ impl eframe::App for LeviathanApp {
         let preview = if cfg!(target_os = "android") && option_env!("LEVIATHAN_ANDROID_BACKEND") == Some("glow") {
             None
         } else {
-            Some(self.viewport.render_frame(ctx, now, &visual_cv, &self.latest_scope, probe))
+            Some(if let Some(stream) = self.audio.visual_stream() {
+                self.viewport.render_with_timeline(ctx, now, &visual_cv, &self.latest_scope, probe,
+                    self.instruments.visual_mode, stream)
+            } else {
+                self.viewport.render_frame(ctx, now, &visual_cv, &self.latest_scope, probe)
+            })
         };
         if let Some(reply) = self.viewport.take_probe_result() {
             self.send_audio(AudioCommand::ShaderReply(reply));
@@ -2343,6 +2371,9 @@ impl eframe::App for LeviathanApp {
                 ui.horizontal_wrapped(|ui| {
                     self.menu_bar_ids[1] = Some(ui.id());
                     self.deck.draw_tabs(ui);
+                    if let Some(status) = self.viewport.timeline_status() {
+                        ui.colored_label(ui_style::ACCENT_AMBER, status);
+                    }
                     ui.separator();
                     if self.patch_studio_ui.draw_toolbar_controls(ui) {
                         self.deck = Deck::Grid;
@@ -2570,6 +2601,7 @@ impl eframe::App for LeviathanApp {
                             bank_actions.extend(self.draw_samples_deck(ui, hovering_wav))
                         }
                         Deck::Scene => {
+                            self.draw_visual_run_mode(ui);
                             if let Some(preview) = preview {
                                 self.draw_scene_deck(ui, preview, hovering_wgsl);
                             } else {

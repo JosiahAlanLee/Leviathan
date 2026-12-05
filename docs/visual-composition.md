@@ -1,0 +1,176 @@
+# Visual composition clock
+
+Composition mode makes visual simulation follow audio sample time. It does not
+make an entire live feedback performance repeatable: GPU readback arrival, live
+MIDI, external ByteBus input, live edits, and independently running instruments
+remain inputs to that performance.
+
+The **Visual clock** selector is in the Scene deck and in the inspector for a
+visual control column. The setting is saved with the project. Existing projects
+default to **Free running**. See [Control lanes](control-lanes.md) for authoring
+Set, Ramp, Return, and Reset cells.
+
+## Free running and Composition
+
+| Behavior | Free running | Composition |
+| --- | --- | --- |
+| Simulation clock | Existing UI-time feedback cadence, at most one step per repaint slot | Audio-owned 60 Hz simulation ticks |
+| Slow presentation | Missed display slots are skipped | Every queued simulation tick is processed in order, within the queue limit |
+| Transport pause | Existing feedback passes continue; visible motion depends on the shader inputs | No new simulation ticks; the current field and frame index hold after queued work catches up |
+| Transport restart | Existing Free behavior and explicit visual Reset actions | New epoch clears feedback, resets the audio scope history, and starts a fresh visual sequence |
+| Scalar controls | Overlay current CV-derived visual inputs | Overlay the CV inputs captured at each fixed tick |
+| Live GPU return | Existing probe/readback route | Route remains connected; its readback timing is explicitly disclosed |
+
+Free uses the original render function. With identical CV, audio scope, time,
+and probe inputs and no authored visual controls, its uniform mapping, missed-slot
+policy, short-gate accumulation, and feedback step are unchanged.
+
+Composition requires a running audio device. The offline UI-only clock does not
+provide a replacement fixed-sample visual stream. Selecting Composition with no
+audio device displays a request to start audio.
+
+## What a simulation tick contains
+
+The audio worker observes every sample after adding that sample to the scope
+tap. It publishes a fixed-size snapshot at tick
+`floor(sample_position * 60 / sample_rate)`. On a fresh transport, tick zero
+captures the first playing sample. Later tick boundaries are
+`ceil(tick * sample_rate / 60)`, so rates that are not divisible by 60 do not
+accumulate fractional-clock drift.
+
+Each snapshot contains its stream epoch, tick number, audio sample position,
+sample rate, current `CvFrame`, and the waveform/band `AudioScopeSnapshot` from
+that point in the audio stream. The shader's `frame_index` comes from this tick,
+and its `beat` comes from the captured CV. UI time does not advance either value.
+
+Gate peaks and visual Reset pulses accumulate between snapshots. A brief gate or
+a one-sample Reset is therefore not lost between display ticks. Scalar controls
+are sampled at the tick itself. A Set followed by Return entirely between two
+visual ticks can have no visible intermediate state. Visual scheduling has a
+60 Hz resolution; it is not sample-by-sample image rendering.
+
+The queue producer copies preallocated storage and uses a single-producer,
+single-consumer ring. It does not allocate, lock, perform I/O, or wait for GPU
+work. The scope snapshot is assembled only when a tick is due and the ring has
+space. The host retains the consumer and stops the audio stream before releasing
+its owners. Installation is once per audio device; stream replacement would
+need its own retained-owner handoff.
+
+## Catch-up, overload, and recovery
+
+The queue holds **256 snapshots**, about **4.27 seconds** of unused headroom at
+60 Hz. A presentation update processes at most **eight simulation ticks**. The
+GPU path also limits composition work to **16 outstanding submissions** and
+polls completion without waiting for a fence. A presentation can show the most
+recent completed tick after several intermediate feedback passes; it does not
+need to present all of those passes separately.
+
+If the queue fills, audio continues. Composition freezes its displayed field and
+shows **“Visual timeline overflow or missing audio input. Reset transport to
+restart Composition.”** It does not silently skip feedback steps or invent
+missing audio textures from the latest available input. A missing audio
+observation or discontinuous tick sequence is likewise an invalid run.
+
+Use the transport **Reset** control to establish a new epoch and restart. The
+consumer discards the invalid backlog to make room. Changing modes also starts a
+new epoch, but it cannot reconstruct the lost history. If the renderer cannot
+sustain the selected shader, choose a less expensive shader before restarting.
+Audio never waits for visual catch-up.
+
+## Reset, pause, and seeking
+
+Ordinary rows and ordinary parameter changes preserve the visual feedback state.
+They do not reset the field. A visual **Reset** cell clears the current feedback
+history at its next scheduled visual tick, while retaining scalar overlays.
+Parameter zero is the explicit field Reset target; Reset on another visual
+target has the same field-wide meaning. Visual **Trigger** is unsupported because
+the existing shaders have no shared trigger operation.
+
+A transport restart, fresh row audition, project replacement, visual mode change,
+or sample-clock epoch change establishes a new visual epoch. Stale snapshots from
+the preceding epoch are discarded. Resetting feedback does not reseed audio
+instruments or rebuild shader assets. Those operations are separate from the
+visual controls.
+
+During pause no new composition snapshots are produced. Already queued ticks can
+finish, after which repainting holds the field and frame index. Resuming continues
+the sequence. A mode change into Composition midway through playback starts from
+a clear field at that audio timestamp. A fresh row audition also starts from a
+clear field at the selected row's beat. Neither operation reconstructs the
+feedback history that would have led to that position during continuous play.
+
+Exact seeking through a stateful A/V performance needs replay from a known
+starting point or checkpoints. Checkpoints, prepared scene/plate changes, and a
+timestamped shader-asset change stream are follow-up work, not features of these
+scalar control lanes.
+
+## Visual targets and existing shader meanings
+
+Visual controls use the existing **64-byte `VisualUniforms` ABI**. Existing WGSL
+shaders keep the same field layout and bindings. A control is an affine overlay
+`base * base_mix + offset`; Return restores the current CV base. The base remains
+live rather than being copied into a separate saved visual knob.
+
+| ID | Editor target | Range | Base / existing field |
+| --- | --- | --- | --- |
+| 1 | Zoom | 0–1 | Current row `z_v / 10` → `z_norm` |
+| 2 | Roll | −1–1 π radians | `roll_v / 5` → `roll_rad` after multiplication by π |
+| 3 | Feedback | 0–0.98 | `feedback_v / 10` → `feedback_norm`; a shader may impose its own lower ceiling |
+| 4 | Red pulse | 0–1 | First gate → `gate_energy.x` |
+| 5 | Grid X / polar blend | 0–1 | Second gate → `gate_energy.y` |
+| 6 | Grid Y | 0–1 | Third gate → `gate_energy.z` |
+| 7 | Blue accent | 0–1 | Fourth gate → `gate_energy.w` |
+| 8 | Field M / feedback twist | −5–5 V | First pitch → `pitch_norm.x` |
+| 9 | Field N | −5–5 V | Second pitch → `pitch_norm.y` |
+| 10 | Byte pattern | 0–255, rounded | Eight ByteBus bits → `byte_mask`; an active shader-bus input is the base when routed |
+
+Zoom, Roll, Feedback, and Byte pattern are consumed by the built-in shaders.
+The remaining fields have scene-dependent effects. For example, the Möbius shader
+uses gates for color accents and grid frequencies, while the Chladni shader uses
+the first two pitches in its standing-wave geometry. The current Aquifer shader
+does not consume all of these gate/pitch fields. A custom WGSL shader can use or
+ignore any existing field. The software fallback remains its existing feedback
+renderer; it does not execute arbitrary WGSL or reproduce every built-in scene.
+
+The full-screen Aquifer shader's procedural swarm is still distinct from the
+patch module's physics telemetry. Fixed timing and visual parameter locks do not
+add a new connection between those two visualizations.
+
+## Live GPU-to-audio feedback
+
+Composition keeps the existing probe route active, samples at most once per
+pending request, and returns replies through the existing audio command path.
+It does not silently mute a connected GPU return. The UI states that audio still
+depends on readback arrival when this route is in use.
+
+A UI stall can delay probe sampling, change which request reaches a rendered
+frame, and change when the audio thread latches the reply. Catch-up rendering
+uses the currently pending live probe request; the visual snapshot queue is not
+a recording of probe requests or replies. Consequently the supplied inputs of a
+closed audio/visual feedback loop can differ after a stall, even though each
+queued simulation tick is executed.
+
+Use the existing shader-return recording and export replay path when a repeatable
+audio export needs those returned bytes. This change does not add native live
+playback of a recorded return take or a video exporter. Capturing screen video
+still records presentation timing rather than every simulated intermediate frame.
+
+## Verified scope
+
+Automated software/headless tests cover:
+
+- 60 Hz boundaries at 48,000, 44,100, and 44,101 samples per second.
+- Retention of one-sample Reset pulses and short gate attacks between ticks.
+- Identical final software feedback pixels for a 120-tick uninterrupted run and
+  the same captured inputs processed after a presentation stall.
+- Pause holding the image/frame index, and a fresh epoch reproducing the same
+  software image from the same input sequence.
+- Explicit overflow failure and recovery through a new transport epoch.
+- Continued live probe replies with the readback-timing notice.
+- Scalar bounds, Return/base behavior, and the unchanged 64-byte uniform size.
+
+These checks establish the scheduling and software-state guarantees for the same
+input sequence and implementation. They are not evidence of bit-identical GPU
+pixels across devices, drivers, shader compilers, platforms, or builds. The live
+GPU feedback route, external inputs, mid-performance edits, and seek-without-replay
+limitations above still apply.

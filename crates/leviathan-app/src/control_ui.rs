@@ -23,24 +23,17 @@ pub struct TargetChoice {
     pub can_trigger: bool,
 }
 
-impl TargetChoice {
-    pub fn permits(&self, op: ControlOp) -> bool {
-        match op {
-            ControlOp::Empty => true,
-            ControlOp::Set | ControlOp::Ramp | ControlOp::Return => self.scalar,
-            ControlOp::Trigger => self.can_trigger,
-            // Visual history resets require the later visual timeline runtime.
-            ControlOp::Reset => !matches!(self.target, ControlTarget::Visual { .. }),
-        }
-    }
-}
-
 pub struct TargetCatalog { pub choices: Vec<TargetChoice> }
 
 impl TargetCatalog {
     pub fn new(graph: &PatchGraph, instruments: &crate::project::InstrumentSettings,
         voices: &[LanePatch; NUM_LANES], cv: &CvFrame) -> Self {
         let mut choices = Vec::new();
+        choices.push(TargetChoice {
+            target: ControlTarget::Visual { parameter: 0 }, label: "Visual · Reset feedback".into(),
+            short_label: "Feedback reset".into(), unit: "", min: 0.0, max: 0.0, base: 0.0,
+            on_trigger: false, scalar: false, can_trigger: false,
+        });
         for descriptor in leviathan_gpu::visual_control::VISUAL_PARAMETERS {
             choices.push(TargetChoice {
                 target: ControlTarget::Visual { parameter: descriptor.id },
@@ -224,8 +217,10 @@ impl ControlEditor {
                         for choice in &catalog.choices { ui.selectable_value(&mut lane.target, choice.target, &choice.label); }
                     });
                 if lane.target != previous_target {
-                    if catalog.choice(lane.target).is_some_and(|choice| lane.cells.iter().any(|cell| !choice.permits(cell.op))) {
-                        self.status = "Target unchanged: clear cells unsupported by this target before rebinding.".into();
+                    if catalog.choice(lane.target).is_some_and(|choice| lane.cells.iter().any(|cell|
+                        (!choice.scalar && matches!(cell.op, ControlOp::Set | ControlOp::Ramp | ControlOp::Return))
+                        || (!choice.can_trigger && cell.op == ControlOp::Trigger))) {
+                        self.status = "Target unchanged: clear incompatible scalar or Trigger cells before selecting this action-only target.".into();
                         lane.target = previous_target;
                     }
                     lane.enabled = lane.target != ControlTarget::None && !pattern.controls.lanes.iter().enumerate()
@@ -410,25 +405,6 @@ impl crate::LeviathanApp {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn visual_catalog_exposes_scalars_without_unimplemented_reset_actions() {
-        let catalog = TargetCatalog::new(&PatchGraph::default(), &crate::project::InstrumentSettings::default(),
-            &[LanePatch::default(); NUM_LANES], &CvFrame::default());
-        assert!(catalog.choice(ControlTarget::Visual { parameter: 0 }).is_none());
-        for descriptor in leviathan_gpu::visual_control::VISUAL_PARAMETERS {
-            let choice = catalog.choice(ControlTarget::Visual { parameter: descriptor.id }).unwrap();
-            assert!(choice.permits(ControlOp::Set));
-            assert!(choice.permits(ControlOp::Ramp));
-            assert!(choice.permits(ControlOp::Return));
-            assert!(!choice.permits(ControlOp::Reset), "A Reset-bearing lane must not rebind to a visual target");
-            assert!(!choice.permits(ControlOp::Trigger));
-        }
-        let voice = catalog.choice(ControlTarget::Voice { lane: 0, parameter: 0 }).unwrap();
-        assert!(voice.permits(ControlOp::Trigger));
-        assert!(voice.permits(ControlOp::Reset));
-        assert!(!voice.permits(ControlOp::Set));
-    }
 
     #[test]
     fn missing_target_is_named_without_rebinding_or_erasing_cells() {
