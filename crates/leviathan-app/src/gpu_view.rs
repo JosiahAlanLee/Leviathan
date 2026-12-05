@@ -157,7 +157,7 @@ struct GpuPingPong {
     audio_tex: wgpu::Texture,
     audio_bind_group: wgpu::BindGroup,
     audio_rgba: Box<[u8; AUDIO_TEX_BYTES]>,
-    texture_id: egui::TextureId,
+    texture_ids: [egui::TextureId; 2],
     front_idx: usize,
     width: u32,
     height: u32,
@@ -403,11 +403,14 @@ impl GpuPingPong {
             Self::compile_pipeline(rs, &pipeline_layout, tex_format, FEEDBACK_SHADER_WGSL)
                 .expect("built-in FEEDBACK_SHADER_WGSL must compile cleanly");
 
-        let texture_id = rs.renderer.write().register_native_texture(
-            &rs.device,
-            &view_a,
-            wgpu::FilterMode::Linear,
-        );
+        // Each feedback target keeps its own egui binding for the viewport's
+        // lifetime. Stepping only selects which completed target to display.
+        let texture_ids = {
+            let mut renderer = rs.renderer.write();
+            [&view_a, &view_b].map(|view| {
+                renderer.register_native_texture(&rs.device, view, wgpu::FilterMode::Linear)
+            })
+        };
 
         Self {
             render_state: rs.clone(),
@@ -421,7 +424,7 @@ impl GpuPingPong {
             audio_tex,
             audio_bind_group,
             audio_rgba,
-            texture_id,
+            texture_ids,
             front_idx: 0,
             width,
             height,
@@ -507,18 +510,19 @@ impl GpuPingPong {
             self.readback.as_mut().unwrap().map(probe);
         }
 
-        self.render_state
-            .renderer
-            .write()
-            .update_egui_texture_from_wgpu_texture(
-                &self.render_state.device,
-                &self.views[dst],
-                wgpu::FilterMode::Linear,
-                self.texture_id,
-            );
-
         self.front_idx = dst;
-        self.texture_id
+        self.texture_ids[dst]
+    }
+}
+
+impl Drop for GpuPingPong {
+    fn drop(&mut self) {
+        // Native registrations own bind groups in the shared egui renderer.
+        // Release both before dropping the views and textures they reference.
+        let mut renderer = self.render_state.renderer.write();
+        for id in &self.texture_ids {
+            renderer.free_texture(id);
+        }
     }
 }
 
@@ -1205,6 +1209,9 @@ mod tests {
             renderer: Arc::new(egui::mutex::RwLock::new(renderer)),
         };
         let mut gpu = GpuPingPong::new(&rs, 64, 36);
+        let ids = gpu.texture_ids;
+        assert_ne!(ids[0], ids[1]);
+        for id in &ids { assert!(rs.renderer.read().texture(id).is_some()); }
         gpu.replace_shader(r#"
             struct VisualUniforms { beat: f32, z_norm: f32, roll_rad: f32, feedback_norm: f32,
                 gate_energy: vec4<f32>, pitch_norm: vec4<f32>, byte_mask: u32, frame_index: u32,
@@ -1234,7 +1241,7 @@ mod tests {
             byte_mask: 1,
             ..Default::default()
         };
-        gpu.step(&uniforms, &AudioScopeSnapshot::default(), Some(probe));
+        assert_eq!(gpu.step(&uniforms, &AudioScopeSnapshot::default(), Some(probe)), ids[1]);
         let _ = rs.device.poll(wgpu::Maintain::Wait);
         let first = gpu.readback.as_mut().unwrap().poll(&rs.device).unwrap();
         assert_eq!(first.request, probe.request);
@@ -1248,7 +1255,7 @@ mod tests {
             },
             ..probe
         };
-        gpu.step(
+        let second_id = gpu.step(
             &VisualUniforms {
                 byte_mask: 0,
                 ..uniforms
@@ -1256,10 +1263,50 @@ mod tests {
             &AudioScopeSnapshot::default(),
             Some(dark),
         );
+        assert_eq!(second_id, ids[0]);
         let _ = rs.device.poll(wgpu::Maintain::Wait);
         let second = gpu.readback.as_mut().unwrap().poll(&rs.device).unwrap();
         assert_eq!(second.request, dark.request);
         assert_eq!(second.word, 0);
+
+        // Read the previous completed target on successive frames. Replacing
+        // a shader keeps both bindings and the accumulated feedback field.
+        let accumulation_shader = r#"
+            struct VisualUniforms { beat: f32, z_norm: f32, roll_rad: f32, feedback_norm: f32,
+                gate_energy: vec4<f32>, pitch_norm: vec4<f32>, byte_mask: u32, frame_index: u32,
+                width: f32, height: f32 };
+            @group(0) @binding(0) var<uniform> u: VisualUniforms;
+            @group(0) @binding(1) var previous: texture_2d<f32>;
+            @group(0) @binding(2) var feedback_sampler: sampler;
+            @vertex fn vs_main(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
+                let corners = array<vec2<f32>, 3>(vec2(-1.0, -1.0), vec2(3.0, -1.0), vec2(-1.0, 3.0));
+                return vec4<f32>(corners[i], 0.0, 1.0);
+            }
+            @fragment fn fs_main(@builtin(position) p: vec4<f32>) -> @location(0) vec4<f32> {
+                let value = textureSample(previous, feedback_sampler, p.xy / vec2(u.width, u.height)).r + 0.25;
+                return vec4<f32>(value, value, value, 1.0);
+            }
+        "#;
+        gpu.replace_shader(accumulation_shader).unwrap();
+        for (index, (id, word)) in [(ids[1], 0), (ids[0], 0), (ids[1], 255)].into_iter().enumerate() {
+            if index == 2 { gpu.replace_shader(accumulation_shader).unwrap(); }
+            let next = Probe {
+                request: Request { pulse: 10 + index as u64, ..probe.request },
+                threshold: 160,
+                ..probe
+            };
+            assert_eq!(gpu.step(&uniforms, &AudioScopeSnapshot::default(), Some(next)), id);
+            let _ = rs.device.poll(wgpu::Maintain::Wait);
+            assert_eq!(gpu.readback.as_mut().unwrap().poll(&rs.device).unwrap().word, word);
+            assert_eq!(gpu.texture_ids, ids);
+            for id in &ids { assert!(rs.renderer.read().texture(id).is_some()); }
+        }
+        clear_feedback(&rs, [&gpu.views[0], &gpu.views[1]]);
+        assert_eq!(gpu.step(&uniforms, &AudioScopeSnapshot::default(), Some(dark)), ids[0]);
+        let _ = rs.device.poll(wgpu::Maintain::Wait);
+        assert_eq!(gpu.readback.as_mut().unwrap().poll(&rs.device).unwrap().word, 0);
+        drop(gpu);
+        for id in &ids { assert!(rs.renderer.read().texture(id).is_none(), "native binding leaked after drop"); }
     }
 
     #[test]

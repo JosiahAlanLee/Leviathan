@@ -2367,7 +2367,11 @@ impl eframe::App for LeviathanApp {
                     self.patch_studio_ui.graph.enabled=false;
                     self.patch_studio_ui.status_msg=format!("Graph disabled: {reason}");
                 }
+            }
+            if patch_actions.graph_changed || patch_actions.layout_changed {
                 self.instruments.patch_studio = self.patch_studio_ui.snapshot();
+            }
+            if patch_actions.graph_changed {
                 self.send_audio(AudioCommand::SetPatchGraph(self.patch_studio_ui.graph));
             }
             if patch_actions.toggle_play {
@@ -3124,6 +3128,63 @@ mod tests {
                 assert!(inspector.top() > last.bottom() + 80.0, "Inspector must be below the tracker");
             }
         }
+    }
+
+    #[test]
+    fn dragging_patch_nodes_saves_positions_without_sending_audio_graph_commands() {
+        use leviathan_dsp::patchbay::{PatchGraph, PatchModule, SeanceSlotConfig};
+        use leviathan_dsp::seance::FftSize;
+        let ctx = egui::Context::default();
+        let mut app = offline_app(&ctx);
+        let (tx, mut rx) = rtrb::RingBuffer::new(16);
+        app.audio = AudioControl::new(tx);
+        app.offline_player = None;
+        app.deck = Deck::Grid;
+        let mut graph = PatchGraph { node_count: 1, ..PatchGraph::default() };
+        graph.nodes[0].id = 1;
+        graph.nodes[0].pos = [260.0, 100.0];
+        graph.nodes[0].module = PatchModule::Seance {
+            size: FftSize::S2048, seed: 0, mix: 1.0,
+            slots: [SeanceSlotConfig::Off; 4],
+        };
+        assert!(graph.compile());
+        app.patch_studio_ui.graph = graph;
+        app.patch_studio_ui.layout = patch_studio_ui::PatchLayoutMode::RightSplit;
+        app.instruments.patch_studio = app.patch_studio_ui.snapshot();
+        let mut output = frame(&ctx, &mut app, Vec::new());
+        for _ in 0..3 { output = frame(&ctx, &mut app, Vec::new()); }
+        while rx.pop().is_ok() {}
+        let header = output.shapes.iter().find_map(|shape| match &shape.shape {
+            egui::Shape::Text(text) if text.galley.text() == "SEANCE #1" => {
+                Some(text.visual_bounding_rect().center())
+            }
+            _ => None,
+        }).expect("visible module header");
+        let pointer = |pos, pressed| Event::PointerButton {
+            pos, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE,
+        };
+        frame(&ctx, &mut app, vec![Event::PointerMoved(header), pointer(header, true)]);
+        let moved = header + egui::vec2(36.0, 12.0);
+        frame(&ctx, &mut app, vec![Event::PointerMoved(moved)]);
+        frame(&ctx, &mut app, vec![pointer(moved, false)]);
+        assert_ne!(app.patch_studio_ui.graph.nodes[0].pos, graph.nodes[0].pos);
+        assert_eq!(app.patch_studio_ui.graph.nodes[0].module, graph.nodes[0].module);
+        assert_eq!(app.instruments.patch_studio, app.patch_studio_ui.snapshot());
+        while let Ok(command) = rx.pop() {
+            assert!(!matches!(command, AudioCommand::SetPatchGraph(_)), "layout drag reached the audio graph");
+        }
+        let saved = project::decode(&project::encode(app.project_snapshot()).unwrap()).unwrap();
+        assert_eq!(saved.instruments.patch_studio.nodes[0].pos, app.patch_studio_ui.graph.nodes[0].pos);
+
+        // A real graph edit still follows the ordinary command path.
+        click_text(&ctx, &mut app, "Active");
+        let installed = std::iter::from_fn(|| rx.pop().ok()).filter_map(|command| match command {
+            AudioCommand::SetPatchGraph(graph) => Some(graph),
+            _ => None,
+        }).collect::<Vec<_>>();
+        assert_eq!(installed.len(), 1);
+        assert!(!installed[0].enabled);
+        assert_eq!(installed[0].nodes[0].pos, app.patch_studio_ui.graph.nodes[0].pos);
     }
 
     fn click_text(ctx: &egui::Context, app: &mut LeviathanApp, label: &str) {
