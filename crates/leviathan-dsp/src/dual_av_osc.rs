@@ -878,4 +878,169 @@ mod tests {
         }
         assert!(delta > 5.0, "Moving probe on Chladni plate should alter pickup timbre: {delta}");
     }
+
+    #[test]
+    fn osc_shapes_are_bounded_and_wrap_unit_turns() {
+        for shape in OscShape::ALL {
+            for k in 0..64 {
+                let t = k as f32 / 64.0;
+                let v = eval_osc_shape(shape, t);
+                assert!(v.is_finite(), "{shape:?} at {t} not finite: {v}");
+                assert!((-1.0..=1.0).contains(&v), "{shape:?} at {t} out of range: {v}");
+                let wrapped = eval_osc_shape(shape, t + 1.0);
+                assert!((wrapped - v).abs() < 1e-5, "{shape:?} wrap mismatch at {t}");
+            }
+        }
+    }
+
+    #[test]
+    fn osc_shape_from_index_wraps_and_round_trips() {
+        for idx in 0..12 {
+            let shape = OscShape::from_index(idx);
+            assert_eq!(shape.index(), idx as u8 % 4);
+        }
+        assert_eq!(OscShape::from_index(0), OscShape::Sine);
+        assert_eq!(OscShape::from_index(3), OscShape::Ornament);
+    }
+
+    #[test]
+    fn sanitized_clamps_out_of_range_and_non_finite_values() {
+        let mut p = DualAvOscParams::default();
+        p.base_hz = 1.0; // below 20
+        p.ratio_b = 100.0; // above 8
+        p.spatial_m = 99.0;
+        p.spatial_n = 0.5;
+        p.cross_mod = f32::NAN;
+        p.plate_persist = f32::INFINITY;
+        let s = p.sanitized();
+        assert!(s.is_valid(), "sanitized params must be valid: {s:?}");
+        assert!((s.base_hz - 20.0).abs() < 1e-6);
+        assert!((s.ratio_b - 8.0).abs() < 1e-6);
+        assert!((s.spatial_m - 12.0).abs() < 1e-6);
+        assert!((s.spatial_n - 1.0).abs() < 1e-6);
+        assert!((s.cross_mod - 0.0).abs() < 1e-6 || s.cross_mod.is_finite());
+        assert!(s.plate_persist <= 0.96);
+    }
+
+    #[test]
+    fn is_valid_rejects_non_finite_and_out_of_range() {
+        let mut p = DualAvOscParams::default();
+        assert!(p.is_valid());
+        p.base_hz = f32::NAN;
+        assert!(!p.is_valid());
+        let mut p = DualAvOscParams::default();
+        p.ratio_b = 0.0;
+        assert!(!p.is_valid());
+        let mut p = DualAvOscParams::default();
+        p.probe_x = 2.0;
+        assert!(!p.is_valid());
+    }
+
+    #[test]
+    fn process_is_deterministic_for_identical_inputs() {
+        let params = DualAvOscParams::default();
+        let inputs = DualAvOscInputs {
+            voct_a: 1.0,
+            voct_b: -0.5,
+            voct_b_patched: true,
+            mode_cv: 0.7,
+            optic_fb_cv: 0.4,
+            excite_audio: 0.8,
+            field_bus_word: 200,
+            field_bus_patched: true,
+        };
+        let mut o1 = DualAvOsc::new();
+        let mut o2 = DualAvOsc::new();
+        for _ in 0..512 {
+            let a = o1.process(48_000.0, &params, inputs);
+            let b = o2.process(48_000.0, &params, inputs);
+            assert_eq!(a.chladni_l, b.chladni_l);
+            assert_eq!(a.chladni_r, b.chladni_r);
+            assert_eq!(a.osc_a, b.osc_a);
+            assert_eq!(a.osc_b, b.osc_b);
+            assert_eq!(a.nodal_cv, b.nodal_cv);
+            assert_eq!(a.optic_word, b.optic_word);
+        }
+    }
+
+    #[test]
+    fn process_outputs_stay_finite_and_in_range_with_extreme_inputs() {
+        let params = DualAvOscParams::default();
+        let inputs = DualAvOscInputs {
+            voct_a: f32::NAN,
+            voct_b: 99.0,
+            voct_b_patched: true,
+            mode_cv: f32::INFINITY,
+            optic_fb_cv: -99.0,
+            excite_audio: f32::NAN,
+            field_bus_word: u8::MAX,
+            field_bus_patched: true,
+        };
+        let mut osc = DualAvOsc::new();
+        for _ in 0..512 {
+            let out = osc.process(48_000.0, &params, inputs);
+            assert!(out.chladni_l.is_finite());
+            assert!(out.chladni_r.is_finite());
+            assert!(out.osc_a.is_finite());
+            assert!(out.osc_b.is_finite());
+            assert!(out.nodal_cv.is_finite());
+            assert!((0.0..=10.0).contains(&out.nodal_cv), "nodal_cv out of range: {}", out.nodal_cv);
+            assert!(out.chladni_l.abs() <= 1.5, "chladni_l too large: {}", out.chladni_l);
+            assert!(out.chladni_r.abs() <= 1.5, "chladni_r too large: {}", out.chladni_r);
+        }
+    }
+
+    #[test]
+    fn process_falls_back_to_48khz_for_invalid_sample_rate() {
+        let params = DualAvOscParams::default();
+        let mut o1 = DualAvOsc::new();
+        let mut o2 = DualAvOsc::new();
+        let mut ok = true;
+        for _ in 0..256 {
+            let a = o1.process(0.0, &params, DualAvOscInputs::default());
+            let b = o2.process(48_000.0, &params, DualAvOscInputs::default());
+            assert!(a.chladni_l.is_finite());
+            if (a.chladni_l - b.chladni_l).abs() > 1e-6 { ok = false; }
+        }
+        assert!(ok, "invalid sample rate must behave like 48kHz fallback");
+    }
+
+    #[test]
+    fn reset_restores_fresh_state() {
+        let params = DualAvOscParams::default();
+        let mut osc = DualAvOsc::new();
+        for _ in 0..256 {
+            osc.process(48_000.0, &params, DualAvOscInputs::default());
+        }
+        osc.reset();
+        assert_eq!(osc.optic_word(), 0);
+        let mut fresh = DualAvOsc::new();
+        for _ in 0..256 {
+            let a = osc.process(48_000.0, &params, DualAvOscInputs::default());
+            let b = fresh.process(48_000.0, &params, DualAvOscInputs::default());
+            assert_eq!(a.chladni_l, b.chladni_l);
+            assert_eq!(a.chladni_r, b.chladni_r);
+            assert_eq!(a.osc_a, b.osc_a);
+            assert_eq!(a.nodal_cv, b.nodal_cv);
+            assert_eq!(a.optic_word, b.optic_word);
+        }
+    }
+
+    #[test]
+    fn process_with_patched_bus_differs_from_unpatched() {
+        let params = DualAvOscParams::default();
+        let mut a = DualAvOsc::new();
+        let mut b = DualAvOsc::new();
+        let mut diff = 0.0f32;
+        for _ in 0..1_000 {
+            let out_a = a.process(48_000.0, &params, DualAvOscInputs::default());
+            let out_b = b.process(48_000.0, &params, DualAvOscInputs {
+                field_bus_word: 220,
+                field_bus_patched: true,
+                ..DualAvOscInputs::default()
+            });
+            diff += (out_a.chladni_l - out_b.chladni_l).abs();
+        }
+        assert!(diff > 0.0, "patched Field Bus must perturb output");
+    }
 }
