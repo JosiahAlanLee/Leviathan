@@ -66,3 +66,32 @@ cumulative peaks and miss counts, and rendered status labels. A real worker test
 checks observed complete-frame counts, last-completed-block publication, and
 continued statistics accumulation when telemetry is full. These tests do not
 claim a real-time deadline guarantee on any host.
+
+## Combined validation
+
+The complete five-part series passed both core/DSP no-default-features checks,
+the all-targets workspace build and the full workspace tests offline, with zero
+compiler warnings. The Rust suite reported 1,049 passed, zero failed and four
+ignored tests. The two Python ByteBus suites passed all 13 tests.
+
+The ignored tests are the manual callback wall-clock probe, the adapter-required
+wgpu probe, and two existing regressions for non-finite ANS and OTIS inputs. The
+wgpu probe was additionally run explicitly in release mode on Mesa Vulkan during
+the efficiency change and passed. The other three were not executed by this
+validation pass.
+
+## Native verification
+
+The release application was run in its native Linux window using Xvfb, Mesa
+Vulkan and CPAL through PulseAudio. The Audio status menu updated during both
+playback and paused transport. It displayed the actual 44,100 Hz stream and
+170-frame callbacks, with the corresponding 3.855 ms frame budget. Completed
+callback and miss counts continued increasing, and the peak survived pausing.
+The existing CPAL label had described the 256-frame buffer request as actual
+blocks; it now explicitly labels that value as requested, separately from the
+observed callback size.
+
+The host recorded nonzero render-budget misses. These shared-host software-audio
+measurements verify the display and cumulative statistics; they are not a
+physical-device latency test, a deadline guarantee, or a before/after speed
+benchmark. The release build passed with zero compiler warnings.

@@ -10,6 +10,8 @@ The [UI specification](docs/UI_SPEC.md) records the desktop workflow pass and th
 
 ## Creative Flow PR Series
 
+- **Runtime health and routing** — implemented in [`5486df3`](https://github.com/JosiahAlanLee/Leviathan/commit/5486df3ef337ad2e22e12187d7f1d245d176b21b): observed callback/frame budgets, cumulative render timing and miss counts, and fixed-capacity compiled node-input routes with exact-output regression checks. No new keyboard shortcuts or `AudioCommand` variants. [Behavior and verification](docs/FLOW_RUNTIME_HEALTH.md).
+
 - **Editing history** — implemented in [`b9c15de`](https://github.com/JosiahAlanLee/Leviathan/commit/b9c15de02f6415331ed824f1831bb56c0d8a0d79): independent bounded patch/song histories, grouped gestures and numeric edits, reversible ANS plate edits, and paused song-entry operations. Existing Ctrl/Cmd+Z and redo shortcuts follow the active editor; no new `AudioCommand` variants. [Behavior and verification](docs/FLOW_EDITING_HISTORY.md).
 
 - **Modular resampling** — implemented in [`5af6206`](https://github.com/JosiahAlanLee/Leviathan/commit/5af6206ae467a771f6b330078ca34e05e9c36a6d): stereo Master mix and Modular aux capture, candidate audition, explicit Keep/Discard, and stale-destination protection. Reuses audition/take/kit commands; no new keyboard shortcuts or `AudioCommand` variants. [Behavior and verification](docs/FLOW_MODULAR_RESAMPLING.md).
