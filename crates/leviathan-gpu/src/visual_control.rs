@@ -169,4 +169,172 @@ mod tests {
         assert!((u.z_norm - 0.5).abs() < 1e-6);
         assert!((u.feedback_norm - 0.5).abs() < 1e-6);
     }
+
+    fn control_value(id: u16, base_mix: f32, offset: f32) -> ControlValue {
+        ControlValue { target: ControlTarget::Visual { parameter: id }, base_mix, offset, ..ControlValue::default() }
+    }
+
+    #[test]
+    fn base_value_covers_every_documented_id() {
+        let cv = CvFrame { z_v: 5.0, roll_v: 2.5, feedback_v: 4.0, gate_v: [10.0, 5.0, 0.0, 1.0, 0.0, 0.0],
+            pitch_v: [1.5, -2.5, 0.0, 3.0, 0.0, 0.0], bytebus_v: [5.1, 5.0, 10.0, 0.0, 7.5, 0.0, 0.0, 0.0, 0.0], ..CvFrame::default() };
+        assert!((base_value(1, &cv).unwrap() - 0.5).abs() < 1e-6);
+        assert!((base_value(2, &cv).unwrap() - 0.5).abs() < 1e-6);
+        assert!((base_value(3, &cv).unwrap() - 0.4).abs() < 1e-6);
+        assert!((base_value(4, &cv).unwrap() - 1.0).abs() < 1e-6);
+        assert!((base_value(5, &cv).unwrap() - 0.5).abs() < 1e-6);
+        assert!((base_value(6, &cv).unwrap() - 0.0).abs() < 1e-6);
+        assert!((base_value(7, &cv).unwrap() - 0.1).abs() < 1e-6);
+        assert!((base_value(8, &cv).unwrap() - 1.5).abs() < 1e-6);
+        assert!((base_value(9, &cv).unwrap() - (-2.5)).abs() < 1e-6);
+        // bits 0, 2, 4 set (5.1, 10.0, 7.5); bit 1 (5.0) not.
+        assert_eq!(base_value(10, &cv), Some(0b0001_0101_u8 as f32));
+    }
+
+    #[test]
+    fn base_value_unknown_id_returns_none() {
+        let cv = CvFrame::default();
+        for id in [0u16, 11, 12, 100, 255] {
+            assert!(base_value(id, &cv).is_none(), "id {id} should be unknown");
+        }
+    }
+
+    #[test]
+    fn base_value_clamps_bounded_fields_but_not_roll_pitch() {
+        let cv = CvFrame { z_v: 20.0, roll_v: 20.0, feedback_v: 20.0, gate_v: [20.0, -20.0, 0.0, 0.0, 0.0, 0.0],
+            pitch_v: [99.0, -99.0, 0.0, 0.0, 0.0, 0.0], ..CvFrame::default() };
+        assert!((base_value(1, &cv).unwrap() - 1.0).abs() < 1e-6);
+        assert!((base_value(3, &cv).unwrap() - 0.98).abs() < 1e-6);
+        assert!((base_value(4, &cv).unwrap() - 1.0).abs() < 1e-6);
+        assert!((base_value(5, &cv).unwrap() - 0.0).abs() < 1e-6);
+        assert!((base_value(2, &cv).unwrap() - 4.0).abs() < 1e-6);
+        assert!((base_value(8, &cv).unwrap() - 99.0).abs() < 1e-6);
+        assert!((base_value(9, &cv).unwrap() - (-99.0)).abs() < 1e-6);
+    }
+
+    #[test]
+    fn base_value_byte_threshold_is_strictly_greater_than_five() {
+        let cv = CvFrame { bytebus_v: [5.0; 9], ..CvFrame::default() };
+        assert_eq!(base_value(10, &cv), Some(0.0));
+        let cv = CvFrame { bytebus_v: [5.000_001; 9], ..CvFrame::default() };
+        assert_eq!(base_value(10, &cv), Some(0xFF as f32));
+    }
+
+    #[test]
+    fn apply_with_identity_control_leaves_uniforms_unchanged() {
+        let mut u = VisualUniforms::from_cv(&CvFrame { z_v: 4.0, roll_v: 1.0, feedback_v: 2.0, ..CvFrame::default() }, 7, 1, 1);
+        let snapshot = u;
+        let mut controls = ControlFrame::default();
+        controls.values[0] = control_value(1, 1.0, 0.0);
+        apply(&mut u, &controls);
+        assert_eq!(u.z_norm, snapshot.z_norm);
+        assert_eq!(u.roll_rad, snapshot.roll_rad);
+        assert_eq!(u.feedback_norm, snapshot.feedback_norm);
+        assert_eq!(u.byte_mask, snapshot.byte_mask);
+    }
+
+    #[test]
+    fn apply_with_unknown_id_leaves_uniforms_unchanged() {
+        let mut u = VisualUniforms::from_cv(&CvFrame { z_v: 4.0, ..CvFrame::default() }, 0, 1, 1);
+        let snapshot = u;
+        let mut controls = ControlFrame::default();
+        controls.values[0] = control_value(99, 0.0, 1.0);
+        apply(&mut u, &controls);
+        assert_eq!(u.z_norm, snapshot.z_norm);
+        assert_eq!(u.roll_rad, snapshot.roll_rad);
+    }
+
+    #[test]
+    fn apply_clamps_result_to_descriptor_range() {
+        let mut u = VisualUniforms::from_cv(&CvFrame::default(), 0, 1, 1);
+        let mut controls = ControlFrame::default();
+        controls.values[0] = control_value(1, 0.0, 50.0);
+        controls.values[1] = control_value(3, 0.0, -50.0);
+        controls.values[2] = control_value(2, 0.0, 99.0);
+        apply(&mut u, &controls);
+        assert!((u.z_norm - 1.0).abs() < 1e-6);
+        assert!((u.feedback_norm - 0.0).abs() < 1e-6);
+        assert!((u.roll_rad - core::f32::consts::PI).abs() < 1e-6);
+    }
+
+    #[test]
+    fn apply_nonfinite_result_leaves_field_unchanged() {
+        let mut u = VisualUniforms::from_cv(&CvFrame { z_v: 4.0, ..CvFrame::default() }, 0, 1, 1);
+        let z_before = u.z_norm;
+        let mut controls = ControlFrame::default();
+        controls.values[0] = control_value(1, 0.0, f32::NAN);
+        controls.values[1] = control_value(2, 0.0, f32::INFINITY);
+        apply(&mut u, &controls);
+        assert_eq!(u.z_norm, z_before);
+        assert_eq!(u.roll_rad, 0.0);
+    }
+
+    #[test]
+    fn apply_roll_scales_by_pi_and_clamps() {
+        let mut u = VisualUniforms::from_cv(&CvFrame { roll_v: 0.0, ..CvFrame::default() }, 0, 1, 1);
+        let mut controls = ControlFrame::default();
+        controls.values[0] = control_value(2, 0.5, 0.25);
+        apply(&mut u, &controls);
+        // base 0.0 * 0.5 + 0.25 = 0.25 -> * PI
+        assert!((u.roll_rad - 0.25 * core::f32::consts::PI).abs() < 1e-6);
+    }
+
+    #[test]
+    fn apply_gate_and_pitch_indices_cover_four_gates_two_pitches() {
+        let mut u = VisualUniforms::from_cv(&CvFrame { gate_v: [1.0, 2.0, 3.0, 4.0, 0.0, 0.0], pitch_v: [1.0, 2.0, 3.0, 4.0, 0.0, 0.0], ..CvFrame::default() }, 0, 1, 1);
+        let mut controls = ControlFrame::default();
+        controls.values[0] = control_value(4, 0.0, 1.0);
+        controls.values[1] = control_value(7, 0.0, 0.5);
+        controls.values[2] = control_value(8, 0.0, 1.0);
+        controls.values[3] = control_value(9, 0.0, -1.5);
+        apply(&mut u, &controls);
+        assert!((u.gate_energy[0] - 1.0).abs() < 1e-6);
+        assert!((u.gate_energy[3] - 0.5).abs() < 1e-6);
+        assert!((u.pitch_norm[0] - 1.0).abs() < 1e-6);
+        assert!((u.pitch_norm[1] - (-1.5)).abs() < 1e-6);
+        assert_eq!(u.gate_energy[1], 0.2);
+        assert_eq!(u.pitch_norm[2], 3.0);
+    }
+
+    #[test]
+    fn byte_mask_returns_base_without_overlay() {
+        let controls = ControlFrame::default();
+        assert_eq!(byte_mask(&controls, 0xAB), 0xAB);
+    }
+
+    #[test]
+    fn byte_mask_applies_overlay_and_rounds() {
+        let mut controls = ControlFrame::default();
+        controls.values[0] = control_value(10, 0.0, 127.6);
+        assert_eq!(byte_mask(&controls, 0), 128);
+        controls.values[0] = control_value(10, 0.0, 300.0);
+        assert_eq!(byte_mask(&controls, 0), 255);
+    }
+
+    #[test]
+    fn has_byte_overlay_detects_non_identity_overlay() {
+        let mut controls = ControlFrame::default();
+        assert!(!has_byte_overlay(&controls));
+        controls.values[0] = control_value(10, 1.0, 0.0);
+        assert!(!has_byte_overlay(&controls));
+        controls.values[0] = control_value(10, 0.5, 1.0);
+        assert!(has_byte_overlay(&controls));
+        let mut controls = ControlFrame::default();
+        controls.values[0] = control_value(1, 0.0, 1.0);
+        assert!(!has_byte_overlay(&controls));
+    }
+
+    #[test]
+    fn apply_is_deterministic_for_same_inputs() {
+        let mut cv = CvFrame { z_v: 4.0, roll_v: 2.0, feedback_v: 3.0, ..CvFrame::default() };
+        cv.controls.values[0] = control_value(1, 0.5, 0.25);
+        cv.controls.values[1] = control_value(3, 0.25, 0.1);
+        let a = VisualUniforms::from_cv(&cv, 3, 1, 1);
+        let b = VisualUniforms::from_cv(&cv, 3, 1, 1);
+        assert_eq!(a.z_norm, b.z_norm);
+        assert_eq!(a.roll_rad, b.roll_rad);
+        assert_eq!(a.feedback_norm, b.feedback_norm);
+        assert_eq!(a.byte_mask, b.byte_mask);
+        assert_eq!(a.beat, b.beat);
+    }
 }
