@@ -31,6 +31,9 @@ impl Deck {
         for (deck, key, _) in Self::SHORTCUTS {
             if ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, key)) {
                 *self = deck;
+                crate::editing_history::set_scope(ctx, if deck == Self::Song {
+                    crate::editing_history::Scope::Song
+                } else { crate::editing_history::Scope::Pattern });
             }
         }
     }
@@ -43,6 +46,9 @@ impl Deck {
                 .clicked()
             {
                 *self = deck;
+                crate::editing_history::set_scope(ui.ctx(), if deck == Self::Song {
+                    crate::editing_history::Scope::Song
+                } else { crate::editing_history::Scope::Pattern });
             }
         }
     }

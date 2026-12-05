@@ -29,6 +29,7 @@ impl LeviathanApp {
         portrait: bool,
         follow_row: Option<usize>,
     ) {
+        editing_history::mark_interaction(ui, editing_history::Scope::Pattern);
         self.cursor.clamp_to_pattern(self.patterns[selected].length);
         tracker_focus::register(ui);
         let cur_lane = self.cursor.lane;

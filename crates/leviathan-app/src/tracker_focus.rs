@@ -27,6 +27,7 @@ pub fn register(ui: &mut egui::Ui) {
 }
 
 pub fn acquire(ctx: &egui::Context) {
+    crate::editing_history::set_scope(ctx, crate::editing_history::Scope::Pattern);
     ctx.memory_mut(|memory| {
         if !memory.has_focus(tracker_id()) {
             memory.request_focus(tracker_id());

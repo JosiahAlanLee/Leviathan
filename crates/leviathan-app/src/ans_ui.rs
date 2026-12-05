@@ -396,7 +396,8 @@ pub fn draw_ans_editor(
                     params.mirror_y = !params.mirror_y;
                     *changed = true;
                 }
-                if ui.button("Undo").clicked() && params.pop_stroke() {
+                if ui.button("Remove last stroke")
+                    .on_hover_text("Remove one stroke; Undo patch can restore it").clicked() && params.pop_stroke() {
                     *changed = true;
                 }
                 if ui.button("Clear").clicked() && params.stroke_count > 0 {

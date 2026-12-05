@@ -201,6 +201,8 @@ impl ProjectUi {
 }
 
 pub enum ArrangementAction {
+    EditChain(crate::chain_edit::Edit),
+    ChainHistory(crate::editing_history::Action),
     SetEntryOverrides(usize, ChainOverrides),
     Select(usize),
     AddPattern { clone: bool },
@@ -337,6 +339,17 @@ pub fn draw_pattern_bar_inline(
     action
 }
 
+type SongMenus = (u64, [Option<egui::Id>; MAX_CHAIN_ENTRIES]);
+
+pub fn song_menu_open(ctx: &egui::Context) -> bool {
+    let key = egui::Id::new(("song_entry_menus", ctx.viewport_id()));
+    let pass = ctx.cumulative_pass_nr();
+    ctx.data(|data| data.get_temp::<SongMenus>(key)).is_some_and(|(drawn, ids)| {
+        drawn <= pass && pass - drawn <= 1 && ids.iter().flatten()
+            .any(|id| egui::menu::BarState::load(ctx, *id).is_some())
+    })
+}
+
 pub fn draw_song(
     ui: &mut egui::Ui,
     patterns: &[Pattern],
@@ -344,10 +357,40 @@ pub fn draw_song(
     chain: &PatternChain,
     status: SongStatus,
     playing: bool,
+    editable: bool,
+    history: &crate::editing_history::History<PatternChain>,
+    edit_status: &str,
 ) -> Option<ArrangementAction> {
+    use crate::chain_edit::Edit;
+    use crate::editing_history::{self, Action, Scope};
+    editing_history::mark_interaction(ui, Scope::Song);
     let entries = chain.as_slice();
     let mut action = None;
     ui.heading("Song chain");
+    ui.horizontal_wrapped(|ui| {
+        for (label, next, command) in [
+            ("Undo chain", history.undo_label(), Action::Undo),
+            ("Redo chain", history.redo_label(), Action::Redo),
+        ] {
+            if ui.add_enabled(editable && next.is_some(), egui::Button::new(label))
+                .on_hover_text(next.unwrap_or("No chain edits in this direction")).clicked()
+            {
+                editing_history::set_scope(ui.ctx(), Scope::Song);
+                action = Some(ArrangementAction::ChainHistory(command));
+            }
+        }
+        if ui.selectable_label(editing_history::scope(ui.ctx()) == Scope::Song,
+            "Ctrl/Cmd+Z: Song").on_hover_text("Target chain history for keyboard undo").clicked()
+        {
+            editing_history::set_scope(ui.ctx(), Scope::Song);
+        }
+    });
+    ui.small(if editable {
+        "Chain edits cue entry 1 while paused. Each entry keeps its mute and transpose settings."
+    } else {
+        "Pause playback to edit the chain or use chain undo / redo."
+    });
+    if !edit_status.is_empty() { ui.small(edit_status); }
     ui.horizontal_wrapped(|ui| {
         let launch = if playing { "Queue Chain" } else { "Cue Chain" };
         if ui
@@ -361,7 +404,7 @@ pub fn draw_song(
         }
         if ui
             .add_enabled(
-                entries.len() < MAX_CHAIN_ENTRIES,
+                editable && entries.len() < MAX_CHAIN_ENTRIES,
                 egui::Button::new(format!("Add {selected:02X}")),
             )
             .clicked()
@@ -369,18 +412,22 @@ pub fn draw_song(
             action = Some(ArrangementAction::AppendToChain);
         }
         if ui
-            .add_enabled(!entries.is_empty(), egui::Button::new("Remove Last"))
+            .add_enabled(editable && !entries.is_empty(), egui::Button::new("Remove Last"))
             .clicked()
         {
             action = Some(ArrangementAction::PopChain);
         }
         if ui
-            .add_enabled(!entries.is_empty(), egui::Button::new("Clear"))
+            .add_enabled(editable && !entries.is_empty(), egui::Button::new("Clear chain"))
             .clicked()
         {
             action = Some(ArrangementAction::ClearChain);
         }
     });
+    let mut menu_ids = [None; MAX_CHAIN_ENTRIES];
+    let menu_key = egui::Id::new(("song_entry_menus", ui.ctx().viewport_id()));
+    let pass = ui.ctx().cumulative_pass_nr();
+    ui.ctx().data_mut(|data| data.insert_temp(menu_key, (pass, menu_ids)));
     if entries.is_empty() {
         ui.label("Add a pattern to start the chain.");
         return action;
@@ -393,7 +440,7 @@ pub fn draw_song(
             ui.strong("Pattern");
             ui.strong("Starts (beat)");
             ui.strong("Beats");
-            ui.strong("Entry settings");
+            ui.strong("Entry actions / settings");
             ui.end_row();
             for (entry, &id) in entries.iter().enumerate() {
                 let index = usize::from(id);
@@ -420,19 +467,36 @@ pub fn draw_song(
                 let mut overrides = before;
                 ui.push_id(entry, |ui| {
                     let caption = if before == ChainOverrides::default() {
-                        "Edit".into()
+                        "Entry…".into()
                     } else {
                         format!("{:+} st · {} muted", before.transpose, before.mute_mask.count_ones())
                     };
-                    ui.menu_button(caption, |ui| {
-                        ui.add(egui::DragValue::new(&mut overrides.transpose).range(-48..=48).prefix("Transpose ").suffix(" st"));
-                        for lane in 0..NUM_LANES {
-                            let bit = 1 << lane;
-                            let mut muted = overrides.mute_mask & bit != 0;
-                            if ui.checkbox(&mut muted, format!("Mute lane {} hits", lane + 1)).changed() {
-                                overrides.mute_mask ^= bit;
+                    ui.add_enabled_ui(editable, |ui| {
+                        menu_ids[entry] = Some(ui.id());
+                        ui.menu_button(caption, |ui| {
+                            for (label, enabled, edit) in [
+                                ("Move up", entry > 0, Edit::Move { from: entry, to: entry.saturating_sub(1) }),
+                                ("Move down", entry + 1 < entries.len(), Edit::Move { from: entry, to: entry + 1 }),
+                                ("Insert selected pattern before", entries.len() < MAX_CHAIN_ENTRIES, Edit::Insert { at: entry, pattern: selected as u8 }),
+                                ("Duplicate entry", entries.len() < MAX_CHAIN_ENTRIES, Edit::Duplicate(entry)),
+                                ("Remove entry", true, Edit::Remove(entry)),
+                            ] {
+                                if ui.add_enabled(enabled, egui::Button::new(label)).clicked() {
+                                    action = Some(ArrangementAction::EditChain(edit));
+                                    ui.close_menu();
+                                }
                             }
-                        }
+                            ui.separator();
+                            ui.add(egui::DragValue::new(&mut overrides.transpose).range(-48..=48)
+                                .prefix("Transpose ").suffix(" st").update_while_editing(false));
+                            for lane in 0..NUM_LANES {
+                                let bit = 1 << lane;
+                                let mut muted = overrides.mute_mask & bit != 0;
+                                if ui.checkbox(&mut muted, format!("Mute lane {} hits", lane + 1)).changed() {
+                                    overrides.mute_mask ^= bit;
+                                }
+                            }
+                        });
                     });
                 });
                 if overrides != before {
@@ -443,5 +507,6 @@ pub fn draw_song(
             }
         });
     ui.small(format!("{} entries · {total:.2} beats", entries.len()));
+    ui.ctx().data_mut(|data| data.insert_temp(menu_key, (pass, menu_ids)));
     action
 }
