@@ -4,6 +4,7 @@ use super::*;
 use crate::beater_impulse::{BeaterAlgebra, BeaterVoice};
 use crate::bessel_membrane::MembraneVoice;
 use crate::dual_av_osc::{DualAvOsc, DualAvOscInputs};
+use crate::murzin_ans::{AnsInputs, MurzinAnsVoice};
 use crate::bytebus_lab::{
     byte_from_bipolar, byte_to_bipolar, byte_to_volts, eval_lookup, eval_lookup2, eval_switch,
     AdapterNode, BusSignal, ConverterNode, Counter2Node, CounterNode, FanNode, LatticeNode,
@@ -16,6 +17,7 @@ use crate::genesis_board::GenesisBoard;
 use crate::genesis_dac::PcmDac;
 use crate::k2000::multichannel::MultiChannelPool;
 use crate::k2000::{encode_portamento_rate, K2000Controllers, K2000Program, ProgramCommon};
+use crate::k2600_kb3::{Kb3Controls, Kb3Program, Kb3Tonewheels};
 use crate::sampler::{ExtendedMemory, SampleBank};
 use crate::seance::{
     floor_f32, flush_denorm, ExpanderSpec, SeanceCoreParams, SeanceRow, MAX_ROW_EXPANDERS,
@@ -54,6 +56,28 @@ struct PortValues {
     cv: [f32; 10],
     gate: [bool; 10],
     bus: [Option<BusSignal>; 10],
+}
+
+struct Kb3SlotState {
+    organ: Kb3Tonewheels,
+    note: Option<u8>,
+    last_ctl: Kb3Controls,
+    rotary_phase: f32,
+}
+impl Kb3SlotState {
+    fn new(rate: f32) -> Self {
+        let organ = Kb3Tonewheels::new(Kb3Program::default(), rate)
+            .expect("default Kb3Program valid");
+        Self {
+            organ,
+            note: None,
+            last_ctl: Kb3Controls::default(),
+            rotary_phase: 0.0,
+        }
+    }
+    fn reset(&mut self, rate: f32) {
+        *self = Self::new(rate);
+    }
 }
 
 struct K2000SlotState {
@@ -239,9 +263,13 @@ pub struct PatchState {
     k2000_owner: [Option<u16>; MAX_K2000_SLOTS],
     crt_owner: [Option<u16>; MAX_CRT_SLOTS],
     membrane_owner: [Option<u16>; MAX_MEMBRANE_SLOTS],
+    ans_owner: [Option<u16>; MAX_ANS_SLOTS],
+    kb3_owner: [Option<u16>; MAX_KB3_SLOTS],
     k2000_pool: [K2000SlotState; MAX_K2000_SLOTS],
     crt_pool: [CrtSpeaker; MAX_CRT_SLOTS],
     membrane_pool: [MembraneVoice; MAX_MEMBRANE_SLOTS],
+    ans_pool: [MurzinAnsVoice; MAX_ANS_SLOTS],
+    kb3_pool: [Kb3SlotState; MAX_KB3_SLOTS],
 }
 
 fn reconcile_owners<const N: usize>(
@@ -306,9 +334,13 @@ impl PatchState {
             k2000_owner: [None; MAX_K2000_SLOTS],
             crt_owner: [None; MAX_CRT_SLOTS],
             membrane_owner: [None; MAX_MEMBRANE_SLOTS],
+            ans_owner: [None; MAX_ANS_SLOTS],
+            kb3_owner: [None; MAX_KB3_SLOTS],
             k2000_pool: core::array::from_fn(|_| K2000SlotState::new(rate)),
             crt_pool: core::array::from_fn(|_| CrtSpeaker::default()),
             membrane_pool: core::array::from_fn(|_| MembraneVoice::default()),
+            ans_pool: core::array::from_fn(|_| MurzinAnsVoice::default()),
+            kb3_pool: core::array::from_fn(|_| Kb3SlotState::new(rate)),
         }
     }
     pub fn graph(&self) -> &PatchGraph {
@@ -334,6 +366,8 @@ impl PatchState {
             self.k2000_owner = [None; MAX_K2000_SLOTS];
             self.crt_owner = [None; MAX_CRT_SLOTS];
             self.membrane_owner = [None; MAX_MEMBRANE_SLOTS];
+            self.ans_owner = [None; MAX_ANS_SLOTS];
+            self.kb3_owner = [None; MAX_KB3_SLOTS];
             self.reset_transport(rows);
             return Ok(());
         }
@@ -442,6 +476,34 @@ impl PatchState {
                 self.membrane_pool[i].reset();
             }
         }
+        let ar = reconcile_owners(&mut self.ans_owner, &next, |m| {
+            matches!(m, PatchModule::MurzinAns { .. })
+        });
+        for (i, reset) in ar.into_iter().enumerate() {
+            if reset
+                || self.ans_owner[i].is_some_and(|id| {
+                    old.node_index(id).is_some_and(|j| {
+                        old.nodes[j].bypassed != next.nodes[next.node_index(id).unwrap()].bypassed
+                    })
+                })
+            {
+                self.ans_pool[i].reset();
+            }
+        }
+        let kr = reconcile_owners(&mut self.kb3_owner, &next, |m| {
+            matches!(m, PatchModule::K2600Kb3 { .. })
+        });
+        for (i, reset) in kr.into_iter().enumerate() {
+            if reset
+                || self.kb3_owner[i].is_some_and(|id| {
+                    old.node_index(id).is_some_and(|j| {
+                        old.nodes[j].bypassed != next.nodes[next.node_index(id).unwrap()].bypassed
+                    })
+                })
+            {
+                self.kb3_pool[i].reset(self.rate);
+            }
+        }
         // Retain outputs for stable delayed wires; discard previous rail overrides
         // when a graph changes its actual routing or processor configuration.
         let same = old.enabled == next.enabled
@@ -488,6 +550,12 @@ impl PatchState {
         }
         for membrane in &mut self.membrane_pool {
             membrane.reset();
+        }
+        for ans in &mut self.ans_pool {
+            ans.reset();
+        }
+        for kb3 in &mut self.kb3_pool {
+            kb3.reset(self.rate);
         }
     }
 
@@ -817,7 +885,8 @@ impl PatchState {
             let trigger_port = match def.module {
                 PatchModule::K2000Vast { .. }
                 | PatchModule::PvxVoice { .. }
-                | PatchModule::BesselMembrane { .. } => Some(1),
+                | PatchModule::BesselMembrane { .. }
+                | PatchModule::K2600Kb3 { .. } => Some(1),
                 PatchModule::BeaterImpulse { .. } => Some(0),
                 _ => None,
             };
@@ -1473,6 +1542,93 @@ impl PatchState {
                     out.audio[2] = [res.osc_b, res.osc_b];
                     out.cv[3] = res.nodal_cv;
                     out.bus[4] = Some(BusSignal::unclocked(res.optic_word));
+                }
+                PatchModule::MurzinAns { params } => {
+                    let lamp = in_a.map_or(0.0, |pair| 0.5 * (pair[0] + pair[1]));
+                    if let Some(i) = self.ans_owner.iter().position(|&id| id == Some(def.id)) {
+                        let res = self.ans_pool[i].process(
+                            sr,
+                            &params,
+                            AnsInputs {
+                                lamp_audio: lamp,
+                                lamp_patched: in_a.is_some(),
+                                voct: cv1.unwrap_or(0.0),
+                                scan_cv: cv2.unwrap_or(0.0),
+                                scan_cv_patched: cv2.is_some(),
+                                speed_cv: cv3.unwrap_or(0.0),
+                                slew_cv: cv4.unwrap_or(0.0),
+                                field_bus_word: bus5.map_or(0, |b| b.word),
+                                field_bus_patched: bus5.is_some(),
+                            },
+                        );
+                        out.audio[0] = [res.out_l, res.out_r];
+                        out.audio[1] = [res.low_mono, res.low_mono];
+                        out.audio[2] = [res.high_mono, res.high_mono];
+                        out.bus[3] = Some(BusSignal::unclocked(res.spec_word));
+                    }
+                }
+                PatchModule::K2600Kb3 {
+                    drawbars,
+                    percussion,
+                    percussion_high,
+                    percussion_fast,
+                    keyclick,
+                    gain,
+                } => {
+                    if let Some(i) = self.kb3_owner.iter().position(|&id| id == Some(def.id)) {
+                        let slot = &mut self.kb3_pool[i];
+                        let mut ctl = Kb3Controls::default();
+                        let sw = (cv2.unwrap_or(0.0) * 0.4).clamp(-3.0, 3.0);
+                        let bus_w = bus3.map(|b| b.word);
+                        for d in 0..9 {
+                            let mut stop = drawbars[d] as f32;
+                            if d >= 3 {
+                                stop += sw;
+                            }
+                            if let Some(w) = bus_w {
+                                if d >= 1 {
+                                    let bit_hi = ((w >> (d - 1)) & 1) != 0;
+                                    if bit_hi {
+                                        stop += 1.5;
+                                    }
+                                }
+                            }
+                            let clamped = stop.clamp(0.0, 8.0);
+                            ctl.drawbars[d] = ((clamped * 127.0) / 8.0) as u8;
+                        }
+                        ctl.percussion = percussion;
+                        ctl.percussion_high = percussion_high;
+                        ctl.percussion_fast = percussion_fast;
+                        ctl.keyclick = keyclick.min(127);
+                        if ctl != slot.last_ctl {
+                            slot.organ.set_controls(ctl);
+                            slot.last_ctl = ctl;
+                        }
+
+                        let gate = cv1.unwrap_or(0.0) >= 2.5;
+                        let midi = floor_f32(
+                            (60.0 + cv0.unwrap_or(0.0) * 12.0).clamp(24.0, 108.0) + 0.5,
+                        ) as u8;
+                        let next = gate.then_some(midi);
+                        if next != slot.note || (gate && gate_retrigger) {
+                            if let Some(old) = slot.note {
+                                let _ = slot.organ.note_off(old);
+                            }
+                            if let Some(key) = next {
+                                let _ = slot.organ.note_on(key, 112);
+                            }
+                            slot.note = next;
+                        }
+
+                        let mono = crate::fast_tanh(slot.organ.render_frame() * gain * 1.4);
+                        // Gentle slow rotary stereo shimmer so KB3 organ breathes around the ANS field
+                        slot.rotary_phase += 0.85 / sr;
+                        if slot.rotary_phase >= 1.0 {
+                            slot.rotary_phase -= 1.0;
+                        }
+                        let (rs, rc) = crate::bessel_membrane::sin_cos_turns(slot.rotary_phase);
+                        out.audio[0] = [mono * (0.86 + 0.14 * rs), mono * (0.86 + 0.14 * rc)];
+                    }
                 }
                 PatchModule::OtisCapture { .. } => unreachable!("validated runtime"),
             }

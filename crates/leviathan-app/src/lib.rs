@@ -12,6 +12,7 @@ mod jungle_ui;
 mod splice_ui;
 mod perc_ui;
 mod patch_studio_ui;
+mod ans_ui;
 mod patch_host;
 mod dual_av_osc_ui;
 mod export;
@@ -312,6 +313,13 @@ impl LeviathanApp {
             app.deck = Deck::Grid;
         } else {
             app.midi.refresh();
+            #[cfg(not(target_os = "android"))]
+            if let Ok(path) = std::env::var("LEVIATHAN_OPEN_PROJECT") {
+                let path = std::path::PathBuf::from(path);
+                if let Ok(proj) = project::load(&path) {
+                    app.install_project(proj);
+                }
+            }
         }
         app
     }
@@ -2595,6 +2603,7 @@ const CLI_USAGE: &str = "\
 Usage:
   leviathan-app
   leviathan-app --export-heavy <project.leviathan.json | --starter> <out_dir> [options]
+  leviathan-app --render-wav <project.leviathan.json> <out.wav> [--chain] [--loops <n>] [--tail <sec>]
 
 Options:
   --chain               Export the project's song chain instead of a single pattern
@@ -2613,6 +2622,47 @@ pub fn try_run_cli<I: IntoIterator<Item = String>>(args: I) -> Result<bool, Stri
     }
     if args.len() == 1 && matches!(args[0].as_str(), "-h" | "--help") {
         println!("{CLI_USAGE}");
+        return Ok(true);
+    }
+    if args[0] == "--render-wav" {
+        if args.len() < 3 {
+            return Err(format!("--render-wav requires <project.leviathan.json> and <out.wav>\n\n{CLI_USAGE}"));
+        }
+        let proj_path = std::path::Path::new(&args[1]);
+        let out_path = std::path::PathBuf::from(&args[2]);
+        let mut settings = export::ExportSettings::default();
+        let mut idx = 3;
+        while idx < args.len() {
+            match args[idx].as_str() {
+                "--chain" => {
+                    settings.source = export::ExportSource::Chain;
+                    idx += 1;
+                }
+                "--loops" => {
+                    let val = args.get(idx + 1).ok_or_else(|| "--loops requires a number".to_string())?;
+                    settings.loops = val.parse::<u32>().map_err(|_| format!("Invalid --loops {val:?}"))?;
+                    idx += 2;
+                }
+                "--tail" => {
+                    let val = args.get(idx + 1).ok_or_else(|| "--tail requires seconds".to_string())?;
+                    settings.tail_seconds = val.parse::<f64>().map_err(|_| format!("Invalid --tail {val:?}"))?;
+                    idx += 2;
+                }
+                other => return Err(format!("Unknown --render-wav flag {other:?}\n\n{CLI_USAGE}")),
+            }
+        }
+        let proj = project::load(proj_path)?;
+        let job = export::ExportJob::start(
+            proj,
+            false,
+            export::ExportRequest {
+                settings,
+                destination: out_path,
+            },
+        )
+        .map_err(|e| format!("WAV export setup failed: {e}"))?;
+        let written = job.finish().map_err(|e| format!("WAV export failed: {e}"))?;
+        println!("Rendered WAV: {}", written.display());
         return Ok(true);
     }
     if args[0] != "--export-heavy" {

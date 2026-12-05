@@ -5,6 +5,7 @@
 use crate::beater_impulse::{BeaterParams, BeaterPreset};
 use crate::bessel_membrane::{MembraneParams, MembranePreset};
 use crate::dual_av_osc::{DualAvOscParams, DualAvOscPreset};
+use crate::murzin_ans::{AnsParams, AnsPreset};
 use crate::bytebus_lab::{
     AdapterParams, ClockSource, ConverterParams, CounterRunMode, LatticeJumpMode, Lookup2Family,
     LookupFamily, NamagiriParams, SwitchMode,
@@ -25,6 +26,10 @@ pub const MAX_ES5505_SLOTS: usize = 2;
 pub const MAX_CRT_SLOTS: usize = 2;
 /// Bypassed membranes retain a slot so state stays tied to a stable node ID.
 pub const MAX_MEMBRANE_SLOTS: usize = 4;
+/// Up to four Murzin ANS Photosynth optical glass plates per patch.
+pub const MAX_ANS_SLOTS: usize = 4;
+/// Up to two Kurzweil K2600 KB3 tonewheel organs per patch.
+pub const MAX_KB3_SLOTS: usize = 2;
 /// Bounded editor coordinates keep saved layouts renderable on every host.
 pub const MAX_PATCH_POSITION: f32 = 1_000_000.0;
 /// Maximum frames recorded by `OtisCapture` on the host before slot commit (`8` beats at 120 BPM @ 48k = 192,000 frames).
@@ -286,6 +291,19 @@ pub enum PatchModule {
     DualAvOsc {
         params: DualAvOscParams,
     },
+    /// Evgeny Murzin 1957 Soviet ANS Photosynth (72-partial optical wheel & drawable mastic plate).
+    MurzinAns {
+        params: AnsParams,
+    },
+    /// Kurzweil K2600 KB3 79-wheel electromagnetic organ tonewheel bank.
+    K2600Kb3 {
+        drawbars: [u8; 9],
+        percussion: bool,
+        percussion_high: bool,
+        percussion_fast: bool,
+        keyclick: u8,
+        gain: f32,
+    },
 }
 
 impl PatchModule {
@@ -464,6 +482,13 @@ impl PatchModule {
             BesselMembrane { base_hz, params } => range(base_hz, 22.0, 1800.0) && params.is_valid(),
             BeaterImpulse { base_hz, params } => range(base_hz, 24.0, 3200.0) && params.is_valid(),
             DualAvOsc { params } => params.is_valid(),
+            MurzinAns { params } => params.is_valid(),
+            K2600Kb3 {
+                drawbars,
+                keyclick,
+                gain,
+                ..
+            } => drawbars.iter().all(|&d| d <= 8) && keyclick <= 127 && range(gain, 0.1, 2.0),
             GenesisPcmDac { .. } | GenesisBoard { .. } | CrtSpeaker { .. } => true,
         }
     }
@@ -496,6 +521,8 @@ impl PatchModule {
             Self::BesselMembrane { .. } => "BESSEL",
             Self::BeaterImpulse { .. } => "BEATER",
             Self::DualAvOsc { .. } => "AVOSC",
+            Self::MurzinAns { .. } => "ANS",
+            Self::K2600Kb3 { .. } => "KB3",
         }
     }
 
@@ -528,6 +555,8 @@ impl PatchModule {
             Self::BesselMembrane { .. } => "Bessel Modal Membrane + Shell",
             Self::BeaterImpulse { .. } => "Beater-Algebra Transient Impulse",
             Self::DualAvOsc { .. } => "Fischinger Chladni Dual A/V Osc",
+            Self::MurzinAns { .. } => "Murzin ANS Optical Photosynth",
+            Self::K2600Kb3 { .. } => "K2600 KB3 Tonewheel Organ",
         }
     }
 
@@ -548,6 +577,7 @@ impl PatchModule {
                 | Self::BbRoulette { .. }
                 | Self::BbNamagiri { .. }
                 | Self::DualAvOsc { .. }
+                | Self::MurzinAns { .. }
         )
     }
 
@@ -696,6 +726,20 @@ impl PatchModule {
                 ("Optic FB", SignalKind::Cv),
                 ("Field Bus", SignalKind::ByteBus),
             ],
+            Self::MurzinAns { .. } => &[
+                ("Lamp In", SignalKind::Audio),
+                ("V/Oct", SignalKind::Cv),
+                ("Scan CV", SignalKind::Cv),
+                ("Speed CV", SignalKind::Cv),
+                ("Slew CV", SignalKind::Cv),
+                ("Field Bus", SignalKind::ByteBus),
+            ],
+            Self::K2600Kb3 { .. } => &[
+                ("V/Oct", SignalKind::Cv),
+                ("Gate", SignalKind::Gate),
+                ("Drawbar CV", SignalKind::Cv),
+                ("Field Bus", SignalKind::ByteBus),
+            ],
         }
     }
 
@@ -796,6 +840,13 @@ impl PatchModule {
                 ("Nodal CV", SignalKind::Cv),
                 ("Optic Byte", SignalKind::ByteBus),
             ],
+            Self::MurzinAns { .. } => &[
+                ("ANS L/R", SignalKind::Audio),
+                ("Sub / Low", SignalKind::Audio),
+                ("Air / High", SignalKind::Audio),
+                ("Spec Byte", SignalKind::ByteBus),
+            ],
+            Self::K2600Kb3 { .. } => &[("Organ Out", SignalKind::Audio)],
         }
     }
 }
@@ -976,6 +1027,8 @@ impl PatchGraph {
             (2, MAX_ES5505_SLOTS),
             (3, MAX_CRT_SLOTS),
             (4, MAX_MEMBRANE_SLOTS),
+            (5, MAX_ANS_SLOTS),
+            (6, MAX_KB3_SLOTS),
         ] {
             let count = self.nodes[..n]
                 .iter()
@@ -984,7 +1037,9 @@ impl PatchGraph {
                     1 => matches!(node.module, PatchModule::K2000Vast { .. }),
                     2 => matches!(node.module, PatchModule::Es5505Chip { .. }),
                     3 => matches!(node.module, PatchModule::CrtSpeaker { .. }),
-                    _ => matches!(node.module, PatchModule::BesselMembrane { .. }),
+                    4 => matches!(node.module, PatchModule::BesselMembrane { .. }),
+                    5 => matches!(node.module, PatchModule::MurzinAns { .. }),
+                    _ => matches!(node.module, PatchModule::K2600Kb3 { .. }),
                 })
                 .count();
             if count > limit {
@@ -1523,6 +1578,155 @@ impl PatchGraph {
         g
     }
 
+    /// Preset 7: `Coil ANS Photosynth × Chladni Loop` (`AVOSC Optic Byte <-> ANS Spec Byte + ANS L/R -> Master Aux`).
+    pub fn preset_ans_chladni_optical_loop() -> Self {
+        let mut g = Self::default();
+        g.aux_gain = 0.88;
+        g.nodes[0] = PatchNodeDef {
+            id: 1,
+            pos: [220.0, 90.0],
+            bypassed: false,
+            module: PatchModule::DualAvOsc {
+                params: DualAvOscPreset::PolarCymatics.params(),
+            },
+        };
+        g.nodes[1] = PatchNodeDef {
+            id: 2,
+            pos: [530.0, 90.0],
+            bypassed: false,
+            module: PatchModule::MurzinAns {
+                params: AnsPreset::CoilAnsDrone.params(),
+            },
+        };
+        g.node_count = 2;
+        // Lane 1 excites Chladni plate; Lane 3 pitches ANS optical wheel
+        g.cables[0] = PatchCable {
+            source: PatchSource::LaneAudio(0),
+            dest: PatchDest::NodeIn { node_id: 1, port: 0 },
+        };
+        g.cables[1] = PatchCable {
+            source: PatchSource::LanePitch(2),
+            dest: PatchDest::NodeIn { node_id: 2, port: 1 },
+        };
+        // Bidirectional optical ByteBus loop: AVOSC Optic Byte -> ANS Field Bus & ANS Spec Byte -> AVOSC Field Bus
+        g.cables[2] = PatchCable {
+            source: PatchSource::NodeOut { node_id: 1, port: 4 },
+            dest: PatchDest::NodeIn { node_id: 2, port: 5 },
+        };
+        g.cables[3] = PatchCable {
+            source: PatchSource::NodeOut { node_id: 2, port: 3 },
+            dest: PatchDest::NodeIn { node_id: 1, port: 5 },
+        };
+        // AVOSC Nodal CV modulates ANS photocell slew; AVOSC Osc A gently shutters ANS lamp
+        g.cables[4] = PatchCable {
+            source: PatchSource::NodeOut { node_id: 1, port: 3 },
+            dest: PatchDest::NodeIn { node_id: 2, port: 4 },
+        };
+        g.cables[5] = PatchCable {
+            source: PatchSource::NodeOut { node_id: 1, port: 1 },
+            dest: PatchDest::NodeIn { node_id: 2, port: 0 },
+        };
+        // ANS stereo dual-slit output -> Master Aux, Spec Byte -> Lane 2 ByteBus
+        g.cables[6] = PatchCable {
+            source: PatchSource::NodeOut { node_id: 2, port: 0 },
+            dest: PatchDest::MasterAuxReturn,
+        };
+        g.cables[7] = PatchCable {
+            source: PatchSource::NodeOut { node_id: 2, port: 3 },
+            dest: PatchDest::LaneByteBus(1),
+        };
+        g.cable_count = 8;
+        g.compile();
+        g
+    }
+
+    /// Preset 8: `Twin Tonewheels: K2600 KB3 × Murzin ANS` (electromagnetic + optical tonewheels + Chladni loop).
+    pub fn preset_twin_tonewheels_kb3_ans() -> Self {
+        let mut g = Self::default();
+        g.aux_gain = 0.90;
+        g.nodes[0] = PatchNodeDef {
+            id: 1,
+            pos: [215.0, 60.0],
+            bypassed: false,
+            module: PatchModule::K2600Kb3 {
+                drawbars: [8, 0, 8, 6, 0, 4, 0, 5, 7],
+                percussion: true,
+                percussion_high: true,
+                percussion_fast: false,
+                keyclick: 44,
+                gain: 0.95,
+            },
+        };
+        g.nodes[1] = PatchNodeDef {
+            id: 2,
+            pos: [520.0, 60.0],
+            bypassed: false,
+            module: PatchModule::MurzinAns {
+                params: AnsPreset::CoilAnsDrone.params(),
+            },
+        };
+        g.nodes[2] = PatchNodeDef {
+            id: 3,
+            pos: [370.0, 290.0],
+            bypassed: false,
+            module: PatchModule::DualAvOsc {
+                params: DualAvOscPreset::PolarCymatics.params(),
+            },
+        };
+        g.node_count = 3;
+        // Lane 2 plays KB3 organ tonewheels; Lane 3 transposes Murzin ANS optical tonewheels
+        g.cables[0] = PatchCable {
+            source: PatchSource::LanePitch(1),
+            dest: PatchDest::NodeIn { node_id: 1, port: 0 },
+        };
+        g.cables[1] = PatchCable {
+            source: PatchSource::LaneGate(1),
+            dest: PatchDest::NodeIn { node_id: 1, port: 1 },
+        };
+        g.cables[2] = PatchCable {
+            source: PatchSource::LanePitch(2),
+            dest: PatchDest::NodeIn { node_id: 2, port: 1 },
+        };
+        // KB3 organ tonewheel audio flickers the Murzin ANS optical lamp AND excites the Chladni plate!
+        g.cables[3] = PatchCable {
+            source: PatchSource::NodeOut { node_id: 1, port: 0 },
+            dest: PatchDest::NodeIn { node_id: 2, port: 0 },
+        };
+        g.cables[4] = PatchCable {
+            source: PatchSource::NodeOut { node_id: 1, port: 0 },
+            dest: PatchDest::NodeIn { node_id: 3, port: 0 },
+        };
+        // Bidirectional optical ByteBus: ANS Spec Byte pulls KB3 drawbars & warps Chladni; Chladni Optic Byte shutters ANS!
+        g.cables[5] = PatchCable {
+            source: PatchSource::NodeOut { node_id: 2, port: 3 },
+            dest: PatchDest::NodeIn { node_id: 1, port: 3 },
+        };
+        g.cables[6] = PatchCable {
+            source: PatchSource::NodeOut { node_id: 2, port: 3 },
+            dest: PatchDest::NodeIn { node_id: 3, port: 5 },
+        };
+        g.cables[7] = PatchCable {
+            source: PatchSource::NodeOut { node_id: 3, port: 4 },
+            dest: PatchDest::NodeIn { node_id: 2, port: 5 },
+        };
+        // Both electromagnetic KB3 & optical ANS tonewheels sum into Master Aux
+        g.cables[8] = PatchCable {
+            source: PatchSource::NodeOut { node_id: 1, port: 0 },
+            dest: PatchDest::MasterAuxReturn,
+        };
+        g.cables[9] = PatchCable {
+            source: PatchSource::NodeOut { node_id: 2, port: 0 },
+            dest: PatchDest::MasterAuxReturn,
+        };
+        g.cables[10] = PatchCable {
+            source: PatchSource::NodeOut { node_id: 2, port: 3 },
+            dest: PatchDest::LaneByteBus(1),
+        };
+        g.cable_count = 11;
+        g.compile();
+        g
+    }
+
     /// Preset 4: `NLC CMOS Polyrhythm` (`Counter2 N/D -> Lattice 4x4 + Wheel 24-bit -> ParallelSum FIR -> PVX Ext Filter -> Master Aux`).
     pub fn preset_nlc_cmos_polyrhythm() -> Self {
         let mut g = Self::default();
@@ -1987,6 +2191,9 @@ mod tests {
             PatchGraph::preset_genesis_1996_crt(),
             PatchGraph::preset_nlc_cmos_polyrhythm(),
             PatchGraph::preset_beater_bessel_sympathetic_rig(),
+            PatchGraph::preset_chladni_av_optical_loop(),
+            PatchGraph::preset_ans_chladni_optical_loop(),
+            PatchGraph::preset_twin_tonewheels_kb3_ans(),
         ] {
             assert!(g.compile());
             let n = g.node_count as usize;
