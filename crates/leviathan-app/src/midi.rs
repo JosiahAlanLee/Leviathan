@@ -24,6 +24,8 @@ pub enum MidiEvent {
     Stop,
     /// MIDI timing clock, 24 per quarter note.
     Clock,
+    /// MIDI Control Change (`0xB0..=0xBF`), used for optional Performance Morph binding.
+    ControlChange { controller: u8, value: u8 },
 }
 
 impl MidiEvent {
@@ -54,6 +56,9 @@ fn parse_message(bytes: &[u8]) -> Option<MidiEvent> {
             } else {
                 Some(MidiEvent::NoteOn { key, velocity })
             }
+        }
+        &[0xb0..=0xbf, controller @ 0..=127, value @ 0..=127] => {
+            Some(MidiEvent::ControlChange { controller, value })
         }
         [0xfa] => Some(MidiEvent::Start),
         [0xfb] => Some(MidiEvent::Continue),
@@ -136,6 +141,11 @@ fn parse_packet(bytes: &[u8], mut on_event: impl FnMut(MidiEvent)) {
                                         velocity: byte,
                                     });
                                 }
+                            } else if (0xb0..=0xbf).contains(&st) {
+                                on_event(MidiEvent::ControlChange {
+                                    controller: first,
+                                    value: byte,
+                                });
                             }
                         } else {
                             data_0 = Some(byte);
@@ -504,10 +514,14 @@ mod tests {
             &[0xfa, 0],
             &[0xf0, 1, 2, 0xf7],
             &[0xf8],
-            &[0xb0, 1, 1],
+            &[0xe0, 0, 64],
         ] {
             assert_eq!(parse_message(bytes), None);
         }
+        assert_eq!(
+            parse_message(&[0xb0, 1, 64]),
+            Some(MidiEvent::ControlChange { controller: 1, value: 64 })
+        );
     }
 
     #[test]
@@ -555,6 +569,10 @@ mod tests {
             mixed,
             vec![
                 MidiEvent::Start,
+                MidiEvent::ControlChange {
+                    controller: 1,
+                    value: 64,
+                },
                 MidiEvent::Clock,
                 MidiEvent::NoteOn {
                     key: MidiKey {

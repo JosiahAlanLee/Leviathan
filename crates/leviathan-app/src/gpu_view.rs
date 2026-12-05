@@ -689,6 +689,8 @@ pub struct FeedbackViewport {
     optical_config: Option<OpticalScanConfig>,
     optical_result: Option<OpticalScanResult>,
     latest_optical: Option<OpticalScanResult>,
+    morph_bank: Box<leviathan_core::morph::MorphBank>,
+    morph_value: f32,
 }
 
 impl FeedbackViewport {
@@ -714,6 +716,12 @@ impl FeedbackViewport {
             optical_config: None,
             optical_result: None,
             latest_optical: None,
+            morph_bank: Box::new(leviathan_core::morph::MorphBank {
+                active_a: 0,
+                active_b: 1,
+                ..Default::default()
+            }),
+            morph_value: 0.0,
         }
     }
 
@@ -1154,6 +1162,13 @@ impl FeedbackViewport {
         let id = match &mut self.backend {
             Backend::Hardware(gpu) => {
                 let mut uniforms = VisualUniforms::from_cv(&cv, frame, gpu.width, gpu.height);
+                if self.morph_bank.has_active_targets() {
+                    leviathan_gpu::visual_control::apply_morph(
+                        &mut uniforms,
+                        &self.morph_bank,
+                        self.morph_value,
+                    );
+                }
                 if let Some(word) = word {
                     uniforms.byte_mask = leviathan_gpu::visual_control::byte_mask(&cv.controls, u32::from(word));
                 }
@@ -1173,7 +1188,14 @@ impl FeedbackViewport {
             } => {
                 let surf_w = surface.width;
                 let surf_h = surface.height;
-                let uniforms = VisualUniforms::from_cv(&cv, frame, surf_w as u32, surf_h as u32);
+                let mut uniforms = VisualUniforms::from_cv(&cv, frame, surf_w as u32, surf_h as u32);
+                if self.morph_bank.has_active_targets() {
+                    leviathan_gpu::visual_control::apply_morph(
+                        &mut uniforms,
+                        &self.morph_bank,
+                        self.morph_value,
+                    );
+                }
                 let word = word.map(|word| leviathan_gpu::visual_control::byte_mask(&cv.controls, u32::from(word)) as u8)
                     .or_else(|| leviathan_gpu::visual_control::has_byte_overlay(&cv.controls).then_some(uniforms.byte_mask as u8));
                 let rgba = surface.step_with_bus(&uniforms, word);
@@ -1216,6 +1238,11 @@ impl FeedbackViewport {
             self.latest_optical = None;
         }
         self.optical_config = config;
+    }
+
+    pub fn set_visual_morph(&mut self, bank: &leviathan_core::morph::MorphBank, m: f32) {
+        *self.morph_bank = *bank;
+        self.morph_value = if m.is_finite() { m.clamp(0.0, 1.0) } else { 0.0 };
     }
 
     pub fn take_optical_scan(&mut self) -> Option<OpticalScanResult> {

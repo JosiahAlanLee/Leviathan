@@ -6,6 +6,7 @@
 //! by this scalar mapper. There is no generic visual Trigger operation.
 
 use leviathan_core::control::{ControlFrame, ControlTarget};
+use leviathan_core::morph::MorphBank;
 use leviathan_core::CvFrame;
 
 use crate::VisualUniforms;
@@ -74,6 +75,36 @@ pub fn apply(uniforms: &mut VisualUniforms, controls: &ControlFrame) {
     uniforms.byte_mask = byte_mask(controls, uniforms.byte_mask);
 }
 
+/// Apply Performance Morph A/B blend across all 10 visual parameters after score overlays.
+pub fn apply_morph(uniforms: &mut VisualUniforms, bank: &MorphBank, m: f32) {
+    if !bank.has_active_targets() {
+        return;
+    }
+    let blend = |id: u16, base: f32| -> f32 {
+        let target = ControlTarget::Visual { parameter: id };
+        let (a, b) = bank.entries(target);
+        if a.is_none() && b.is_none() {
+            return base;
+        }
+        let resolved = leviathan_core::morph::resolve(base, a, b, m);
+        match VISUAL_PARAMETERS.iter().find(|p| p.id == id) {
+            Some(desc) if resolved.is_finite() => resolved.clamp(desc.min, desc.max),
+            _ => base,
+        }
+    };
+    uniforms.z_norm = blend(1, uniforms.z_norm);
+    uniforms.roll_rad = blend(2, uniforms.roll_rad / core::f32::consts::PI) * core::f32::consts::PI;
+    uniforms.feedback_norm = blend(3, uniforms.feedback_norm);
+    for i in 0..4 {
+        uniforms.gate_energy[i] = blend(4 + i as u16, uniforms.gate_energy[i]);
+    }
+    for i in 0..2 {
+        uniforms.pitch_norm[i] = blend(8 + i as u16, uniforms.pitch_norm[i]);
+    }
+    let mask_f = blend(10, uniforms.byte_mask as f32);
+    uniforms.byte_mask = mask_f.round().clamp(0.0, 255.0) as u32;
+}
+
 /// Re-evaluate against a shader-bus word when that is the actual visual base.
 pub fn byte_mask(controls: &ControlFrame, base: u32) -> u32 {
     effective(controls, 10, base as f32).map_or(base, |v| v.round() as u32)
@@ -123,5 +154,19 @@ mod tests {
         assert_eq!(u.z_norm, 0.0);
         assert!(base_value(0, &cv).is_none());
         assert_eq!(byte_mask(&cv.controls, 255), 128);
+    }
+
+    #[test]
+    fn visual_morph_blends_zoom_roll_and_feedback() {
+        use leviathan_core::morph::MorphEntry;
+        let cv = CvFrame { z_v: 2.0, roll_v: 0.0, feedback_v: 2.0, ..CvFrame::default() };
+        let mut u = VisualUniforms::from_cv(&cv, 0, 640, 360);
+        let mut bank = MorphBank { active_a: 0, active_b: 1, ..Default::default() };
+        bank.snapshots[0].entries[0] = MorphEntry { target: ControlTarget::Visual { parameter: 1 }, value: 0.1, depth: 1.0 };
+        bank.snapshots[1].entries[0] = MorphEntry { target: ControlTarget::Visual { parameter: 1 }, value: 0.9, depth: 1.0 };
+        bank.snapshots[1].entries[1] = MorphEntry { target: ControlTarget::Visual { parameter: 3 }, value: 0.8, depth: 1.0 };
+        apply_morph(&mut u, &bank, 0.5);
+        assert!((u.z_norm - 0.5).abs() < 1e-6);
+        assert!((u.feedback_norm - 0.5).abs() < 1e-6);
     }
 }

@@ -67,6 +67,7 @@ use core::f32::consts::{FRAC_1_PI, FRAC_1_SQRT_2, FRAC_2_PI, PI, TAU};
 use fm::FourOpFmVoice;
 use leviathan_core::rack_routing::{LaneInput, RackRouting};
 use leviathan_core::{CvFrame, SoundLock, NUM_LANES};
+use leviathan_core::morph::MorphBank;
 use master::{MasterBus, MAX_SEND};
 use sampler::{SampleBank, VarClockSamplerVoice};
 mod sweep;
@@ -1870,6 +1871,7 @@ impl SynthRack {
             &CaptureSamples::default(),
             None,
             &mut [],
+            None,
         )
         .0
     }
@@ -1877,7 +1879,7 @@ impl SynthRack {
     /// Renders with an already decoded external ByteBus word. Use
     /// `ByteBusReceiver` for raw clocked voltages and `None` for standalone.
     pub fn render_stereo_with_bytebus(&mut self, cv: &CvFrame, word: Option<u8>) -> (f32, f32) {
-        self.render_mix(cv, None, None, word, &CaptureSamples::default(), None, &mut [])
+        self.render_mix(cv, None, None, word, &CaptureSamples::default(), None, &mut [], None)
             .0
     }
 
@@ -1896,6 +1898,7 @@ impl SynthRack {
             &CaptureSamples::default(),
             None,
             &mut [],
+            None,
         )
         .0
     }
@@ -1926,6 +1929,7 @@ impl SynthRack {
             &CaptureSamples::default(),
             None,
             &mut [],
+            None,
         );
         (master, wet)
     }
@@ -1947,8 +1951,34 @@ impl SynthRack {
         tap: Option<CaptureTap>,
         echo_storage: &mut [[f32; 2]],
     ) -> ((f32, f32), [f32; 2]) {
+        self.render_session_with_echo_and_morph(cv, samples, tap, echo_storage, None)
+    }
+
+    pub fn render_session_with_echo_and_morph(
+        &mut self,
+        cv: &CvFrame,
+        samples: &CaptureSamples<'_>,
+        tap: Option<CaptureTap>,
+        echo_storage: &mut [[f32; 2]],
+        morph: Option<(&MorphBank, f32)>,
+    ) -> ((f32, f32), [f32; 2]) {
         let (master, _, sample) =
-            self.render_mix(cv, None, None, bbus::tracker_word(cv), samples, tap, echo_storage);
+            self.render_mix(cv, None, None, bbus::tracker_word(cv), samples, tap, echo_storage, morph);
+        (master, sample)
+    }
+
+    /// Render with a performance morph overlay. `morph = Some((&bank, m))`
+    /// blends the active snapshot pair across lane macros, mixer channels and
+    /// lane inserts before the voice renders.
+    pub fn render_session_with_morph(
+        &mut self,
+        cv: &CvFrame,
+        samples: &CaptureSamples<'_>,
+        tap: Option<CaptureTap>,
+        morph: Option<(&MorphBank, f32)>,
+    ) -> ((f32, f32), [f32; 2]) {
+        let (master, _, sample) =
+            self.render_mix(cv, None, None, bbus::tracker_word(cv), samples, tap, &mut [], morph);
         (master, sample)
     }
 
@@ -1958,8 +1988,22 @@ impl SynthRack {
         &mut self, cv: &CvFrame, samples: &CaptureSamples<'_>, tap: Option<CaptureTap>,
         echo_storage: &mut [[f32; 2]], word: Option<u8>,
     ) -> ((f32, f32), [f32; 2]) {
+        self.render_session_with_lan_word_and_morph(cv, samples, tap, echo_storage, word, None)
+    }
+
+    /// Live network input + performance morph overlay.
+    pub fn render_session_with_lan_word_and_morph(
+        &mut self,
+        cv: &CvFrame,
+        samples: &CaptureSamples<'_>,
+        tap: Option<CaptureTap>,
+        echo_storage: &mut [[f32; 2]],
+        word: Option<u8>,
+        morph: Option<(&MorphBank, f32)>,
+    ) -> ((f32, f32), [f32; 2]) {
         let bus = if cv.run_v > 2.5 { word.or_else(|| bbus::tracker_word(cv)) } else { None };
-        let (master, _, sample) = self.render_mix(cv, None, None, bus, samples, tap, echo_storage);
+        let (master, _, sample) =
+            self.render_mix(cv, None, None, bus, samples, tap, echo_storage, morph);
         (master, sample)
     }
 
@@ -1970,7 +2014,7 @@ impl SynthRack {
         stems: &mut [[f32; 2]; NUM_LANES],
         delays: &mut [StereoDelay; NUM_LANES],
     ) -> ((f32, f32), [f32; 2]) {
-        self.render_session_with_echo_stems(cv, samples, stems, delays, &mut [])
+        self.render_session_with_echo_stems_and_morph(cv, samples, stems, delays, &mut [], None)
     }
 
     pub fn render_session_with_echo_stems(
@@ -1981,8 +2025,22 @@ impl SynthRack {
         delays: &mut [StereoDelay; NUM_LANES],
         echo_storage: &mut [[f32; 2]],
     ) -> ((f32, f32), [f32; 2]) {
+        self.render_session_with_echo_stems_and_morph(cv, samples, stems, delays, echo_storage, None)
+    }
+
+    /// Offline stem rendering with performance morph overlay (bit-identical to
+    /// live playback for the same `MorphBank` and `m`).
+    pub fn render_session_with_echo_stems_and_morph(
+        &mut self,
+        cv: &CvFrame,
+        samples: &CaptureSamples<'_>,
+        stems: &mut [[f32; 2]; NUM_LANES],
+        delays: &mut [StereoDelay; NUM_LANES],
+        echo_storage: &mut [[f32; 2]],
+        morph: Option<(&MorphBank, f32)>,
+    ) -> ((f32, f32), [f32; 2]) {
         let (master, wet, _) = self.render_mix(
-            cv, Some(stems), Some(delays), bbus::tracker_word(cv), samples, None, echo_storage,
+            cv, Some(stems), Some(delays), bbus::tracker_word(cv), samples, None, echo_storage, morph,
         );
         (master, wet)
     }
@@ -1997,6 +2055,7 @@ impl SynthRack {
         samples: &CaptureSamples<'_>,
         tap: Option<CaptureTap>,
         echo_storage: &mut [[f32; 2]],
+        morph: Option<(&MorphBank, f32)>,
     ) -> ((f32, f32), [f32; 2], [f32; 2]) {
         let _bus_step = self.counter.step(cv.bytebus_v[8] > 5.0, cv.reset_v > 5.0);
         let byte_routing = self.routing.bytebus.enabled
@@ -2011,10 +2070,24 @@ impl SynthRack {
         } else {
             bus_word
         };
+        let active_morph = morph.filter(|(bank, _)| bank.has_active_targets());
+        let has_controls = !cv.controls.is_empty();
         let mut dry_mix = [0.0_f32; 2];
         let mut delay_mix = [0.0_f32; 2];
         let mut fx_mix = [0.0_f32; 2];
-        let master_send = self.master.next_send();
+        let master_send = if active_morph.is_some() || has_controls {
+            let (bank, m) = match active_morph {
+                Some((bank, m)) => (Some(bank), m),
+                None => (None, 0.0),
+            };
+            let target_send = control::resolve_master_send(self.master.base_send(), &cv.controls, bank, m);
+            let eff_bend = control::resolve_bender_params(self.master.base_bender_params(), &cv.controls, bank, m);
+            self.master.set_effective_bender_params(eff_bend);
+            self.master.next_send_override(target_send)
+        } else {
+            self.master.set_effective_bender_params(self.master.base_bender_params());
+            self.master.next_send()
+        };
         let mut lane_dry = [[0.0; 2]; NUM_LANES];
         let mut lane_send = [[0.0; 2]; NUM_LANES];
         let mut lane_fx = [0.0; NUM_LANES];
@@ -2109,10 +2182,26 @@ impl SynthRack {
                     value.action = leviathan_core::control::ControlAction::None;
                 }
             }
+            let morph_patch = if active_morph.is_some() || !cv_for_lanes.controls.is_empty() {
+                let (bank, m) = match active_morph {
+                    Some((bank, m)) => (Some(bank), m),
+                    None => (None, 0.0),
+                };
+                Some(control::resolve_lane_patch(
+                    self.lane_patches[lane],
+                    lane,
+                    &cv_for_lanes.controls,
+                    bank,
+                    m,
+                ))
+            } else {
+                None
+            };
+            let patch_ref = morph_patch.as_ref().unwrap_or(&self.lane_patches[lane]);
             let mut voice = v.render_capture(
                 cv_for_lanes,
                 lane,
-                &self.lane_patches[lane],
+                patch_ref,
                 self.sample_rate,
                 &self.sample_bank,
                 lane_bus,
@@ -2164,8 +2253,17 @@ impl SynthRack {
                 }
             }
 
-            let insert = self.lane_inserts[lane];
-            lane_pre_fader[lane] = self.insert_fx[lane].step(voice, insert, self.sample_rate);
+            let insert = if active_morph.is_some() || !cv_for_lanes.controls.is_empty() {
+                let (bank, m) = match active_morph {
+                    Some((bank, m)) => (Some(bank), m),
+                    None => (None, 0.0),
+                };
+                control::resolve_lane_insert(self.lane_inserts[lane], lane, &cv_for_lanes.controls, bank, m)
+            } else {
+                self.lane_inserts[lane]
+            };
+            voice = self.insert_fx[lane].step(voice, insert, self.sample_rate);
+            lane_pre_fader[lane] = voice;
 
             // Keep the voice running under the mute so it resumes at the same phase.
             v.output_gain = slew(
@@ -2173,7 +2271,16 @@ impl SynthRack {
                 lane_target(self.audible_mask, lane),
                 self.lane_slew,
             );
-            v.channel.slew(self.channels[lane].with_lock(v.mixer_lock), self.lane_slew);
+            let channel = if active_morph.is_some() || !cv_for_lanes.controls.is_empty() {
+                let (bank, m) = match active_morph {
+                    Some((bank, m)) => (Some(bank), m),
+                    None => (None, 0.0),
+                };
+                control::resolve_lane_channel(self.channels[lane], lane, &cv_for_lanes.controls, bank, m)
+            } else {
+                self.channels[lane]
+            };
+            v.channel.slew(channel.with_lock(v.mixer_lock), self.lane_slew);
             let [pan_l, pan_r] = stereo_pan(v.channel.pan);
             let signal = voice.map(|sample| sample * v.output_gain * v.channel.level * 0.45);
             let dry = [signal[0] * pan_l, signal[1] * pan_r];
@@ -3646,6 +3753,68 @@ mod tests {
         cv.controls.values[0] = action(ControlAction::Reset);
         assert_eq!(rack.render_session(&cv, &captured, Some(CaptureTap::Lane(0))).1, [0.0; 2]);
         assert_eq!(rack.voices[0].capture.generation(), None);
+    }
+
+    #[test]
+    fn performance_morph_is_bit_identical_when_empty_and_modulates_audio_when_populated() {
+        use leviathan_core::control::ControlTarget;
+        use leviathan_core::morph::MorphEntry;
+
+        let mut dry_rack = SynthRack::new(48_000.0);
+        let mut morph_rack = SynthRack::new(48_000.0);
+        let mut patch = LanePatch::for_machine(MachineKind::Bass);
+        patch.params[1] = 0.2;
+        dry_rack.set_lane_patch(0, patch);
+        morph_rack.set_lane_patch(0, patch);
+        let insert = LaneInsert { kind: InsertKind::RingMod, mix: 0.0, rate: 0.5, depth: 0.8, tone: 0.5 };
+        dry_rack.set_lane_insert(0, insert);
+        morph_rack.set_lane_insert(0, insert);
+
+        let mut cv = CvFrame::default();
+        cv.run_v = 10.0;
+        cv.gate_v[0] = 10.0;
+        cv.velocity_v[0] = 10.0;
+        cv.pitch_v[0] = 0.0;
+
+        // 1. Empty MorphBank must match None bit-for-bit.
+        let empty_bank = MorphBank::default();
+        let samples = CaptureSamples::default();
+        for _ in 0..128 {
+            let a = dry_rack.render_session(&cv, &samples, None).0;
+            let b = morph_rack.render_session_with_morph(&cv, &samples, None, Some((&empty_bank, 0.75))).0;
+            assert_eq!(a, b);
+        }
+
+        // 2. Populated MorphBank modulating voice macro, mixer level, insert mix, and master delay send.
+        let mut bank = MorphBank { active_a: 0, active_b: 1, ..Default::default() };
+        bank.snapshots[1].entries[0] = MorphEntry {
+            target: ControlTarget::Voice { lane: 0, parameter: control::VOICE_MACRO_BASE + 1 },
+            value: 0.95,
+            depth: 1.0,
+        };
+        bank.snapshots[1].entries[1] = MorphEntry {
+            target: ControlTarget::Mixer { lane: 0, parameter: control::MIXER_LEVEL },
+            value: 0.25,
+            depth: 1.0,
+        };
+        bank.snapshots[1].entries[2] = MorphEntry {
+            target: ControlTarget::LaneInsert { lane: 0, parameter: control::INSERT_MIX },
+            value: 1.0,
+            depth: 1.0,
+        };
+        bank.snapshots[1].entries[3] = MorphEntry {
+            target: ControlTarget::Master { parameter: control::MASTER_DELAY_SEND },
+            value: 0.9,
+            depth: 1.0,
+        };
+        let mut diff = 0.0_f32;
+        for _ in 0..512 {
+            let a = dry_rack.render_session(&cv, &samples, None).0;
+            let b = morph_rack.render_session_with_morph(&cv, &samples, None, Some((&bank, 1.0))).0;
+            diff += (a.0 - b.0).abs() + (a.1 - b.1).abs();
+            assert!(b.0.is_finite() && b.1.is_finite());
+        }
+        assert!(diff > 0.5, "expected audible morph divergence, got diff={diff}");
     }
 
 }

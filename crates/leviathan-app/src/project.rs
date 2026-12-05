@@ -6,6 +6,7 @@ use std::sync::Arc;
 
 use leviathan_core::rack_routing::RackRouting;
 use leviathan_core::control::{ControlOp, ControlTarget, RunMode};
+use leviathan_core::morph::{MorphBank, MorphEntry, MAX_MORPH_SNAPSHOTS, MAX_SNAPSHOT_TARGETS};
 use leviathan_core::{
     ChainOverrides, Pattern, PatternChain, MAX_CHAIN_ENTRIES, MAX_NUDGE, MAX_RETRIG, MAX_SWING, NUM_LANES,
     ROWS_PER_PATTERN, SOUND_PARAMS,
@@ -84,6 +85,7 @@ pub struct InstrumentSettings {
     pub sampler_window: SamplerWindow,
     pub lane_sweeps: [Option<LaneSweep>; NUM_LANES],
     pub lane_inserts: [LaneInsert; NUM_LANES],
+    pub performance_morph: PerformanceMorphSettings,
     pub release_spillover: u8,
     pub heavy_calibration: bool,
 }
@@ -319,6 +321,138 @@ impl OpticalReaderSettings {
     }
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct MorphSnapshotFile {
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub name: String,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub entries: Vec<MorphEntry>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PerformanceMorphSettings {
+    pub active_a: u8,
+    pub active_b: u8,
+    pub live_morph: f32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub midi_cc: Option<u8>,
+    pub snapshots: [MorphSnapshotFile; MAX_MORPH_SNAPSHOTS],
+}
+
+impl Default for PerformanceMorphSettings {
+    fn default() -> Self {
+        Self {
+            active_a: 0,
+            active_b: 1,
+            live_morph: 0.0,
+            midi_cc: None,
+            snapshots: std::array::from_fn(|_| MorphSnapshotFile::default()),
+        }
+    }
+}
+
+impl PerformanceMorphSettings {
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+
+    pub fn snapshot_label(&self, index: usize) -> String {
+        let trimmed = self
+            .snapshots
+            .get(index)
+            .map(|s| s.name.trim())
+            .unwrap_or("");
+        if trimmed.is_empty() {
+            format!("S{}", index + 1)
+        } else {
+            format!("S{}: {trimmed}", index + 1)
+        }
+    }
+
+    pub fn is_valid(&self) -> bool {
+        if usize::from(self.active_a) >= MAX_MORPH_SNAPSHOTS
+            || usize::from(self.active_b) >= MAX_MORPH_SNAPSHOTS
+            || !self.live_morph.is_finite()
+            || !(0.0..=1.0).contains(&self.live_morph)
+            || self.midi_cc.is_some_and(|cc| cc > 127)
+        {
+            return false;
+        }
+        for snapshot in &self.snapshots {
+            if snapshot.name.len() > 32 || snapshot.entries.len() > MAX_SNAPSHOT_TARGETS {
+                return false;
+            }
+            for (idx, entry) in snapshot.entries.iter().enumerate() {
+                if entry.target == ControlTarget::None
+                    || matches!(entry.target, ControlTarget::Performance { .. })
+                    || !entry.target.is_valid()
+                    || !entry.value.is_finite()
+                    || !entry.depth.is_finite()
+                    || !(0.0..=1.0).contains(&entry.depth)
+                {
+                    return false;
+                }
+                let Ok(Some((min, max))) = scalar_target_bounds(entry.target) else {
+                    return false;
+                };
+                if !(min..=max).contains(&entry.value) {
+                    return false;
+                }
+                if snapshot.entries[..idx]
+                    .iter()
+                    .any(|prev| prev.target == entry.target)
+                {
+                    return false;
+                }
+            }
+        }
+        true
+    }
+
+    pub fn to_bank(&self) -> MorphBank {
+        let mut bank = MorphBank {
+            snapshots: Default::default(),
+            active_a: self.active_a.min((MAX_MORPH_SNAPSHOTS - 1) as u8),
+            active_b: self.active_b.min((MAX_MORPH_SNAPSHOTS - 1) as u8),
+        };
+        for (dst, src) in bank.snapshots.iter_mut().zip(&self.snapshots) {
+            for (slot, entry) in dst.entries.iter_mut().zip(&src.entries) {
+                *slot = entry.sanitized();
+            }
+        }
+        bank
+    }
+}
+
+pub(crate) fn scalar_target_bounds(target: ControlTarget) -> Result<Option<(f32, f32)>, &'static str> {
+    let parameter = target.parameter();
+    match target {
+        ControlTarget::None => Ok(None),
+        ControlTarget::Visual { parameter: 0 } => Ok(None),
+        ControlTarget::Visual { .. } => {
+            let descriptor = leviathan_gpu::visual_control::VISUAL_PARAMETERS
+                .iter()
+                .find(|descriptor| descriptor.id == parameter)
+                .ok_or("Unknown visual control parameter")?;
+            Ok(Some((descriptor.min, descriptor.max)))
+        }
+        ControlTarget::Patch { .. } | ControlTarget::Voice { .. } if parameter == 0 => Ok(None),
+        ControlTarget::Patch { .. }
+        | ControlTarget::Voice { .. }
+        | ControlTarget::Mixer { .. }
+        | ControlTarget::LaneInsert { .. }
+        | ControlTarget::Master { .. }
+        | ControlTarget::Optical { .. }
+        | ControlTarget::Performance { .. } => {
+            let descriptor = leviathan_dsp::control::parameter_descriptor(parameter)
+                .ok_or("Unknown instrument control parameter")?;
+            Ok(Some((descriptor.min, descriptor.max)))
+        }
+    }
+}
+
 impl Project {
     pub fn sample_bank(&self) -> SampleBank {
         let mut bank = SampleBank::new();
@@ -418,6 +552,8 @@ struct InstrumentFile {
     lane_sweeps: [Option<StoredLaneSweep>; NUM_LANES],
     #[serde(skip_serializing_if = "lane_inserts_default")]
     lane_inserts: [StoredLaneInsert; NUM_LANES],
+    #[serde(skip_serializing_if = "PerformanceMorphSettings::is_default")]
+    performance_morph: PerformanceMorphSettings,
     #[serde(skip_serializing_if = "is_zero_mask")]
     release_spillover: u8,
     #[serde(skip_serializing_if = "is_false")]
@@ -446,6 +582,7 @@ impl InstrumentFile {
             && sampler_window_off(&self.sampler_window)
             && lane_sweeps_empty(&self.lane_sweeps)
             && lane_inserts_default(&self.lane_inserts)
+            && self.performance_morph.is_default()
             && is_zero_mask(&self.release_spillover)
             && !self.heavy_calibration
     }
@@ -949,6 +1086,9 @@ impl ProjectFile {
         if lane_inserts.iter().any(|insert| !insert.is_valid()) {
             return Err("Invalid lane FX insert settings".into());
         }
+        if !self.instruments.performance_morph.is_valid() {
+            return Err("Invalid performance morph settings".into());
+        }
         let mut lane_patches = default_lane_patches();
         if let Some(stored) = &self.lane_patches {
             for (patch, stored) in lane_patches.iter_mut().zip(stored) {
@@ -1032,6 +1172,7 @@ impl ProjectFile {
                 sampler_window: self.instruments.sampler_window,
                 lane_sweeps,
                 lane_inserts,
+                performance_morph: self.instruments.performance_morph,
                 release_spillover: self.instruments.release_spillover,
                 heavy_calibration: self.instruments.heavy_calibration,
             },
@@ -1065,22 +1206,7 @@ pub(crate) fn validate_pattern(pattern: &Pattern) -> Result<(), &'static str> {
     }
     for lane in &pattern.controls.lanes {
         if lane.target == ControlTarget::None { continue; }
-        let parameter = lane.target.parameter();
-        let bounds = match lane.target {
-            ControlTarget::None => None,
-            ControlTarget::Visual { parameter: 0 } => None,
-            ControlTarget::Visual { .. } => {
-                let descriptor = leviathan_gpu::visual_control::VISUAL_PARAMETERS.iter()
-                    .find(|descriptor| descriptor.id == parameter).ok_or("Unknown visual control parameter")?;
-                Some((descriptor.min, descriptor.max))
-            }
-            ControlTarget::Patch { .. } | ControlTarget::Voice { .. } if parameter == 0 => None,
-            ControlTarget::Patch { .. } | ControlTarget::Voice { .. } => {
-                let descriptor = leviathan_dsp::control::parameter_descriptor(parameter)
-                    .ok_or("Unknown instrument control parameter")?;
-                Some((descriptor.min, descriptor.max))
-            }
-        };
+        let bounds = scalar_target_bounds(lane.target)?;
         for cell in &lane.cells {
             if matches!(cell.op, ControlOp::Set | ControlOp::Ramp) {
                 let (min, max) = bounds.ok_or("A value requires a scalar control target")?;
@@ -1238,6 +1364,7 @@ pub fn encode(project: Project) -> Result<Vec<u8>, String> {
             sampler_window: project.instruments.sampler_window,
             lane_sweeps: project.instruments.lane_sweeps.map(|slot| slot.map(StoredLaneSweep)),
             lane_inserts: project.instruments.lane_inserts.map(StoredLaneInsert),
+            performance_morph: project.instruments.performance_morph,
             release_spillover: project.instruments.release_spillover,
             heavy_calibration: project.instruments.heavy_calibration,
         },
@@ -2015,6 +2142,52 @@ mod tests {
             serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
         bad_json["instruments"]["lane_inserts"][0]["mix"] = serde_json::json!(2.5);
         assert!(project_error(&bad_json).contains("insert"));
+
+        // Performance Morph round-trip, default omission, ControlLane validation & bad input rejection.
+        let mut morph = PerformanceMorphSettings::default();
+        morph.active_a = 0;
+        morph.active_b = 2;
+        morph.live_morph = 0.35;
+        morph.midi_cc = Some(1);
+        morph.snapshots[0].name = "Dry".into();
+        morph.snapshots[2].name = "Dub".into();
+        morph.snapshots[2].entries.push(MorphEntry {
+            target: ControlTarget::Mixer { lane: 0, parameter: leviathan_dsp::control::MIXER_DELAY_SEND },
+            value: 0.85,
+            depth: 1.0,
+        });
+        morph.snapshots[2].entries.push(MorphEntry {
+            target: ControlTarget::Visual { parameter: 3 },
+            value: 0.9,
+            depth: 0.75,
+        });
+        let mut with_morph = make(OpticalReaderSettings::default());
+        with_morph.instruments.performance_morph = morph.clone();
+        let lane = &mut with_morph.patterns[0].controls.lanes[0];
+        lane.enabled = true;
+        lane.target = ControlTarget::Performance { parameter: leviathan_dsp::control::PERFORMANCE_MORPH };
+        lane.cells[0] = leviathan_core::control::ControlCell {
+            op: ControlOp::Set,
+            value: 0.0,
+            ..Default::default()
+        };
+        lane.cells[4] = leviathan_core::control::ControlCell {
+            op: ControlOp::Ramp,
+            value: 1.0,
+            ..Default::default()
+        };
+        save(&path, with_morph).unwrap();
+        let restored = load(&path).unwrap();
+        assert_eq!(restored.instruments.performance_morph, morph);
+        assert_eq!(
+            restored.patterns[0].controls.lanes[0].target,
+            ControlTarget::Performance { parameter: leviathan_dsp::control::PERFORMANCE_MORPH }
+        );
+
+        let mut bad_morph: serde_json::Value =
+            serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        bad_morph["instruments"]["performance_morph"]["live_morph"] = serde_json::json!(1.5);
+        assert!(project_error(&bad_morph).contains("morph"));
 
         let _ = fs::remove_file(&path);
     }

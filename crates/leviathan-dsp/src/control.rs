@@ -5,11 +5,12 @@
 //! settings remain the base; a ControlFrame is an ephemeral affine overlay. Enum,
 //! topology, sample import and buffer-rebuilding controls deliberately have no ID.
 use leviathan_core::control::{ControlAction, ControlFrame, ControlTarget, ControlValue};
+use leviathan_core::morph::MorphBank;
 use crate::{aquifer_swarm::AquiferSwarmParams, dual_av_osc::DualAvOscParams,
     murzin_ans::AnsParams, bessel_membrane::MembraneParams, beater_impulse::BeaterParams,
     jungle_sampler::JungleLane, jungle_stretch::GateRelease,
     jungle_converter::ConverterModel, jungle_filter::FilterModel,
-    patchbay::PatchModule, PercLaneMode};
+    patchbay::PatchModule, PercLaneMode, LaneChannel, LaneInsert, LanePatch};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ParameterUpdate {
@@ -39,6 +40,14 @@ fn effective(base: f32, value: &ControlValue, descriptor: &ParameterDescriptor) 
 }
 
 pub const PARAMETERS: &[ParameterDescriptor] = &[
+    ParameterDescriptor { id: 0x001, key: "voice.macro_0", name: "Macro 1", unit: "", min: 0.0, max: 1.0, default: 0.5, update: ParameterUpdate::Continuous },
+    ParameterDescriptor { id: 0x002, key: "voice.macro_1", name: "Macro 2", unit: "", min: 0.0, max: 1.0, default: 0.5, update: ParameterUpdate::Continuous },
+    ParameterDescriptor { id: 0x003, key: "voice.macro_2", name: "Macro 3", unit: "", min: 0.0, max: 1.0, default: 0.5, update: ParameterUpdate::Continuous },
+    ParameterDescriptor { id: 0x004, key: "voice.macro_3", name: "Macro 4", unit: "", min: 0.0, max: 1.0, default: 0.5, update: ParameterUpdate::Continuous },
+    ParameterDescriptor { id: 0x005, key: "voice.macro_4", name: "Macro 5", unit: "", min: 0.0, max: 1.0, default: 0.5, update: ParameterUpdate::Continuous },
+    ParameterDescriptor { id: 0x006, key: "voice.macro_5", name: "Macro 6", unit: "", min: 0.0, max: 1.0, default: 0.5, update: ParameterUpdate::Continuous },
+    ParameterDescriptor { id: 0x007, key: "voice.macro_6", name: "Macro 7", unit: "", min: 0.0, max: 1.0, default: 0.5, update: ParameterUpdate::Continuous },
+    ParameterDescriptor { id: 0x008, key: "voice.macro_7", name: "Macro 8", unit: "", min: 0.0, max: 1.0, default: 0.5, update: ParameterUpdate::Continuous },
     ParameterDescriptor { id: 0x100, key: "aquifer.base_hz", name: "Root frequency", unit: "Hz", min: 2.0, max: 880.0, default: 130.8128, update: ParameterUpdate::Continuous },
     ParameterDescriptor { id: 0x101, key: "aquifer.tuning_lock", name: "Tuning lock", unit: "", min: 0.0, max: 1.0, default: 0.92, update: ParameterUpdate::Continuous },
     ParameterDescriptor { id: 0x102, key: "aquifer.spread_octaves", name: "Register spread", unit: "oct", min: 0.0, max: 3.0, default: 1.5, update: ParameterUpdate::Continuous },
@@ -130,7 +139,55 @@ pub const PARAMETERS: &[ParameterDescriptor] = &[
     ParameterDescriptor { id: 0x743, key: "native_fm.op4.rr", name: "Operator 4 release rate", unit: "register", min: 0.0, max: 15.0, default: 8.0, update: ParameterUpdate::Continuous },
     ParameterDescriptor { id: 0x750, key: "native_fm.feedback", name: "FM feedback", unit: "register", min: 0.0, max: 7.0, default: 2.0, update: ParameterUpdate::Continuous },
     ParameterDescriptor { id: 0x7FF, key: "native_fm.output_gain", name: "Output gain", unit: "x", min: 0.0, max: 2.0, default: 1.0, update: ParameterUpdate::Continuous },
+    ParameterDescriptor { id: 0x800, key: "mixer.level", name: "Lane level", unit: "", min: 0.0, max: 1.25, default: 1.0, update: ParameterUpdate::Continuous },
+    ParameterDescriptor { id: 0x801, key: "mixer.pan", name: "Lane pan", unit: "", min: -1.0, max: 1.0, default: 0.0, update: ParameterUpdate::Continuous },
+    ParameterDescriptor { id: 0x802, key: "mixer.delay_send", name: "Lane delay send", unit: "", min: 0.0, max: 1.0, default: 0.0, update: ParameterUpdate::Continuous },
+    ParameterDescriptor { id: 0x803, key: "mixer.fx_send", name: "Lane FX send", unit: "", min: 0.0, max: 1.0, default: 0.0, update: ParameterUpdate::Continuous },
+    ParameterDescriptor { id: 0x810, key: "insert.mix", name: "Insert mix", unit: "", min: 0.0, max: 1.0, default: 0.5, update: ParameterUpdate::Continuous },
+    ParameterDescriptor { id: 0x811, key: "insert.rate", name: "Insert rate", unit: "", min: 0.0, max: 1.0, default: 0.3, update: ParameterUpdate::Continuous },
+    ParameterDescriptor { id: 0x812, key: "insert.depth", name: "Insert depth", unit: "", min: 0.0, max: 1.0, default: 0.5, update: ParameterUpdate::Continuous },
+    ParameterDescriptor { id: 0x813, key: "insert.tone", name: "Insert tone", unit: "", min: 0.0, max: 1.0, default: 0.5, update: ParameterUpdate::Continuous },
+    ParameterDescriptor { id: 0x820, key: "master.delay_send", name: "Master delay send", unit: "", min: 0.0, max: 1.0, default: 0.0, update: ParameterUpdate::Continuous },
+    ParameterDescriptor { id: 0x821, key: "master.bend_shift", name: "BEND shift", unit: "", min: 0.0, max: 1.0, default: 0.5, update: ParameterUpdate::Continuous },
+    ParameterDescriptor { id: 0x822, key: "master.bend_feedback", name: "BEND feedback", unit: "", min: 0.0, max: 1.0, default: 0.3, update: ParameterUpdate::Continuous },
+    ParameterDescriptor { id: 0x823, key: "master.bend_decay", name: "BEND decay", unit: "", min: 0.0, max: 1.0, default: 0.5, update: ParameterUpdate::Continuous },
+    ParameterDescriptor { id: 0x824, key: "master.bend_freeze", name: "BEND freeze", unit: "", min: 0.0, max: 1.0, default: 0.0, update: ParameterUpdate::Continuous },
+    ParameterDescriptor { id: 0x830, key: "optical.gain", name: "Optical gain", unit: "", min: 0.0, max: 1.0, default: 0.8, update: ParameterUpdate::Continuous },
+    ParameterDescriptor { id: 0x831, key: "optical.scan_hz", name: "Optical scan rate", unit: "Hz", min: 20.0, max: 440.0, default: 100.0, update: ParameterUpdate::Continuous },
+    ParameterDescriptor { id: 0x832, key: "optical.tone_hz", name: "Optical tone", unit: "Hz", min: 250.0, max: 8000.0, default: 2000.0, update: ParameterUpdate::Continuous },
+    ParameterDescriptor { id: 0x833, key: "optical.slit_x", name: "Optical slit X", unit: "", min: 0.0, max: 1.0, default: 0.5, update: ParameterUpdate::Continuous },
+    ParameterDescriptor { id: 0x834, key: "optical.slit_spread", name: "Optical slit spread", unit: "", min: 0.0, max: 0.45, default: 0.2, update: ParameterUpdate::Continuous },
+    ParameterDescriptor { id: 0x835, key: "optical.threshold", name: "Optical threshold", unit: "", min: 0.05, max: 0.95, default: 0.5, update: ParameterUpdate::Continuous },
+    ParameterDescriptor { id: 0x840, key: "performance.morph", name: "Performance morph", unit: "", min: 0.0, max: 1.0, default: 0.0, update: ParameterUpdate::Continuous },
+    ParameterDescriptor { id: 0x841, key: "performance.snapshot_a", name: "Snapshot A", unit: "", min: 0.0, max: 7.0, default: 0.0, update: ParameterUpdate::Continuous },
+    ParameterDescriptor { id: 0x842, key: "performance.snapshot_b", name: "Snapshot B", unit: "", min: 0.0, max: 7.0, default: 1.0, update: ParameterUpdate::Continuous },
 ];
+
+/// Compact voice macro IDs (`0x001..=0x008` -> `LanePatch.params[0..8]`).
+/// ID `0x000` remains reserved as the action-only Trigger/Reset sentinel.
+pub const VOICE_MACRO_BASE: u16 = 0x001;
+pub const MIXER_LEVEL: u16 = 0x800;
+pub const MIXER_PAN: u16 = 0x801;
+pub const MIXER_DELAY_SEND: u16 = 0x802;
+pub const MIXER_FX_SEND: u16 = 0x803;
+pub const INSERT_MIX: u16 = 0x810;
+pub const INSERT_RATE: u16 = 0x811;
+pub const INSERT_DEPTH: u16 = 0x812;
+pub const INSERT_TONE: u16 = 0x813;
+pub const MASTER_DELAY_SEND: u16 = 0x820;
+pub const MASTER_BEND_SHIFT: u16 = 0x821;
+pub const MASTER_BEND_FEEDBACK: u16 = 0x822;
+pub const MASTER_BEND_DECAY: u16 = 0x823;
+pub const MASTER_BEND_FREEZE: u16 = 0x824;
+pub const OPTICAL_GAIN: u16 = 0x830;
+pub const OPTICAL_SCAN_HZ: u16 = 0x831;
+pub const OPTICAL_TONE_HZ: u16 = 0x832;
+pub const OPTICAL_SLIT_X: u16 = 0x833;
+pub const OPTICAL_SLIT_SPREAD: u16 = 0x834;
+pub const OPTICAL_THRESHOLD: u16 = 0x835;
+pub const PERFORMANCE_MORPH: u16 = 0x840;
+pub const PERFORMANCE_SNAPSHOT_A: u16 = 0x841;
+pub const PERFORMANCE_SNAPSHOT_B: u16 = 0x842;
 
 pub fn parameter_descriptor(id: u16) -> Option<&'static ParameterDescriptor> {
     PARAMETERS.binary_search_by_key(&id, |descriptor| descriptor.id).ok().map(|index| &PARAMETERS[index])
@@ -138,6 +195,234 @@ pub fn parameter_descriptor(id: u16) -> Option<&'static ParameterDescriptor> {
 
 pub fn parameter_by_key(key: &str) -> Option<&'static ParameterDescriptor> {
     PARAMETERS.iter().find(|descriptor| descriptor.key == key)
+}
+
+/// Resolve a scalar target through the score control overlay and then the
+/// performance morph, clamping to the target's registered range when one
+/// exists. This is the single arithmetic path live playback and WAV export
+/// share for `Mixer`, `LaneInsert`, `Master`, `Optical`, `Performance`, and the
+/// scalar halves of `Voice` and `Patch`.
+#[inline]
+pub fn resolve_scalar(
+    base: f32,
+    target: ControlTarget,
+    frame: &ControlFrame,
+    bank: Option<&MorphBank>,
+    m: f32,
+) -> f32 {
+    let overlay = frame.apply(target, base);
+    let (a, b) = bank.map_or((None, None), |bank| bank.entries(target));
+    let resolved = leviathan_core::morph::resolve(overlay, a, b, m);
+    if !resolved.is_finite() {
+        return base;
+    }
+    match parameter_descriptor(target.parameter()) {
+        Some(descriptor) => resolved.clamp(descriptor.min, descriptor.max),
+        None => resolved,
+    }
+}
+
+/// Boolean/switch variant of [`resolve_scalar`]; threshold at `0.5`.
+#[inline]
+pub fn resolve_stepped_scalar(
+    base: f32,
+    target: ControlTarget,
+    frame: &ControlFrame,
+    bank: Option<&MorphBank>,
+    m: f32,
+) -> bool {
+    resolve_scalar(base, target, frame, bank, m) >= 0.5
+}
+
+/// Resolve a lane's voice macros (`params[0..8]`, IDs `0x001..=0x008`) through control + morph.
+#[inline]
+pub fn resolve_lane_patch(
+    base: LanePatch,
+    lane: usize,
+    frame: &ControlFrame,
+    bank: Option<&MorphBank>,
+    m: f32,
+) -> LanePatch {
+    let mut patch = base;
+    for (index, param) in patch.params.iter_mut().enumerate() {
+        let target = ControlTarget::Voice {
+            lane: lane as u8,
+            parameter: VOICE_MACRO_BASE + index as u16,
+        };
+        *param = resolve_scalar(base.params[index], target, frame, bank, m).clamp(0.0, 1.0);
+    }
+    patch
+}
+
+/// Resolve a lane's mixer channel (level/pan/delay_send/fx_send) through
+/// control + morph.
+#[inline]
+pub fn resolve_lane_channel(
+    base: LaneChannel,
+    lane: usize,
+    frame: &ControlFrame,
+    bank: Option<&MorphBank>,
+    m: f32,
+) -> LaneChannel {
+    let lane = lane as u8;
+    LaneChannel {
+        level: resolve_scalar(base.level, ControlTarget::Mixer { lane, parameter: MIXER_LEVEL }, frame, bank, m),
+        pan: resolve_scalar(base.pan, ControlTarget::Mixer { lane, parameter: MIXER_PAN }, frame, bank, m),
+        delay_send: resolve_scalar(base.delay_send, ControlTarget::Mixer { lane, parameter: MIXER_DELAY_SEND }, frame, bank, m),
+        fx_send: resolve_scalar(base.fx_send, ControlTarget::Mixer { lane, parameter: MIXER_FX_SEND }, frame, bank, m),
+    }
+}
+
+/// Resolve a lane's insert settings (mix/rate/depth/tone) through control +
+/// morph. The insert kind is not scalar and is left untouched.
+#[inline]
+pub fn resolve_lane_insert(
+    base: LaneInsert,
+    lane: usize,
+    frame: &ControlFrame,
+    bank: Option<&MorphBank>,
+    m: f32,
+) -> LaneInsert {
+    let lane = lane as u8;
+    LaneInsert {
+        kind: base.kind,
+        mix: resolve_scalar(base.mix, ControlTarget::LaneInsert { lane, parameter: INSERT_MIX }, frame, bank, m),
+        rate: resolve_scalar(base.rate, ControlTarget::LaneInsert { lane, parameter: INSERT_RATE }, frame, bank, m),
+        depth: resolve_scalar(base.depth, ControlTarget::LaneInsert { lane, parameter: INSERT_DEPTH }, frame, bank, m),
+        tone: resolve_scalar(base.tone, ControlTarget::LaneInsert { lane, parameter: INSERT_TONE }, frame, bank, m),
+    }
+}
+
+/// Resolve the effective performance morph crossfader `m` in `0..=1`: if a score
+/// `ControlLane` targets `Performance::Morph`, that overlay wins over `live_morph`.
+#[inline]
+pub fn resolve_morph_value(live_morph: f32, frame: &ControlFrame) -> f32 {
+    let base = if live_morph.is_finite() {
+        live_morph.clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let target = ControlTarget::Performance { parameter: PERFORMANCE_MORPH };
+    let val = frame.apply(target, base);
+    if val.is_finite() {
+        val.clamp(0.0, 1.0)
+    } else {
+        base
+    }
+}
+
+/// Resolve the master delay send (`0..=1`) through control + morph.
+#[inline]
+pub fn resolve_master_send(
+    base_send: f32,
+    frame: &ControlFrame,
+    bank: Option<&MorphBank>,
+    m: f32,
+) -> f32 {
+    resolve_scalar(
+        base_send,
+        ControlTarget::Master { parameter: MASTER_DELAY_SEND },
+        frame,
+        bank,
+        m,
+    )
+}
+
+/// Resolve master BEND parameters through control + morph (`freeze` stepped at `>= 0.5`).
+#[inline]
+pub fn resolve_bender_params(
+    base: crate::BenderParams,
+    frame: &ControlFrame,
+    bank: Option<&MorphBank>,
+    m: f32,
+) -> crate::BenderParams {
+    crate::BenderParams {
+        shift_norm: resolve_scalar(
+            base.shift_norm,
+            ControlTarget::Master { parameter: MASTER_BEND_SHIFT },
+            frame,
+            bank,
+            m,
+        ),
+        feedback: resolve_scalar(
+            base.feedback,
+            ControlTarget::Master { parameter: MASTER_BEND_FEEDBACK },
+            frame,
+            bank,
+            m,
+        ),
+        decay: resolve_scalar(
+            base.decay,
+            ControlTarget::Master { parameter: MASTER_BEND_DECAY },
+            frame,
+            bank,
+            m,
+        ),
+        freeze: resolve_stepped_scalar(
+            if base.freeze { 1.0 } else { 0.0 },
+            ControlTarget::Master { parameter: MASTER_BEND_FREEZE },
+            frame,
+            bank,
+            m,
+        ),
+    }
+}
+
+/// Resolve Optical Visual-to-Audio reader scalar parameters through control + morph.
+#[inline]
+pub fn resolve_optical_params(
+    base: crate::optical_reader::OpticalParams,
+    frame: &ControlFrame,
+    bank: Option<&MorphBank>,
+    m: f32,
+) -> crate::optical_reader::OpticalParams {
+    crate::optical_reader::OpticalParams {
+        enabled: base.enabled,
+        mode: base.mode,
+        gain: resolve_scalar(
+            base.gain,
+            ControlTarget::Optical { parameter: OPTICAL_GAIN },
+            frame,
+            bank,
+            m,
+        ),
+        scan_hz: resolve_scalar(
+            base.scan_hz,
+            ControlTarget::Optical { parameter: OPTICAL_SCAN_HZ },
+            frame,
+            bank,
+            m,
+        ),
+        tone_hz: resolve_scalar(
+            base.tone_hz,
+            ControlTarget::Optical { parameter: OPTICAL_TONE_HZ },
+            frame,
+            bank,
+            m,
+        ),
+        slit_x: resolve_scalar(
+            base.slit_x,
+            ControlTarget::Optical { parameter: OPTICAL_SLIT_X },
+            frame,
+            bank,
+            m,
+        ),
+        slit_spread: resolve_scalar(
+            base.slit_spread,
+            ControlTarget::Optical { parameter: OPTICAL_SLIT_SPREAD },
+            frame,
+            bank,
+            m,
+        ),
+        threshold: resolve_scalar(
+            base.threshold,
+            ControlTarget::Optical { parameter: OPTICAL_THRESHOLD },
+            frame,
+            bank,
+            m,
+        ),
+    }
+    .sanitized()
 }
 
 fn aquifer_field(params: &mut AquiferSwarmParams, id: u16) -> Option<&mut f32> {
@@ -534,5 +819,99 @@ mod tests {
         membrane_overlay(&mut macro_params, &base, 1, &controls);
         assert_eq!(macro_params.decay, 0.8);
         assert_eq!(base, MembraneParams::default());
+    }
+}
+
+#[cfg(test)]
+mod morph_resolution_tests {
+    use super::*;
+    use leviathan_core::morph::MorphEntry;
+
+    #[test]
+    fn scalar_resolution_blends_morph_over_control() {
+        let target = ControlTarget::Mixer { lane: 0, parameter: MIXER_LEVEL };
+        let mut bank = MorphBank { active_a: 0, active_b: 1, ..Default::default() };
+        bank.snapshots[0].entries[0] = MorphEntry { target, value: 0.75, depth: 1.0 };
+        let resolved = resolve_scalar(0.25, target, &ControlFrame::default(), Some(&bank), 0.5);
+        assert!((resolved - 0.5).abs() < 1e-6);
+    }
+
+    #[test]
+    fn scalar_resolution_clamps_to_descriptor() {
+        let target = ControlTarget::Master { parameter: MASTER_DELAY_SEND };
+        let mut frame = ControlFrame::default();
+        frame.values[0] = ControlValue { target, base_mix: 0.0, offset: 5.0, ..Default::default() };
+        assert_eq!(resolve_scalar(0.0, target, &frame, None, 0.0), 1.0);
+    }
+
+    #[test]
+    fn scalar_resolution_applies_affine_overlay_then_morph() {
+        let target = ControlTarget::LaneInsert { lane: 2, parameter: INSERT_RATE };
+        let mut frame = ControlFrame::default();
+        frame.values[0] = ControlValue { target, base_mix: 0.5, offset: 0.1, ..Default::default() };
+        let mut bank = MorphBank { active_a: 0, active_b: 1, ..Default::default() };
+        bank.snapshots[1].entries[0] = MorphEntry { target, value: 1.0, depth: 1.0 };
+        let resolved = resolve_scalar(0.3, target, &frame, Some(&bank), 0.25);
+        assert!((resolved - 0.4375).abs() < 1e-6);
+    }
+
+    #[test]
+    fn stepped_resolution_thresholds_at_half() {
+        let target = ControlTarget::Master { parameter: MASTER_BEND_FREEZE };
+        let mut bank = MorphBank { active_a: 0, active_b: 1, ..Default::default() };
+        bank.snapshots[0].entries[0] = MorphEntry { target, value: 0.0, depth: 1.0 };
+        bank.snapshots[1].entries[0] = MorphEntry { target, value: 1.0, depth: 1.0 };
+        let frame = ControlFrame::default();
+        assert!(!resolve_stepped_scalar(0.5, target, &frame, Some(&bank), 0.49));
+        assert!(resolve_stepped_scalar(0.5, target, &frame, Some(&bank), 0.51));
+    }
+
+    #[test]
+    fn lane_channel_resolution_morphs_each_target() {
+        let base = LaneChannel { level: 1.0, pan: 0.0, delay_send: 0.0, fx_send: 0.0 };
+        let mut bank = MorphBank { active_a: 0, active_b: 1, ..Default::default() };
+        bank.snapshots[1].entries[0] =
+            MorphEntry { target: ControlTarget::Mixer { lane: 0, parameter: MIXER_DELAY_SEND }, value: 0.8, depth: 1.0 };
+        let resolved = resolve_lane_channel(base, 0, &ControlFrame::default(), Some(&bank), 1.0);
+        assert!((resolved.delay_send - 0.8).abs() < 1e-6);
+        assert_eq!(resolved.level, 1.0);
+        assert_eq!(resolved.pan, 0.0);
+    }
+
+    #[test]
+    fn master_optical_and_timeline_morph_resolve_cleanly() {
+        assert!(ControlTarget::Master { parameter: MASTER_DELAY_SEND }.is_valid());
+        assert!(ControlTarget::Optical { parameter: OPTICAL_GAIN }.is_valid());
+        assert!(ControlTarget::Performance { parameter: PERFORMANCE_MORPH }.is_valid());
+
+        let mut frame = ControlFrame::default();
+        frame.values[0] = ControlValue {
+            target: ControlTarget::Performance { parameter: PERFORMANCE_MORPH },
+            base_mix: 0.0,
+            offset: 0.75,
+            ..Default::default()
+        };
+        assert!((resolve_morph_value(0.2, &frame) - 0.75).abs() < 1e-6);
+
+        let mut bank = MorphBank { active_a: 0, active_b: 1, ..Default::default() };
+        bank.snapshots[1].entries[0] = MorphEntry {
+            target: ControlTarget::Master { parameter: MASTER_BEND_SHIFT },
+            value: 0.9,
+            depth: 1.0,
+        };
+        bank.snapshots[1].entries[1] = MorphEntry {
+            target: ControlTarget::Master { parameter: MASTER_BEND_FREEZE },
+            value: 1.0,
+            depth: 1.0,
+        };
+        bank.snapshots[1].entries[2] = MorphEntry {
+            target: ControlTarget::Optical { parameter: OPTICAL_GAIN },
+            value: 0.85,
+            depth: 1.0,
+        };
+        let bender = resolve_bender_params(crate::BenderParams::default(), &ControlFrame::default(), Some(&bank), 0.75);
+        assert!(bender.shift_norm > 0.75 && bender.freeze);
+        let opt = resolve_optical_params(crate::optical_reader::OpticalParams::default(), &ControlFrame::default(), Some(&bank), 1.0);
+        assert!((opt.gain - 0.85).abs() < 1e-6);
     }
 }
