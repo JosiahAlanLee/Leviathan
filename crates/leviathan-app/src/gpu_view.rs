@@ -9,8 +9,8 @@ use eframe::{egui, egui_wgpu, wgpu};
 use leviathan_core::{CvFrame, NUM_LANES};
 use leviathan_gpu::{
     is_wgsl_filename, validate_wgsl_contract, AudioScopeSnapshot, FeedbackSurface, VisualUniforms,
-    AUDIO_TEX_BYTES, AUDIO_TEX_HEIGHT, AUDIO_TEX_WIDTH, FEEDBACK_SHADER_WGSL,
-    MAX_CUSTOM_WGSL_BYTES, STARTER_SHADER_TEMPLATE_WGSL,
+    AUDIO_TEX_BYTES, AUDIO_TEX_HEIGHT, AUDIO_TEX_WIDTH, CHLADNI_FEEDBACK_SHADER_WGSL,
+    FEEDBACK_SHADER_WGSL, MAX_CUSTOM_WGSL_BYTES, STARTER_SHADER_TEMPLATE_WGSL,
 };
 
 use crate::project::CustomShader;
@@ -721,6 +721,24 @@ impl FeedbackViewport {
         self.shader_status = "Shader: Built-in Möbius/PDE + audio_tex".to_string();
     }
 
+    pub fn is_chladni_shader(&self) -> bool {
+        self.active_shader
+            .as_ref()
+            .is_some_and(|s| s.name == "chladni_av_feedback.wgsl")
+    }
+
+    pub fn toggle_chladni_shader(&mut self) {
+        if self.is_chladni_shader() {
+            self.reset_builtin_shader();
+        } else {
+            let _ = self.apply_custom_shader_source(
+                "chladni_av_feedback.wgsl".to_string(),
+                CHLADNI_FEEDBACK_SHADER_WGSL.to_string(),
+                None,
+            );
+        }
+    }
+
     fn export_starter_template(path: &Path) -> Result<(), String> {
         if let Some(parent) = path.parent() {
             if !parent.as_os_str().is_empty() {
@@ -891,6 +909,15 @@ impl FeedbackViewport {
                         self.shader_error = Some(err);
                     }
                 }
+            }
+
+            let chladni_on = self.is_chladni_shader();
+            if ui
+                .selectable_label(chladni_on, "Chladni A/V Shader")
+                .on_hover_text("Load built-in Chladni standing-wave + Hydra optical feedback WGSL shader")
+                .clicked()
+            {
+                self.toggle_chladni_shader();
             }
 
             let can_reset = self.active_shader.is_some()

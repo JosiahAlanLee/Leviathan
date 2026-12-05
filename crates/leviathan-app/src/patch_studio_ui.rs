@@ -25,6 +25,9 @@ use leviathan_dsp::patchbay::{
 };
 use leviathan_dsp::seance::{CrossMode, FftSize, MAX_FREEZE_SLOTS};
 use serde::{Deserialize, Serialize};
+use crate::dual_av_osc_ui::{
+    draw_dual_av_osc_editor, paint_mini_chladni_oled, StoredDualAvOsc,
+};
 use crate::perc_ui::{draw_beater_editor, draw_membrane_editor, StoredBeater, StoredMembrane};
 
 pub(crate) fn describe_runtime_error(graph: &PatchGraph, error: &RuntimeError) -> String {
@@ -485,6 +488,9 @@ pub enum StoredModule {
         base_hz: f32,
         params: StoredBeater,
     },
+    DualAvOsc {
+        params: StoredDualAvOsc,
+    },
 }
 
 fn enc_clk(s: ClockSource) -> u8 {
@@ -895,6 +901,9 @@ impl From<PatchModule> for StoredModule {
                 base_hz,
                 params: params.into(),
             },
+            PatchModule::DualAvOsc { params } => Self::DualAvOsc {
+                params: params.into(),
+            },
         }
     }
 }
@@ -1287,6 +1296,9 @@ impl From<StoredModule> for PatchModule {
                 base_hz,
                 params: params.into(),
             },
+            StoredModule::DualAvOsc { params } => Self::DualAvOsc {
+                params: params.into(),
+            },
         }
     }
 }
@@ -1403,6 +1415,7 @@ pub struct AvPatchState {
     pub shader_route: crate::shader_bus::Route,
     pub shader_rotation: u16,
     pub shader_latched_word: Option<u8>,
+    pub chladni_shader_active: bool,
     pub scope: leviathan_gpu::AudioScopeSnapshot,
 }
 
@@ -1450,6 +1463,7 @@ pub struct StudioFrameActions {
     pub reset_transport: bool,
     pub open_scene_deck: bool,
     pub shader_route_update: Option<crate::shader_bus::Route>,
+    pub toggle_chladni_shader: bool,
 }
 
 impl PatchStudioUi {
@@ -1572,6 +1586,7 @@ impl PatchStudioUi {
             reset_transport: false,
             open_scene_deck: false,
             shader_route_update: None,
+            toggle_chladni_shader: false,
         };
 
         if cfg!(target_os = "android") && self.layout != PatchLayoutMode::Off {
@@ -2111,6 +2126,15 @@ impl PatchStudioUi {
                     ui.close_menu();
                 }
                 if ui
+                    .button("Fischinger Chladni Dual A/V Osc")
+                    .clicked()
+                {
+                    actions.graph_changed |= self.add_module(PatchModule::DualAvOsc {
+                        params: leviathan_dsp::dual_av_osc::DualAvOscPreset::ChladniSandLoop.params(),
+                    });
+                    ui.close_menu();
+                }
+                if ui
                     .button("Otis Capture (Beat-Loop -> OtisKit Slot)")
                     .clicked()
                 {
@@ -2210,6 +2234,17 @@ impl PatchStudioUi {
                     self.pending_wire = None;
                     self.canvas_action = CanvasAction::Fit;
                     actions.graph_changed = true;
+                    ui.close_menu();
+                }
+                if ui.button("6 · Chladni A/V Optical Feedback Loop").clicked() {
+                    self.graph = PatchGraph::preset_chladni_av_optical_loop();
+                    self.selected_node = Some(1);
+                    self.pending_wire = None;
+                    self.canvas_action = CanvasAction::Fit;
+                    actions.graph_changed = true;
+                    if !self.av_state.chladni_shader_active {
+                        actions.toggle_chladni_shader = true;
+                    }
                     ui.close_menu();
                 }
                 ui.separator();
@@ -3013,6 +3048,9 @@ impl PatchStudioUi {
                     crate::ui_style::ACCENT_CYAN,
                 );
             }
+            PatchModule::DualAvOsc { params } => {
+                paint_mini_chladni_oled(painter, rect, params, bus_word);
+            }
             _ => {
                 let has_bus = bus_word.is_some()
                     || def.module.input_ports().iter().any(|(_, k)| *k == SignalKind::ByteBus)
@@ -3083,9 +3121,43 @@ impl PatchStudioUi {
             bay.min + egui::vec2(7.0, 10.0),
             egui::Align2::LEFT_CENTER,
             "GPU FIELD · 60Hz",
-            egui::FontId::monospace(10.0),
+            egui::FontId::monospace(9.5),
             Self::FIELD_COLOR,
         );
+        // Quick Chladni WGSL shader toggle pill inside the GPU FIELD header
+        let chld_rect = egui::Rect::from_min_size(
+            egui::pos2(bay.right() - 40.0, bay.top() + 3.0),
+            egui::vec2(35.0, 13.0),
+        );
+        let chld_resp = ui.interact(chld_rect, egui::Id::new("patch_gpu_chladni_btn"), egui::Sense::click());
+        let chld_on = self.av_state.chladni_shader_active;
+        painter.rect_filled(
+            chld_rect,
+            2.0,
+            if chld_on { crate::ui_style::ACCENT_AMBER_BG } else { crate::ui_style::BG_CONTROL },
+        );
+        painter.rect_stroke(
+            chld_rect,
+            2.0,
+            egui::Stroke::new(
+                0.9_f32,
+                if chld_on { crate::ui_style::ACCENT_AMBER } else { crate::ui_style::BORDER_SUBTLE },
+            ),
+            egui::StrokeKind::Inside,
+        );
+        painter.text(
+            chld_rect.center(),
+            egui::Align2::CENTER_CENTER,
+            "CHLD",
+            egui::FontId::monospace(8.2),
+            if chld_on { crate::ui_style::ACCENT_AMBER } else { crate::ui_style::TEXT_MUTED },
+        );
+        if chld_resp
+            .on_hover_text("Toggle built-in Chladni A/V standing-wave WGSL feedback shader")
+            .clicked()
+        {
+            actions.toggle_chladni_shader = true;
+        }
         painter.line_segment(
             [
                 egui::pos2(bay.left() + 4.0, bay.top() + 18.0),
@@ -3573,6 +3645,9 @@ impl PatchStudioUi {
             }
             PatchModule::BeaterImpulse { .. } => {
                 ui.small("Drum Out and Click Spike are mono on both channels. Vel / Idx controls both strike velocity and algebra index.");
+            }
+            PatchModule::DualAvOsc { .. } => {
+                ui.small("Closed-loop 2D Chladni/Hydra optical plate inside the 48 kHz audio loop. Patch Field Bus from Tracker/GPU Probe to perturb modes & warp.");
             }
             PatchModule::CrtSpeaker {
                 model: CrtModel::Bedroom13Inch,
@@ -4378,6 +4453,12 @@ impl PatchStudioUi {
                 let mut unused_depth = 0.0;
                 if draw_beater_editor(ui, &mut stored, &mut unused_depth, false) {
                     *params = stored.into();
+                    changed = true;
+                }
+            }
+            PatchModule::DualAvOsc { params } => {
+                let time = ui.input(|i| i.time);
+                if draw_dual_av_osc_editor(ui, params, telemetry.node_bus_words[ni], time) {
                     changed = true;
                 }
             }

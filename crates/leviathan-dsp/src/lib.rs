@@ -36,6 +36,7 @@ mod otis_twin;
 mod perc;
 pub mod bessel_membrane;
 pub mod beater_impulse;
+pub mod dual_av_osc;
 mod polyphase;
 mod pvx;
 pub mod rework;
