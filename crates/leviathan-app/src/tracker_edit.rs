@@ -1,6 +1,11 @@
 use std::collections::VecDeque;
 
-use leviathan_core::{AutomationRow, NoteCell, Pattern, SoundLock, NUM_LANES, ROWS_PER_PATTERN};
+use leviathan_core::{
+    AutomationRow, NoteCell, Pattern, SoundLock, MAX_NUDGE, MAX_RETRIG, NUM_LANES,
+    ROWS_PER_PATTERN,
+};
+use leviathan_dsp::MachineKind;
+use serde::{Deserialize, Serialize};
 
 pub const MAX_UNDO_STEPS: usize = 64;
 
@@ -66,17 +71,48 @@ impl BlockRect {
         };
         end.min(ROWS_PER_PATTERN).saturating_sub(self.min_row)
     }
+
+    /// Intersect a selection with the playable rows, leaving stored inactive rows untouched.
+    pub fn within_pattern(self, pattern_length: usize) -> Option<Self> {
+        let length = pattern_length.min(ROWS_PER_PATTERN);
+        if self.min_lane > self.max_lane || self.min_lane >= NUM_LANES
+            || self.min_row > self.max_row || self.min_row >= length
+        {
+            return None;
+        }
+        Some(Self {
+            max_lane: self.max_lane.min(NUM_LANES - 1),
+            max_row: self.max_row.min(length - 1),
+            ..self
+        })
+    }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct BlockClipboard {
     pub width_lanes: usize,
     pub height_rows: usize,
     pub cells: Vec<Vec<NoteCell>>,
 }
 
+const CLIPBOARD_FORMAT: &str = "leviathan-tracker-block";
+const CLIPBOARD_VERSION: u8 = 1;
+const MAX_CLIPBOARD_BYTES: usize = 512 * 1024;
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ClipboardDocument {
+    format: String,
+    version: u8,
+    block: BlockClipboard,
+}
+
 impl BlockClipboard {
     pub fn capture(pattern: &Pattern, rect: BlockRect) -> Self {
+        let Some(rect) = rect.within_pattern(pattern.length) else {
+            return Self { width_lanes: 0, height_rows: 0, cells: Vec::new() };
+        };
         let (width_lanes, height_rows) = rect.dimensions();
         let mut cells = Vec::with_capacity(width_lanes);
         for l in rect.min_lane..=rect.max_lane {
@@ -93,24 +129,59 @@ impl BlockClipboard {
         }
     }
 
+    fn is_valid(&self) -> bool {
+        (1..=NUM_LANES).contains(&self.width_lanes)
+            && (1..=ROWS_PER_PATTERN).contains(&self.height_rows)
+            && self.cells.len() == self.width_lanes
+            && self.cells.iter().all(|lane| lane.len() == self.height_rows)
+            // Keep clipboard imports subject to the same cell bounds as project loading.
+            && self.cells.iter().flatten().all(|cell| {
+                cell.midi <= 127 && cell.velocity <= 127 && cell.probability <= 100
+                    && (0.0..=1.0).contains(&cell.gate_fraction)
+                    && (-MAX_NUDGE..=MAX_NUDGE).contains(&cell.micro_offset)
+                    && (1..=MAX_RETRIG).contains(&cell.retrig)
+                    && MachineKind::is_step_lock_valid(cell.lock.machine)
+                    && cell.lock.mask <= 0xff
+                    && cell.lock.values.iter().all(|value| value.is_finite())
+                    && cell.mix.is_valid()
+            })
+    }
+
+    /// Real, versioned clipboard data also makes native Ctrl+V work with an initially empty
+    /// OS clipboard: egui-winit emits Paste only when it can retrieve nonempty text.
+    pub fn to_text(&self) -> Option<String> {
+        if !self.is_valid() {
+            return None;
+        }
+        serde_json::to_string(&ClipboardDocument {
+            format: CLIPBOARD_FORMAT.into(),
+            version: CLIPBOARD_VERSION,
+            block: self.clone(),
+        }).ok().filter(|text| text.len() <= MAX_CLIPBOARD_BYTES)
+    }
+
+    pub fn from_text(text: &str) -> Option<Self> {
+        if text.len() > MAX_CLIPBOARD_BYTES {
+            return None;
+        }
+        let document: ClipboardDocument = serde_json::from_str(text).ok()?;
+        (document.format == CLIPBOARD_FORMAT && document.version == CLIPBOARD_VERSION
+            && document.block.is_valid()).then_some(document.block)
+    }
+
     pub fn paste(&self, pattern: &mut Pattern, dst_lane: usize, dst_row: usize) {
-        for (dl, col) in self.cells.iter().enumerate() {
-            let target_lane = dst_lane + dl;
-            if target_lane >= NUM_LANES {
-                break;
-            }
-            for (dr, &cell) in col.iter().enumerate() {
-                let target_row = dst_row + dr;
-                if target_row >= ROWS_PER_PATTERN {
-                    break;
-                }
-                pattern.lanes[target_lane][target_row] = cell;
+        let width = self.width_lanes.min(NUM_LANES.saturating_sub(dst_lane));
+        let height = self.height_rows.min(pattern.length.min(ROWS_PER_PATTERN).saturating_sub(dst_row));
+        for (dl, col) in self.cells.iter().take(width).enumerate() {
+            for (dr, &cell) in col.iter().take(height).enumerate() {
+                pattern.lanes[dst_lane + dl][dst_row + dr] = cell;
             }
         }
     }
 }
 
 pub fn clear_rect(pattern: &mut Pattern, rect: BlockRect, wipe_locks: bool) {
+    let Some(rect) = rect.within_pattern(pattern.length) else { return };
     for l in rect.min_lane..=rect.max_lane {
         for r in rect.min_row..=rect.max_row {
             if wipe_locks {
@@ -127,6 +198,7 @@ pub fn clear_rect(pattern: &mut Pattern, rect: BlockRect, wipe_locks: bool) {
 }
 
 pub fn transpose_rect(pattern: &mut Pattern, rect: BlockRect, semitones: i32) -> usize {
+    let Some(rect) = rect.within_pattern(pattern.length) else { return 0 };
     let mut count = 0usize;
     for l in rect.min_lane..=rect.max_lane {
         for r in rect.min_row..=rect.max_row {
@@ -159,6 +231,7 @@ impl Default for EuclideanFill {
 
 impl EuclideanFill {
     pub fn apply(self, pattern: &mut Pattern, rect: BlockRect) -> bool {
+        let Some(rect) = rect.within_pattern(pattern.length) else { return false };
         let steps = self.steps.min(rect.available_steps(pattern.length));
         let rhythm = euclidean_rhythm(self.pulses.min(steps), steps, self.rotation);
         let mut changed = false;
@@ -253,6 +326,7 @@ impl RampTarget {
     }
 
     pub fn apply(self, pattern: &mut Pattern, rect: BlockRect) -> bool {
+        let Some(rect) = rect.within_pattern(pattern.length) else { return false };
         let span = rect.max_row - rect.min_row;
         if span < 2 {
             return false;
@@ -354,6 +428,7 @@ impl ScaleLock {
     }
 
     pub fn apply(self, pattern: &mut Pattern, rect: BlockRect) -> bool {
+        let Some(rect) = rect.within_pattern(pattern.length) else { return false };
         let mut changed = false;
         for lane in &mut pattern.lanes[rect.min_lane..=rect.max_lane] {
             for cell in &mut lane[rect.min_row..=rect.max_row] {
@@ -456,6 +531,102 @@ impl EditHistory {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn copy_paste_and_bulk_edits_preserve_inactive_rows() {
+        let mut pattern = Pattern { length: 8, ..Pattern::default() };
+        for (row, cell) in pattern.lanes[0].iter_mut().enumerate() {
+            *cell = NoteCell {
+                active: true, midi: 61, velocity: (row + 20) as u8,
+                lock: SoundLock { mask: 1, values: [0.25; 8], ..SoundLock::default() },
+                ..NoteCell::default()
+            };
+        }
+        let hidden = pattern.lanes[0][8..].to_vec();
+        let automation = pattern.automation[8..].to_vec();
+        let oversized = BlockRect::from_corners((0, 0), (0, 63));
+        let clip = BlockClipboard::capture(&pattern, oversized);
+        assert_eq!((clip.width_lanes, clip.height_rows), (1, 8));
+
+        clip.paste(&mut pattern, 0, 6);
+        assert_eq!(pattern.lanes[0][6].velocity, 20);
+        assert_eq!(pattern.lanes[0][7].velocity, 21);
+        transpose_rect(&mut pattern, oversized, 1);
+        ScaleLock { root: 0, scale: Scale::Major }.apply(&mut pattern, oversized);
+        RampTarget::Velocity.apply(&mut pattern, oversized);
+        pattern.automation[7].z = 1.0;
+        RampTarget::Z.apply(&mut pattern, oversized);
+        EuclideanFill { pulses: 2, steps: 64, rotation: 0 }.apply(&mut pattern, oversized);
+        clear_rect(&mut pattern, oversized, true);
+        assert_eq!(&pattern.lanes[0][8..], hidden.as_slice());
+        assert_eq!(&pattern.automation[8..], automation.as_slice());
+        assert!(pattern.lanes[0][..8].iter().all(|cell| *cell == NoteCell::default()));
+
+        // A wholly inactive selection is empty, rather than redirected to the last active row.
+        let outside = BlockRect::from_corners((0, 8), (0, 63));
+        let before = pattern.clone();
+        clear_rect(&mut pattern, outside, true);
+        assert_eq!(transpose_rect(&mut pattern, outside, 12), 0);
+        assert!(!RampTarget::Velocity.apply(&mut pattern, outside));
+        assert!(!ScaleLock::default().apply(&mut pattern, outside));
+        assert!(!EuclideanFill::default().apply(&mut pattern, outside));
+        clip.paste(&mut pattern, 0, 8);
+        assert_eq!(pattern.lanes, before.lanes);
+        assert_eq!(pattern.automation, before.automation);
+        assert_eq!(BlockClipboard::capture(&pattern, outside).height_rows, 0);
+    }
+
+    #[test]
+    fn structured_clipboard_roundtrips_all_note_fields_and_a_full_pattern() {
+        let mut pattern = Pattern::default();
+        pattern.lanes[5][63] = NoteCell {
+            active: true, air: true, midi: 43, velocity: 117,
+            gate_fraction: 0.1234567, probability: 73,
+            fill: leviathan_core::FillCondition::WhenFill,
+            lock: SoundLock { machine: 1, mask: 5, values: [0.1234567; 8] },
+            mix: leviathan_core::MixerLock {
+                pan: Some(-0.25), delay_send: Some(0.6), fx_send: Some(0.1),
+            },
+            micro_offset: -24, retrig: 4,
+        };
+        let clip = BlockClipboard::capture(&pattern, BlockRect::from_corners((0, 0), (5, 63)));
+        let text = clip.to_text().unwrap();
+        assert!(text.len() < MAX_CLIPBOARD_BYTES);
+        assert!(text.contains(CLIPBOARD_FORMAT));
+        let loaded = BlockClipboard::from_text(&text).unwrap();
+        assert_eq!((loaded.width_lanes, loaded.height_rows), (6, 64));
+        assert_eq!(loaded.cells, clip.cells);
+    }
+
+    #[test]
+    fn clipboard_rejects_unrelated_oversized_malformed_and_invalid_data() {
+        assert!(BlockClipboard::from_text("unrelated clipboard text").is_none());
+        assert!(BlockClipboard::from_text(&" ".repeat(MAX_CLIPBOARD_BYTES + 1)).is_none());
+        let clip = BlockClipboard::capture(&Pattern::default(), BlockRect::single(0, 0));
+        let document: serde_json::Value = serde_json::from_str(&clip.to_text().unwrap()).unwrap();
+        for (pointer, invalid) in [
+            ("/format", serde_json::json!("another-app")),
+            ("/version", serde_json::json!(2)),
+            ("/block/width_lanes", serde_json::json!(7)),
+            ("/block/height_rows", serde_json::json!(65)),
+            ("/block/height_rows", serde_json::json!(2)),
+            ("/block/cells/0/0/midi", serde_json::json!(255)),
+            ("/block/cells/0/0/gate_fraction", serde_json::json!(1.1)),
+            ("/block/cells/0/0/micro_offset", serde_json::json!(25)),
+            ("/block/cells/0/0/retrig", serde_json::json!(0)),
+            ("/block/cells/0/0/lock/machine", serde_json::json!(32767)),
+            ("/block/cells/0/0/lock/mask", serde_json::json!(256)),
+            ("/block/cells/0/0/mix", serde_json::json!({"pan": 2.0})),
+        ] {
+            let mut corrupt = document.clone();
+            if pointer.ends_with("/mix") {
+                corrupt["block"]["cells"][0][0]["mix"] = invalid;
+            } else {
+                *corrupt.pointer_mut(pointer).unwrap() = invalid;
+            }
+            assert!(BlockClipboard::from_text(&corrupt.to_string()).is_none(), "{pointer}");
+        }
+    }
 
     #[test]
     fn undo_and_redo_restore_exact_pattern_states() {

@@ -29,12 +29,18 @@ For the experimental ARM64 tablet build, see the [Android preview build and smok
 | 2+ octave piano note entry | `Z S X D C V G B H N J M` (lower) & `Q 2 W 3 E R 5 T 6 Y 7 U I 9 0 O P` (upper) |
 | Base octave / edit step | `-`/`=` (octave), `[`/`]` (step `0..=16`) |
 | Hex velocity (`00`..`7F`) & `AIR` | `0`..`9` / `A`..`F` on `VEL` column; `` ` `` inserts `AIR` trigger |
-| Rectangular block selection | `Shift + Arrows`, `Shift + PgUp/PgDn/Home/End`, `Shift + Click`, `Ctrl+A` (lane -> pattern -> view), `Esc` |
+| Rectangular block selection | `Shift + Arrows`, `Shift + PgUp/PgDn/Home/End`, `Shift + Click`, `Ctrl+A` (active lane → active pattern), `Esc` |
 | Undo / Redo (64 steps) | `Ctrl+Z` / `Ctrl+Y` or `Ctrl+Shift+Z` (`Cmd` on macOS) |
-| Copy / Cut / Paste block | `Ctrl+C` / `Ctrl+X` / `Ctrl+V` |
+| Copy / Cut / Paste block | `Ctrl/Cmd+C` / `Ctrl/Cmd+X` / `Ctrl/Cmd+V` |
 | Clear / Wipe locks | `Delete` (clear notes) / `Shift+Delete` (clear notes + `SoundLock`s) |
 | Semitone / Octave transpose | `Ctrl + Up/Down` (±1 semitone) / `Ctrl + Shift + Up/Down` (±12 semitones) |
 | Per-lane Mute / Solo / Clear all | `Alt + 1..6` (mute), `Alt + Shift + 1..6` (solo), `Alt + Shift + A` (unmute/unsolo all) |
+
+Click a tracker cell to give the grid keyboard focus. `Tab` / `Shift+Tab` move between lanes, and arrows navigate the grid. Text fields, open menus and dialogs keep their own keyboard input.
+
+Navigation, note entry, selection and block edits honor **Rows**, the pattern's active length. Reducing **Rows** preserves the inactive cells; increase it again to select and edit those cells.
+
+Copy and Cut write a versioned Leviathan tracker block to the system clipboard. Keyboard Paste accepts valid tracker blocks and ignores unrelated text. The toolbar's **Paste** button continues to use the last block copied within the app.
 
 ## Projects, Pattern Chains & Offline WAV Export
 
@@ -60,6 +66,12 @@ For the experimental ARM64 tablet build, see the [Android preview build and smok
 - **Step playback window** is off by default. Choose **Trim** to use **LpStart** and **LpWindow** as normalized start and end within the bank trim. Both can be locked per step. Choose **4 slices**, **8 slices** or **16 slices** to divide the bank trim evenly. Set **LpStart** to `(slice + 0.5) / slice_count`, numbering slices from zero. Prepare the bank trim to span the loop you want to chop, then sequence hits on the beat. Each window plays once at the pitched sample rate with 2 ms fades at its edges. In JSON set `instruments.sampler_window` to `trim`, `slices4`, `slices8` or `slices16`. See the [slice example](examples/carbon/sampler-slices.leviathan.json).
 - In **Voice / Trig** (F2), **Use note gates** gives KICK, FM4, SUB, AIR, ACID and CHRD a short release at gate-off. Consecutive 100% gate steps get separate attacks. Select **Lane … one-shot** for the full decay on that lane. New projects enable note gates. Existing projects open with their saved behavior and can enable the control in F2.
 - **Export WAV...** bounces the selected pattern or full chain with the same timing and mixer as live playback. Optional aligned stereo stems include each lane's delay contribution and a shared `bend.wav` return when a lane has a BEND send. These taps precede master DC blocking and limiting. Export starts with an empty tank. With Freeze enabled, the first BEND send starts a 25 ms capture ramp and the tank then holds that sound.
+- **End fade (0 = off)** accepts 0–60 seconds and defaults to off. It fades the final seconds of the WAV, including its tail, without extending the file. A fade longer than the output is capped at the output duration. The same envelope scales both stereo channels of the master, lane stems and BEND return; shader ByteBus CV is not faded. Command-line WAV export uses the same setting with `--end-fade`:
+
+```bash
+cargo run --release -p leviathan-app -- \
+  --render-wav session.leviathan.json master.wav --chain --tail 7 --end-fade 5
+```
 
 ## Heavy Score Export (UZDoom)
 

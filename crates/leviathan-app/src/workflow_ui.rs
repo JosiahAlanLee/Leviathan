@@ -25,7 +25,7 @@ impl Deck {
     ];
 
     pub fn read_shortcuts(&mut self, ctx: &egui::Context) {
-        if ctx.wants_keyboard_input() {
+        if !crate::tracker_focus::owns_keyboard(ctx) {
             return;
         }
         for (deck, key, _) in Self::SHORTCUTS {

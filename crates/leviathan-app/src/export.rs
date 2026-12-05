@@ -13,6 +13,7 @@ use crate::shader_bus::{ReturnFrame, CV_CHANNELS};
 use crate::wav::{StereoWav, WavEncoding, WavWriter};
 
 pub const SAMPLE_RATES: [u32; 3] = [44_100, 48_000, 96_000];
+pub const MAX_END_FADE_SECONDS: f64 = 60.0;
 const BENDER_STEM_NAME: &str = "bend.wav";
 const SHADER_CV_NAME: &str = "shader-bytebus.wav";
 
@@ -42,6 +43,9 @@ pub struct ExportSettings {
     pub sample_rate: u32,
     pub loops: u32,
     pub tail_seconds: f64,
+    /// Linear audio fade in seconds, from 0 (off) through 60, including the tail.
+    /// It adds no time; a fade longer than the file spans the whole file.
+    pub end_fade_seconds: f64,
     pub stems: bool,
     pub shader_cv: bool,
 }
@@ -54,6 +58,7 @@ impl Default for ExportSettings {
             sample_rate: 48_000,
             loops: 1,
             tail_seconds: 0.5,
+            end_fade_seconds: 0.0,
             stems: false,
             shader_cv: false,
         }
@@ -86,10 +91,16 @@ struct RenderPlan {
     target: LaunchTarget,
     music_frames: u32,
     frames: u32,
+    end_fade_frames: u32,
 }
 
 impl RenderPlan {
     fn new(project: &Project, settings: ExportSettings) -> io::Result<Self> {
+        if !settings.end_fade_seconds.is_finite()
+            || !(0.0..=MAX_END_FADE_SECONDS).contains(&settings.end_fade_seconds)
+        {
+            return Err(invalid("End fade must be between 0 and 60 seconds (0 disables it)"));
+        }
         if !SAMPLE_RATES.contains(&settings.sample_rate)
             || settings.loops == 0
             || !settings.tail_seconds.is_finite()
@@ -148,12 +159,29 @@ impl RenderPlan {
         if frames > max_frames {
             return Err(invalid("Export exceeds RIFF/WAV size"));
         }
+        let end_fade_frames = if settings.end_fade_seconds == 0.0 {
+            0
+        } else {
+            // Even a positive sub-sample request silences the final sample.
+            (settings.end_fade_seconds * rate).round().max(1.0).min(f64::from(frames)) as u32
+        };
         Ok(Self {
             settings,
             target,
             music_frames,
             frames,
+            end_fade_frames,
         })
+    }
+
+    fn end_fade_gain(self, frame: u32) -> Option<f32> {
+        if self.end_fade_frames == 0 || frame < self.frames - self.end_fade_frames {
+            return None;
+        }
+        if self.end_fade_frames == 1 {
+            return Some(0.0);
+        }
+        Some((self.frames - 1 - frame) as f32 / (self.end_fade_frames - 1) as f32)
     }
 }
 
@@ -305,7 +333,18 @@ fn render(
         } else {
             (rack.render_session_with_echo(&cv, &samples, None, &mut echo_storage).0, [0.0; 2])
         };
-        write([left, right], &stems, wet, return_frame)?;
+        let mut master = [left, right];
+        let mut wet = wet;
+        if let Some(gain) = plan.end_fade_gain(frame) {
+            // One post-render gain preserves the stereo image and keeps every
+            // audio file aligned. Digital ByteBus data/clock/reset bypass it.
+            master = master.map(|sample| sample * gain);
+            for stem in &mut stems {
+                *stem = stem.map(|sample| sample * gain);
+            }
+            wet = wet.map(|sample| sample * gain);
+        }
+        write(master, &stems, wet, return_frame)?;
         if frame & 1023 == 1023 {
             progress.store(frame + 1, Ordering::Relaxed);
         }
@@ -531,6 +570,165 @@ mod tests {
             voice_calibration: false,
             instruments: Default::default(),
         }
+    }
+
+    fn wav_payload(bytes: &[u8]) -> &[u8] {
+        let mut cursor = 12;
+        while cursor + 8 <= bytes.len() {
+            let length = u32::from_le_bytes(bytes[cursor + 4..cursor + 8].try_into().unwrap()) as usize;
+            if &bytes[cursor..cursor + 4] == b"data" {
+                return &bytes[cursor + 8..cursor + 8 + length];
+            }
+            cursor += 8 + length + (length & 1);
+        }
+        panic!("WAV data chunk missing");
+    }
+
+    #[test]
+    fn end_fade_settings_are_bounded_and_do_not_extend_the_file() {
+        let snapshot = project();
+        assert_eq!(ExportSettings::default().end_fade_seconds, 0.0);
+        for invalid_fade in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY, -0.1, MAX_END_FADE_SECONDS + 0.1] {
+            let settings = ExportSettings { end_fade_seconds: invalid_fade, ..Default::default() };
+            assert!(matches!(RenderPlan::new(&snapshot, settings), Err(error)
+                if error.kind() == io::ErrorKind::InvalidInput));
+        }
+        for sample_rate in SAMPLE_RATES {
+            let settings = ExportSettings { sample_rate, tail_seconds: 0.125, ..Default::default() };
+            let plain = RenderPlan::new(&snapshot, settings).unwrap();
+            assert_eq!(plain.end_fade_gain(plain.frames - 1), None);
+            let whole = RenderPlan::new(&snapshot, ExportSettings {
+                end_fade_seconds: MAX_END_FADE_SECONDS,
+                ..settings
+            }).unwrap();
+            assert_eq!((whole.music_frames, whole.frames), (plain.music_frames, plain.frames));
+            assert_eq!(whole.end_fade_frames, whole.frames);
+            assert_eq!(whole.end_fade_gain(0), Some(1.0));
+            assert_eq!(whole.end_fade_gain(whole.frames - 1), Some(0.0));
+            let shortest = RenderPlan::new(&snapshot, ExportSettings {
+                end_fade_seconds: 0.1 / f64::from(sample_rate),
+                ..settings
+            }).unwrap();
+            assert_eq!(shortest.frames, plain.frames);
+            assert_eq!(shortest.end_fade_gain(shortest.frames - 2), None);
+            assert_eq!(shortest.end_fade_gain(shortest.frames - 1), Some(0.0));
+        }
+    }
+
+    #[test]
+    fn end_fade_silences_continuous_modular_audio_and_preserves_stereo_stems_and_cv() {
+        thread::Builder::new().stack_size(32 * 1024 * 1024).spawn(|| {
+            use crate::patch_studio_ui::{PatchLayoutMode, PatchSettings};
+            use crate::shader_bus::{Take, Target};
+            use leviathan_dsp::dual_av_osc::DualAvOscPreset;
+            use leviathan_dsp::patchbay::{PatchCable, PatchDest, PatchGraph, PatchModule, PatchSource};
+
+            let mut snapshot = project();
+            snapshot.patterns[0] = Pattern { length: 4, ..Pattern::default() };
+            snapshot.master_send = 0.0;
+            snapshot.lane_mix.channels[0].0.pan = -0.27;
+            snapshot.lane_mix.channels[0].0.delay_send = 0.25;
+            snapshot.lane_mix.channels[0].0.fx_send = 0.8;
+            let mut graph = PatchGraph { node_count: 1, cable_count: 2, aux_gain: 0.2, ..PatchGraph::default() };
+            graph.nodes[0].id = 1;
+            graph.nodes[0].module = PatchModule::DualAvOsc {
+                params: DualAvOscPreset::ChladniSandLoop.params(),
+            };
+            graph.cables[0] = PatchCable {
+                source: PatchSource::NodeOut { node_id: 1, port: 0 },
+                dest: PatchDest::MasterAuxReturn,
+            };
+            graph.cables[1] = PatchCable {
+                source: PatchSource::NodeOut { node_id: 1, port: 0 },
+                dest: PatchDest::LaneAudioReturn(0),
+            };
+            assert!(graph.compile());
+            snapshot.instruments.patch_studio = PatchSettings::from_graph(&graph, PatchLayoutMode::Off);
+            snapshot.instruments.shader_bus.route.lane = Some(0);
+            snapshot.instruments.shader_bus.take = Some(Take {
+                target: Target::Pattern(0), lane: 0, words: vec![0xa5, 0, 0xff, 0xa5],
+            });
+
+            let settings = ExportSettings {
+                encoding: WavEncoding::Float32, sample_rate: 48_000,
+                tail_seconds: 0.125, stems: true, shader_cv: true,
+                ..Default::default()
+            };
+            let plain_plan = RenderPlan::new(&snapshot, settings).unwrap();
+            let faded_settings = ExportSettings { end_fade_seconds: 0.3, ..settings };
+            let faded_plan = RenderPlan::new(&snapshot, faded_settings).unwrap();
+            assert_eq!(plain_plan.music_frames, 24_000);
+            assert_eq!(plain_plan.frames, 30_000);
+            assert_eq!(faded_plan.frames, plain_plan.frames);
+            let temp = StagingDirectory::new(&std::env::temp_dir().join("leviathan-end-fade")).unwrap();
+            let plain = temp.path.join("plain");
+            let faded = temp.path.join("faded");
+            write_outputs(&snapshot, false, plain_plan, &plain, &AtomicU32::new(0)).unwrap();
+            write_outputs(&snapshot, false, faded_plan, &faded, &AtomicU32::new(0)).unwrap();
+
+            let mut names = vec!["master.wav".to_string(), BENDER_STEM_NAME.to_string()];
+            names.extend(snapshot.lane_patches.iter().enumerate().map(|(lane, patch)| stem_filename(lane, patch)));
+            let fade_frames = 14_400usize;
+            let fade_start = plain_plan.frames as usize - fade_frames;
+            let mut stereo_checks = 0;
+            for name in names {
+                let before_bytes = fs::read(plain.join(&name)).unwrap();
+                let after_bytes = fs::read(faded.join(&name)).unwrap();
+                let before = wav_payload(&before_bytes);
+                let after = wav_payload(&after_bytes);
+                assert_eq!(before.len(), plain_plan.frames as usize * 8, "{name}");
+                assert_eq!(after.len(), before.len(), "{name}");
+                assert_eq!(&before[..fade_start * 8], &after[..fade_start * 8], "{name}: prefix changed");
+                let pair = |frame: &[u8]| -> [f32; 2] {
+                    [f32::from_le_bytes(frame[..4].try_into().unwrap()),
+                     f32::from_le_bytes(frame[4..].try_into().unwrap())]
+                };
+                if name == "master.wav" || name == stem_filename(0, &snapshot.lane_patches[0]) {
+                    assert!(pair(&before[before.len() - 8..]).iter().any(|v| v.abs() > 1e-4),
+                        "{name}: the continuous source must still sound at the unfaded endpoint");
+                }
+                if name == BENDER_STEM_NAME {
+                    assert!(before[plain_plan.music_frames as usize * 8..].chunks_exact(8)
+                        .map(pair).any(|frame| frame.iter().any(|v| v.abs() > 1e-6)),
+                        "BEND must have a nonzero tail for this check");
+                }
+                for (index, (a, b)) in before.chunks_exact(8).zip(after.chunks_exact(8)).enumerate() {
+                    let a = pair(a);
+                    let b = pair(b);
+                    let gain = if index < fade_start { 1.0 } else {
+                        (plain_plan.frames as usize - 1 - index) as f32 / (fade_frames - 1) as f32
+                    };
+                    for channel in 0..2 {
+                        assert_eq!(b[channel], a[channel] * gain, "{name}: sample {index}, channel {channel}");
+                    }
+                    if index >= fade_start && a[0].abs() > 0.001 && a[1].abs() > 0.001 {
+                        assert!((b[0] * a[1] - b[1] * a[0]).abs() < 2e-7,
+                            "{name}: stereo ratio changed at sample {index}");
+                        stereo_checks += 1;
+                    }
+                }
+                assert_eq!(pair(&after[after.len() - 8..]), [0.0; 2], "{name}: endpoint must be zero");
+            }
+            assert!(stereo_checks > 100, "Exercise stereo preservation on audible output");
+
+            let original_cv = fs::read(plain.join(SHADER_CV_NAME)).unwrap();
+            let faded_cv = fs::read(faded.join(SHADER_CV_NAME)).unwrap();
+            assert_eq!(original_cv, faded_cv, "Digital CV data, clock and reset must remain bit-identical");
+            let cv = wav_payload(&faded_cv);
+            let final_cv = &cv[cv.len() - CV_CHANNELS * 4..];
+            assert_eq!(f32::from_le_bytes(final_cv[..4].try_into().unwrap()), 1.0,
+                "The held ByteBus data remains high when audio reaches zero");
+
+            let pcm = temp.path.join("pcm.wav");
+            let pcm_plan = RenderPlan::new(&snapshot, ExportSettings {
+                encoding: WavEncoding::Pcm16, stems: false, shader_cv: false, ..faded_settings
+            }).unwrap();
+            write_outputs(&snapshot, false, pcm_plan, &pcm, &AtomicU32::new(0)).unwrap();
+            let pcm = fs::read(pcm).unwrap();
+            let pcm = wav_payload(&pcm);
+            assert_eq!(pcm.len(), plain_plan.frames as usize * 4);
+            assert_eq!(&pcm[pcm.len() - 4..], &[0; 4]);
+        }).unwrap().join().unwrap();
     }
 
     #[test]

@@ -29,6 +29,8 @@ impl LeviathanApp {
         portrait: bool,
         follow_row: Option<usize>,
     ) {
+        self.cursor.clamp_to_pattern(self.patterns[selected].length);
+        tracker_focus::register(ui);
         let cur_lane = self.cursor.lane;
         let cur_row = self.cursor.row;
         let cur_col = self.cursor.column;
@@ -95,6 +97,7 @@ impl LeviathanApp {
                                             .on_hover_text(&name)
                                             .clicked()
                                         {
+                                            tracker_focus::acquire(ui.ctx());
                                             self.cursor.select(
                                                 lane,
                                                 cur_row,
@@ -251,9 +254,11 @@ impl LeviathanApp {
                                                         here || (sel_rect.is_multi_cell()
                                                             && sel_rect.contains(lane, row)),
                                                     );
-                                                    let response =
-                                                        ui.add_sized([lane_width, 30.0], button);
+                                                    let response = ui.add_enabled_ui(row < pat_len, |ui| {
+                                                        ui.add_sized([lane_width, 30.0], button)
+                                                    }).inner.on_disabled_hover_text("Increase Rows to edit this inactive row");
                                                     if response.clicked() {
+                                                        tracker_focus::acquire(ui.ctx());
                                                         self.cursor.select(
                                                             lane,
                                                             row,
@@ -343,9 +348,12 @@ impl LeviathanApp {
                                                     ui.spacing_mut().item_spacing.x = 2.0_f32;
                                                     let shift_held =
                                                         ui.input(|i| i.modifiers.shift);
-                                                    let r_note =
-                                                        ui.selectable_label(is_note_cur, note_rt);
+                                                    let r_note = ui.add_enabled(
+                                                        row < pat_len,
+                                                        egui::SelectableLabel::new(is_note_cur, note_rt),
+                                                    ).on_disabled_hover_text("Increase Rows to edit this inactive row");
                                                     if r_note.clicked() {
+                                                        tracker_focus::acquire(ui.ctx());
                                                         self.cursor.select(
                                                             lane,
                                                             row,
@@ -374,8 +382,10 @@ impl LeviathanApp {
                                                         horizontal_cursor_target = Some(lane_rect);
                                                     }
 
-                                                    let mut r_vel =
-                                                        ui.selectable_label(is_vel_cur, vel_rt);
+                                                    let mut r_vel = ui.add_enabled(
+                                                        row < pat_len,
+                                                        egui::SelectableLabel::new(is_vel_cur, vel_rt),
+                                                    ).on_disabled_hover_text("Increase Rows to edit this inactive row");
                                                     if cell.active {
                                                         r_vel = r_vel.on_hover_ui(|ui| {
                                                             ui.label(format!(
@@ -401,6 +411,7 @@ impl LeviathanApp {
                                                         });
                                                     }
                                                     if r_vel.clicked() {
+                                                        tracker_focus::acquire(ui.ctx());
                                                         self.cursor.select(
                                                             lane,
                                                             row,
@@ -449,6 +460,16 @@ mod tests {
         width: f32,
         events: Vec<Event>,
     ) -> egui::FullOutput {
+        frame_layout(ctx, app, width, false, events)
+    }
+
+    fn frame_layout(
+        ctx: &egui::Context,
+        app: &mut LeviathanApp,
+        width: f32,
+        portrait: bool,
+        events: Vec<Event>,
+    ) -> egui::FullOutput {
         ctx.run(
             egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(
@@ -460,7 +481,7 @@ mod tests {
             },
             |ctx| {
                 egui::CentralPanel::default().show(ctx, |ui| {
-                    app.draw_tracker_grid(ui, 0, false, None);
+                    app.draw_tracker_grid(ui, 0, portrait, None);
                 });
             },
         )
@@ -617,5 +638,40 @@ mod tests {
             "Selected lane header and note must share the horizontal offset"
         );
         assert_eq!((app.cursor.lane, app.cursor.row), (5, 60));
+    }
+
+    #[test]
+    fn inactive_rows_do_not_take_the_cursor_in_either_layout() {
+        for (width, portrait) in [(610.0, false), (420.0, true)] {
+            let ctx = egui::Context::default();
+            let mut app = app(&ctx);
+            app.patterns[0].length = 1;
+            for (row, midi) in [(0, 125), (1, 126)] {
+                let cell = &mut app.patterns[0].lanes[0][row];
+                cell.active = true;
+                cell.midi = midi;
+                cell.lock = SoundLock::default();
+            }
+            app.cursor.select(2, 0, SubColumn::Note, false);
+            let _ = frame_layout(&ctx, &mut app, width, portrait, vec![]);
+            let mut output = frame_layout(&ctx, &mut app, width, portrait, vec![]);
+            for (midi, expected_lane) in [(126, 2), (125, 0)] {
+                let label = format!("{} ", midi_label(midi));
+                let pos = bounds(&output, &label).center();
+                let pointer = |pressed| Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: Modifiers::NONE,
+                };
+                let _ = frame_layout(
+                    &ctx, &mut app, width, portrait,
+                    vec![Event::PointerMoved(pos), pointer(true)],
+                );
+                output = frame_layout(&ctx, &mut app, width, portrait, vec![pointer(false)]);
+                assert_eq!((app.cursor.lane, app.cursor.row), (expected_lane, 0));
+            }
+            assert!(tracker_focus::owns_keyboard(&ctx));
+        }
     }
 }

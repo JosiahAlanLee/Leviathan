@@ -43,6 +43,10 @@ the stored values and stereo pan law are unchanged.
 
 The telemetry strip shows the edit pattern, transport pattern, row and beat, active chain entry and queued launch, stereo peaks and clipping, the tracker ByteBus word and clock, the held Register/Lookup word when available, the SoundLink controls, capture status and the feedback thumbnail. Clicking the thumbnail opens Scene. Compile jobs, bridge offset and MIDI controller feedback can appear here once the corresponding features exist.
 
+Clicking a tracker cell gives the grid keyboard focus. Tab and arrows continue to
+navigate the tracker after that click. Text fields, open menus and dialogs retain
+their own keyboard input and normal focus traversal.
+
 | Control | Behavior |
 |---|---|
 | **Space** | Pause or continue at the transport position. Cursor and pattern selection can be edited during a pause |
@@ -51,10 +55,22 @@ The telemetry strip shows the edit pattern, transport pattern, row and beat, act
 | **Queue Pattern** / **Queue Chain** | Schedule a launch at the next pattern boundary while running |
 | **Follow playback** | Off by default. When enabled, shows the playing pattern and keeps the playhead visible. The lane and row of the edit cursor and the open deck stay put. Manual pattern selection turns follow off. Follow yields during cursor input, pointer edits, popups and text entry |
 | **-** / **=**, **[** / **]** | Octave and edit step. Deck keys replace the old F1–F4 aliases |
+| **Rows** | Navigation, note entry, selection and block edits stay within the active length. Reducing Rows preserves inactive cell data; increase Rows to select and edit it again |
+
+Ctrl/Cmd+C and Ctrl/Cmd+X publish a versioned Leviathan tracker block to the system
+clipboard. Ctrl/Cmd+V imports a valid block and ignores unrelated text. The toolbar
+Paste button retains the app's internal block clipboard.
 
 The app uses six lanes, up to 64 rows per pattern, a 16-pattern bank, and a 64-entry chain. Each entry references a pattern. A chain entry's duration is its active rows divided by its rate in rows per beat, including with swing. Feedback submits at most one pass per 60 Hz slot and skips missed slots. This caps feedback updates independently of redraw frequency. Display presentation still depends on the window backend.
 
 **Use note gates** in Voice / Trig (F2) gives each step a distinct attack, even across consecutive 100% gates. The original synth envelopes keep their Decay setting during the gate and move to a short release when it falls. **Lane … one-shot** keeps the full decay on the selected lane and still triggers each step. New projects start with note gates enabled. Projects saved before this control use their original playback until it is enabled. The project stores both choices for live playback and WAV export.
+
+**Export WAV → End fade (0 = off)** accepts 0–60 seconds, with zero as the default.
+The fade occupies the final seconds of the existing output, including its tail;
+its effective length is capped at the output duration. One envelope scales both
+channels of the stereo master, lane stems and shared BEND return. Shader ByteBus
+CV retains its data, clock and reset levels. The command-line `--render-wav`
+option `--end-fade <seconds>` has the same behavior.
 
 ## Wave 8 controls
 

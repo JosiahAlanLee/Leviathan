@@ -1563,7 +1563,7 @@ impl PatchStudioUi {
     }
 
     pub fn read_shortcut(&mut self, ctx: &egui::Context) -> bool {
-        if ctx.wants_keyboard_input() || ctx.memory(|m| m.any_popup_open()) || self.menu_open(ctx) {
+        if !crate::tracker_focus::owns_keyboard(ctx) || ctx.memory(|m| m.any_popup_open()) || self.menu_open(ctx) {
             return false;
         }
         if ctx.input_mut(|i| i.consume_key(egui::Modifiers::SHIFT, egui::Key::F8)) {
