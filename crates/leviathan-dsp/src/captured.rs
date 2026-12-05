@@ -43,6 +43,10 @@ impl<'a> CaptureSamples<'a> {
 pub enum CaptureTap {
     Lane(u8),
     Bend,
+    /// The complete stereo master, after its effects and limiter.
+    Master,
+    /// The patch's stereo aux return, before the master bus.
+    PatchAux,
 }
 
 #[derive(Clone, Copy)]

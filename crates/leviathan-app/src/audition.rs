@@ -4,6 +4,7 @@ use std::sync::Arc;
 use crate::capture::Take;
 use crate::kit::KitSample;
 
+#[derive(Clone)]
 pub enum Sample {
     Take(Arc<Take>),
     Kit(Arc<KitSample>),

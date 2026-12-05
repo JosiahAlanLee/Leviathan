@@ -38,6 +38,14 @@ impl KitSample {
         self.id
     }
 
+    /// Explicit stereo-to-mono conversion shared by capture review and slot copy.
+    pub fn from_capture(slot: usize, take: &Take) -> Result<Arc<Self>, String> {
+        let pcm = take.frames.iter()
+            .map(|&[l, r]| ((i32::from(l) + i32::from(r)) / 2) as i16)
+            .collect();
+        Self::new(format!("Capture {}", slot + 1), take.rate, pcm)
+    }
+
     fn sample(&self) -> otis_kit::Sample<'_> {
         otis_kit::Sample {
             generation: self.id,
@@ -138,13 +146,7 @@ impl Kit {
     }
 
     pub fn capture_into(&mut self, slot: usize, take: &Take) -> Result<(), String> {
-        let pcm = take
-            .frames
-            .iter()
-            .map(|&[l, r]| ((i32::from(l) + i32::from(r)) / 2) as i16)
-            .collect();
-        let sample = KitSample::new(format!("Capture {}", slot + 1), take.rate, pcm)?;
-        self.replace(slot, sample)
+        self.replace(slot, KitSample::from_capture(slot, take)?)
     }
 
     pub fn replace(&mut self, slot: usize, sample: Arc<KitSample>) -> Result<(), String> {
