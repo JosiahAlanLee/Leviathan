@@ -3,6 +3,7 @@ mod android_files;
 #[cfg(target_os = "android")]
 mod android_orientation;
 mod audio;
+mod audio_health;
 mod audio_widgets;
 mod audition;
 mod capture;
@@ -300,6 +301,7 @@ struct LeviathanApp {
     offline_player: Option<SongPlayer>,
     offline_clock: Option<f64>,
     audio_status: String,
+    audio_render_health: audio_health::AudioRenderHealth,
     latest_cv: CvFrame,
     latest_scope: leviathan_gpu::AudioScopeSnapshot,
     latest_song: SongStatus,
@@ -471,6 +473,7 @@ impl LeviathanApp {
             offline_player,
             offline_clock: None,
             audio_status,
+            audio_render_health: Default::default(),
             latest_cv: CvFrame::default(),
             latest_scope: leviathan_gpu::AudioScopeSnapshot::default(),
             latest_song: SongStatus::default(),
@@ -514,6 +517,7 @@ impl LeviathanApp {
                 self.send_audio(AudioCommand::SetFill(self.fill_active));
                 log::info!("Started {label}");
                 self.audio_status = label;
+                self.audio_render_health = Default::default();
             }
             Err(error) => {
                 log::error!("AAudio start failed: {error}");
@@ -1977,6 +1981,7 @@ impl eframe::App for LeviathanApp {
         let telemetry_generation = self.project_generation;
         while let Ok(telemetry) = self.tel_rx.pop() {
             if telemetry.generation == self.project_generation {
+                self.audio_render_health = telemetry.render_health;
                 if telemetry.play_request == self.play_request {
                     self.playing = telemetry.playing;
                     self.applied_play_request = telemetry.play_request;
@@ -2178,6 +2183,9 @@ impl eframe::App for LeviathanApp {
                     ui.menu_button(egui::RichText::new(alabel).color(acolor), |ui| {
                         ui.set_max_width(360.0);
                         ui.label(&self.audio_status);
+                        if audio_ready {
+                            self.audio_render_health.show(ui);
+                        }
                         if !audio_ready {
                             ui.separator();
                             ui.label("The transport display can run without an audio output.");
