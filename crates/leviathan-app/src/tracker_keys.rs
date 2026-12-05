@@ -252,6 +252,19 @@ fn consume_cmd(i: &mut egui::InputState, shift: bool, key: Key) -> bool {
 }
 
 impl TrackerCursor {
+    /// Keep both ends of a selection valid after changing patterns or shortening one.
+    pub fn clamp_to_pattern(&mut self, pattern_length: usize) {
+        let last_row = pattern_length.clamp(1, ROWS_PER_PATTERN) - 1;
+        let before = (self.lane, self.row, self.anchor);
+        self.lane = self.lane.min(NUM_LANES - 1);
+        self.row = self.row.min(last_row);
+        self.anchor = self.anchor.map(|(lane, row)| (lane.min(NUM_LANES - 1), row.min(last_row)));
+        if before != (self.lane, self.row, self.anchor) {
+            self.vel_high_nibble = true;
+            self.moved_this_frame = true;
+        }
+    }
+
     pub fn select(&mut self, lane: usize, row: usize, col: SubColumn, extend_block: bool) {
         if extend_block {
             if self.anchor.is_none() {
@@ -273,30 +286,41 @@ impl TrackerCursor {
         }
     }
 
-    pub fn copy_selection(&mut self, pattern: &Pattern) {
+    pub fn copy_selection(&mut self, pattern: &Pattern) -> Option<String> {
+        self.clamp_to_pattern(pattern.length);
         let rect = self.active_rect();
         let (w, h) = rect.dimensions();
-        self.clipboard = Some(BlockClipboard::capture(pattern, rect));
+        let clipboard = BlockClipboard::capture(pattern, rect);
+        let text = clipboard.to_text()?;
+        self.clipboard = Some(clipboard);
         self.last_edit_msg = format!("Copied {w}x{h} block");
+        Some(text)
     }
 
-    pub fn cut_selection(&mut self, pattern: &mut Pattern, history: &mut EditHistory) {
+    pub fn cut_selection(&mut self, pattern: &mut Pattern, history: &mut EditHistory) -> Option<String> {
+        let text = self.copy_selection(pattern)?;
         let rect = self.active_rect();
         let (w, h) = rect.dimensions();
         history.record_before_edit(pattern);
-        self.clipboard = Some(BlockClipboard::capture(pattern, rect));
         clear_rect(pattern, rect, true);
         self.last_edit_msg = format!("Cut {w}x{h} block");
+        Some(text)
     }
 
     pub fn paste_selection(&mut self, pattern: &mut Pattern, history: &mut EditHistory) -> bool {
+        self.clamp_to_pattern(pattern.length);
         let Some(clip) = self.clipboard.as_ref() else {
             self.last_edit_msg = "Clipboard empty".to_string();
             return false;
         };
+        let width = clip.width_lanes.min(NUM_LANES - self.lane);
+        let height = clip.height_rows.min(pattern.length.min(ROWS_PER_PATTERN).saturating_sub(self.row));
+        if width == 0 || height == 0 {
+            return false;
+        }
         history.record_before_edit(pattern);
         clip.paste(pattern, self.lane, self.row);
-        self.last_edit_msg = format!("Pasted {}x{} block", clip.width_lanes, clip.height_rows);
+        self.last_edit_msg = format!("Pasted {width}x{height} block");
         true
     }
 
@@ -306,6 +330,7 @@ impl TrackerCursor {
         history: &mut EditHistory,
         semitones: i32,
     ) -> bool {
+        self.clamp_to_pattern(pattern.length);
         let rect = self.active_rect();
         history.record_before_edit(pattern);
         let n = transpose_rect(pattern, rect, semitones);
@@ -319,6 +344,7 @@ impl TrackerCursor {
         history: &mut EditHistory,
         action: GeneratorAction,
     ) -> bool {
+        self.clamp_to_pattern(pattern.length);
         let rect = self.active_rect();
         let changed = history.edit(pattern, |edited| match action {
             GeneratorAction::Euclidean(fill) => fill.apply(edited, rect),
@@ -345,9 +371,9 @@ impl TrackerCursor {
         }
     }
 
-    fn advance_row(&mut self) {
+    fn advance_row(&mut self, pattern_length: usize) {
         self.anchor = None;
-        self.row = (self.row + self.edit_step) % ROWS_PER_PATTERN;
+        self.row = (self.row + self.edit_step) % pattern_length.clamp(1, ROWS_PER_PATTERN);
         self.vel_high_nibble = true;
         self.moved_this_frame = true;
     }
@@ -359,6 +385,7 @@ impl TrackerCursor {
         midi: u8,
         velocity: Option<u8>,
     ) -> CellUpdate {
+        self.clamp_to_pattern(pattern.length);
         history.record_before_edit(pattern);
         let (lane, row) = (self.lane, self.row);
         let cell = &mut pattern.lanes[lane][row];
@@ -371,7 +398,7 @@ impl TrackerCursor {
             row,
             cell: *cell,
         };
-        self.advance_row();
+        self.advance_row(pattern.length);
         update
     }
 
@@ -382,16 +409,19 @@ impl TrackerCursor {
         history: &mut EditHistory,
     ) -> PatternSync {
         self.moved_this_frame = false;
-        if ctx.wants_keyboard_input() {
+        self.clamp_to_pattern(pattern.length);
+        if !crate::tracker_focus::owns_keyboard(ctx) {
             return PatternSync::None;
         }
 
         let mut sync = PatternSync::None;
+        let mut copied_text = None;
+        let length = pattern.length.clamp(1, ROWS_PER_PATTERN);
 
         ctx.input_mut(|i| {
             let mut ev_copy = false;
             let mut ev_cut = false;
-            let mut ev_paste = false;
+            let mut pasted_text = None;
             i.events.retain(|ev| match ev {
                 egui::Event::Copy => {
                     ev_copy = true;
@@ -401,8 +431,8 @@ impl TrackerCursor {
                     ev_cut = true;
                     false
                 }
-                egui::Event::Paste(_) => {
-                    ev_paste = true;
+                egui::Event::Paste(text) => {
+                    pasted_text = Some(text.clone());
                     false
                 }
                 _ => true,
@@ -424,15 +454,28 @@ impl TrackerCursor {
                 return;
             }
             if ev_copy || consume_cmd(i, false, Key::C) {
-                self.copy_selection(pattern);
+                copied_text = self.copy_selection(pattern);
                 return;
             }
             if ev_cut || consume_cmd(i, false, Key::X) {
-                self.cut_selection(pattern, history);
-                sync = PatternSync::FullPattern;
+                copied_text = self.cut_selection(pattern, history);
+                if copied_text.is_some() {
+                    sync = PatternSync::FullPattern;
+                }
                 return;
             }
-            if ev_paste || consume_cmd(i, false, Key::V) {
+            if let Some(text) = pasted_text {
+                if let Some(clipboard) = BlockClipboard::from_text(&text) {
+                    self.clipboard = Some(clipboard);
+                    if self.paste_selection(pattern, history) {
+                        sync = PatternSync::FullPattern;
+                    }
+                } else {
+                    self.last_edit_msg = "Clipboard text is not a valid Leviathan tracker block".into();
+                }
+                return;
+            }
+            if consume_cmd(i, false, Key::V) {
                 if self.paste_selection(pattern, history) {
                     sync = PatternSync::FullPattern;
                 }
@@ -440,14 +483,16 @@ impl TrackerCursor {
             }
             if consume_cmd(i, false, Key::A) {
                 let r = self.active_rect();
-                if r.min_row == 0 && r.max_row == ROWS_PER_PATTERN - 1 && r.min_lane == r.max_lane {
+                if self.anchor.is_some()
+                    && r.min_row == 0 && r.max_row == length - 1 && r.min_lane == r.max_lane
+                {
                     self.anchor = Some((0, 0));
                     self.lane = NUM_LANES - 1;
-                    self.row = ROWS_PER_PATTERN - 1;
+                    self.row = length - 1;
                     self.last_edit_msg = "Selected all 6 lanes".to_string();
                 } else {
                     self.anchor = Some((self.lane, 0));
-                    self.row = ROWS_PER_PATTERN - 1;
+                    self.row = length - 1;
                     self.last_edit_msg = format!("Selected lane {}", self.lane);
                 }
                 self.moved_this_frame = true;
@@ -484,7 +529,7 @@ impl TrackerCursor {
             }
             if i.consume_key(Modifiers::SHIFT, Key::ArrowDown) {
                 self.ensure_anchor();
-                self.row = (self.row + 1).min(ROWS_PER_PATTERN - 1);
+                self.row = (self.row + 1).min(length - 1);
                 self.vel_high_nibble = true;
                 self.moved_this_frame = true;
                 return;
@@ -511,7 +556,7 @@ impl TrackerCursor {
             }
             if i.consume_key(Modifiers::SHIFT, Key::PageDown) {
                 self.ensure_anchor();
-                self.row = (self.row + 16).min(ROWS_PER_PATTERN - 1);
+                self.row = (self.row + 16).min(length - 1);
                 self.moved_this_frame = true;
                 return;
             }
@@ -523,7 +568,7 @@ impl TrackerCursor {
             }
             if i.consume_key(Modifiers::SHIFT, Key::End) {
                 self.ensure_anchor();
-                self.row = ROWS_PER_PATTERN - 1;
+                self.row = length - 1;
                 self.moved_this_frame = true;
                 return;
             }
@@ -549,13 +594,13 @@ impl TrackerCursor {
             // 4. Plain Cursor Navigation (clears block anchor)
             if i.consume_key(Modifiers::NONE, Key::ArrowUp) {
                 self.anchor = None;
-                self.row = (self.row + ROWS_PER_PATTERN - 1) % ROWS_PER_PATTERN;
+                self.row = (self.row + length - 1) % length;
                 self.vel_high_nibble = true;
                 self.moved_this_frame = true;
             }
             if i.consume_key(Modifiers::NONE, Key::ArrowDown) {
                 self.anchor = None;
-                self.row = (self.row + 1) % ROWS_PER_PATTERN;
+                self.row = (self.row + 1) % length;
                 self.vel_high_nibble = true;
                 self.moved_this_frame = true;
             }
@@ -567,7 +612,7 @@ impl TrackerCursor {
             }
             if i.consume_key(Modifiers::NONE, Key::PageDown) {
                 self.anchor = None;
-                self.row = (self.row + 16).min(ROWS_PER_PATTERN - 1);
+                self.row = (self.row + 16).min(length - 1);
                 self.vel_high_nibble = true;
                 self.moved_this_frame = true;
             }
@@ -579,7 +624,7 @@ impl TrackerCursor {
             }
             if i.consume_key(Modifiers::NONE, Key::End) {
                 self.anchor = None;
-                self.row = ROWS_PER_PATTERN - 1;
+                self.row = length - 1;
                 self.vel_high_nibble = true;
                 self.moved_this_frame = true;
             }
@@ -634,7 +679,7 @@ impl TrackerCursor {
                         row: self.row,
                         cell,
                     });
-                    self.advance_row();
+                    self.advance_row(pattern.length);
                 }
                 return;
             }
@@ -661,14 +706,14 @@ impl TrackerCursor {
                         row: self.row,
                         cell: *cell,
                     });
-                    self.advance_row();
+                    self.advance_row(pattern.length);
                 }
                 return;
             }
             if i.consume_key(Modifiers::NONE, Key::Backspace) {
                 history.record_before_edit(pattern);
                 self.anchor = None;
-                self.row = (self.row + ROWS_PER_PATTERN - 1) % ROWS_PER_PATTERN;
+                self.row = (self.row + length - 1) % length;
                 let cell = &mut pattern.lanes[self.lane][self.row];
                 cell.active = false;
                 cell.air = false;
@@ -704,7 +749,7 @@ impl TrackerCursor {
                     row: r,
                     cell: *cell,
                 });
-                self.advance_row();
+                self.advance_row(pattern.length);
                 return;
             }
 
@@ -745,7 +790,7 @@ impl TrackerCursor {
                                 cell: *cell,
                             });
                             if step_done {
-                                self.advance_row();
+                                self.advance_row(pattern.length);
                             }
                             break;
                         }
@@ -754,6 +799,9 @@ impl TrackerCursor {
             }
         });
 
+        if let Some(text) = copied_text {
+            ctx.copy_text(text);
+        }
         sync
     }
 }
@@ -761,6 +809,160 @@ impl TrackerCursor {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn key(key: Key, modifiers: Modifiers) -> egui::Event {
+        egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers }
+    }
+
+    fn input(
+        cursor: &mut TrackerCursor,
+        pattern: &mut Pattern,
+        history: &mut EditHistory,
+        events: Vec<egui::Event>,
+    ) -> (PatternSync, egui::FullOutput) {
+        let ctx = egui::Context::default();
+        let mut sync = PatternSync::None;
+        let output = ctx.run(egui::RawInput { events, ..Default::default() }, |ctx| {
+            sync = cursor.handle_input(ctx, pattern, history);
+        });
+        (sync, output)
+    }
+
+    fn published_text(output: egui::FullOutput) -> String {
+        output.platform_output.commands.into_iter().find_map(|command| match command {
+            egui::OutputCommand::CopyText(text) => Some(text),
+            _ => None,
+        }).expect("copy/cut publishes actual OS clipboard data")
+    }
+
+    #[test]
+    fn eight_step_four_notes_wrap_inside_a_32_row_pattern() {
+        let mut pattern = Pattern { length: 32, ..Pattern::default() };
+        pattern.lanes[0][32].midi = 99;
+        let hidden = pattern.lanes[0][32..].to_vec();
+        let mut cursor = TrackerCursor { edit_step: 4, ..TrackerCursor::default() };
+        let mut history = EditHistory::default();
+        for row in (0..32).step_by(4) {
+            let (sync, _) = input(&mut cursor, &mut pattern, &mut history, vec![key(Key::Z, Modifiers::NONE)]);
+            assert!(matches!(sync, PatternSync::Single(update) if update.row == row));
+        }
+        assert_eq!(cursor.row, 0);
+        assert_eq!(&pattern.lanes[0][32..], hidden.as_slice());
+        assert_eq!(history.undo_len(), 8);
+    }
+
+    #[test]
+    fn shortened_pattern_navigation_selection_and_shrink_stay_in_bounds() {
+        for length in [1, 7, 16, 32, 64] {
+            let mut pattern = Pattern { length, ..Pattern::default() };
+            let mut cursor = TrackerCursor::default();
+            let mut history = EditHistory::default();
+            input(&mut cursor, &mut pattern, &mut history, vec![key(Key::ArrowUp, Modifiers::NONE)]);
+            assert_eq!(cursor.row, length - 1);
+            input(&mut cursor, &mut pattern, &mut history, vec![key(Key::ArrowDown, Modifiers::NONE)]);
+            assert_eq!(cursor.row, 0);
+            input(&mut cursor, &mut pattern, &mut history, vec![key(Key::PageDown, Modifiers::NONE)]);
+            assert_eq!(cursor.row, 16.min(length - 1));
+            input(&mut cursor, &mut pattern, &mut history, vec![key(Key::End, Modifiers::SHIFT)]);
+            assert_eq!(cursor.row, length - 1);
+            input(&mut cursor, &mut pattern, &mut history, vec![key(Key::ArrowDown, Modifiers::SHIFT)]);
+            assert_eq!(cursor.row, length - 1);
+
+            cursor.anchor = None;
+            input(&mut cursor, &mut pattern, &mut history, vec![key(Key::A, CTRL_ONLY)]);
+            assert_eq!(cursor.active_rect().dimensions(), (1, length));
+            input(&mut cursor, &mut pattern, &mut history, vec![key(Key::A, CTRL_ONLY)]);
+            assert_eq!(cursor.active_rect().dimensions(), (6, length));
+            let copied = cursor.copy_selection(&pattern).unwrap();
+            assert_eq!(BlockClipboard::from_text(&copied).unwrap().height_rows, length);
+        }
+
+        let mut cursor = TrackerCursor { lane: 2, row: 63, anchor: Some((0, 50)), ..TrackerCursor::default() };
+        cursor.clamp_to_pattern(16);
+        assert_eq!((cursor.row, cursor.anchor), (15, Some((0, 15))));
+        assert!(cursor.moved_this_frame);
+    }
+
+    #[test]
+    fn shortened_pattern_edit_modes_never_touch_inactive_rows() {
+        for events in [
+            vec![key(Key::Delete, Modifiers::NONE)],
+            vec![key(Key::Delete, Modifiers::SHIFT)],
+            vec![key(Key::Backtick, Modifiers::NONE)],
+        ] {
+            let mut pattern = Pattern { length: 7, ..Pattern::default() };
+            pattern.lanes[0][7].active = true;
+            let hidden = pattern.lanes[0][7..].to_vec();
+            let mut cursor = TrackerCursor { row: 6, edit_step: 4, ..TrackerCursor::default() };
+            let mut history = EditHistory::default();
+            input(&mut cursor, &mut pattern, &mut history, events);
+            assert_eq!(cursor.row, 3);
+            assert_eq!(&pattern.lanes[0][7..], hidden.as_slice());
+        }
+        let mut pattern = Pattern { length: 7, ..Pattern::default() };
+        pattern.lanes[0][63].active = true;
+        let mut cursor = TrackerCursor::default();
+        let mut history = EditHistory::default();
+        let (sync, _) = input(&mut cursor, &mut pattern, &mut history, vec![key(Key::Backspace, Modifiers::NONE)]);
+        assert!(matches!(sync, PatternSync::Single(update) if update.row == 6));
+        assert!(pattern.lanes[0][63].active);
+
+        cursor.column = SubColumn::Velocity;
+        input(&mut cursor, &mut pattern, &mut history, vec![key(Key::Num6, Modifiers::NONE)]);
+        input(&mut cursor, &mut pattern, &mut history, vec![key(Key::Num4, Modifiers::NONE)]);
+        assert_eq!(cursor.row, 0);
+    }
+
+    #[test]
+    fn copy_and_cut_publish_data_that_native_paste_events_can_restore() {
+        for event in [egui::Event::Copy, egui::Event::Cut] {
+            let cut = matches!(event, egui::Event::Cut);
+            let mut pattern = Pattern { length: 8, ..Pattern::default() };
+            pattern.lanes[0][0] = NoteCell {
+                active: true, midi: 47, velocity: 111, micro_offset: -13, retrig: 3,
+                ..NoteCell::default()
+            };
+            pattern.lanes[0][8].active = true;
+            let original = pattern.lanes[0];
+            let mut cursor = TrackerCursor { row: 7, anchor: Some((0, 0)), ..TrackerCursor::default() };
+            let mut history = EditHistory::default();
+            let (_, output) = input(&mut cursor, &mut pattern, &mut history, vec![event]);
+            let text = published_text(output);
+            assert!(!text.is_empty());
+            assert_eq!(pattern.lanes[0][0].active, !cut);
+            assert!(pattern.lanes[0][8].active);
+            assert_eq!(history.undo_len(), usize::from(cut));
+
+            // Paste into a fresh cursor: the OS payload must suffice without the private copy.
+            let mut target = Pattern { length: 4, ..Pattern::default() };
+            target.lanes[0][4].midi = 101;
+            let mut receiver = TrackerCursor::default();
+            let mut target_history = EditHistory::default();
+            let (sync, _) = input(&mut receiver, &mut target, &mut target_history, vec![egui::Event::Paste(text)]);
+            assert!(matches!(sync, PatternSync::FullPattern));
+            assert_eq!(&target.lanes[0][..4], &original[..4]);
+            assert_eq!(target.lanes[0][4].midi, 101);
+            assert_eq!(receiver.last_edit_msg, "Pasted 1x4 block");
+            assert_eq!(target_history.undo_len(), 1);
+        }
+    }
+
+    #[test]
+    fn unrelated_clipboard_text_does_not_paste_a_stale_internal_block() {
+        let mut pattern = Pattern::default();
+        pattern.lanes[0][0].active = true;
+        let mut cursor = TrackerCursor::default();
+        cursor.copy_selection(&pattern).unwrap();
+        cursor.row = 1;
+        let before = pattern.lanes;
+        let mut history = EditHistory::default();
+        let (sync, _) = input(&mut cursor, &mut pattern, &mut history, vec![egui::Event::Paste("a project filename".into())]);
+        assert!(matches!(sync, PatternSync::None));
+        assert_eq!(pattern.lanes, before);
+        assert_eq!(history.undo_len(), 0);
+        assert!(cursor.paste_selection(&mut pattern, &mut history));
+        assert!(pattern.lanes[0][1].active);
+    }
 
     #[test]
     fn piano_keys_map_two_octaves_accurately() {

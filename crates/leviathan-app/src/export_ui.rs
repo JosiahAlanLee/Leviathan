@@ -3,7 +3,7 @@ use std::time::Duration;
 
 use eframe::egui;
 
-use crate::export::{ExportJob, ExportRequest, ExportSettings, ExportSource, SAMPLE_RATES};
+use crate::export::{ExportJob, ExportRequest, ExportSettings, ExportSource, MAX_END_FADE_SECONDS, SAMPLE_RATES};
 use crate::project::Project;
 use crate::shader_bus;
 use crate::wav::WavEncoding;
@@ -166,7 +166,19 @@ impl ExportUi {
                             .suffix(" s"),
                     );
                     ui.end_row();
+
+                    ui.label("End fade (0 = off)");
+                    ui.add(
+                        egui::DragValue::new(&mut self.settings.end_fade_seconds)
+                            .range(0.0..=MAX_END_FADE_SECONDS)
+                            .speed(0.05_f64)
+                            .suffix(" s"),
+                    );
+                    ui.end_row();
                 });
+
+            ui.small("End fade uses the final seconds of the export, including its tail; it adds no time.");
+            ui.small("A fade longer than the file starts at the beginning. Audio fades together; ByteBus CV stays unchanged.");
 
             ui.checkbox(&mut self.settings.stems, "Include stems")
                 .on_hover_text("Exports each lane and a shared BEND return when a lane sends to it.");
@@ -355,6 +367,7 @@ mod tests {
                     sample_rate: 96_000,
                     loops: 3,
                     tail_seconds: 1.25,
+                    end_fade_seconds: 0.75,
                     stems: false,
                     shader_cv,
                 },
@@ -387,6 +400,7 @@ mod tests {
             assert_eq!(request.settings.sample_rate, 96_000);
             assert_eq!(request.settings.loops, 3);
             assert_eq!(request.settings.tail_seconds, 1.25);
+            assert_eq!(request.settings.end_fade_seconds, 0.75);
             assert!(!dialog.dialog_open());
         }
     }

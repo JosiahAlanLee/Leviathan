@@ -46,6 +46,7 @@ mod tablet_ui;
 #[cfg(any(target_os = "android", test))]
 mod system_bars;
 mod tracker_edit;
+mod tracker_focus;
 mod tracker_grid;
 mod tracker_keys;
 mod visual_sampler;
@@ -263,6 +264,7 @@ struct LeviathanApp {
     play_request: u64,
     applied_play_request: u64,
     cursor: TrackerCursor,
+    tracker_focus: tracker_focus::TrackerFocus,
     sampler_ui: SamplerBankUi,
     instruments: project::InstrumentSettings,
     cz_ui: cz_ui::CzUi,
@@ -417,6 +419,7 @@ impl LeviathanApp {
             play_request: 0,
             applied_play_request: 0,
             cursor,
+            tracker_focus: tracker_focus::TrackerFocus::default(),
             sampler_ui: SamplerBankUi::default(),
             instruments: project::InstrumentSettings {
                 note_gates: project::NoteGateSettings {
@@ -797,6 +800,9 @@ impl LeviathanApp {
         };
         if changed {
             self.cursor.last_edit_msg = if redo { "Redo" } else { "Undo" }.to_string();
+            if index == self.selected_pattern {
+                self.cursor.clamp_to_pattern(self.patterns[index].length);
+            }
             self.push_full_pattern(index);
             if self.bpm != previous_bpm {
                 self.send_audio(AudioCommand::SetBpm(self.bpm));
@@ -926,6 +932,7 @@ impl LeviathanApp {
         }
         self.selected_pattern = index;
         self.cursor.anchor = None;
+        self.cursor.clamp_to_pattern(self.patterns[index].length);
         self.cursor.moved_this_frame = true;
         self.inspector_drag_recorded = false;
     }
@@ -941,7 +948,7 @@ impl LeviathanApp {
         {
             return None;
         }
-        if ctx.wants_keyboard_input()
+        if !tracker_focus::owns_keyboard(ctx)
             || ctx.memory(|m| m.any_popup_open())
             || ctx.input(|i| i.pointer.any_down() || i.pointer.any_released())
         {
@@ -1641,7 +1648,7 @@ impl LeviathanApp {
             ArrangementAction::SetLength(length) => {
                 self.record_inspector_undo_once(ctx, index);
                 self.patterns[index].length = length;
-                self.cursor.row = self.cursor.row.min(length - 1);
+                self.cursor.clamp_to_pattern(length);
                 self.push_full_pattern(index);
             }
             ArrangementAction::SetRate(rate) => {
@@ -1783,10 +1790,29 @@ impl LeviathanApp {
         };
         self.send_audio(AudioCommand::ReplaceProject(prepared));
     }
+
+    fn editor_input_blocked(&self, ctx: &egui::Context) -> bool {
+        // egui 0.31 menus keep BarState separately from Memory::popup.
+        self.project_ui.dialog_open()
+            || self.export_ui.dialog_open()
+            || self.heavy_ui.dialog_open()
+            || ctx.memory(|memory| memory.any_popup_open())
+            || self.project_ui.menu_open(ctx)
+            || self.patch_studio_ui.menu_open(ctx)
+            || self.menu_bar_ids.iter().flatten()
+                .any(|id| egui::menu::BarState::load(ctx, *id).is_some())
+    }
 }
 
 impl eframe::App for LeviathanApp {
+    fn raw_input_hook(&mut self, ctx: &egui::Context, input: &mut egui::RawInput) {
+        let blocked = self.editor_input_blocked(ctx)
+            || (self.deck == Deck::Samples && self.show_waveform);
+        self.tracker_focus.route_navigation(ctx, input, blocked);
+    }
+
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.tracker_focus.deliver_navigation(ctx);
         #[cfg(target_os = "android")]
         if let Some(system_bars) = &mut self.system_bars {
             system_bars.update(ctx).reserve(ctx);
@@ -2036,13 +2062,8 @@ impl eframe::App for LeviathanApp {
         let selected = self.selected_pattern;
         let previous_audible = self.lane_mix.audible_mask();
         let previous_channels = self.lane_mix.channels;
-        // egui 0.31 menus keep their own BarState, separate from Memory::popup.
-        let menu_open = self.project_ui.menu_open(ctx)
-            || self.patch_studio_ui.menu_open(ctx)
-            || self.menu_bar_ids.iter().flatten()
-                .any(|id| egui::menu::BarState::load(ctx, *id).is_some());
-        let editor_has_keys = !modal_open && !menu_open
-            && !ctx.wants_keyboard_input() && !ctx.memory(|m| m.any_popup_open());
+        let editor_has_keys = !self.editor_input_blocked(ctx)
+            && tracker_focus::owns_keyboard(ctx);
         if editor_has_keys {
             self.deck.read_shortcuts(ctx);
             if self.patch_studio_ui.read_shortcut(ctx) {
@@ -2466,14 +2487,18 @@ impl eframe::App for LeviathanApp {
                     }
                     ui.separator();
                     if ui.button("Copy").on_hover_text("Ctrl+C").clicked() {
-                        self.cursor.copy_selection(&self.patterns[selected]);
+                        if let Some(text) = self.cursor.copy_selection(&self.patterns[selected]) {
+                            ui.ctx().copy_text(text);
+                        }
                     }
                     if ui.button("Cut").on_hover_text("Ctrl+X").clicked() {
-                        self.cursor.cut_selection(
+                        if let Some(text) = self.cursor.cut_selection(
                             &mut self.patterns[selected],
                             &mut self.histories[selected],
-                        );
-                        self.push_full_pattern(selected);
+                        ) {
+                            ui.ctx().copy_text(text);
+                            self.push_full_pattern(selected);
+                        }
                     }
                     if ui
                         .add_enabled(self.cursor.clipboard.is_some(), egui::Button::new("Paste"))
@@ -2603,10 +2628,11 @@ const CLI_USAGE: &str = "\
 Usage:
   leviathan-app
   leviathan-app --export-heavy <project.leviathan.json | --starter> <out_dir> [options]
-  leviathan-app --render-wav <project.leviathan.json> <out.wav> [--chain] [--loops <n>] [--tail <sec>]
+  leviathan-app --render-wav <project.leviathan.json> <out.wav> [--chain] [--loops <n>] [--tail <sec>] [--end-fade <sec>]
 
 Options:
   --chain               Export the project's song chain instead of a single pattern
+  --end-fade <sec>      Fade the end of WAV audio, within its existing length (0 = off)
   --pattern <index>     Select pattern index (decimal or 0x hex) for pattern export
   --name <score_name>   Score identifier (default: derived from output folder or project)
   --compile-c           Invoke hvcc (-g c) to emit C/C++ sources under <out_dir>/heavy/c
@@ -2646,6 +2672,11 @@ pub fn try_run_cli<I: IntoIterator<Item = String>>(args: I) -> Result<bool, Stri
                 "--tail" => {
                     let val = args.get(idx + 1).ok_or_else(|| "--tail requires seconds".to_string())?;
                     settings.tail_seconds = val.parse::<f64>().map_err(|_| format!("Invalid --tail {val:?}"))?;
+                    idx += 2;
+                }
+                "--end-fade" => {
+                    let val = args.get(idx + 1).ok_or_else(|| "--end-fade requires seconds".to_string())?;
+                    settings.end_fade_seconds = val.parse::<f64>().map_err(|_| format!("Invalid --end-fade {val:?}"))?;
                     idx += 2;
                 }
                 other => return Err(format!("Unknown --render-wav flag {other:?}\n\n{CLI_USAGE}")),
@@ -2910,7 +2941,7 @@ mod tests {
         size: egui::Vec2,
         events: Vec<Event>,
     ) -> egui::FullOutput {
-        let input = egui::RawInput {
+        let mut input = egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(
                 egui::Pos2::ZERO,
                 size,
@@ -2918,6 +2949,7 @@ mod tests {
             events,
             ..egui::RawInput::default()
         };
+        eframe::App::raw_input_hook(app, ctx, &mut input);
         ctx.run(input, |ctx| {
             eframe::App::update(app, ctx, &mut eframe::Frame::_new_kittest());
         })
@@ -2926,6 +2958,92 @@ mod tests {
     fn offline_app(ctx: &egui::Context) -> LeviathanApp {
         let cc = eframe::CreationContext::_new_kittest(ctx.clone());
         LeviathanApp::with_audio(&cc, |_, _, _, _, _| Err("Offline test clock".to_string()))
+    }
+
+    #[test]
+    fn tracker_navigation_survives_startup_and_immediate_focus_acquisition() {
+        for passes in [1, 2] {
+            for clicked in [false, true] {
+                let ctx = egui::Context::default();
+                ctx.options_mut(|options| {
+                    options.max_passes = std::num::NonZeroUsize::new(passes).unwrap();
+                });
+                let mut app = offline_app(&ctx);
+                app.deck = Deck::Grid;
+                app.patterns[0] = Pattern { length: 32, ..Pattern::default() };
+                app.patterns[0].lanes[0][0] = NoteCell {
+                    active: true, midi: 60, ..NoteCell::default()
+                };
+                frame(&ctx, &mut app, Vec::new());
+                frame(&ctx, &mut app, Vec::new());
+                if clicked {
+                    // Start in a real numeric TextEdit, then click the tracker.
+                    // The next input is Tab: no idle frame may be needed to lock focus.
+                    click_text(&ctx, &mut app, "132.0");
+                    assert!(!tracker_focus::owns_keyboard(&ctx));
+                    click_text(&ctx, &mut app, "C-4 ");
+                    assert!(tracker_focus::owns_keyboard(&ctx));
+                }
+                let first_lane = app.cursor.lane;
+                let undo_before = app.histories[0].undo_len();
+                frame(&ctx, &mut app, tap(Key::Tab, Modifiers::NONE));
+                let next_lane = (first_lane + 1) % NUM_LANES;
+                assert_eq!(app.cursor.lane, next_lane, "passes={passes}, clicked={clicked}");
+                frame(&ctx, &mut app, tap(Key::Q, Modifiers::NONE));
+                assert_eq!(app.patterns[0].lanes[next_lane][0].midi, 72);
+                assert!(app.patterns[0].lanes[next_lane][0].active);
+                assert_eq!(app.cursor.row, 1, "one note advances exactly one row");
+                assert_eq!(app.histories[0].undo_len(), undo_before + 1, "input is delivered once across passes");
+                frame(&ctx, &mut app, tap(Key::Tab, Modifiers::SHIFT));
+                assert_eq!(app.cursor.lane, first_lane);
+                frame(&ctx, &mut app, tap(Key::ArrowDown, Modifiers::NONE));
+                assert_eq!(app.cursor.row, 2);
+                frame(&ctx, &mut app, tap(Key::ArrowUp, Modifiers::SHIFT));
+                assert_eq!(app.cursor.active_rect().dimensions(), (1, 2));
+                frame(&ctx, &mut app, tap(Key::Escape, Modifiers::NONE));
+                assert!(app.cursor.anchor.is_none());
+                assert!(tracker_focus::owns_keyboard(&ctx));
+
+                frame(&ctx, &mut app, tap(Key::F3, Modifiers::NONE));
+                assert_eq!(app.deck, Deck::Mixer);
+                frame(&ctx, &mut app, tap(Key::F8, Modifiers::NONE));
+                assert_eq!(app.patch_studio_ui.layout, patch_studio_ui::PatchLayoutMode::RightSplit);
+                frame(&ctx, &mut app, tap(Key::Space, Modifiers::NONE));
+                assert!(app.playing);
+
+                app.follow_playback = true;
+                app.applied_play_request = app.play_request;
+                app.cursor.moved_this_frame = false;
+                app.latest_song.pattern = 0;
+                app.transport_position.1 = 4;
+                assert_eq!(app.follow_row(&ctx, false), Some(4), "tracker focus must not disable Follow");
+            }
+        }
+    }
+
+    #[test]
+    fn project_text_input_and_tab_do_not_edit_the_tracker() {
+        let ctx = egui::Context::default();
+        let mut app = offline_app(&ctx);
+        app.deck = Deck::Grid;
+        frame(&ctx, &mut app, Vec::new());
+        frame(&ctx, &mut app, tap(Key::S, Modifiers::COMMAND | Modifiers::SHIFT));
+        assert!(app.project_ui.dialog_open());
+        assert!(!tracker_focus::owns_keyboard(&ctx));
+        let before = app.patterns[0].lanes;
+        let cursor = (app.cursor.lane, app.cursor.row);
+        frame(&ctx, &mut app, tap(Key::A, Modifiers::COMMAND));
+        frame(&ctx, &mut app, vec![Event::Text("typed-project.leviathan.json".into())]);
+        let text_focus = ctx.memory(|memory| memory.focused());
+        frame(&ctx, &mut app, tap(Key::Tab, Modifiers::NONE));
+        assert_ne!(ctx.memory(|memory| memory.focused()), text_focus, "dialog retains normal Tab traversal");
+        for key in [Key::Q, Key::F3, Key::F8] {
+            frame(&ctx, &mut app, tap(key, Modifiers::NONE));
+        }
+        assert_eq!(app.patterns[0].lanes, before);
+        assert_eq!((app.cursor.lane, app.cursor.row), cursor);
+        assert_eq!(app.deck, Deck::Grid);
+        assert_eq!(app.patch_studio_ui.layout, patch_studio_ui::PatchLayoutMode::Off);
     }
 
     #[test]
