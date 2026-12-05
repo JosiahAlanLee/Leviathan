@@ -3,6 +3,7 @@
 use super::*;
 use crate::beater_impulse::{BeaterAlgebra, BeaterVoice};
 use crate::bessel_membrane::MembraneVoice;
+use crate::dual_av_osc::{DualAvOsc, DualAvOscInputs};
 use crate::bytebus_lab::{
     byte_from_bipolar, byte_to_bipolar, byte_to_volts, eval_lookup, eval_lookup2, eval_switch,
     AdapterNode, BusSignal, ConverterNode, Counter2Node, CounterNode, FanNode, LatticeNode,
@@ -100,6 +101,7 @@ struct NodeRuntime {
     beater: BeaterVoice,
     beater_trig: SchmittGate,
     membrane_trig: SchmittGate,
+    avosc: DualAvOsc,
 }
 
 impl Default for NodeRuntime {
@@ -129,6 +131,7 @@ impl Default for NodeRuntime {
             beater: BeaterVoice::default(),
             beater_trig: SchmittGate::default(),
             membrane_trig: SchmittGate::default(),
+            avosc: DualAvOsc::default(),
         }
     }
 }
@@ -1448,6 +1451,28 @@ impl PatchState {
                     let (drum, click) = rt.beater.step_pair(hz, sr, trigger, bus4.map(|bus| bus.word), &params);
                     out.audio[0] = [drum, drum];
                     out.audio[1] = [click, click];
+                }
+                PatchModule::DualAvOsc { params } => {
+                    let excite = in_a.map_or(0.0, |pair| 0.5 * (pair[0] + pair[1]));
+                    let res = rt.avosc.process(
+                        sr,
+                        &params,
+                        DualAvOscInputs {
+                            voct_a: cv1.unwrap_or(0.0),
+                            voct_b: cv2.unwrap_or(0.0),
+                            voct_b_patched: cv2.is_some(),
+                            mode_cv: cv3.unwrap_or(0.0),
+                            optic_fb_cv: cv4.unwrap_or(0.0),
+                            excite_audio: excite,
+                            field_bus_word: bus5.map_or(0, |b| b.word),
+                            field_bus_patched: bus5.is_some(),
+                        },
+                    );
+                    out.audio[0] = [res.chladni_l, res.chladni_r];
+                    out.audio[1] = [res.osc_a, res.osc_a];
+                    out.audio[2] = [res.osc_b, res.osc_b];
+                    out.cv[3] = res.nodal_cv;
+                    out.bus[4] = Some(BusSignal::unclocked(res.optic_word));
                 }
                 PatchModule::OtisCapture { .. } => unreachable!("validated runtime"),
             }

@@ -4,6 +4,7 @@
 //! order never implicitly selects which feedback cable receives a delay.
 use crate::beater_impulse::{BeaterParams, BeaterPreset};
 use crate::bessel_membrane::{MembraneParams, MembranePreset};
+use crate::dual_av_osc::{DualAvOscParams, DualAvOscPreset};
 use crate::bytebus_lab::{
     AdapterParams, ClockSource, ConverterParams, CounterRunMode, LatticeJumpMode, Lookup2Family,
     LookupFamily, NamagiriParams, SwitchMode,
@@ -281,6 +282,10 @@ pub enum PatchModule {
         base_hz: f32,
         params: BeaterParams,
     },
+    /// Dual A/V Oscillator with closed-loop 2D Chladni/Hydra optical feedback plate.
+    DualAvOsc {
+        params: DualAvOscParams,
+    },
 }
 
 impl PatchModule {
@@ -458,6 +463,7 @@ impl PatchModule {
             } => slot < 8 && range(beats, 0.5, 16.0) && range(gain, 0.0, 2.0),
             BesselMembrane { base_hz, params } => range(base_hz, 22.0, 1800.0) && params.is_valid(),
             BeaterImpulse { base_hz, params } => range(base_hz, 24.0, 3200.0) && params.is_valid(),
+            DualAvOsc { params } => params.is_valid(),
             GenesisPcmDac { .. } | GenesisBoard { .. } | CrtSpeaker { .. } => true,
         }
     }
@@ -489,6 +495,7 @@ impl PatchModule {
             Self::OtisCapture { .. } => "OTCAP",
             Self::BesselMembrane { .. } => "BESSEL",
             Self::BeaterImpulse { .. } => "BEATER",
+            Self::DualAvOsc { .. } => "AVOSC",
         }
     }
 
@@ -520,6 +527,7 @@ impl PatchModule {
             Self::OtisCapture { .. } => "Otis Capture (Kit Looper)",
             Self::BesselMembrane { .. } => "Bessel Modal Membrane + Shell",
             Self::BeaterImpulse { .. } => "Beater-Algebra Transient Impulse",
+            Self::DualAvOsc { .. } => "Fischinger Chladni Dual A/V Osc",
         }
     }
 
@@ -539,6 +547,7 @@ impl PatchModule {
                 | Self::BbWheel { .. }
                 | Self::BbRoulette { .. }
                 | Self::BbNamagiri { .. }
+                | Self::DualAvOsc { .. }
         )
     }
 
@@ -679,6 +688,14 @@ impl PatchModule {
                 ("Algebra CV", SignalKind::Cv),
                 ("ByteBus", SignalKind::ByteBus),
             ],
+            Self::DualAvOsc { .. } => &[
+                ("Excite In", SignalKind::Audio),
+                ("V/Oct A", SignalKind::Cv),
+                ("V/Oct B", SignalKind::Cv),
+                ("Mode M/N", SignalKind::Cv),
+                ("Optic FB", SignalKind::Cv),
+                ("Field Bus", SignalKind::ByteBus),
+            ],
         }
     }
 
@@ -771,6 +788,13 @@ impl PatchModule {
             Self::BeaterImpulse { .. } => &[
                 ("Drum Out", SignalKind::Audio),
                 ("Click Spike", SignalKind::Audio),
+            ],
+            Self::DualAvOsc { .. } => &[
+                ("Chladni L/R", SignalKind::Audio),
+                ("Osc A", SignalKind::Audio),
+                ("Osc B", SignalKind::Audio),
+                ("Nodal CV", SignalKind::Cv),
+                ("Optic Byte", SignalKind::ByteBus),
             ],
         }
     }
@@ -1403,6 +1427,98 @@ impl PatchGraph {
         g.cables[5] = PatchCable { source: PatchSource::NodeOut { node_id: 2, port: 0 }, dest: PatchDest::NodeIn { node_id: 3, port: 3 } };
         g.cables[6] = PatchCable { source: PatchSource::NodeOut { node_id: 3, port: 0 }, dest: PatchDest::MasterAuxReturn };
         g.cable_count = 7;
+        g.compile();
+        g
+    }
+
+    /// Preset 6: `Chladni A/V Optical Feedback Loop` (`DualAvOsc -> ByteBus Reg -> Séance STFT Mask + Aux`).
+    pub fn preset_chladni_av_optical_loop() -> Self {
+        let mut g = Self::default();
+        g.aux_gain = 0.85;
+        g.nodes[0] = PatchNodeDef {
+            id: 1,
+            pos: [220.0, 90.0],
+            bypassed: false,
+            module: PatchModule::DualAvOsc {
+                params: DualAvOscPreset::ChladniSandLoop.params(),
+            },
+        };
+        g.nodes[1] = PatchNodeDef {
+            id: 2,
+            pos: [520.0, 270.0],
+            bypassed: false,
+            module: PatchModule::BbRegister {
+                seed: 0x5A,
+                source: ClockSource::Auto,
+                rate_hz: 8.0,
+            },
+        };
+        g.nodes[2] = PatchNodeDef {
+            id: 3,
+            pos: [520.0, 70.0],
+            bypassed: false,
+            module: PatchModule::Seance {
+                size: FftSize::S1024,
+                seed: 73,
+                mix: 0.65,
+                slots: [
+                    SeanceSlotConfig::Scramble {
+                        range_semitones: 2.0,
+                        hold_frames: 6,
+                        phase_diffuse: 0.22,
+                    },
+                    SeanceSlotConfig::Bridge {
+                        thresh_dbfs: -36.0,
+                        hyst_db: 5.0,
+                        slew_ms: 18.0,
+                    },
+                    SeanceSlotConfig::Off,
+                    SeanceSlotConfig::Off,
+                ],
+            },
+        };
+        g.node_count = 3;
+        g.cables[0] = PatchCable {
+            source: PatchSource::LaneAudio(0),
+            dest: PatchDest::NodeIn { node_id: 1, port: 0 },
+        };
+        g.cables[1] = PatchCable {
+            source: PatchSource::LanePitch(1),
+            dest: PatchDest::NodeIn { node_id: 1, port: 1 },
+        };
+        g.cables[2] = PatchCable {
+            source: PatchSource::LanePitch(2),
+            dest: PatchDest::NodeIn { node_id: 1, port: 2 },
+        };
+        g.cables[3] = PatchCable {
+            source: PatchSource::TrackerByteBus,
+            dest: PatchDest::NodeIn { node_id: 1, port: 5 },
+        };
+        g.cables[4] = PatchCable {
+            source: PatchSource::NodeOut { node_id: 1, port: 4 },
+            dest: PatchDest::NodeIn { node_id: 2, port: 0 },
+        };
+        g.cables[5] = PatchCable {
+            source: PatchSource::TransportClock,
+            dest: PatchDest::NodeIn { node_id: 2, port: 1 },
+        };
+        g.cables[6] = PatchCable {
+            source: PatchSource::NodeOut { node_id: 1, port: 0 },
+            dest: PatchDest::NodeIn { node_id: 3, port: 0 },
+        };
+        g.cables[7] = PatchCable {
+            source: PatchSource::NodeOut { node_id: 2, port: 0 },
+            dest: PatchDest::NodeIn { node_id: 3, port: 3 },
+        };
+        g.cables[8] = PatchCable {
+            source: PatchSource::NodeOut { node_id: 3, port: 0 },
+            dest: PatchDest::MasterAuxReturn,
+        };
+        g.cables[9] = PatchCable {
+            source: PatchSource::NodeOut { node_id: 2, port: 0 },
+            dest: PatchDest::LaneByteBus(1),
+        };
+        g.cable_count = 10;
         g.compile();
         g
     }

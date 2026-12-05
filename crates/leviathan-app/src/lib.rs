@@ -13,6 +13,7 @@ mod splice_ui;
 mod perc_ui;
 mod patch_studio_ui;
 mod patch_host;
+mod dual_av_osc_ui;
 mod export;
 mod export_ui;
 mod heavy;
@@ -2273,6 +2274,7 @@ impl eframe::App for LeviathanApp {
                 shader_route: self.instruments.shader_bus.route,
                 shader_rotation: self.instruments.shader_bus.rotation,
                 shader_latched_word: self.latest_shader.latched.map(|r| r.word),
+                chladni_shader_active: self.viewport.is_chladni_shader(),
                 scope: self.latest_scope,
             });
             let patch_actions = self.patch_studio_ui.show(
@@ -2284,6 +2286,9 @@ impl eframe::App for LeviathanApp {
             );
             if patch_actions.open_scene_deck {
                 self.deck = Deck::Scene;
+            }
+            if patch_actions.toggle_chladni_shader {
+                self.viewport.toggle_chladni_shader();
             }
             if let Some(route) = patch_actions.shader_route_update {
                 if route.lane != self.instruments.shader_bus.route.lane {

@@ -367,6 +367,114 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
 }
 "#;
 
+/// Built-in Chladni / Fischinger / HydraPy A/V ping-pong feedback WGSL shader.
+/// Audio waveform + 4-band spectrum (`audio_tex`) and ByteBus (`u.byte_mask`) drive
+/// dual standing-wave Chladni eigenmodes `(m, n)` with optical feedback advection.
+pub const CHLADNI_FEEDBACK_SHADER_WGSL: &str = r#"
+struct VisualUniforms {
+    beat: f32,
+    z_norm: f32,
+    roll_rad: f32,
+    feedback_norm: f32,
+    gate_energy: vec4<f32>,
+    pitch_norm: vec4<f32>,
+    byte_mask: u32,
+    frame_index: u32,
+    width: f32,
+    height: f32,
+};
+
+@group(0) @binding(0)
+var<uniform> u: VisualUniforms;
+@group(0) @binding(1)
+var prev_tex: texture_2d<f32>;
+@group(0) @binding(2)
+var prev_sampler: sampler;
+@group(1) @binding(0)
+var audio_tex: texture_2d<f32>;
+
+struct VertexOut {
+    @builtin(position) pos: vec4<f32>,
+    @location(0) uv: vec2<f32>,
+};
+
+@vertex
+fn vs_main(@builtin(vertex_index) idx: u32) -> VertexOut {
+    var out: VertexOut;
+    let x = f32((idx << 1u) & 2u);
+    let y = f32(idx & 2u);
+    out.pos = vec4<f32>(x * 2.0 - 1.0, 1.0 - y * 2.0, 0.0, 1.0);
+    out.uv = vec2<f32>(x, y);
+    return out;
+}
+
+@fragment
+fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
+    let pi = 3.14159265;
+    let aspect = u.width / max(u.height, 1.0);
+    let p0 = (in.uv * 2.0 - vec2<f32>(1.0, 1.0)) * vec2<f32>(aspect, 1.0);
+
+    let wave_x = textureSample(audio_tex, prev_sampler, vec2<f32>(in.uv.x, 0.25));
+    let wave_y = textureSample(audio_tex, prev_sampler, vec2<f32>(in.uv.y, 0.25));
+    let spec = textureSample(audio_tex, prev_sampler, vec2<f32>(in.uv.x, 0.75));
+    let wl = (wave_x.r - 0.5) * 2.0;
+    let wr = (wave_y.g - 0.5) * 2.0;
+
+    let byte_lo = f32(u.byte_mask & 15u) / 15.0;
+    let byte_hi = f32((u.byte_mask >> 4u) & 15u) / 15.0;
+
+    let rot = u.roll_rad + 0.18 * sin(u.beat * 1.5707963) + 0.35 * (byte_hi - 0.5);
+    let c = cos(rot);
+    let s = sin(rot);
+    let zoom = 1.22 - 0.45 * u.z_norm + 0.14 * spec.g;
+    let p = vec2<f32>(p0.x * c - p0.y * s, p0.x * s + p0.y * c) * zoom;
+
+    // Dual A/V Chladni standing-wave mode numbers (m, n) modulated by pitch, audio, & ByteBus
+    let m = 2.0 + 4.0 * byte_lo + 1.8 * spec.g + 0.5 * u.pitch_norm.x;
+    let n = 3.0 + 5.0 * byte_hi + 2.2 * spec.b + 0.5 * u.pitch_norm.y;
+    let phi_a = u.beat * 1.5707963 + wl * 0.65;
+    let phi_b = u.beat * 1.0471975 + wr * 0.65;
+
+    let chladni = cos(m * pi * p.x + phi_a) * cos(n * pi * p.y + phi_b)
+                - cos(n * pi * p.x + phi_b) * cos(m * pi * p.y + phi_a);
+
+    // Polar interference ring (HydraPy spatial grating blend)
+    let r = length(p);
+    let ang = atan2(p.y, p.x);
+    let polar = cos((m + 1.0) * pi * r - phi_a) * cos(floor(n) * ang + phi_b);
+    let field = mix(chladni * 0.5, polar, 0.28 + 0.25 * u.gate_energy.y);
+
+    // Razor-sharp glowing sand lines along nodal zeros (field ~= 0) over obsidian plate
+    let sand = exp(-34.0 * field * field);
+    let halo = exp(-6.5 * field * field);
+
+    // Subtle stereo optical trace crossing the Chladni plate
+    let trace_d = abs((in.uv.y - 0.5) + wl * 0.26);
+    let trace = smoothstep(0.011, 0.002, trace_d) * (0.22 + 0.68 * spec.a);
+
+    let excite = vec3<f32>(
+        0.02 + 0.92 * sand * (0.72 + 0.28 * spec.g) + 0.16 * halo * u.gate_energy.x + 0.18 * trace,
+        0.03 + 0.72 * sand * (0.65 + 0.35 * spec.b) + 0.28 * halo * (0.35 + 0.65 * byte_lo) + 0.55 * trace,
+        0.05 + 0.38 * sand + 0.42 * halo * (0.35 + 0.65 * spec.a) + 0.38 * trace
+    );
+
+    // TouchDesigner-style optical feedback warp advected by the Chladni gradient
+    let warp_a = 0.022 * sin(u.beat * 0.785398) + 0.018 * field;
+    let wc = cos(warp_a);
+    let ws = sin(warp_a);
+    let cen = in.uv - vec2<f32>(0.5, 0.5);
+    let adv_uv = vec2<f32>(cen.x * wc - cen.y * ws, cen.x * ws + cen.y * wc)
+        * (0.986 - 0.028 * spec.g)
+        + vec2<f32>(0.5, 0.5);
+    let prev_rgb = textureSample(prev_tex, prev_sampler, adv_uv).rgb;
+    let prism = vec3<f32>(prev_rgb.r * 0.84, prev_rgb.g * 0.87, prev_rgb.b * 0.93);
+
+    let fb = clamp(max(u.feedback_norm, 0.38), 0.0, 0.88);
+    let out_rgb = mix(excite, prism, fb * 0.68) + sand * vec3<f32>(0.22, 0.14, 0.02);
+    return vec4<f32>(clamp(out_rgb, vec3<f32>(0.0), vec3<f32>(1.0)), 1.0);
+}
+"#;
+
 /// Documented starter `.wgsl` shader template exported by `"Export Starter .wgsl"` for live-coding.
 pub const STARTER_SHADER_TEMPLATE_WGSL: &str = r#"// Leviathan Custom Ping-Pong Feedback Shader Starter (.wgsl)
 // BSD-3-Clause — Edit `fs_main` while Leviathan watches this file to live-reload!
@@ -734,6 +842,8 @@ mod tests {
             }
         "#;
         validate_wgsl_contract(t10_only).expect("T10 @group(0)-only shader must remain valid");
+        validate_wgsl_contract(CHLADNI_FEEDBACK_SHADER_WGSL)
+            .expect("Built-in CHLADNI_FEEDBACK_SHADER_WGSL must pass contract");
 
         for marker in [
             "struct VisualUniforms",
