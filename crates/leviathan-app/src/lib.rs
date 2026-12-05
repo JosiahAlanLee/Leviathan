@@ -228,6 +228,7 @@ struct LeviathanApp {
     inspector_drag_recorded: bool,
     deck: Deck,
     edit_lane_patch: bool,
+    preview_edits: bool,
     follow_playback: bool,
     followed_row: Option<(usize, usize)>,
     playing: bool,
@@ -383,6 +384,7 @@ impl LeviathanApp {
             inspector_drag_recorded: false,
             deck: Deck::default(),
             edit_lane_patch: false,
+            preview_edits: true,
             follow_playback: false,
             followed_row: None,
             playing: false,
@@ -490,6 +492,7 @@ impl LeviathanApp {
                 self.audio = AudioControl::new(cmd_tx);
                 self.tel_rx = tel_rx;
                 self.capture_port = capture_port;
+                self.rack_panel.timing = None;
                 self.offline_player = None;
                 self.offline_clock = None;
                 self.playing = false;
@@ -613,11 +616,7 @@ impl LeviathanApp {
             row: update.row,
             cell: update.cell,
         });
-        // The worker checks the actual transport state at the callback boundary.
-        self.send_audio(AudioCommand::PreviewStep {
-            lane: update.lane,
-            cell: update.cell,
-        });
+        self.preview_entered_note(update.lane, update.cell);
     }
 
     #[cfg(any(target_os = "android", test))]
@@ -1202,7 +1201,7 @@ impl LeviathanApp {
             if self.capture_port.busy() { self.capture_kit_slot } else { selected },
         ) {
             Some(rack_ui::CaptureAction::Arm(source, beats)) => {
-                if self.capture_port.request(self.project_generation, source, beats) {
+                if self.capture_port.request(self.project_generation, source, beats, self.rack_panel.timing) {
                     self.capture_kit_slot = selected;
                     self.rack_panel.status = "";
                     self.rack_panel.stage = capture::Stage::Armed;
@@ -1237,7 +1236,7 @@ impl LeviathanApp {
                 if let Some(take) = &self.instruments.take {
                     match self.instruments.kit.capture_into(self.kit_ui.slot, take) {
                         Ok(()) => {
-                            self.kit_ui.status = "Capture copied into slot".into();
+                            self.kit_ui.status = "Take copied into slot as mono (L + R) / 2".into();
                             self.publish_kit();
                         }
                         Err(error) => self.kit_ui.status = error,
@@ -1441,9 +1440,29 @@ impl LeviathanApp {
         self.cursor.select(lane, next_row, SubColumn::Note, false);
         self.cursor.moved_this_frame = true;
         self.send_audio(AudioCommand::SetCell { pattern, lane, row, cell });
-        #[cfg(target_os = "android")]
-        self.send_audio(AudioCommand::PreviewStep { lane, cell });
+        self.preview_entered_note(lane, cell);
         Ok(())
+    }
+
+    fn preview_entered_note(&mut self, lane: usize, cell: NoteCell) {
+        if self.preview_edits && !self.playing && self.offline_player.is_none() {
+            // The worker also checks transport state when it receives this command.
+            self.send_audio(AudioCommand::PreviewStep { lane, cell });
+        }
+    }
+
+    fn can_audition_step(&self) -> bool {
+        let pattern = &self.patterns[self.selected_pattern];
+        let cell = pattern.lanes[self.cursor.lane][self.cursor.row];
+        !self.playing && self.offline_player.is_none()
+            && self.cursor.row < pattern.length && cell.active && !cell.air
+    }
+
+    fn audition_selected_step(&mut self) {
+        if self.can_audition_step() {
+            let cell = self.patterns[self.selected_pattern].lanes[self.cursor.lane][self.cursor.row];
+            self.send_audio(AudioCommand::PreviewStep { lane: self.cursor.lane, cell });
+        }
     }
 
     fn publish_kit(&mut self) {
@@ -1753,6 +1772,7 @@ impl LeviathanApp {
         self.capture_kit_slot = None;
         self.rack_panel.stage = capture::Stage::Idle;
         self.rack_panel.beats_left = None;
+        self.rack_panel.timing = None;
         self.rack_panel.routing_error = false;
         self.routed_byte = None;
         self.latest_shader = shader_bus::Status::default();
@@ -1861,6 +1881,7 @@ impl eframe::App for LeviathanApp {
                 self.latest_song = telemetry.song;
                 self.rack_panel.stage = telemetry.capture_stage;
                 self.rack_panel.beats_left = telemetry.capture_beats_left;
+                self.rack_panel.timing = telemetry.capture_timing;
                 self.transport_position = telemetry.transport_position;
                 self.routed_byte = telemetry.routed_byte;
                 self.latest_shader = telemetry.shader;
@@ -1915,6 +1936,8 @@ impl eframe::App for LeviathanApp {
                 }
                 Outcome::Cancelled => "Capture canceled",
                 Outcome::Full => "Capture exceeded 192,000 frames",
+                Outcome::CapacityChanged => "Tempo changed: capture no longer fits; previous target kept",
+                Outcome::TimingChanged => "Audio timing changed or became unavailable; previous target kept",
             };
         }
         self.rework.poll(ctx, self.project_generation, &self.instruments);
@@ -2091,6 +2114,15 @@ impl eframe::App for LeviathanApp {
                         row: upd.row,
                         cell: upd.cell,
                     });
+                }
+                PatternSync::NoteEntry(upd) => {
+                    self.send_audio(AudioCommand::SetCell {
+                        pattern: selected,
+                        lane: upd.lane,
+                        row: upd.row,
+                        cell: upd.cell,
+                    });
+                    self.preview_entered_note(upd.lane, upd.cell);
                 }
                 PatternSync::FullPattern => self.push_full_pattern(selected),
                 PatternSync::Undo => self.step_history(selected, false),
@@ -2540,6 +2572,16 @@ impl eframe::App for LeviathanApp {
                     ui.separator();
                     ui.checkbox(&mut self.follow_playback, "Follow")
                         .on_hover_text("Follow playback: show the playing pattern and keep its row visible.");
+                    if !touch_layout {
+                        ui.checkbox(&mut self.preview_edits, "Preview edits")
+                            .on_hover_text("Audition each entered note while paused. Playback, deletes, velocity edits and pasted blocks do not audition.");
+                        if ui.add_enabled(!modal_open && self.can_audition_step(), egui::Button::new("Audition step"))
+                            .on_hover_text("Hear the selected active note while paused without changing it or moving the cursor.")
+                            .clicked()
+                        {
+                            self.audition_selected_step();
+                        }
+                    }
                     ui.label(
                         egui::RichText::new(format!("Oct {} · Step {}", self.cursor.base_octave, self.cursor.edit_step))
                             .monospace()
@@ -3346,6 +3388,125 @@ mod tests {
             pattern: 0, lane: 2, row: 11, cell,
         }) if cell == edited));
         assert!(matches!(rx.pop(), Ok(AudioCommand::PreviewStep {lane: 2, cell}) if cell == edited));
+    }
+
+    #[test]
+    fn desktop_note_entry_previews_once_and_other_edits_stay_silent() {
+        for passes in [1, 2] {
+            let ctx = egui::Context::default();
+            ctx.options_mut(|options| options.max_passes = std::num::NonZeroUsize::new(passes).unwrap());
+            let mut app = offline_app(&ctx);
+            let (tx, mut rx) = rtrb::RingBuffer::new(64);
+            app.audio = AudioControl::new(tx);
+            app.offline_player = None;
+            app.deck = Deck::Grid;
+            app.patterns[0] = Pattern::default();
+            app.cursor.select(2, 3, SubColumn::Note, false);
+            frame(&ctx, &mut app, Vec::new());
+            while rx.pop().is_ok() {}
+
+            frame(&ctx, &mut app, tap(Key::Q, Modifiers::NONE));
+            let cell = app.patterns[0].lanes[2][3];
+            assert_eq!(cell.midi, 72);
+            assert_eq!(app.cursor.row, 4);
+            let commands: Vec<_> = std::iter::from_fn(|| rx.pop().ok()).collect();
+            let writes: Vec<_> = commands.iter().enumerate().filter(|(_, command)| matches!(command,
+                AudioCommand::SetCell { pattern: 0, lane: 2, row: 3, cell: edited } if *edited == cell)).collect();
+            let previews: Vec<_> = commands.iter().enumerate().filter(|(_, command)| matches!(command,
+                AudioCommand::PreviewStep { lane: 2, cell: heard } if *heard == cell)).collect();
+            assert_eq!(writes.len(), 1);
+            assert_eq!(previews.len(), 1);
+            assert!(writes[0].0 < previews[0].0, "the edited lock/note is sent before audition");
+
+            for (column, key, modifiers) in [
+                (SubColumn::Note, Key::Delete, Modifiers::NONE),
+                (SubColumn::Note, Key::Delete, Modifiers::SHIFT),
+                (SubColumn::Note, Key::Backspace, Modifiers::NONE),
+                (SubColumn::Note, Key::Backtick, Modifiers::NONE),
+                (SubColumn::Note, Key::Enter, Modifiers::NONE),
+                (SubColumn::Velocity, Key::Num6, Modifiers::NONE),
+                (SubColumn::Note, Key::ArrowUp, Modifiers::CTRL),
+            ] {
+                app.cursor.select(2, 3, column, false);
+                frame(&ctx, &mut app, tap(key, modifiers));
+                assert!(!std::iter::from_fn(|| rx.pop().ok()).any(|command|
+                    matches!(command, AudioCommand::PreviewStep { .. })), "{key:?} must not audition");
+            }
+            let text = app.cursor.copy_selection(&app.patterns[0]).unwrap();
+            frame(&ctx, &mut app, vec![Event::Paste(text)]);
+            assert!(!std::iter::from_fn(|| rx.pop().ok()).any(|command|
+                matches!(command, AudioCommand::PreviewStep { .. })));
+
+            click_text(&ctx, &mut app, "Preview edits");
+            assert!(!app.preview_edits);
+            tracker_focus::acquire(&ctx);
+            frame(&ctx, &mut app, tap(Key::Q, Modifiers::NONE));
+            assert!(!std::iter::from_fn(|| rx.pop().ok()).any(|command|
+                matches!(command, AudioCommand::PreviewStep { .. })));
+            app.preview_edits = true;
+            app.playing = true;
+            frame(&ctx, &mut app, tap(Key::W, Modifiers::NONE));
+            assert!(!std::iter::from_fn(|| rx.pop().ok()).any(|command|
+                matches!(command, AudioCommand::PreviewStep { .. })), "running entry must not double trigger");
+        }
+    }
+
+    #[test]
+    fn selected_step_audition_does_not_edit_or_move_the_cursor() {
+        let ctx = egui::Context::default();
+        let mut app = offline_app(&ctx);
+        let (tx, mut rx) = rtrb::RingBuffer::new(64);
+        app.audio = AudioControl::new(tx);
+        app.offline_player = None;
+        app.preview_edits = false;
+        app.cursor.select(2, 3, SubColumn::Note, false);
+        let cell = NoteCell { active: true, midi: 72, velocity: 91, ..NoteCell::default() };
+        app.patterns[0].lanes[2][3] = cell;
+        frame(&ctx, &mut app, Vec::new());
+        while rx.pop().is_ok() {}
+        let before = app.patterns[0].clone();
+        let undo = app.histories[0].undo_len();
+        click_text(&ctx, &mut app, "Audition step");
+        let commands: Vec<_> = std::iter::from_fn(|| rx.pop().ok()).collect();
+        assert_eq!(commands.iter().filter(|command| matches!(command,
+            AudioCommand::PreviewStep { lane: 2, cell: heard } if *heard == cell)).count(), 1);
+        assert!(!commands.iter().any(|command| matches!(command, AudioCommand::SetCell { .. } | AudioCommand::SetPattern { .. })));
+        assert_eq!(app.patterns[0].lanes, before.lanes);
+        assert_eq!((app.cursor.lane, app.cursor.row), (2, 3));
+        assert_eq!(app.histories[0].undo_len(), undo);
+        app.playing = true;
+        assert!(!app.can_audition_step());
+        app.playing = false;
+        app.patterns[0].lanes[2][3].air = true;
+        assert!(!app.can_audition_step());
+    }
+
+    #[test]
+    fn failed_capture_keeps_stereo_take_and_kit_destination_unchanged() {
+        for destination in [None, Some(2)] {
+            for changed in [capture::Timing::new(48_000, 60.0), None, capture::Timing::new(96_000, 120.0)] {
+                let ctx = egui::Context::default();
+                let mut app = offline_app(&ctx);
+                let old_take = Take::new(48_000, vec![[2000, -6000]; 2]).unwrap();
+                let old_slot = kit::KitSample::new("Keep".into(), 48_000, vec![100, 200]).unwrap();
+                app.instruments.take = Some(old_take.clone());
+                app.instruments.kit.samples[2] = Some(old_slot.clone());
+                app.capture_kit_slot = destination;
+                let (port, mut recorder) = Recorder::channel();
+                app.capture_port = port;
+                let timing = capture::Timing::new(48_000, 120.0);
+                assert!(app.capture_port.request(app.project_generation, leviathan_dsp::CaptureTap::Bend, 8, timing));
+                recorder.arm(app.project_generation);
+                assert!(recorder.tap(0.0, None, true, timing).is_some());
+                recorder.push([0.5, 0.25]);
+                assert!(recorder.tap(0.25, None, true, changed).is_none());
+                frame(&ctx, &mut app, Vec::new());
+                assert!(!app.capture_port.busy());
+                assert!(app.rack_panel.status.contains("previous target kept"));
+                assert!(Arc::ptr_eq(app.instruments.take.as_ref().unwrap(), &old_take));
+                assert!(Arc::ptr_eq(app.instruments.kit.samples[2].as_ref().unwrap(), &old_slot));
+            }
+        }
     }
 
     #[test]

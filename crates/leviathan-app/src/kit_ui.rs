@@ -223,9 +223,13 @@ impl KitUi {
                     self.apply(Ok(()), &mut edits, "Slot cleared");
                 }
                 edits.use_capture = ui
-                    .add_enabled(has_take, egui::Button::new("Copy capture"))
+                    .add_enabled(has_take, egui::Button::new("Copy take as mono"))
+                    .on_hover_text("Copy the stereo take into this OtisKit slot using (L + R) / 2. Replaces this slot; leaves the stereo take unchanged.")
                     .clicked();
             });
+            if has_take {
+                ui.small("Copy take → this slot: mono (L + R) / 2; stereo take stays unchanged.");
+            }
         });
         if !self.status.is_empty() {
             ui.small(&self.status);

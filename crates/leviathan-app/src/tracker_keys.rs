@@ -105,6 +105,7 @@ pub struct CellUpdate {
 pub enum PatternSync {
     None,
     Single(CellUpdate),
+    NoteEntry(CellUpdate),
     FullPattern,
     Undo,
     Redo,
@@ -763,7 +764,7 @@ impl TrackerCursor {
                     for &(k, _) in PIANO_BINDINGS.iter().chain(UPPER_EXT_BINDINGS.iter()) {
                         if i.consume_key(Modifiers::NONE, k) {
                             if let Some(midi) = midi_for_piano_key(k, self.base_octave) {
-                                sync = PatternSync::Single(
+                                sync = PatternSync::NoteEntry(
                                     self.enter_note(pattern, history, midi, None),
                                 );
                             }
@@ -844,7 +845,7 @@ mod tests {
         let mut history = EditHistory::default();
         for row in (0..32).step_by(4) {
             let (sync, _) = input(&mut cursor, &mut pattern, &mut history, vec![key(Key::Z, Modifiers::NONE)]);
-            assert!(matches!(sync, PatternSync::Single(update) if update.row == row));
+            assert!(matches!(sync, PatternSync::NoteEntry(update) if update.row == row));
         }
         assert_eq!(cursor.row, 0);
         assert_eq!(&pattern.lanes[0][32..], hidden.as_slice());

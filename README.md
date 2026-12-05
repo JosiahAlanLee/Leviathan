@@ -40,6 +40,8 @@ Click a tracker cell to give the grid keyboard focus. `Tab` / `Shift+Tab` move b
 
 Navigation, note entry, selection and block edits honor **Rows**, the pattern's active length. Reducing **Rows** preserves the inactive cells; increase it again to select and edit those cells.
 
+**Preview edits** auditions explicitly entered notes while paused (on by default). Deletes, velocity changes, paste and running playback do not trigger previews. **Audition step** hears the selected active note without editing it or moving the cursor. See [entry and capture workflow](docs/FLOW_ENTRY_CAPTURE.md).
+
 Copy and Cut write a versioned Leviathan tracker block to the system clipboard. Keyboard Paste accepts valid tracker blocks and ignores unrelated text. The toolbar's **Paste** button continues to use the last block copied within the app.
 
 ## Projects, Pattern Chains & Offline WAV Export
@@ -90,7 +92,8 @@ Copy the exported folder into `src/nr_score_pd/<score_name>/` in UZDoom (adding 
 
 ## Capture, Sample Processing & ByteBus
 
-- In **Samples** (F5), open **Capture sample** to record a lane after mute, level and pan, or the BEND return before the master limiter. Choose a duration and click **Arm capture**. Recording starts on a transport beat and fills one stereo project slot of up to 192,000 frames (four seconds at 48 kHz).
+- In **Samples** (F5), open **Capture sample** to record a lane after mute, level and pan, or the BEND return before the master limiter. The panel compares requested seconds with the 192,000-frame capacity at the audio device's actual rate and tempo; **Arm capture** is available only when the request fits. Recording still starts on a transport beat. If a later tempo change makes it too long, capture stops and keeps the previous target.
+- The capture target is explicit: **Stereo take** preserves left and right, while an **OtisKit slot** averages them to mono as `(L + R) / 2`. **Copy take as mono** makes the same conversion into the selected kit slot and leaves the stereo take unchanged. Replacing a target requires a complete successful capture or copy.
 - In **Routing** (F4), set the selected lane to **Capture sample**. **SMPL** plays the take at its original pitch and rate on C4. **Start**, **End**, and **Sustain loop** set the playback region. A sounding note retains its take and region when a new capture becomes available.
 - **OTIS** and **OT2** treat the trimmed region as fixed-length frames. Set **samples per frame**, then scan them with **FramePos** or enable **Clock OTIS frames from ByteBus**. **VAST** takes a gated capture sample or a continuous signal from another lane's dry mixer tap. These processors fold stereo input to mono.
 - **Register → Lookup → BBUS** clocks the tracker word through a shared register at ByteBus clock edges. Set the reset seed and choose Identity, Invert, Square or Fold. The clocked output can also select OTIS frames independently of BBUS. Captures and routing save with the project and render in WAV and stem exports.
