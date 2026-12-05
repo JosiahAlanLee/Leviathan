@@ -85,6 +85,12 @@ pub struct ExportRequest {
     pub destination: PathBuf,
 }
 
+#[cfg(not(target_os = "android"))]
+pub(crate) fn estimate_duration_seconds(project: &Project, settings: ExportSettings) -> Option<f64> {
+    let plan = RenderPlan::new(project, settings).ok()?;
+    Some(plan.frames as f64 / f64::from(settings.sample_rate.max(1)))
+}
+
 #[derive(Clone, Copy)]
 struct RenderPlan {
     settings: ExportSettings,

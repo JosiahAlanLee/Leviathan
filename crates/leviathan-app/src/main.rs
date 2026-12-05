@@ -1,12 +1,9 @@
 #[cfg(not(target_os = "android"))]
 fn main() -> eframe::Result<()> {
-    match leviathan_app::try_run_cli(std::env::args().skip(1)) {
-        Ok(true) => Ok(()),
-        Ok(false) => leviathan_app::run_desktop(),
-        Err(message) => {
-            eprintln!("leviathan-app: {message}");
-            std::process::exit(2);
-        }
+    match leviathan_app::run_cli_main(std::env::args().skip(1)) {
+        leviathan_app::CliOutcome::LaunchGui => leviathan_app::run_desktop(),
+        leviathan_app::CliOutcome::Exit(0) => Ok(()),
+        leviathan_app::CliOutcome::Exit(code) => std::process::exit(code),
     }
 }
 

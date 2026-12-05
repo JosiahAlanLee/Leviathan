@@ -38,6 +38,11 @@ mod master_ui;
 mod midi;
 mod mixer_ui;
 mod morph_ui;
+mod control_lanes_ui;
+#[cfg(not(target_os = "android"))]
+mod cli_parity;
+#[cfg(not(target_os = "android"))]
+pub use cli_parity::CliOutcome;
 mod param_ui;
 mod pcm;
 mod project;
@@ -283,6 +288,7 @@ struct LeviathanApp {
     perc_ui: perc_ui::PercUi,
     patch_studio_ui: patch_studio_ui::PatchStudioUi,
     morph_ui: morph_ui::MorphUiState,
+    control_lanes_ui: control_lanes_ui::ControlLanesUiState,
     effective_morph: f32,
     latest_patch_tel: leviathan_dsp::patchbay::PatchTelemetry,
     capture_port: CapturePort,
@@ -457,6 +463,7 @@ impl LeviathanApp {
             perc_ui: perc_ui::PercUi::default(),
             patch_studio_ui: patch_studio_ui::PatchStudioUi::default(),
             morph_ui: morph_ui::MorphUiState::default(),
+            control_lanes_ui: control_lanes_ui::ControlLanesUiState::default(),
             effective_morph: 0.0,
             latest_patch_tel: Default::default(),
             capture_port,
@@ -2546,6 +2553,8 @@ impl eframe::App for LeviathanApp {
                             b: self.instruments.performance_morph.active_b,
                         });
                     }
+                    self.control_lanes_ui
+                        .draw_toolbar_button(ui, &self.patterns[selected]);
                     ui.separator();
                     let arrangement = session_ui::draw_pattern_bar_inline(
                         ui,
@@ -2783,6 +2792,18 @@ impl eframe::App for LeviathanApp {
                 self.send_audio(AudioCommand::SetMorphMidiCc(
                     self.instruments.performance_morph.midi_cc,
                 ));
+            }
+        }
+
+        if self.control_lanes_ui.open {
+            let sel_pat = self.selected_pattern;
+            if self.control_lanes_ui.draw_window(
+                ctx,
+                sel_pat,
+                &mut self.patterns[sel_pat],
+                &self.lane_patches,
+            ) {
+                self.push_full_pattern(sel_pat);
             }
         }
 
@@ -3090,18 +3111,87 @@ impl eframe::App for LeviathanApp {
 const CLI_USAGE: &str = "\
 Usage:
   leviathan-app
+  leviathan-app --catalog [--compact | --pretty] [--section <machines|params|controls|fx|morph|optical|enums|limits|quirks>]
+  leviathan-app --validate <project.leviathan.json> [--json]
+  leviathan-app --inspect <project.leviathan.json> [--pretty | --summary]
+  leviathan-app --render-wav <project.leviathan.json> <out.wav|out_dir> [--chain] [--loops <n>] [--tail <sec>] [--end-fade <sec>] [--rate <hz>] [--float32|--pcm16] [--stems] [--stats-json <path>]
   leviathan-app --export-heavy <project.leviathan.json | --starter> <out_dir> [options]
-  leviathan-app --render-wav <project.leviathan.json> <out.wav> [--chain] [--loops <n>] [--tail <sec>] [--end-fade <sec>]
 
 Options:
   --chain               Export the project's song chain instead of a single pattern
   --end-fade <sec>      Fade the end of WAV audio, within its existing length (0 = off)
+  --rate <hz>           Output WAV sample rate in Hz (default: 48000)
+  --float32 / --pcm16   Output WAV encoding (default: pcm16; float32 for MERT/LUFS analysis)
+  --stems               Export per-lane WAVs + master.wav + bend.wav into <out_dir>
+  --stats-json <path>   Write peak/RMS dBFS, DC offset, and clip count JSON after WAV render
   --pattern <index>     Select pattern index (decimal or 0x hex) for pattern export
   --name <score_name>   Score identifier (default: derived from output folder or project)
   --compile-c           Invoke hvcc (-g c) to emit C/C++ sources under <out_dir>/heavy/c
   --hvcc <path>         Explicit path to the hvcc executable (implies --compile-c)
   --fill                Evaluate baseline transport with FILL active
   -h, --help            Print this usage summary";
+
+#[cfg(not(target_os = "android"))]
+pub fn run_cli_main<I: IntoIterator<Item = String>>(args: I) -> cli_parity::CliOutcome {
+    let args: Vec<String> = args.into_iter().collect();
+    if args.is_empty() {
+        return cli_parity::CliOutcome::LaunchGui;
+    }
+    if args[0] == "--validate" {
+        return run_validate_cli(&args[1..]);
+    }
+    match try_run_cli(args) {
+        Ok(true) => cli_parity::CliOutcome::Exit(0),
+        Ok(false) => cli_parity::CliOutcome::LaunchGui,
+        Err(message) => {
+            eprintln!("leviathan-app: {message}");
+            cli_parity::CliOutcome::Exit(2)
+        }
+    }
+}
+
+#[cfg(not(target_os = "android"))]
+fn run_validate_cli(rest: &[String]) -> cli_parity::CliOutcome {
+    if rest.is_empty() {
+        eprintln!("leviathan-app: --validate requires <project.leviathan.json>\n\n{CLI_USAGE}");
+        return cli_parity::CliOutcome::Exit(2);
+    }
+    let path = std::path::Path::new(&rest[0]);
+    let mut as_json = false;
+    for flag in &rest[1..] {
+        match flag.as_str() {
+            "--json" => as_json = true,
+            other => {
+                eprintln!("leviathan-app: Unknown --validate flag {other:?}\n\n{CLI_USAGE}");
+                return cli_parity::CliOutcome::Exit(2);
+            }
+        }
+    }
+    match cli_parity::validate_project_file(path) {
+        Ok(report) => {
+            if as_json {
+                println!("{}", serde_json::to_string(&report).unwrap_or_default());
+            } else if report.ok {
+                for w in &report.warnings {
+                    println!("WARN {}: {}", w.path, w.message);
+                }
+                println!("OK ({} warnings)", report.warnings.len());
+            } else {
+                for e in &report.errors {
+                    println!("ERROR {}: {}", e.path, e.message);
+                }
+                for w in &report.warnings {
+                    println!("WARN {}: {}", w.path, w.message);
+                }
+            }
+            cli_parity::CliOutcome::Exit(if report.ok { 0 } else { 1 })
+        }
+        Err(err) => {
+            eprintln!("leviathan-app: {err}");
+            cli_parity::CliOutcome::Exit(2)
+        }
+    }
+}
 
 #[cfg(not(target_os = "android"))]
 pub fn try_run_cli<I: IntoIterator<Item = String>>(args: I) -> Result<bool, String> {
@@ -3113,6 +3203,68 @@ pub fn try_run_cli<I: IntoIterator<Item = String>>(args: I) -> Result<bool, Stri
         println!("{CLI_USAGE}");
         return Ok(true);
     }
+    if args[0] == "--catalog" {
+        let mut pretty = false;
+        let mut section: Option<&str> = None;
+        let mut idx = 1;
+        while idx < args.len() {
+            match args[idx].as_str() {
+                "--compact" => { pretty = false; idx += 1; }
+                "--pretty" => { pretty = true; idx += 1; }
+                "--section" => {
+                    let val = args.get(idx + 1).ok_or_else(|| "--section requires a section name".to_string())?;
+                    section = Some(val.as_str());
+                    idx += 2;
+                }
+                other => return Err(format!("Unknown --catalog flag {other:?}\n\n{CLI_USAGE}")),
+            }
+        }
+        let catalog = cli_parity::build_catalog(section)?;
+        let text = if pretty {
+            serde_json::to_string_pretty(&catalog)
+        } else {
+            serde_json::to_string(&catalog)
+        }
+        .map_err(|e| e.to_string())?;
+        println!("{text}");
+        return Ok(true);
+    }
+    if args[0] == "--inspect" {
+        if args.len() < 2 {
+            return Err(format!("--inspect requires <project.leviathan.json>\n\n{CLI_USAGE}"));
+        }
+        let path = std::path::Path::new(&args[1]);
+        let mut pretty = false;
+        let mut summary = false;
+        for flag in &args[2..] {
+            match flag.as_str() {
+                "--pretty" => pretty = true,
+                "--summary" => summary = true,
+                other => return Err(format!("Unknown --inspect flag {other:?}\n\n{CLI_USAGE}")),
+            }
+        }
+        let proj = project::load(path)?;
+        let inspected = cli_parity::inspect_project(&proj);
+        if summary {
+            print!("{}", cli_parity::format_inspect_summary(&inspected));
+        } else {
+            let text = if pretty {
+                serde_json::to_string_pretty(&inspected)
+            } else {
+                serde_json::to_string(&inspected)
+            }
+            .map_err(|e| e.to_string())?;
+            println!("{text}");
+        }
+        return Ok(true);
+    }
+    if args[0] == "--validate" {
+        match run_validate_cli(&args[1..]) {
+            cli_parity::CliOutcome::Exit(0) => return Ok(true),
+            cli_parity::CliOutcome::Exit(_) => return Err("Project validation failed".into()),
+            cli_parity::CliOutcome::LaunchGui => return Ok(false),
+        }
+    }
     if args[0] == "--render-wav" {
         if args.len() < 3 {
             return Err(format!("--render-wav requires <project.leviathan.json> and <out.wav>\n\n{CLI_USAGE}"));
@@ -3120,11 +3272,16 @@ pub fn try_run_cli<I: IntoIterator<Item = String>>(args: I) -> Result<bool, Stri
         let proj_path = std::path::Path::new(&args[1]);
         let out_path = std::path::PathBuf::from(&args[2]);
         let mut settings = export::ExportSettings::default();
+        let mut stats_json: Option<std::path::PathBuf> = None;
         let mut idx = 3;
         while idx < args.len() {
             match args[idx].as_str() {
                 "--chain" => {
                     settings.source = export::ExportSource::Chain;
+                    idx += 1;
+                }
+                "--stems" => {
+                    settings.stems = true;
                     idx += 1;
                 }
                 "--loops" => {
@@ -3142,6 +3299,20 @@ pub fn try_run_cli<I: IntoIterator<Item = String>>(args: I) -> Result<bool, Stri
                     settings.end_fade_seconds = val.parse::<f64>().map_err(|_| format!("Invalid --end-fade {val:?}"))?;
                     idx += 2;
                 }
+                "--rate" => {
+                    let val = args.get(idx + 1).ok_or_else(|| "--rate requires Hz".to_string())?;
+                    settings.sample_rate = val.parse::<u32>().map_err(|_| format!("Invalid --rate {val:?}"))?;
+                    idx += 2;
+                }
+                "--stats-json" => {
+                    let val = args.get(idx + 1).ok_or_else(|| "--stats-json requires a file path".to_string())?;
+                    stats_json = Some(std::path::PathBuf::from(val));
+                    idx += 2;
+                }
+                flag if cli_parity::parse_render_wav_encoding(flag).is_some() => {
+                    settings.encoding = cli_parity::parse_render_wav_encoding(flag).unwrap();
+                    idx += 1;
+                }
                 other => return Err(format!("Unknown --render-wav flag {other:?}\n\n{CLI_USAGE}")),
             }
         }
@@ -3156,6 +3327,17 @@ pub fn try_run_cli<I: IntoIterator<Item = String>>(args: I) -> Result<bool, Stri
         )
         .map_err(|e| format!("WAV export setup failed: {e}"))?;
         let written = job.finish().map_err(|e| format!("WAV export failed: {e}"))?;
+        if let Some(stats_path) = stats_json {
+            let master_wav = if settings.stems {
+                written.join("master.wav")
+            } else {
+                written.clone()
+            };
+            let stats = cli_parity::compute_wav_stats(&master_wav)?;
+            let body = serde_json::to_string_pretty(&stats).map_err(|e| e.to_string())?;
+            std::fs::write(&stats_path, format!("{body}\n"))
+                .map_err(|e| format!("Failed to write stats JSON {}: {e}", stats_path.display()))?;
+        }
         println!("Rendered WAV: {}", written.display());
         return Ok(true);
     }
