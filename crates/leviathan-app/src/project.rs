@@ -86,6 +86,7 @@ pub struct InstrumentSettings {
     pub lane_sweeps: [Option<LaneSweep>; NUM_LANES],
     pub lane_inserts: [LaneInsert; NUM_LANES],
     pub performance_morph: PerformanceMorphSettings,
+    pub audio_reactive: bool,
     pub release_spillover: u8,
     pub heavy_calibration: bool,
 }
@@ -554,6 +555,8 @@ struct InstrumentFile {
     lane_inserts: [StoredLaneInsert; NUM_LANES],
     #[serde(skip_serializing_if = "PerformanceMorphSettings::is_default")]
     performance_morph: PerformanceMorphSettings,
+    #[serde(skip_serializing_if = "is_false")]
+    audio_reactive: bool,
     #[serde(skip_serializing_if = "is_zero_mask")]
     release_spillover: u8,
     #[serde(skip_serializing_if = "is_false")]
@@ -583,6 +586,7 @@ impl InstrumentFile {
             && lane_sweeps_empty(&self.lane_sweeps)
             && lane_inserts_default(&self.lane_inserts)
             && self.performance_morph.is_default()
+            && !self.audio_reactive
             && is_zero_mask(&self.release_spillover)
             && !self.heavy_calibration
     }
@@ -1173,6 +1177,7 @@ impl ProjectFile {
                 lane_sweeps,
                 lane_inserts,
                 performance_morph: self.instruments.performance_morph,
+                audio_reactive: self.instruments.audio_reactive,
                 release_spillover: self.instruments.release_spillover,
                 heavy_calibration: self.instruments.heavy_calibration,
             },
@@ -1365,6 +1370,7 @@ pub fn encode(project: Project) -> Result<Vec<u8>, String> {
             lane_sweeps: project.instruments.lane_sweeps.map(|slot| slot.map(StoredLaneSweep)),
             lane_inserts: project.instruments.lane_inserts.map(StoredLaneInsert),
             performance_morph: project.instruments.performance_morph,
+            audio_reactive: project.instruments.audio_reactive,
             release_spillover: project.instruments.release_spillover,
             heavy_calibration: project.instruments.heavy_calibration,
         },
@@ -2188,6 +2194,13 @@ mod tests {
             serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
         bad_morph["instruments"]["performance_morph"]["live_morph"] = serde_json::json!(1.5);
         assert!(project_error(&bad_morph).contains("morph"));
+
+        // audio_reactive defaults to false (omitted) and round-trips when true.
+        let mut with_reactive = make(OpticalReaderSettings::default());
+        with_reactive.instruments.audio_reactive = true;
+        save(&path, with_reactive).unwrap();
+        let restored = load(&path).unwrap();
+        assert!(restored.instruments.audio_reactive);
 
         let _ = fs::remove_file(&path);
     }

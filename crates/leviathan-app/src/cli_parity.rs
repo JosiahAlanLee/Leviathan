@@ -138,10 +138,8 @@ pub fn build_catalog(section: Option<&str>) -> Result<Value, String> {
         "max_targets_per_snapshot": MAX_SNAPSHOT_TARGETS,
         "fader_range": [0.0, 1.0],
         "midi_cc_range": [0, 127],
-        "timeline_control_target": {
-            "Performance": { "parameter": PERFORMANCE_MORPH }
-        },
-        "target_domains": ["Voice", "Mixer", "LaneInsert", "Master", "Optical", "Visual", "Patch"],
+        "timeline_control_target": ControlTarget::Performance { parameter: PERFORMANCE_MORPH },
+        "target_domains": ["voice", "mixer", "lane_insert", "master", "optical", "visual", "patch"],
         "json_path": "instruments.performance_morph",
     });
 
@@ -193,15 +191,15 @@ pub fn build_catalog(section: Option<&str>) -> Result<Value, String> {
             ControlSource::Notes(0),
         ],
         "control_target_variants": [
-            "None",
-            { "Visual": { "parameter": "u16" } },
-            { "Patch": { "node": "u16", "parameter": "u16" } },
-            { "Voice": { "lane": "0..5", "parameter": "u16" } },
-            { "Mixer": { "lane": "0..5", "parameter": "0x800..=0x803" } },
-            { "LaneInsert": { "lane": "0..5", "parameter": "0x810..=0x813" } },
-            { "Master": { "parameter": "0x820..=0x824" } },
-            { "Optical": { "parameter": "0x830..=0x835" } },
-            { "Performance": { "parameter": "0x840..=0x842" } },
+            ControlTarget::None,
+            { "visual": { "parameter": "u16" } },
+            { "patch": { "node": "u16", "parameter": "u16" } },
+            { "voice": { "lane": "0..5", "parameter": "u16" } },
+            { "mixer": { "lane": "0..5", "parameter": "0x800..=0x803" } },
+            { "lane_insert": { "lane": "0..5", "parameter": "0x810..=0x813" } },
+            { "master": { "parameter": "0x820..=0x824" } },
+            { "optical": { "parameter": "0x830..=0x835" } },
+            { "performance": { "parameter": "0x840..=0x842" } },
         ],
     });
 
@@ -796,6 +794,12 @@ mod tests {
 
         let sec = build_catalog(Some("morph")).unwrap();
         assert_eq!(sec["morph"]["snapshots"], MAX_MORPH_SNAPSHOTS);
+        let parsed_target: ControlTarget =
+            serde_json::from_value(sec["morph"]["timeline_control_target"].clone()).unwrap();
+        assert_eq!(
+            parsed_target,
+            ControlTarget::Performance { parameter: PERFORMANCE_MORPH }
+        );
         assert!(build_catalog(Some("bogus")).is_err());
     }
 

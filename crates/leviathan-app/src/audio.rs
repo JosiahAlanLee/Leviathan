@@ -15,7 +15,8 @@ use leviathan_dsp::{
     lane_fx::LaneInsert,
     optical_reader::{OpticalParams, OpticalReaderSynth, OpticalWaveFrame},
     sampler::{SampleBank, SampleRegion, SamplerWindow},
-    echo, otis_kit, BenderParams, DelayMode, LaneChannel, LanePatch, LaneSweep, MasterPeaks, SynthRack,
+    echo, otis_kit, AudioAnalysis, AudioAnalyzer, BenderParams, DelayMode, LaneChannel, LanePatch,
+    LaneSweep, MasterPeaks, SynthRack,
 };
 use leviathan_gpu::{AudioScopeSnapshot, AudioScopeTap};
 
@@ -77,6 +78,7 @@ pub enum AudioCommand {
     SetMorphValue(f32),
     SetMorphPair { a: u8, b: u8 },
     SetMorphMidiCc(Option<u8>),
+    SetAudioReactive(bool),
     RecordShaderTake(Arc<shader_bus::Recorder>),
     FinishShaderTake,
     InstallTake(Arc<Take>),
@@ -182,6 +184,7 @@ pub struct AudioProject {
     morph_bank: Box<MorphBank>,
     live_morph: f32,
     morph_midi_cc: Option<u8>,
+    audio_reactive: bool,
     take: Option<Arc<Take>>,
     kit: Kit,
     echo: echo::Params,
@@ -224,6 +227,7 @@ impl AudioProject {
             morph_bank: Box::new(project.instruments.performance_morph.to_bank()),
             live_morph: project.instruments.performance_morph.live_morph.clamp(0.0, 1.0),
             morph_midi_cc: project.instruments.performance_morph.midi_cc,
+            audio_reactive: project.instruments.audio_reactive,
             take: project.instruments.take.clone(),
             kit: project.instruments.kit.clone(),
             echo: project.instruments.echo,
@@ -405,6 +409,7 @@ pub struct AudioTelemetry {
     pub shader: shader_bus::Status,
     pub patch: leviathan_dsp::patchbay::PatchTelemetry,
     pub effective_morph: f32,
+    pub analysis: AudioAnalysis,
 }
 
 #[derive(Clone, Copy)]
@@ -467,6 +472,11 @@ struct RtAudioWorker {
     morph_slew: f32,
     morph_midi_cc: Option<u8>,
     last_effective_morph: f32,
+    audio_reactive: bool,
+    audio_analyzer: AudioAnalyzer,
+    analysis_block: [[f32; 2]; 128],
+    analysis_cursor: usize,
+    latest_analysis: AudioAnalysis,
     /// Stamped MIDI events waiting for their sample within this block.
     pending_midi: Box<[(u32, MidiEvent)]>,
     pending_len: usize,
@@ -571,6 +581,11 @@ impl RtAudioWorker {
             morph_slew: 1.0 - (-1.0_f32 / (0.004 * (sample_rate as f32).max(1_000.0))).exp(),
             morph_midi_cc: None,
             last_effective_morph: 0.0,
+            audio_reactive: false,
+            audio_analyzer: AudioAnalyzer::default(),
+            analysis_block: [[0.0; 2]; 128],
+            analysis_cursor: 0,
+            latest_analysis: AudioAnalysis::default(),
             pending_midi: vec![(0, MidiEvent::Stop); MIDI_QUEUE_CAPACITY].into_boxed_slice(),
             pending_len: 0,
             pending_next: 0,
@@ -681,6 +696,15 @@ impl RtAudioWorker {
                 AudioCommand::SetMorphMidiCc(cc) => {
                     self.morph_midi_cc = cc.filter(|&c| c <= 127);
                 }
+                AudioCommand::SetAudioReactive(enabled) => {
+                    self.audio_reactive = enabled;
+                    if !enabled {
+                        self.audio_analyzer.reset();
+                        self.analysis_cursor = 0;
+                        self.latest_analysis = AudioAnalysis::default();
+                    }
+                    self.tel_divider = 255;
+                }
                 AudioCommand::RecordShaderTake(take) => self.shader.record(take),
                 AudioCommand::FinishShaderTake
                 | AudioCommand::Launch(_)
@@ -784,6 +808,10 @@ impl RtAudioWorker {
                     self.smooth_morph = self.live_morph;
                     self.last_effective_morph = self.live_morph;
                     self.morph_midi_cc = project.morph_midi_cc;
+                    self.audio_reactive = project.audio_reactive;
+                    self.audio_analyzer.reset();
+                    self.analysis_cursor = 0;
+                    self.latest_analysis = AudioAnalysis::default();
                     self.synth.reset_voices();
                     self.synth.reset_byte_route();
                     self.takes
@@ -1212,6 +1240,17 @@ impl RtAudioWorker {
             )
         };
         self.scope_tap.push_stereo(pair.0, pair.1);
+        if self.audio_reactive {
+            self.analysis_block[self.analysis_cursor] = [pair.0, pair.1];
+            self.analysis_cursor += 1;
+            if self.analysis_cursor >= self.analysis_block.len() {
+                self.latest_analysis = self.audio_analyzer.process(
+                    &self.analysis_block,
+                    self.player.evaluator.config.sample_rate as f32,
+                );
+                self.analysis_cursor = 0;
+            }
+        }
         self.tel_divider = self.tel_divider.wrapping_add(1);
         let telemetry_due = shader_edge
             || retrigger
@@ -1253,6 +1292,7 @@ impl RtAudioWorker {
                 shader: self.shader.status(),
                 patch: self.patch_host.telemetry(),
                 effective_morph: self.last_effective_morph,
+                analysis: self.latest_analysis,
             };
             // Carry the interval's peaks forward if the UI hasn't drained its ring yet.
             if self.tel_tx.push(telemetry).is_ok() {
@@ -4225,6 +4265,45 @@ mod tests {
             let _ = worker.next_stereo();
         }
         assert!((worker.last_effective_morph - 0.25).abs() < 1e-4);
+    }
+
+    #[test]
+    fn audio_reactive_toggle_gates_and_resets_master_analysis_telemetry() {
+        let (cmd_tx, cmd_rx) = rtrb::RingBuffer::new(32);
+        let (tel_tx, mut tel_rx) = rtrb::RingBuffer::new(32);
+        let mut control = AudioControl::new(cmd_tx);
+        let mut pat = Pattern::default();
+        pat.lanes[0][0] = NoteCell { active: true, midi: 48, velocity: 120, ..Default::default() };
+        let mut worker = RtAudioWorker::new(pat, 48_000.0, cmd_rx, tel_tx, None);
+
+        // Default off: analysis stays zero even when playing audio.
+        control.send(AudioCommand::PlayFromRow { pattern: 0, row: 0, request: 1 });
+        worker.drain_commands();
+        for _ in 0..512 {
+            let _ = worker.next_stereo();
+        }
+        assert_eq!(worker.latest_analysis, AudioAnalysis::default());
+
+        // Turn on: analysis populates non-zero bounded level & bands.
+        control.send(AudioCommand::SetAudioReactive(true));
+        control.send(AudioCommand::PlayFromRow { pattern: 0, row: 0, request: 2 });
+        worker.drain_commands();
+        let mut peak_level = 0.0_f32;
+        for _ in 0..1024 {
+            let _ = worker.next_stereo();
+            peak_level = peak_level.max(worker.latest_analysis.level);
+        }
+        assert!(peak_level > 0.01 && peak_level <= 1.0, "peak_level={peak_level}");
+        let mut last_tel = None;
+        while let Ok(t) = tel_rx.pop() {
+            last_tel = Some(t);
+        }
+        assert!(last_tel.expect("expected telemetry").analysis.level > 0.0);
+
+        // Turn off: resets cleanly to zero.
+        control.send(AudioCommand::SetAudioReactive(false));
+        worker.drain_commands();
+        assert_eq!(worker.latest_analysis, AudioAnalysis::default());
     }
 }
 

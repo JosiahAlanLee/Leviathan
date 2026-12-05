@@ -10,7 +10,7 @@ use leviathan_core::{CvFrame, NUM_LANES};
 use leviathan_gpu::{
     is_wgsl_filename,
     optical::{extract_optical_scan, OpticalScanConfig, OpticalScanResult},
-    validate_wgsl_contract, AudioScopeSnapshot, FeedbackSurface, VisualUniforms,
+    validate_wgsl_contract, AudioScopeSnapshot, AudioUniforms, FeedbackSurface, VisualUniforms,
     AQUIFER_SWARM_SHADER_WGSL, AUDIO_TEX_BYTES, AUDIO_TEX_HEIGHT, AUDIO_TEX_WIDTH,
     CHLADNI_FEEDBACK_SHADER_WGSL, FEEDBACK_SHADER_WGSL, MAX_CUSTOM_WGSL_BYTES,
     STARTER_SHADER_TEMPLATE_WGSL,
@@ -249,6 +249,7 @@ struct GpuPingPong {
     views: [wgpu::TextureView; 2],
     bind_groups: [wgpu::BindGroup; 2],
     audio_tex: wgpu::Texture,
+    audio_uniform_buf: wgpu::Buffer,
     audio_bind_group: wgpu::BindGroup,
     audio_rgba: Box<[u8; AUDIO_TEX_BYTES]>,
     texture_ids: [egui::TextureId; 2],
@@ -461,29 +462,59 @@ impl GpuPingPong {
             },
         );
 
+        let audio_uniform_buf = rs.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("leviathan_audio_uniforms"),
+            size: std::mem::size_of::<AudioUniforms>() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        rs.queue.write_buffer(
+            &audio_uniform_buf,
+            0,
+            AudioUniforms::default().as_bytes(),
+        );
+
         let audio_bind_group_layout =
             rs.device
                 .create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
                     label: Some("leviathan_audio_tex_bgl"),
-                    entries: &[wgpu::BindGroupLayoutEntry {
-                        binding: 0,
-                        visibility: wgpu::ShaderStages::FRAGMENT,
-                        ty: wgpu::BindingType::Texture {
-                            sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                            view_dimension: wgpu::TextureViewDimension::D2,
-                            multisampled: false,
+                    entries: &[
+                        wgpu::BindGroupLayoutEntry {
+                            binding: 0,
+                            visibility: wgpu::ShaderStages::FRAGMENT,
+                            ty: wgpu::BindingType::Texture {
+                                sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                                view_dimension: wgpu::TextureViewDimension::D2,
+                                multisampled: false,
+                            },
+                            count: None,
                         },
-                        count: None,
-                    }],
+                        wgpu::BindGroupLayoutEntry {
+                            binding: 1,
+                            visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+                            ty: wgpu::BindingType::Buffer {
+                                ty: wgpu::BufferBindingType::Uniform,
+                                has_dynamic_offset: false,
+                                min_binding_size: None,
+                            },
+                            count: None,
+                        },
+                    ],
                 });
 
         let audio_bind_group = rs.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("leviathan_audio_tex_bg"),
             layout: &audio_bind_group_layout,
-            entries: &[wgpu::BindGroupEntry {
-                binding: 0,
-                resource: wgpu::BindingResource::TextureView(&audio_tex_view),
-            }],
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(&audio_tex_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: audio_uniform_buf.as_entire_binding(),
+                },
+            ],
         });
 
         let pipeline_layout = rs
@@ -517,6 +548,7 @@ impl GpuPingPong {
             views: [view_a, view_b],
             bind_groups: [bg_a, bg_b],
             audio_tex,
+            audio_uniform_buf,
             audio_bind_group,
             audio_rgba,
             texture_ids,
@@ -542,6 +574,7 @@ impl GpuPingPong {
     fn step(
         &mut self,
         uniforms: &VisualUniforms,
+        audio_uniforms: &AudioUniforms,
         scope: &AudioScopeSnapshot,
         probe: Option<crate::shader_bus::Probe>,
         optical: Option<OpticalScanConfig>,
@@ -549,6 +582,11 @@ impl GpuPingPong {
         self.render_state
             .queue
             .write_buffer(&self.uniform_buf, 0, uniforms.as_bytes());
+        self.render_state.queue.write_buffer(
+            &self.audio_uniform_buf,
+            0,
+            audio_uniforms.as_bytes(),
+        );
 
         scope.pack_rgba8(&mut self.audio_rgba);
         self.render_state.queue.write_texture(
@@ -691,6 +729,7 @@ pub struct FeedbackViewport {
     latest_optical: Option<OpticalScanResult>,
     morph_bank: Box<leviathan_core::morph::MorphBank>,
     morph_value: f32,
+    audio_uniforms: AudioUniforms,
 }
 
 impl FeedbackViewport {
@@ -722,6 +761,7 @@ impl FeedbackViewport {
                 ..Default::default()
             }),
             morph_value: 0.0,
+            audio_uniforms: AudioUniforms::default(),
         }
     }
 
@@ -1180,7 +1220,7 @@ impl FeedbackViewport {
                 if let Some(probe) = probe {
                     self.sampled = Some(probe.request);
                 }
-                gpu.step(&uniforms, scope, probe, self.optical_config)
+                gpu.step(&uniforms, &self.audio_uniforms, scope, probe, self.optical_config)
             }
             Backend::Software {
                 surface,
@@ -1243,6 +1283,10 @@ impl FeedbackViewport {
     pub fn set_visual_morph(&mut self, bank: &leviathan_core::morph::MorphBank, m: f32) {
         *self.morph_bank = *bank;
         self.morph_value = if m.is_finite() { m.clamp(0.0, 1.0) } else { 0.0 };
+    }
+
+    pub fn set_audio_uniforms(&mut self, uniforms: AudioUniforms) {
+        self.audio_uniforms = uniforms;
     }
 
     pub fn take_optical_scan(&mut self) -> Option<OpticalScanResult> {
@@ -1518,7 +1562,16 @@ mod tests {
             byte_mask: 1,
             ..Default::default()
         };
-        assert_eq!(gpu.step(&uniforms, &AudioScopeSnapshot::default(), Some(probe), None), ids[1]);
+        assert_eq!(
+            gpu.step(
+                &uniforms,
+                &AudioUniforms::default(),
+                &AudioScopeSnapshot::default(),
+                Some(probe),
+                None
+            ),
+            ids[1]
+        );
         let _ = rs.device.poll(wgpu::Maintain::Wait);
         let first = gpu.readback.as_mut().unwrap().poll(&rs.device).unwrap();
         assert_eq!(first.request, probe.request);
@@ -1537,6 +1590,7 @@ mod tests {
                 byte_mask: 0,
                 ..uniforms
             },
+            &AudioUniforms::default(),
             &AudioScopeSnapshot::default(),
             Some(dark),
             None,
@@ -1573,14 +1627,32 @@ mod tests {
                 threshold: 160,
                 ..probe
             };
-            assert_eq!(gpu.step(&uniforms, &AudioScopeSnapshot::default(), Some(next), None), id);
+            assert_eq!(
+                gpu.step(
+                    &uniforms,
+                    &AudioUniforms::default(),
+                    &AudioScopeSnapshot::default(),
+                    Some(next),
+                    None
+                ),
+                id
+            );
             let _ = rs.device.poll(wgpu::Maintain::Wait);
             assert_eq!(gpu.readback.as_mut().unwrap().poll(&rs.device).unwrap().word, word);
             assert_eq!(gpu.texture_ids, ids);
             for id in &ids { assert!(rs.renderer.read().texture(id).is_some()); }
         }
         clear_feedback(&rs, [&gpu.views[0], &gpu.views[1]]);
-        assert_eq!(gpu.step(&uniforms, &AudioScopeSnapshot::default(), Some(dark), None), ids[0]);
+        assert_eq!(
+            gpu.step(
+                &uniforms,
+                &AudioUniforms::default(),
+                &AudioScopeSnapshot::default(),
+                Some(dark),
+                None
+            ),
+            ids[0]
+        );
         let _ = rs.device.poll(wgpu::Maintain::Wait);
         assert_eq!(gpu.readback.as_mut().unwrap().poll(&rs.device).unwrap().word, 0);
         drop(gpu);

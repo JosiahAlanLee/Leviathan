@@ -1,6 +1,7 @@
 #![cfg_attr(not(any(feature = "std", test)), no_std)]
 
 mod bbus;
+pub mod audio_analysis;
 mod bender;
 mod byte_route;
 mod captured;
@@ -74,6 +75,7 @@ mod sweep;
 pub use sweep::LaneSweep;
 
 pub use bbus::{ByteBusReceiver, ByteBusSource};
+pub use audio_analysis::{AudioAnalysis, AudioAnalyzer};
 pub use bender::{BenderParams, BENDER_MAX_SHIFT_HZ};
 pub use lane_fx::{InsertKind, LaneInsert};
 pub use captured::{CaptureSample, CaptureSamples, CaptureTap};
