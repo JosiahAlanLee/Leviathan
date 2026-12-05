@@ -301,15 +301,32 @@ pub fn collect_warnings(project: &Project) -> Vec<Diagnostic> {
 
     for lane in 0..NUM_LANES {
         let mut active_notes = 0usize;
-        let mut min_midi = u8::MAX;
-        let mut p2_locked = 0usize;
+        let mut sub_min_midi = u8::MAX;
+        let mut sub_notes = 0usize;
+        let mut p2_sensitive_notes = 0usize;
+        let mut p2_sensitive_locked = 0usize;
+        let mut sub_slug = "";
+        let mut p2_slug = "";
         for pattern in &project.patterns {
             for cell in pattern.lanes[lane].iter().take(pattern.length) {
                 if cell.active {
                     active_notes += 1;
-                    min_midi = min_midi.min(cell.midi);
-                    if cell.lock.mask & (1 << 2) != 0 {
-                        p2_locked += 1;
+                    let eff = MachineKind::from_patch_and_lock(&project.lane_patches[lane], &cell.lock);
+                    if matches!(eff, MachineKind::SubBass | MachineKind::Bass) {
+                        sub_notes += 1;
+                        if cell.midi < sub_min_midi {
+                            sub_min_midi = cell.midi;
+                            sub_slug = eff.slug();
+                        }
+                    }
+                    if matches!(eff, MachineKind::SubBass | MachineKind::NoiseWash) {
+                        p2_sensitive_notes += 1;
+                        if p2_slug.is_empty() {
+                            p2_slug = eff.slug();
+                        }
+                        if cell.lock.mask & (1 << 2) != 0 {
+                            p2_sensitive_locked += 1;
+                        }
                     }
                 }
             }
@@ -322,27 +339,21 @@ pub fn collect_warnings(project: &Project) -> Vec<Diagnostic> {
                 message: format!("Lane {lane} has {active_notes} active notes but is muted or at zero level"),
             });
         }
-        let kind = project.lane_patches[lane].machine;
-        if active_notes > 0 && matches!(kind, MachineKind::SubBass | MachineKind::Bass) && min_midi < 36 {
+        if sub_notes > 0 && sub_min_midi < 36 {
             warnings.push(Diagnostic {
                 path: format!("lanes[{lane}]"),
                 code: "sub_below_midi_36",
                 message: format!(
-                    "Lane {lane} ({}) reaches MIDI {min_midi} (< 36); low fundamentals attenuate under HPF",
-                    kind.slug()
+                    "Lane {lane} ({sub_slug}) reaches MIDI {sub_min_midi} (< 36); low fundamentals attenuate under HPF",
                 ),
             });
         }
-        if active_notes > 0
-            && matches!(kind, MachineKind::SubBass | MachineKind::NoiseWash)
-            && p2_locked == 0
-        {
+        if p2_sensitive_notes > 0 && p2_sensitive_locked == 0 {
             warnings.push(Diagnostic {
                 path: format!("lanes[{lane}]"),
                 code: "unlocked_p2",
                 message: format!(
-                    "Lane {lane} ({}) has no P2 (bit-2) step locks across {active_notes} notes",
-                    kind.slug()
+                    "Lane {lane} ({p2_slug}) has no P2 (bit-2) step locks across {p2_sensitive_notes} notes",
                 ),
             });
         }
@@ -410,12 +421,19 @@ pub fn inspect_project(project: &Project) -> Value {
             let mut min_midi = u8::MAX;
             let mut max_midi = 0u8;
             let mut p2_locked = 0usize;
+            let mut step_machines: Vec<&'static str> = Vec::new();
             for pattern in &project.patterns {
                 for cell in pattern.lanes[lane].iter().take(pattern.length) {
                     if cell.active {
                         active_notes += 1;
                         min_midi = min_midi.min(cell.midi);
                         max_midi = max_midi.max(cell.midi);
+                        let eff_slug =
+                            MachineKind::from_patch_and_lock(&project.lane_patches[lane], &cell.lock)
+                                .slug();
+                        if !step_machines.contains(&eff_slug) {
+                            step_machines.push(eff_slug);
+                        }
                         if cell.lock.mask & (1 << 2) != 0 {
                             p2_locked += 1;
                         }
@@ -448,6 +466,7 @@ pub fn inspect_project(project: &Project) -> Value {
             json!({
                 "lane": lane,
                 "machine": project.lane_patches[lane].machine.slug(),
+                "step_machines": step_machines,
                 "level": ch.level,
                 "pan": ch.pan,
                 "delay_send": ch.delay_send,
@@ -620,16 +639,31 @@ pub fn format_inspect_summary(inspect: &Value) -> String {
     let mut out = String::new();
     let meta = &inspect["meta"];
     out.push_str(&format!(
-        "BPM: {} | Duration: ~{}s | Delay: {} | Master Send: {}\n",
-        meta["bpm"], meta["est_duration_s"], meta["delay_mode"], meta["master_send"]
+        "BPM: {} | Duration: ~{}s | Delay: {} | Master Send: {:.2}\n",
+        meta["bpm"],
+        meta["est_duration_s"],
+        meta["delay_mode"],
+        meta["master_send"].as_f64().unwrap_or(0.0),
     ));
     if let Some(lanes) = inspect["lanes"].as_array() {
         out.push_str("Lanes:\n");
         for l in lanes {
+            let base = l["machine"].as_str().unwrap_or("?");
+            let display_machine = match l["step_machines"].as_array() {
+                Some(list) if !list.is_empty() => {
+                    let slugs: Vec<&str> = list.iter().filter_map(|v| v.as_str()).collect();
+                    if slugs.len() == 1 && slugs[0] == base {
+                        base.to_string()
+                    } else {
+                        slugs.join("+")
+                    }
+                }
+                _ => base.to_string(),
+            };
             out.push_str(&format!(
-                "  L{} {:10} lvl={:.2} pan={:+.2} notes={} midi={} insert={}\n",
+                "  L{} {:12} lvl={:.2} pan={:+.2} notes={} midi={} insert={}\n",
                 l["lane"].as_u64().unwrap_or(0) + 1,
-                l["machine"].as_str().unwrap_or("?"),
+                display_machine,
                 l["level"].as_f64().unwrap_or(0.0),
                 l["pan"].as_f64().unwrap_or(0.0),
                 l["active_notes"].as_u64().unwrap_or(0),
@@ -890,5 +924,63 @@ mod tests {
         );
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn step_locked_machines_drive_warnings_and_inspect_summary_accurately() {
+        let mut pat = leviathan_core::Pattern { length: 8, ..Default::default() };
+        // Lane 2 defaults to SubBass, but every step locks to AcidLead (5) at MIDI 30 -> no sub_below_midi_36 or unlocked_p2!
+        pat.lanes[2][0] = leviathan_core::NoteCell {
+            active: true,
+            midi: 30,
+            velocity: 100,
+            lock: leviathan_core::SoundLock {
+                machine: MachineKind::AcidLead as i16,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        // Lane 1 defaults to FourOpFm, but step locks to SubBass (2) at MIDI 32 with no P2 lock -> SHOULD warn!
+        pat.lanes[1][0] = leviathan_core::NoteCell {
+            active: true,
+            midi: 32,
+            velocity: 100,
+            lock: leviathan_core::SoundLock {
+                machine: MachineKind::SubBass as i16,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let proj = Project {
+            bpm: 120.0,
+            master_send: 0.14,
+            delay_mode: DelayMode::default(),
+            bender_params: leviathan_dsp::BenderParams::default(),
+            lane_mix: crate::lane_mix::LaneMix::default(),
+            lane_patches: leviathan_dsp::default_lane_patches(),
+            patterns: vec![pat],
+            selected_pattern: 0,
+            chain: leviathan_core::PatternChain::default(),
+            samples: core::array::from_fn(|_| None),
+            sample_regions: [leviathan_dsp::sampler::SampleRegion::default(); leviathan_dsp::sampler::NUM_BANKS],
+            custom_shader: None,
+            voice_calibration: false,
+            instruments: project::InstrumentSettings::default(),
+        };
+
+        let warnings = collect_warnings(&proj);
+        assert!(
+            !warnings.iter().any(|w| w.path == "lanes[2]" && (w.code == "sub_below_midi_36" || w.code == "unlocked_p2")),
+            "unexpected false-positive on acid-locked lane 2: {warnings:?}"
+        );
+        assert!(warnings.iter().any(|w| w.path == "lanes[1]" && w.code == "sub_below_midi_36"));
+        assert!(warnings.iter().any(|w| w.path == "lanes[1]" && w.code == "unlocked_p2"));
+
+        let inspected = inspect_project(&proj);
+        assert_eq!(inspected["lanes"][2]["step_machines"], json!(["acid"]));
+        assert_eq!(inspected["lanes"][1]["step_machines"], json!(["sub"]));
+        let summary = format_inspect_summary(&inspected);
+        assert!(summary.contains("Master Send: 0.14\n"), "summary={summary}");
+        assert!(summary.contains("L3 acid"), "summary={summary}");
     }
 }
