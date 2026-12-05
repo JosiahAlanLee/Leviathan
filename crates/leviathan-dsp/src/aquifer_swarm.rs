@@ -1296,6 +1296,16 @@ impl AquiferSwarmVoice {
             48_000.0
         };
         let p = params.sanitized();
+        let fin = |x: f32| if x.is_finite() { x } else { 0.0 };
+        let inputs = AquiferInputs {
+            excite_audio: fin(inputs.excite_audio),
+            voct: fin(inputs.voct),
+            locus_cv: fin(inputs.locus_cv),
+            duty_cv: fin(inputs.duty_cv),
+            swarm_cv: fin(inputs.swarm_cv),
+            field_bus_word: inputs.field_bus_word,
+            field_bus_patched: inputs.field_bus_patched,
+        };
 
         if self.sub_tick >= PHYSICS_SUBSTEP {
             self.sub_tick = 0;
@@ -1463,5 +1473,67 @@ mod tests {
             let snap = voice.snapshot();
             assert_eq!(snap.count, p.particle_count);
         }
+    }
+
+    #[test]
+    fn nan_and_infinite_inputs_and_params_produce_finite_bounded_output() {
+        let mut p = AquiferSwarmParams {
+            base_hz: f32::NAN,
+            tuning: SwarmTuning::Pelog,
+            tuning_lock: f32::NAN,
+            spread_octaves: f32::INFINITY,
+            spatial_pitch: f32::NEG_INFINITY,
+            force_mode: SwarmForceMode::LorenzButterfly,
+            pulsaret: PulsaretShape::CisternDroplet,
+            particle_count: 255,
+            duty_cycle: f32::NAN,
+            flight_speed: f32::NAN,
+            cohesion: f32::NAN,
+            swirl: f32::INFINITY,
+            doppler: f32::NAN,
+            probe_x: f32::NAN,
+            probe_y: f32::NAN,
+            probe_spread: f32::NAN,
+            probe_aperture: f32::NAN,
+            cistern_mix: f32::NAN,
+            cistern_decay: f32::INFINITY,
+        };
+        let mut v = AquiferSwarmVoice::new();
+        for _ in 0..512 {
+            let out = v.process(
+                f32::NAN,
+                &p,
+                AquiferInputs {
+                    excite_audio: f32::NAN,
+                    voct: f32::NAN,
+                    locus_cv: f32::INFINITY,
+                    duty_cv: f32::NAN,
+                    swarm_cv: f32::NEG_INFINITY,
+                    field_bus_word: 0xFF,
+                    field_bus_patched: true,
+                },
+            );
+            assert!(out.out_l.is_finite() && out.out_l.abs() <= 1.05);
+            assert!(out.out_r.is_finite() && out.out_r.abs() <= 1.05);
+            assert!(out.probes_dry.is_finite());
+            assert!(out.swarm_cv_out.is_finite());
+            p.force_mode = SwarmForceMode::VaultBounce;
+        }
+    }
+
+    #[test]
+    fn reset_restores_exact_initial_output() {
+        let params = AquiferPreset::PelogSubterraneanBees.params();
+        let mut v = AquiferSwarmVoice::new();
+        for _ in 0..1_024 {
+            v.process(48_000.0, &params, AquiferInputs::default());
+        }
+        v.reset();
+        let mut fresh = AquiferSwarmVoice::new();
+        let o1 = v.process(48_000.0, &params, AquiferInputs::default());
+        let o2 = fresh.process(48_000.0, &params, AquiferInputs::default());
+        assert_eq!(o1.out_l, o2.out_l);
+        assert_eq!(o1.out_r, o2.out_r);
+        assert_eq!(o1.octant_word, o2.octant_word);
     }
 }
