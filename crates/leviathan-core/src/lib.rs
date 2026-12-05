@@ -351,6 +351,8 @@ impl Default for EngineConfig {
 #[derive(Clone, Copy, Debug, Default)]
 pub struct CvFrame {
     pub beat: f64,
+    /// Current tempo in beats per minute, as the evaluator knows it this frame.
+    pub bpm: f64,
     /// Audio-owned time, held during pause; epochs separate fresh auditions.
     pub sample_position: u64,
     pub transport_epoch: u64,
@@ -547,6 +549,7 @@ impl TrackerEvaluator {
         if !self.playing {
             self.last_pulse = [None; NUM_LANES];
             return CvFrame {
+                bpm: self.config.bpm,
                 sample_position: self.sample_position,
                 transport_epoch: self.transport_epoch,
                 pitch_v: self.held_pitch_v,
@@ -689,6 +692,7 @@ impl TrackerEvaluator {
 
         CvFrame {
             beat,
+            bpm: self.config.bpm,
             sample_position,
             transport_epoch: self.transport_epoch,
             row,

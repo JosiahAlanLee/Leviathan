@@ -1,0 +1,186 @@
+// SPDX-License-Identifier: BSD-3-Clause
+//! Allocation-free stereo loop buffer for the pickup looper.
+//!
+//! Storage lives with the caller (like echo storage) and is passed in as a
+//! mutable slice; this struct only owns the read/write heads and loop length.
+//! Overdub mixes new input into the existing sample with a feedback amount, so
+//! a loop can be layered without first clearing it. See
+//! `docs/PICKUP_LOOPER.md`.
+
+/// Default maximum pickup loop duration per slot (8 seconds; 768k frames @ 96 kHz).
+pub const PICKUP_MAX_SECONDS: f32 = 8.0;
+
+/// Compute the caller-owned stereo frame capacity for one pickup looper slot.
+pub fn pickup_loop_capacity(sample_rate: f32) -> usize {
+    let sr = if sample_rate.is_finite() {
+        sample_rate.clamp(8_000.0, 192_000.0)
+    } else {
+        48_000.0
+    };
+    (sr * PICKUP_MAX_SECONDS) as usize
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct LoopBuffer {
+    read: usize,
+    write: usize,
+    length: usize,
+}
+
+impl LoopBuffer {
+    pub fn length(&self) -> usize {
+        self.length
+    }
+
+    pub fn read_pos(&self) -> usize {
+        self.read
+    }
+
+    pub fn write_pos(&self) -> usize {
+        self.write
+    }
+
+    /// Set the loop length in frames. `length = 0` disarms the buffer (record
+    /// and play become no-ops). A length larger than storage is clamped, and
+    /// both heads restart at zero.
+    pub fn set_length(&mut self, storage_len: usize, length: usize) {
+        self.length = length.min(storage_len);
+        self.read = 0;
+        self.write = 0;
+    }
+
+    pub fn clear(&mut self, storage: &mut [[f32; 2]]) {
+        for frame in storage.iter_mut() {
+            *frame = [0.0, 0.0];
+        }
+        self.read = 0;
+        self.write = 0;
+    }
+
+    /// Reset the playback head to the loop start without touching the audio.
+    pub fn retrigger(&mut self) {
+        self.read = 0;
+    }
+
+    /// Reset the record head to the loop start.
+    pub fn begin_capture(&mut self) {
+        self.write = 0;
+    }
+
+    /// Align the record head with the current playback head so mid-loop overdubs
+    /// land in phase with what is playing.
+    pub fn sync_write_to_read(&mut self) {
+        self.write = self.read;
+    }
+
+    /// Write one frame with overdub: `out = old * (1 - feedback) + input * feedback`.
+    #[inline]
+    pub fn record(&mut self, storage: &mut [[f32; 2]], input: [f32; 2], feedback: f32) {
+        let eff_len = self.length.min(storage.len());
+        if eff_len == 0 {
+            return;
+        }
+        if self.write >= eff_len {
+            self.write %= eff_len;
+        }
+        let feedback = if feedback.is_finite() { feedback.clamp(0.0, 1.0) } else { 0.0 };
+        let in_l = if input[0].is_finite() { input[0] } else { 0.0 };
+        let in_r = if input[1].is_finite() { input[1] } else { 0.0 };
+        let old = storage[self.write];
+        let old_l = if old[0].is_finite() { old[0] } else { 0.0 };
+        let old_r = if old[1].is_finite() { old[1] } else { 0.0 };
+        storage[self.write] = [
+            old_l * (1.0 - feedback) + in_l * feedback,
+            old_r * (1.0 - feedback) + in_r * feedback,
+        ];
+        self.write = (self.write + 1) % eff_len;
+    }
+
+    /// Read the current playback frame and advance.
+    #[inline]
+    pub fn play(&mut self, storage: &[[f32; 2]]) -> [f32; 2] {
+        let eff_len = self.length.min(storage.len());
+        if eff_len == 0 {
+            return [0.0, 0.0];
+        }
+        if self.read >= eff_len {
+            self.read %= eff_len;
+        }
+        let frame = storage[self.read];
+        self.read = (self.read + 1) % eff_len;
+        frame
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn record_writes_and_wraps() {
+        let mut buffer = LoopBuffer::default();
+        let mut storage = [[0.0; 2]; 4];
+        buffer.set_length(4, 4);
+        for i in 0..6 {
+            buffer.record(&mut storage, [i as f32, 0.0], 1.0);
+        }
+        // Wrapped: positions 4 and 5 overwrote positions 0 and 1.
+        assert_eq!(storage[0][0], 4.0);
+        assert_eq!(storage[1][0], 5.0);
+        assert_eq!(storage[2][0], 2.0);
+        assert_eq!(storage[3][0], 3.0);
+    }
+
+    #[test]
+    fn play_reads_and_wraps() {
+        let mut buffer = LoopBuffer::default();
+        let storage = [[0.0, 0.0], [1.0, 2.0], [3.0, 4.0], [5.0, 6.0]];
+        buffer.set_length(storage.len(), storage.len());
+        let mut seen = Vec::new();
+        for _ in 0..6 {
+            seen.push(buffer.play(&storage)[0]);
+        }
+        assert_eq!(seen, vec![0.0, 1.0, 3.0, 5.0, 0.0, 1.0]);
+    }
+
+    #[test]
+    fn overdub_mixes_rather_than_replaces() {
+        let mut buffer = LoopBuffer::default();
+        let mut storage = [[1.0, 0.0], [1.0, 0.0], [1.0, 0.0], [1.0, 0.0]];
+        buffer.set_length(4, 4);
+        buffer.record(&mut storage, [1.0, 0.0], 0.5);
+        // old 1.0 * 0.5 + input 1.0 * 0.5 = 1.0
+        assert_eq!(storage[0][0], 1.0);
+        buffer.clear(&mut storage);
+        buffer.set_length(4, 4);
+        buffer.record(&mut storage, [1.0, 0.0], 0.5);
+        // old 0.0 * 0.5 + input 1.0 * 0.5 = 0.5
+        assert_eq!(storage[0][0], 0.5);
+    }
+
+    #[test]
+    fn set_length_clamps_and_disarms_at_zero() {
+        let mut buffer = LoopBuffer::default();
+        let storage = [[0.0; 2]; 4];
+        buffer.set_length(4, 100);
+        assert_eq!(buffer.length(), 4);
+        buffer.set_length(4, 0);
+        assert_eq!(buffer.length(), 0);
+        assert_eq!(buffer.play(&storage), [0.0, 0.0]);
+    }
+
+    #[test]
+    fn non_finite_input_and_short_storage_never_panic_or_poison() {
+        let mut buffer = LoopBuffer::default();
+        let mut storage = [[0.25, -0.25]; 4];
+        buffer.set_length(4, 4);
+        buffer.record(&mut storage, [f32::NAN, f32::INFINITY], 0.5);
+        assert!(storage[0][0].is_finite() && storage[0][1].is_finite());
+        assert_eq!(storage[0], [0.125, -0.125]);
+        // Shorter storage slice than configured length stays in-bounds.
+        let mut short = [[0.0; 2]; 2];
+        buffer.record(&mut short, [0.8, 0.4], 1.0);
+        let out = buffer.play(&short);
+        assert!(out[0].is_finite() && out[1].is_finite());
+    }
+}

@@ -161,6 +161,10 @@ pub const PARAMETERS: &[ParameterDescriptor] = &[
     ParameterDescriptor { id: 0x840, key: "performance.morph", name: "Performance morph", unit: "", min: 0.0, max: 1.0, default: 0.0, update: ParameterUpdate::Continuous },
     ParameterDescriptor { id: 0x841, key: "performance.snapshot_a", name: "Snapshot A", unit: "", min: 0.0, max: 7.0, default: 0.0, update: ParameterUpdate::Continuous },
     ParameterDescriptor { id: 0x842, key: "performance.snapshot_b", name: "Snapshot B", unit: "", min: 0.0, max: 7.0, default: 1.0, update: ParameterUpdate::Continuous },
+    ParameterDescriptor { id: 0x900, key: "pickup_looper.feedback", name: "Overdub feedback", unit: "", min: 0.0, max: 1.0, default: 0.5, update: ParameterUpdate::Continuous },
+    ParameterDescriptor { id: 0x901, key: "pickup_looper.beats", name: "Loop length", unit: "beats", min: 1.0, max: 16.0, default: 4.0, update: ParameterUpdate::Continuous },
+    ParameterDescriptor { id: 0x902, key: "pickup_looper.gain", name: "Loop gain", unit: "x", min: 0.0, max: 2.0, default: 1.0, update: ParameterUpdate::Continuous },
+    ParameterDescriptor { id: 0x9FF, key: "pickup_looper.output_gain", name: "Output gain", unit: "x", min: 0.0, max: 2.0, default: 1.0, update: ParameterUpdate::Continuous },
 ];
 
 /// Compact voice macro IDs (`0x001..=0x008` -> `LanePatch.params[0..8]`).
@@ -188,6 +192,9 @@ pub const OPTICAL_THRESHOLD: u16 = 0x835;
 pub const PERFORMANCE_MORPH: u16 = 0x840;
 pub const PERFORMANCE_SNAPSHOT_A: u16 = 0x841;
 pub const PERFORMANCE_SNAPSHOT_B: u16 = 0x842;
+pub const PICKUP_LOOPER_FEEDBACK: u16 = 0x900;
+pub const PICKUP_LOOPER_BEATS: u16 = 0x901;
+pub const PICKUP_LOOPER_GAIN: u16 = 0x902;
 
 pub fn parameter_descriptor(id: u16) -> Option<&'static ParameterDescriptor> {
     PARAMETERS.binary_search_by_key(&id, |descriptor| descriptor.id).ok().map(|index| &PARAMETERS[index])
@@ -516,6 +523,7 @@ fn patch_family(module: &PatchModule) -> Option<u16> {
         PatchModule::MurzinAns { .. } => Some(0x300),
         PatchModule::BesselMembrane { .. } => Some(0x500),
         PatchModule::BeaterImpulse { .. } => Some(0x600),
+        PatchModule::PickupLooper { .. } => Some(0x900),
         _ => None,
     }
 }
@@ -531,6 +539,12 @@ fn patch_field(module: &mut PatchModule, id: u16) -> Option<&mut f32> {
         PatchModule::BeaterImpulse { base_hz, params } => {
             if id == 0x640 { Some(base_hz) } else { beater_field(params, id) }
         }
+        PatchModule::PickupLooper { feedback, beats, gain } => match id {
+            0x900 => Some(feedback),
+            0x901 => Some(beats),
+            0x902 => Some(gain),
+            _ => None,
+        },
         _ => None,
     }
 }
@@ -985,5 +999,42 @@ mod morph_resolution_tests {
         assert!(bender.shift_norm > 0.75 && bender.freeze);
         let opt = resolve_optical_params(crate::optical_reader::OpticalParams::default(), &ControlFrame::default(), Some(&bank), 1.0);
         assert!((opt.gain - 0.85).abs() < 1e-6);
+    }
+
+    #[test]
+    fn pickup_looper_control_parameters_are_sorted_and_overlay_cleanly() {
+        for pair in PARAMETERS.windows(2) {
+            assert!(pair[0].id < pair[1].id, "PARAMETERS must stay strictly sorted");
+        }
+        let base = PatchModule::PickupLooper { feedback: 0.5, beats: 4.0, gain: 1.0 };
+        assert!(patch_supports_parameter(&base, PICKUP_LOOPER_FEEDBACK));
+        assert!(patch_supports_parameter(&base, PICKUP_LOOPER_BEATS));
+        assert!(patch_supports_parameter(&base, PICKUP_LOOPER_GAIN));
+        assert!(patch_supports_parameter(&base, 0x9FF));
+        assert!(patch_supports_action(&base, ControlAction::Trigger));
+        assert!(patch_supports_action(&base, ControlAction::Reset));
+
+        let mut frame = ControlFrame::default();
+        frame.values[0] = ControlValue {
+            target: ControlTarget::Patch { node: 9, parameter: PICKUP_LOOPER_FEEDBACK },
+            base_mix: 0.0,
+            offset: 0.8,
+            ..Default::default()
+        };
+        frame.values[1] = ControlValue {
+            target: ControlTarget::Patch { node: 9, parameter: PICKUP_LOOPER_BEATS },
+            base_mix: 0.0,
+            offset: 8.0,
+            ..Default::default()
+        };
+        frame.values[2] = ControlValue {
+            target: ControlTarget::Patch { node: 9, parameter: 0x9FF },
+            base_mix: 0.0,
+            offset: 1.5,
+            ..Default::default()
+        };
+        let overlay = patch_overlay(base, 9, &frame);
+        assert_eq!(overlay.module, PatchModule::PickupLooper { feedback: 0.8, beats: 8.0, gain: 1.0 });
+        assert!((overlay.gain - 1.5).abs() < 1e-6);
     }
 }

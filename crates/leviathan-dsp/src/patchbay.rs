@@ -33,6 +33,8 @@ pub const MAX_ANS_SLOTS: usize = 4;
 pub const MAX_KB3_SLOTS: usize = 2;
 /// Up to two 3D Pulsar-Swarm & Underground Aquifer synthesizers per patch.
 pub const MAX_SWARM_SLOTS: usize = 2;
+/// Up to two synced overdub pickup loopers per patch.
+pub const MAX_PICKUP_SLOTS: usize = 2;
 /// Bounded editor coordinates keep saved layouts renderable on every host.
 pub const MAX_PATCH_POSITION: f32 = 1_000_000.0;
 /// Maximum frames recorded by `OtisCapture` on the host before slot commit (`8` beats at 120 BPM @ 48k = 192,000 frames).
@@ -311,6 +313,14 @@ pub enum PatchModule {
     AquiferSwarm {
         params: AquiferSwarmParams,
     },
+    /// Synced, overdub-capable loop: records the audio on its input for a
+    /// fixed number of beats, then plays and layers it. The loop buffer is
+    /// caller-owned; the node keeps only the read/write heads.
+    PickupLooper {
+        feedback: f32,
+        beats: f32,
+        gain: f32,
+    },
 }
 
 impl PatchModule {
@@ -497,6 +507,9 @@ impl PatchModule {
                 ..
             } => drawbars.iter().all(|&d| d <= 8) && keyclick <= 127 && range(gain, 0.1, 2.0),
             AquiferSwarm { params } => params.is_valid(),
+            PickupLooper { feedback, beats, gain } => {
+                unit(feedback) && range(beats, 1.0, 16.0) && range(gain, 0.0, 2.0)
+            }
             GenesisPcmDac { .. } | GenesisBoard { .. } | CrtSpeaker { .. } => true,
         }
     }
@@ -532,6 +545,7 @@ impl PatchModule {
             Self::MurzinAns { .. } => "ANS",
             Self::K2600Kb3 { .. } => "KB3",
             Self::AquiferSwarm { .. } => "SWARM",
+            Self::PickupLooper { .. } => "LOOP",
         }
     }
 
@@ -567,6 +581,7 @@ impl PatchModule {
             Self::MurzinAns { .. } => "Murzin ANS Optical Photosynth",
             Self::K2600Kb3 { .. } => "K2600 KB3 Tonewheel Organ",
             Self::AquiferSwarm { .. } => "3D Aquifer Pulsar Swarm + Probes",
+            Self::PickupLooper { .. } => "Pickup Looper",
         }
     }
 
@@ -759,6 +774,11 @@ impl PatchModule {
                 ("Swarm CV", SignalKind::Cv),
                 ("Field Bus", SignalKind::ByteBus),
             ],
+            Self::PickupLooper { .. } => &[
+                ("In", SignalKind::Audio),
+                ("Record", SignalKind::Gate),
+                ("Trig", SignalKind::Gate),
+            ],
         }
     }
 
@@ -872,6 +892,7 @@ impl PatchModule {
                 ("Swarm CV", SignalKind::Cv),
                 ("Octant Byte", SignalKind::ByteBus),
             ],
+            Self::PickupLooper { .. } => &[("Loop Out", SignalKind::Audio)],
         }
     }
 }
@@ -1058,6 +1079,7 @@ impl PatchGraph {
             (5, MAX_ANS_SLOTS),
             (6, MAX_KB3_SLOTS),
             (7, MAX_SWARM_SLOTS),
+            (8, MAX_PICKUP_SLOTS),
         ] {
             let count = self.nodes[..n]
                 .iter()
@@ -1069,7 +1091,8 @@ impl PatchGraph {
                     4 => matches!(node.module, PatchModule::BesselMembrane { .. }),
                     5 => matches!(node.module, PatchModule::MurzinAns { .. }),
                     6 => matches!(node.module, PatchModule::K2600Kb3 { .. }),
-                    _ => matches!(node.module, PatchModule::AquiferSwarm { .. }),
+                    7 => matches!(node.module, PatchModule::AquiferSwarm { .. }),
+                    _ => matches!(node.module, PatchModule::PickupLooper { .. }),
                 })
                 .count();
             if count > limit {

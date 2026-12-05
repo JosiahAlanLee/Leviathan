@@ -520,6 +520,11 @@ pub enum StoredModule {
     AquiferSwarm {
         params: StoredAquiferSwarm,
     },
+    PickupLooper {
+        feedback: f32,
+        beats: f32,
+        gain: f32,
+    },
 }
 
 fn enc_clk(s: ClockSource) -> u8 {
@@ -954,6 +959,15 @@ impl From<PatchModule> for StoredModule {
             PatchModule::AquiferSwarm { params } => Self::AquiferSwarm {
                 params: params.into(),
             },
+            PatchModule::PickupLooper {
+                feedback,
+                beats,
+                gain,
+            } => Self::PickupLooper {
+                feedback,
+                beats,
+                gain,
+            },
         }
     }
 }
@@ -1369,6 +1383,15 @@ impl From<StoredModule> for PatchModule {
             },
             StoredModule::AquiferSwarm { params } => Self::AquiferSwarm {
                 params: params.into(),
+            },
+            StoredModule::PickupLooper {
+                feedback,
+                beats,
+                gain,
+            } => Self::PickupLooper {
+                feedback,
+                beats,
+                gain,
             },
         }
     }
@@ -2620,6 +2643,14 @@ impl PatchStudioUi {
                     });
                     ui.close_menu();
                 }
+                if ui.button("Pickup Looper (Synced Overdub)").clicked() {
+                    actions.graph_changed |= self.add_module(PatchModule::PickupLooper {
+                        feedback: 0.5,
+                        beats: 4.0,
+                        gain: 1.0,
+                    });
+                    ui.close_menu();
+                }
             });
 
             ui.separator();
@@ -3535,6 +3566,27 @@ impl PatchStudioUi {
             PatchModule::AquiferSwarm { params } => {
                 paint_mini_swarm_oled(painter, rect, params, swarm_snapshot, time_secs);
             }
+            PatchModule::PickupLooper { feedback, beats, gain } => {
+                let cx = rect.left() + 14.0;
+                let cy = rect.center().y;
+                painter.circle_stroke(
+                    egui::pos2(cx, cy),
+                    6.5,
+                    egui::Stroke::new(1.4_f32, crate::ui_style::ACCENT_CYAN),
+                );
+                painter.circle_filled(
+                    egui::pos2(cx, cy),
+                    2.0 + feedback * 2.5,
+                    crate::ui_style::ACCENT_AMBER,
+                );
+                painter.text(
+                    egui::pos2(rect.left() + 26.0, cy),
+                    egui::Align2::LEFT_CENTER,
+                    format!("{:.1}b  fb={:.0}%  x{:.2}", beats, feedback * 100.0, gain),
+                    egui::FontId::monospace(8.5),
+                    crate::ui_style::TEXT_PRIMARY,
+                );
+            }
             _ => {
                 let has_bus = bus_word.is_some()
                     || def.module.input_ports().iter().any(|(_, k)| *k == SignalKind::ByteBus)
@@ -4154,6 +4206,9 @@ impl PatchStudioUi {
             }
             PatchModule::AquiferSwarm { .. } => {
                 ui.small("3D Particle-Physics Pulsar Swarm & Underground Stone Cistern with Binaural Hydrophone Probes and all 25 Null Run non-Western tunings.");
+            }
+            PatchModule::PickupLooper { .. } => {
+                ui.small("Transport-synced stereo overdub looper (up to 8 s per slot, max 2 per patch). Hold Record gate to layer input (old*(1-fb) + in*fb); pulse Trig to restart from beat 0.");
             }
             PatchModule::CrtSpeaker {
                 model: CrtModel::Bedroom13Inch,
@@ -5005,6 +5060,34 @@ impl PatchStudioUi {
                 ) {
                     changed = true;
                 }
+            }
+            PatchModule::PickupLooper {
+                feedback,
+                beats,
+                gain,
+            } => {
+                changed |= Self::parameter_slider(
+                    ui,
+                    egui::Slider::new(feedback, 0.0..=1.0)
+                        .clamping(egui::SliderClamping::Edits)
+                        .text("Overdub feedback"),
+                )
+                .changed();
+                changed |= Self::parameter_slider(
+                    ui,
+                    egui::Slider::new(beats, 1.0..=16.0)
+                        .step_by(0.5)
+                        .clamping(egui::SliderClamping::Edits)
+                        .text("Loop length (beats)"),
+                )
+                .changed();
+                changed |= Self::parameter_slider(
+                    ui,
+                    egui::Slider::new(gain, 0.0..=2.0)
+                        .clamping(egui::SliderClamping::Edits)
+                        .text("Output gain"),
+                )
+                .changed();
             }
         }
 

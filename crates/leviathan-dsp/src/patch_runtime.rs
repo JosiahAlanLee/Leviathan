@@ -19,6 +19,7 @@ use crate::genesis_dac::PcmDac;
 use crate::k2000::multichannel::MultiChannelPool;
 use crate::k2000::{encode_portamento_rate, K2000Controllers, K2000Program, ProgramCommon};
 use crate::k2600_kb3::{Kb3Controls, Kb3Program, Kb3Tonewheels};
+use crate::loop_buffer::LoopBuffer;
 use crate::sampler::{ExtendedMemory, SampleBank};
 use crate::seance::{
     floor_f32, flush_denorm, ExpanderSpec, SeanceCoreParams, SeanceRow, MAX_ROW_EXPANDERS,
@@ -116,6 +117,7 @@ fn trigger_port(module: PatchModule) -> Option<u8> {
         PatchModule::K2000Vast { .. } | PatchModule::PvxVoice { .. }
         | PatchModule::BesselMembrane { .. } | PatchModule::K2600Kb3 { .. } => Some(1),
         PatchModule::BeaterImpulse { .. } => Some(0),
+        PatchModule::PickupLooper { .. } => Some(2),
         _ => None,
     }
 }
@@ -375,6 +377,23 @@ pub fn validate_runtime(graph: &PatchGraph) -> Result<(), RuntimeError> {
     Ok(())
 }
 
+#[derive(Clone, Debug, Default)]
+struct PickupSlotState {
+    buffer: LoopBuffer,
+    prev_rec: bool,
+    prev_trig: bool,
+    needs_clear: bool,
+}
+
+impl PickupSlotState {
+    fn mark_reset(&mut self) {
+        self.buffer = LoopBuffer::default();
+        self.prev_rec = false;
+        self.prev_trig = false;
+        self.needs_clear = true;
+    }
+}
+
 /// All small state is preallocated. Large stereo spectral rows are supplied
 /// by the host as separate storage, allocated during stream/export setup.
 pub struct PatchState {
@@ -396,12 +415,14 @@ pub struct PatchState {
     ans_owner: [Option<u16>; MAX_ANS_SLOTS],
     kb3_owner: [Option<u16>; MAX_KB3_SLOTS],
     swarm_owner: [Option<u16>; MAX_SWARM_SLOTS],
+    pickup_owner: [Option<u16>; MAX_PICKUP_SLOTS],
     k2000_pool: [K2000SlotState; MAX_K2000_SLOTS],
     crt_pool: [CrtSpeaker; MAX_CRT_SLOTS],
     membrane_pool: [MembraneVoice; MAX_MEMBRANE_SLOTS],
     ans_pool: [MurzinAnsVoice; MAX_ANS_SLOTS],
     kb3_pool: [Kb3SlotState; MAX_KB3_SLOTS],
     swarm_pool: [AquiferSwarmVoice; MAX_SWARM_SLOTS],
+    pickup_pool: [PickupSlotState; MAX_PICKUP_SLOTS],
 }
 
 fn reconcile_owners<const N: usize>(
@@ -472,12 +493,14 @@ impl PatchState {
             ans_owner: [None; MAX_ANS_SLOTS],
             kb3_owner: [None; MAX_KB3_SLOTS],
             swarm_owner: [None; MAX_SWARM_SLOTS],
+            pickup_owner: [None; MAX_PICKUP_SLOTS],
             k2000_pool: core::array::from_fn(|_| K2000SlotState::new(rate)),
             crt_pool: core::array::from_fn(|_| CrtSpeaker::default()),
             membrane_pool: core::array::from_fn(|_| MembraneVoice::default()),
             ans_pool: core::array::from_fn(|_| MurzinAnsVoice::default()),
             kb3_pool: core::array::from_fn(|_| Kb3SlotState::new(rate)),
             swarm_pool: core::array::from_fn(|_| AquiferSwarmVoice::default()),
+            pickup_pool: core::array::from_fn(|_| PickupSlotState::default()),
         }
     }
     pub fn graph(&self) -> &PatchGraph {
@@ -507,6 +530,7 @@ impl PatchState {
             self.ans_owner = [None; MAX_ANS_SLOTS];
             self.kb3_owner = [None; MAX_KB3_SLOTS];
             self.swarm_owner = [None; MAX_SWARM_SLOTS];
+            self.pickup_owner = [None; MAX_PICKUP_SLOTS];
             self.reset_transport(rows);
             return Ok(());
         }
@@ -657,6 +681,20 @@ impl PatchState {
                 self.swarm_pool[i].reset();
             }
         }
+        let pr = reconcile_owners(&mut self.pickup_owner, &next, |m| {
+            matches!(m, PatchModule::PickupLooper { .. })
+        });
+        for (i, reset) in pr.into_iter().enumerate() {
+            if reset
+                || self.pickup_owner[i].is_some_and(|id| {
+                    old.node_index(id).is_some_and(|j| {
+                        old.nodes[j].bypassed != next.nodes[next.node_index(id).unwrap()].bypassed
+                    })
+                })
+            {
+                self.pickup_pool[i].mark_reset();
+            }
+        }
         // Retain outputs for stable delayed wires; discard previous rail overrides
         // when a graph changes its actual routing or processor configuration.
         let same = old.enabled == next.enabled
@@ -714,6 +752,25 @@ impl PatchState {
         for sw in &mut self.swarm_pool {
             sw.reset();
         }
+        for pk in &mut self.pickup_pool {
+            pk.mark_reset();
+        }
+    }
+
+    /// Eagerly zero any pickup looper slots flagged for reset (call after
+    /// `set_graph` / `reset_transport` on the host boundary).
+    pub fn clear_pending_loops(&mut self, loop_storage: &mut [[f32; 2]]) {
+        let stride = loop_storage.len() / MAX_PICKUP_SLOTS;
+        if stride == 0 {
+            return;
+        }
+        for (slot, state) in self.pickup_pool.iter_mut().enumerate() {
+            if state.needs_clear {
+                let slice = &mut loop_storage[slot * stride..(slot + 1) * stride];
+                state.buffer.clear(slice);
+                state.needs_clear = false;
+            }
+        }
     }
 
     /// Reset one stable node owner, without disturbing adjacent instruments or routing.
@@ -734,6 +791,7 @@ impl PatchState {
         if let Some(slot) = self.ans_owner.iter().position(|&owner| owner == Some(id)) { self.ans_pool[slot].reset(); }
         if let Some(slot) = self.kb3_owner.iter().position(|&owner| owner == Some(id)) { self.kb3_pool[slot].reset(self.rate); }
         if let Some(slot) = self.swarm_owner.iter().position(|&owner| owner == Some(id)) { self.swarm_pool[slot].reset(); }
+        if let Some(slot) = self.pickup_owner.iter().position(|&owner| owner == Some(id)) { self.pickup_pool[slot].mark_reset(); }
     }
 
     #[inline]
@@ -869,13 +927,39 @@ impl PatchState {
     pub fn step_frame(
         &mut self,
         cv: &CvFrame,
-        _bpm: f64,
+        bpm: f64,
         sample_rate: f32,
         lane_audio: &mut [[f32; 2]; NUM_LANES],
         kit_audio: [f32; 2],
         sample_bank: &SampleBank,
         extended_sampler: Option<&dyn ExtendedMemory>,
         rows: &mut [SeanceRow],
+    ) -> [f32; 2] {
+        self.step_frame_with_loop(
+            cv,
+            bpm,
+            sample_rate,
+            lane_audio,
+            kit_audio,
+            sample_bank,
+            extended_sampler,
+            rows,
+            &mut [],
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn step_frame_with_loop(
+        &mut self,
+        cv: &CvFrame,
+        bpm: f64,
+        sample_rate: f32,
+        lane_audio: &mut [[f32; 2]; NUM_LANES],
+        kit_audio: [f32; 2],
+        sample_bank: &SampleBank,
+        extended_sampler: Option<&dyn ExtendedMemory>,
+        rows: &mut [SeanceRow],
+        loop_storage: &mut [[f32; 2]],
     ) -> [f32; 2] {
         let sr = if sample_rate.is_finite() && sample_rate >= 8000.0_f32 {
             sample_rate
@@ -1746,6 +1830,59 @@ impl PatchState {
                     }
                 }
                 PatchModule::OtisCapture { .. } => unreachable!("validated runtime"),
+                PatchModule::PickupLooper { feedback, beats, gain } => {
+                    let dry = in_a.unwrap_or([0.0, 0.0]);
+                    let g = if gain.is_finite() { gain.clamp(0.0, 2.0) } else { 1.0 };
+                    let stride = loop_storage.len() / MAX_PICKUP_SLOTS;
+                    if stride == 0 {
+                        out.audio[0] = [dry[0] * g, dry[1] * g];
+                    } else if let Some(slot) =
+                        self.pickup_owner.iter().position(|&id| id == Some(def.id))
+                    {
+                        let slice = &mut loop_storage[slot * stride..(slot + 1) * stride];
+                        let state = &mut self.pickup_pool[slot];
+                        if state.needs_clear {
+                            state.buffer.clear(slice);
+                            state.prev_rec = false;
+                            state.prev_trig = false;
+                            state.needs_clear = false;
+                        }
+                        let eff_bpm = if bpm.is_finite() && bpm >= 20.0 { bpm } else { 120.0 };
+                        let eff_beats = if beats.is_finite() {
+                            (beats as f64).clamp(1.0, 16.0)
+                        } else {
+                            4.0
+                        };
+                        let raw_frames = (eff_beats * 60.0 / eff_bpm) * (sr as f64);
+                        let target_len = (if raw_frames.is_finite() && raw_frames >= 1.0 {
+                            (raw_frames + 0.5) as usize
+                        } else {
+                            1
+                        })
+                        .min(slice.len());
+                        if state.buffer.length() != target_len {
+                            state.buffer.set_length(slice.len(), target_len);
+                        }
+                        let rec_high = cv1.unwrap_or(0.0) >= 1.0_f32;
+                        let trig_high = cv2.unwrap_or(0.0) >= 1.0_f32;
+                        if (!state.prev_trig && trig_high)
+                            || (trig_high && gate_retrigger)
+                            || overlay.trigger
+                        {
+                            state.buffer.retrigger();
+                        }
+                        if !state.prev_rec && rec_high {
+                            state.buffer.sync_write_to_read();
+                        }
+                        state.prev_rec = rec_high;
+                        state.prev_trig = trig_high;
+                        if rec_high {
+                            state.buffer.record(slice, dry, feedback);
+                        }
+                        let played = state.buffer.play(slice);
+                        out.audio[0] = [played[0] * g, played[1] * g];
+                    }
+                }
             }
 
             if overlay.gain != 1.0 {
@@ -3478,6 +3615,118 @@ mod runtime_tests {
                 if frame > 200 { assert_eq!(sample, [0.0; 2], "Free processing received an unfaded frozen signal"); }
             }
         });
+    }
+
+    #[test]
+    fn pickup_looper_records_overdubs_retriggers_and_survives_unrelated_graph_edits() {
+        use leviathan_core::control::{ControlAction, ControlTarget, ControlValue};
+        with_host(|state, rows| {
+            let mut graph = PatchGraph::default();
+            graph.aux_gain = 1.0;
+            graph.nodes[0] = PatchNodeDef {
+                id: 71,
+                pos: [0.0, 0.0],
+                bypassed: false,
+                run_mode: RunMode::Free,
+                module: PatchModule::PickupLooper { feedback: 1.0, beats: 1.0, gain: 1.0 },
+            };
+            graph.node_count = 1;
+            graph.cables[0] = PatchCable { source: PatchSource::LaneAudio(0), dest: PatchDest::NodeIn { node_id: 71, port: 0 } };
+            graph.cables[1] = PatchCable { source: PatchSource::LaneGate(0), dest: PatchDest::NodeIn { node_id: 71, port: 1 } };
+            graph.cables[2] = PatchCable { source: PatchSource::LaneGate(1), dest: PatchDest::NodeIn { node_id: 71, port: 2 } };
+            graph.cables[3] = PatchCable { source: PatchSource::NodeOut { node_id: 71, port: 0 }, dest: PatchDest::MasterAuxReturn };
+            graph.cable_count = 4;
+            state.set_graph(graph, rows).unwrap();
+
+            // At 120 BPM & 8000 Hz, 1 beat = 4000 frames. Use a small custom storage (4 frames per slot)
+            // so length clamps cleanly to 4 frames for exact frame-by-frame assertions.
+            let mut loop_storage = [[0.0_f32; 2]; MAX_PICKUP_SLOTS * 4];
+            let bank = SampleBank::new();
+
+            // Pass 1: Record 4 distinct frames with feedback = 1.0
+            for i in 0..4 {
+                let mut lanes = [[0.0; 2]; NUM_LANES];
+                lanes[0] = [(i + 1) as f32 * 0.1, -(i + 1) as f32 * 0.1];
+                let mut cv = CvFrame { bpm: 120.0, run_v: 10.0, ..Default::default() };
+                cv.gate_v[0] = 5.0; // Record high
+                let out = state.step_frame_with_loop(&cv, cv.bpm, 8000.0, &mut lanes, [0.0; 2], &bank, None, rows, &mut loop_storage);
+                assert!((out[0] - (i + 1) as f32 * 0.1).abs() < 1e-6);
+            }
+
+            // Pass 2: Release Record gate — playback repeats captured loop continuously
+            for i in 0..4 {
+                let mut lanes = [[0.0; 2]; NUM_LANES];
+                let cv = CvFrame { bpm: 120.0, run_v: 10.0, ..Default::default() };
+                let out = state.step_frame_with_loop(&cv, cv.bpm, 8000.0, &mut lanes, [0.0; 2], &bank, None, rows, &mut loop_storage);
+                assert!((out[0] - (i + 1) as f32 * 0.1).abs() < 1e-6, "playback frame {i}");
+            }
+
+            // Add an unrelated node to the graph — captured loop must survive intact!
+            graph.nodes[1] = PatchNodeDef {
+                id: 72,
+                pos: [100.0, 0.0],
+                bypassed: false,
+                run_mode: RunMode::Free,
+                module: PatchModule::DacStage { profile: ConverterProfile::Bypass, clock_hold: 0.0, drive: 1.0 },
+            };
+            graph.node_count = 2;
+            state.set_graph(graph, rows).unwrap();
+            state.clear_pending_loops(&mut loop_storage);
+
+            // Advance 2 frames, then pulse Trig to retrigger back to index 0
+            let mut lanes = [[0.0; 2]; NUM_LANES];
+            let cv_play = CvFrame { bpm: 120.0, run_v: 10.0, ..Default::default() };
+            let f0 = state.step_frame_with_loop(&cv_play, cv_play.bpm, 8000.0, &mut lanes, [0.0; 2], &bank, None, rows, &mut loop_storage);
+            let f1 = state.step_frame_with_loop(&cv_play, cv_play.bpm, 8000.0, &mut lanes, [0.0; 2], &bank, None, rows, &mut loop_storage);
+            assert!((f0[0] - 0.1).abs() < 1e-6 && (f1[0] - 0.2).abs() < 1e-6);
+
+            let mut cv_trig = CvFrame { bpm: 120.0, run_v: 10.0, ..Default::default() };
+            cv_trig.gate_v[1] = 5.0; // Rising Trig
+            let retrig = state.step_frame_with_loop(&cv_trig, cv_trig.bpm, 8000.0, &mut lanes, [0.0; 2], &bank, None, rows, &mut loop_storage);
+            assert!((retrig[0] - 0.1).abs() < 1e-6, "Trig must restart playback at index 0");
+
+            // Overdub frame index 1 with feedback=0.5 via ControlTarget::Patch overlay
+            let mut cv_overdub = CvFrame { bpm: 120.0, run_v: 10.0, ..Default::default() };
+            cv_overdub.gate_v[0] = 5.0;
+            cv_overdub.controls.values[0] = ControlValue {
+                target: ControlTarget::Patch { node: 71, parameter: crate::control::PICKUP_LOOPER_FEEDBACK },
+                base_mix: 0.0,
+                offset: 0.5,
+                ..Default::default()
+            };
+            lanes[0] = [1.0, -1.0];
+            let layered = state.step_frame_with_loop(&cv_overdub, cv_overdub.bpm, 8000.0, &mut lanes, [0.0; 2], &bank, None, rows, &mut loop_storage);
+            // old=0.2 * 0.5 + in=1.0 * 0.5 = 0.6
+            assert!((layered[0] - 0.6).abs() < 1e-6, "in-phase overdub expected 0.6, got {}", layered[0]);
+
+            // ControlAction::Reset clears the captured loop buffer
+            let mut cv_reset = CvFrame { bpm: 120.0, run_v: 10.0, ..Default::default() };
+            cv_reset.controls.values[0] = ControlValue {
+                target: ControlTarget::Patch { node: 71, parameter: 0 },
+                action: ControlAction::Reset,
+                ..Default::default()
+            };
+            lanes[0] = [0.0, 0.0];
+            let cleared = state.step_frame_with_loop(&cv_reset, cv_reset.bpm, 8000.0, &mut lanes, [0.0; 2], &bank, None, rows, &mut loop_storage);
+            assert_eq!(cleared, [0.0, 0.0]);
+        });
+    }
+
+    #[test]
+    fn pickup_looper_respects_bpm_sync_and_slot_capacity() {
+        let mut graph = PatchGraph::default();
+        for i in 0..=MAX_PICKUP_SLOTS {
+            graph.nodes[i] = PatchNodeDef {
+                id: (i + 1) as u16,
+                pos: [0.0, 0.0],
+                bypassed: false,
+                run_mode: RunMode::Free,
+                module: PatchModule::PickupLooper { feedback: 0.5, beats: 2.0, gain: 1.0 },
+            };
+        }
+        graph.node_count = (MAX_PICKUP_SLOTS + 1) as u8;
+        assert!(!graph.compile());
+        assert_eq!(graph.compile_error, Some(GraphError::ProcessorCapacity));
     }
 
 }

@@ -2,6 +2,7 @@
 
 mod bbus;
 pub mod audio_analysis;
+pub mod loop_buffer;
 mod bender;
 mod byte_route;
 mod captured;
@@ -76,6 +77,7 @@ pub use sweep::LaneSweep;
 
 pub use bbus::{ByteBusReceiver, ByteBusSource};
 pub use audio_analysis::{AudioAnalysis, AudioAnalyzer};
+pub use loop_buffer::{pickup_loop_capacity, LoopBuffer, PICKUP_MAX_SECONDS};
 pub use bender::{BenderParams, BENDER_MAX_SHIFT_HZ};
 pub use lane_fx::{InsertKind, LaneInsert};
 pub use captured::{CaptureSample, CaptureSamples, CaptureTap};
@@ -2302,7 +2304,7 @@ impl SynthRack {
         let mut patch_aux = [0.0; 2];
         if let Some(host) = samples.patch_host {
             let original = lane_pre_fader;
-            let aux = host.process_frame(cv,120.0,self.sample_rate,&mut lane_pre_fader,kit_sum,&self.sample_bank,samples.extended_sampler);
+            let aux = host.process_frame(cv,cv.bpm,self.sample_rate,&mut lane_pre_fader,kit_sum,&self.sample_bank,samples.extended_sampler);
             patch_aux = aux;
             for lane in self.render_order {
                 if lane_pre_fader[lane] == original[lane] { continue; }
