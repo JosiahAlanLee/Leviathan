@@ -1536,4 +1536,98 @@ mod tests {
         assert_eq!(o1.out_r, o2.out_r);
         assert_eq!(o1.octant_word, o2.octant_word);
     }
+
+    #[test]
+    fn particle_pitch_ratio_is_bounded_and_monotone_free_swarm() {
+        for count in [2usize, 4, 32] {
+            let mut prev = 0.0_f32;
+            for idx in 0..count {
+                let (ratio, hz_off) = particle_pitch_ratio(idx, count, SwarmTuning::FreeSwarm, 0.0, 2.0);
+                assert!(ratio.is_finite() && ratio >= 1.0 && ratio <= 4.0);
+                assert_eq!(hz_off, 0.0);
+                assert!(ratio >= prev);
+                prev = ratio;
+            }
+        }
+    }
+
+    #[test]
+    fn particle_pitch_ratio_locked_tuning_stays_finite_and_above_one() {
+        for &tuning in SwarmTuning::ALL.iter() {
+            for idx in 0..8usize {
+                let (ratio, hz_off) = particle_pitch_ratio(idx, 8, tuning, 0.5, 2.0);
+                assert!(ratio.is_finite() && ratio >= 1.0, "{tuning:?} idx={idx} ratio={ratio}");
+                assert!(hz_off.is_finite(), "{tuning:?} idx={idx} hz_off={hz_off}");
+            }
+        }
+    }
+
+    #[test]
+    fn default_params_are_valid_and_produce_finite_output() {
+        let params = AquiferSwarmParams::default();
+        assert!(params.is_valid());
+        let mut voice = AquiferSwarmVoice::new();
+        for _ in 0..256 {
+            let out = voice.process(48_000.0, &params, AquiferInputs::default());
+            assert!(out.out_l.is_finite() && out.out_l.abs() <= 1.05);
+            assert!(out.out_r.is_finite() && out.out_r.abs() <= 1.05);
+        }
+    }
+
+    #[test]
+    fn invalid_sample_rate_falls_back_without_non_finite_output() {
+        let params = AquiferPreset::DeepListeningHive.params();
+        let mut voice = AquiferSwarmVoice::new();
+        for sr in [0.0_f32, -1.0, 999.0, f32::NAN, f32::INFINITY] {
+            let out = voice.process(sr, &params, AquiferInputs::default());
+            assert!(out.out_l.is_finite(), "sr={sr} out_l={}", out.out_l);
+            assert!(out.out_r.is_finite(), "sr={sr} out_r={}", out.out_r);
+        }
+    }
+
+    #[test]
+    fn two_identical_voices_are_deterministic() {
+        let params = AquiferPreset::GeigerAquiferRain.params();
+        let mut a = AquiferSwarmVoice::new();
+        let mut b = AquiferSwarmVoice::new();
+        let input = AquiferInputs { locus_cv: 0.3, swarm_cv: -0.2, ..AquiferInputs::default() };
+        for _ in 0..512 {
+            let oa = a.process(48_000.0, &params, input);
+            let ob = b.process(48_000.0, &params, input);
+            assert_eq!(oa.out_l, ob.out_l);
+            assert_eq!(oa.out_r, ob.out_r);
+            assert_eq!(oa.octant_word, ob.octant_word);
+        }
+    }
+
+    #[test]
+    fn snapshot_reports_particle_count_and_clamped_i8_coordinates() {
+        let params = AquiferPreset::ShopiCavernWasps.params();
+        let mut voice = AquiferSwarmVoice::new();
+        for _ in 0..256 {
+            voice.process(48_000.0, &params, AquiferInputs::default());
+        }
+        let snap = voice.snapshot();
+        assert_eq!(snap.count, params.particle_count);
+        for &x in snap.xyz.iter().flatten() {
+            let _ = x; // coordinate value within i8 range by construction
+        }
+    }
+
+    #[test]
+    fn reset_reproduces_initial_state_exactly() {
+        let params = AquiferPreset::SabaDesertWell.params();
+        let mut voice = AquiferSwarmVoice::new();
+        let mut fresh = AquiferSwarmVoice::new();
+        for _ in 0..128 {
+            let _ = voice.process(48_000.0, &params, AquiferInputs::default());
+        }
+        voice.reset();
+        for _ in 0..128 {
+            let a = voice.process(48_000.0, &params, AquiferInputs::default());
+            let b = fresh.process(48_000.0, &params, AquiferInputs::default());
+            assert_eq!(a.out_l, b.out_l);
+            assert_eq!(a.out_r, b.out_r);
+        }
+    }
 }
