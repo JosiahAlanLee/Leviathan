@@ -42,7 +42,13 @@ impl Default for SamplerConverter{fn default()->Self{Self::new(ConverterModel::B
 impl SamplerConverter{
     pub const fn new(model:ConverterModel)->Self{Self{model,phase:1.0,held:[0.0;2],host_rate:0.0}}
     pub fn reset(&mut self){*self=Self::new(self.model);}
-    pub fn set_model(&mut self,model:ConverterModel){if model!=self.model{*self=Self::new(model);}}
+    /// Scalar S950 clock edits preserve the latch phase and held converter word.
+    /// Changing converter topology still starts a new converter state.
+    pub fn set_model(&mut self,model:ConverterModel){
+        if core::mem::discriminant(&model)!=core::mem::discriminant(&self.model){
+            *self=Self::new(model);
+        }else{self.model=model;}
+    }
     pub fn model(&self)->ConverterModel{self.model}
     pub fn process(&mut self,input:[f32;2],host_rate:f32,pitch_ratio:f32)->[f32;2]{
         let sr=rate(host_rate);
@@ -226,4 +232,17 @@ mod tests{
         };
         assert_eq!(run(),run());
     }
+    #[test]
+    fn scalar_clock_change_keeps_the_existing_latch_phase() {
+        let model = ConverterModel::S950 { clock_hz: 12000.0, tracking: ClockTracking::Fixed, carry_error: false };
+        let mut converter = SamplerConverter::new(model);
+        let held = converter.process([0.5; 2], 48000.0, 1.0);
+        converter.set_model(ConverterModel::S950 { clock_hz: 16000.0, tracking: ClockTracking::Fixed, carry_error: false });
+        assert_eq!(converter.process([-0.5; 2], 48000.0, 1.0), held);
+        assert_eq!(converter.process([-0.5; 2], 48000.0, 1.0), held);
+        // Eventually it reaches the new clock edge; changing the clock is audible.
+        converter.process([-0.5; 2], 48000.0, 1.0);
+        assert!(converter.process([-0.5; 2], 48000.0, 1.0)[0] < 0.0);
+    }
+
 }

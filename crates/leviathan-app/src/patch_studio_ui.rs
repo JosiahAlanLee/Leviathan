@@ -10,6 +10,7 @@ use std::sync::Arc;
 
 use eframe::egui;
 use leviathan_core::NUM_LANES;
+use leviathan_core::control::RunMode;
 use leviathan_dsp::bytebus_lab::{
     AdapterParams, ByteFormat, ClockSource, ConverterParams, CounterRunMode, LatticeJumpMode,
     Lookup2Family, LookupFamily, NamagiriParams, SwitchMode,
@@ -76,6 +77,9 @@ pub struct PatchSettings {
     pub enabled: bool,
     pub aux_gain: f32,
     pub layout: PatchLayoutMode,
+    /// Monotonic allocation watermark. Zero identifies pre-control-lane files.
+    #[serde(default)]
+    pub next_node_id: u32,
     pub nodes: Vec<StoredNode>,
     pub cables: Vec<StoredCable>,
 }
@@ -87,6 +91,7 @@ impl Default for PatchSettings {
             enabled: true,
             aux_gain: 0.8,
             layout: PatchLayoutMode::Off,
+            next_node_id: 1,
             nodes: Vec::new(),
             cables: Vec::new(),
         }
@@ -99,6 +104,8 @@ pub struct StoredNode {
     pub pos: [f32; 2],
     #[serde(default)]
     pub bypassed: bool,
+    #[serde(default)]
+    pub run_mode: RunMode,
     pub module: StoredModule,
 }
 
@@ -1374,6 +1381,8 @@ impl PatchSettings {
 
     pub fn is_valid(&self) -> bool {
         self.version == 1
+            && self.next_node_id <= u16::MAX as u32 + 1
+            && (self.next_node_id == 0 || self.nodes.iter().all(|n| u32::from(n.id) < self.next_node_id))
             && self.nodes.len() <= MAX_PATCH_NODES
             && self.cables.len() <= MAX_PATCH_CABLES
             && self.aux_gain.is_finite()
@@ -1401,6 +1410,7 @@ impl PatchSettings {
                 id: self.nodes[i].id,
                 pos: self.nodes[i].pos,
                 bypassed: self.nodes[i].bypassed,
+                run_mode: self.nodes[i].run_mode,
                 module: PatchModule::from(self.nodes[i].module.clone()),
             };
         }
@@ -1425,11 +1435,13 @@ impl PatchSettings {
             enabled: g.enabled,
             aux_gain: g.aux_gain,
             layout,
+            next_node_id: next_id_after_graph(g),
             nodes: (0..n)
                 .map(|i| StoredNode {
                     id: g.nodes[i].id,
                     pos: g.nodes[i].pos,
                     bypassed: g.nodes[i].bypassed,
+                    run_mode: g.nodes[i].run_mode,
                     module: StoredModule::from(g.nodes[i].module),
                 })
                 .collect(),
@@ -1441,6 +1453,11 @@ impl PatchSettings {
                 .collect(),
         }
     }
+}
+
+fn next_id_after_graph(graph: &PatchGraph) -> u32 {
+    graph.nodes[..usize::from(graph.node_count).min(MAX_PATCH_NODES)]
+        .iter().map(|node| u32::from(node.id) + 1).max().unwrap_or(1)
 }
 
 // ============================================================================
@@ -1498,6 +1515,10 @@ fn patch_change_label(before: &PatchGraph, after: &PatchGraph) -> String {
     }
     if before.aux_gain != after.aux_gain { return "Patch auxiliary gain".into(); }
     for (a, b) in old.iter().zip(new) {
+        if a.run_mode != b.run_mode {
+            return format!("{} #{}: {}", b.module.title(), b.id,
+                if b.run_mode == RunMode::Composition { "Follow composition" } else { "Free running" });
+        }
         if a.module != b.module || a.bypassed != b.bypassed {
             if let (PatchModule::MurzinAns { params: a }, PatchModule::MurzinAns { params: b }) = (a.module, b.module) {
                 if let Some(preset) = leviathan_dsp::murzin_ans::AnsPreset::ALL.into_iter().find(|p| p.params() == b) {
@@ -1552,6 +1573,8 @@ pub struct AvPatchState {
 
 pub struct PatchStudioUi {
     pub graph: PatchGraph,
+    /// Deliberately not part of undo: IDs must never be reassigned to another node.
+    next_node_id: u32,
     pub layout: PatchLayoutMode,
     pub selected_node: Option<u16>,
     pending_wire: Option<PendingWire>,
@@ -1576,6 +1599,7 @@ impl Default for PatchStudioUi {
     fn default() -> Self {
         Self {
             graph: PatchGraph::default(),
+            next_node_id: 1,
             layout: PatchLayoutMode::Off,
             selected_node: None,
             pending_wire: None,
@@ -1636,6 +1660,7 @@ impl PatchStudioUi {
         self.history_route_update = None;
         self.status_msg.clear();
         self.graph = settings.to_graph();
+        self.next_node_id = settings.next_node_id.max(next_id_after_graph(&self.graph));
         if let Err(error) = leviathan_dsp::patchbay::validate_runtime(&self.graph) {
             self.graph.enabled = false;
             self.status_msg = format!(
@@ -1657,7 +1682,21 @@ impl PatchStudioUi {
     }
 
     pub fn snapshot(&self) -> PatchSettings {
-        PatchSettings::from_graph(&self.graph, self.layout)
+        let mut settings = PatchSettings::from_graph(&self.graph, self.layout);
+        settings.next_node_id = self.next_node_id.max(settings.next_node_id);
+        settings
+    }
+
+    /// Imported files can retain controls for nodes that are no longer in the
+    /// graph. Reserve those identities before allocating any new module.
+    pub fn reserve_control_targets(&mut self, patterns: &[leviathan_core::Pattern]) {
+        for pattern in patterns {
+            for lane in &pattern.controls.lanes {
+                if let leviathan_core::control::ControlTarget::Patch { node, .. } = lane.target {
+                    self.next_node_id = self.next_node_id.max(u32::from(node) + 1);
+                }
+            }
+        }
     }
 
     pub fn read_history_shortcut(&mut self, ctx: &egui::Context) {
@@ -1684,6 +1723,7 @@ impl PatchStudioUi {
         };
         if let Some(label) = label {
             self.graph = restored.graph;
+            self.next_node_id = self.next_node_id.max(next_id_after_graph(&self.graph));
             if shader_changed {
                 self.history_shader_update = Some(restored.shader.as_deref().cloned());
             }
@@ -1921,15 +1961,19 @@ impl PatchStudioUi {
             self.status_msg = format!("Maximum of {MAX_PATCH_NODES} modules reached in one patch.");
             return false;
         }
-        let next_id = (1..=u16::MAX)
-            .find(|&id| !(0..n).any(|i| self.graph.nodes[i].id == id))
-            .unwrap_or(1);
+        self.next_node_id = self.next_node_id.max(next_id_after_graph(&self.graph));
+        let Ok(next_id) = u16::try_from(self.next_node_id) else {
+            self.status_msg = "Module IDs are exhausted in this project. Existing control targets are preserved.".into();
+            return false;
+        };
+        self.next_node_id += 1;
         let col = (n % 3) as f32;
         let row = (n / 3) as f32;
         self.graph.nodes[n] = PatchNodeDef {
             id: next_id,
             pos: [230.0 + col * 245.0, 48.0 + row * 195.0],
             bypassed: false,
+            run_mode: RunMode::Free,
             module,
         };
         self.graph.node_count += 1;
@@ -1941,6 +1985,43 @@ impl PatchStudioUi {
         }
         self.selected_node = Some(next_id);
         self.canvas_action = CanvasAction::Focus;
+        true
+    }
+
+    /// Replacing a patch must not silently redirect controls for an old node to
+    /// the unrelated node that happens to occupy the same preset slot.
+    fn load_preset(&mut self, mut graph: PatchGraph, selected: u16) -> bool {
+        self.next_node_id = self.next_node_id.max(next_id_after_graph(&self.graph));
+        let count = usize::from(graph.node_count);
+        if self.next_node_id + count as u32 > u16::MAX as u32 + 1 {
+            self.status_msg = "Not enough unused module IDs for this preset. Existing controls are preserved.".into();
+            return false;
+        }
+        let old_ids: Vec<u16> = graph.nodes[..count].iter().map(|node| node.id).collect();
+        let map = |id: u16| old_ids.iter().position(|old| *old == id)
+            .map(|index| (self.next_node_id + index as u32) as u16);
+        let selection = map(selected);
+        for cable in graph.cables[..usize::from(graph.cable_count)].iter_mut() {
+            if let PatchSource::NodeOut { node_id, .. } = &mut cable.source {
+                if let Some(new) = map(*node_id) { *node_id = new; }
+            }
+            if let PatchDest::NodeIn { node_id, .. } = &mut cable.dest {
+                if let Some(new) = map(*node_id) { *node_id = new; }
+            }
+        }
+        for (index, node) in graph.nodes[..count].iter_mut().enumerate() {
+            node.id = (self.next_node_id + index as u32) as u16;
+        }
+        if !graph.compile() {
+            self.status_msg = "The preset could not be compiled; the current patch is unchanged.".into();
+            return false;
+        }
+        self.next_node_id += count as u32;
+        self.graph = graph;
+        self.selected_node = selection;
+        self.pending_wire = None;
+        self.canvas_action = CanvasAction::Fit;
+        self.status_msg = "Loaded preset with new module identities. Controls for removed modules remain marked missing.".into();
         true
     }
 
@@ -1970,6 +2051,7 @@ impl PatchStudioUi {
             self.selected_node = (self.graph.node_count > 0).then(|| self.graph.nodes[0].id);
         }
         self.graph.compile();
+        self.status_msg = format!("Removed module #{node_id}. Its control lanes remain marked missing; Undo restores their target.");
         true
     }
 
@@ -2546,44 +2628,38 @@ impl PatchStudioUi {
                     .button("1 · OTIS × Séance Spectral Byte Feedback")
                     .clicked()
                 {
-                    self.graph = PatchGraph::preset_seance_spectral_feedback();
-                    self.selected_node = Some(1);
+                    if !self.load_preset(PatchGraph::preset_seance_spectral_feedback(), 1) { ui.close_menu(); return; }
                     self.canvas_action = CanvasAction::Fit;
                     actions.graph_changed = true;
                     ui.close_menu();
                 }
                 if ui.button("2 · Namagiri → K2000 V.A.S.T. Phrase").clicked() {
-                    self.graph = PatchGraph::preset_namagiri_k2000_phrase();
-                    self.selected_node = Some(1);
+                    if !self.load_preset(PatchGraph::preset_namagiri_k2000_phrase(), 1) { ui.close_menu(); return; }
                     self.canvas_action = CanvasAction::Fit;
                     actions.graph_changed = true;
                     ui.close_menu();
                 }
                 if ui.button("3 · 1996 Bedroom Genesis + 13\" CRT").clicked() {
-                    self.graph = PatchGraph::preset_genesis_1996_crt();
-                    self.selected_node = Some(1);
+                    if !self.load_preset(PatchGraph::preset_genesis_1996_crt(), 1) { ui.close_menu(); return; }
                     self.canvas_action = CanvasAction::Fit;
                     actions.graph_changed = true;
                     ui.close_menu();
                 }
                 if ui.button("4 · NLC Polyrhythm + PVX Ext Filter").clicked() {
-                    self.graph = PatchGraph::preset_nlc_cmos_polyrhythm();
-                    self.selected_node = Some(1);
+                    if !self.load_preset(PatchGraph::preset_nlc_cmos_polyrhythm(), 1) { ui.close_menu(); return; }
                     self.canvas_action = CanvasAction::Fit;
                     actions.graph_changed = true;
                     ui.close_menu();
                 }
                 if ui.button("5 · Beater → Bessel Sympathetic Drum Rig").clicked() {
-                    self.graph = PatchGraph::preset_beater_bessel_sympathetic_rig();
-                    self.selected_node = Some(3);
+                    if !self.load_preset(PatchGraph::preset_beater_bessel_sympathetic_rig(), 3) { ui.close_menu(); return; }
                     self.pending_wire = None;
                     self.canvas_action = CanvasAction::Fit;
                     actions.graph_changed = true;
                     ui.close_menu();
                 }
                 if ui.button("6 · Chladni A/V Optical Feedback Loop").clicked() {
-                    self.graph = PatchGraph::preset_chladni_av_optical_loop();
-                    self.selected_node = Some(1);
+                    if !self.load_preset(PatchGraph::preset_chladni_av_optical_loop(), 1) { ui.close_menu(); return; }
                     self.pending_wire = None;
                     self.canvas_action = CanvasAction::Fit;
                     actions.graph_changed = true;
@@ -2593,8 +2669,7 @@ impl PatchStudioUi {
                     ui.close_menu();
                 }
                 if ui.button("7 · Coil ANS Photosynth × Chladni Loop").clicked() {
-                    self.graph = PatchGraph::preset_ans_chladni_optical_loop();
-                    self.selected_node = Some(2);
+                    if !self.load_preset(PatchGraph::preset_ans_chladni_optical_loop(), 2) { ui.close_menu(); return; }
                     self.pending_wire = None;
                     self.canvas_action = CanvasAction::Fit;
                     actions.graph_changed = true;
@@ -2604,8 +2679,7 @@ impl PatchStudioUi {
                     ui.close_menu();
                 }
                 if ui.button("8 · Twin Tonewheels: K2600 KB3 × Murzin ANS").clicked() {
-                    self.graph = PatchGraph::preset_twin_tonewheels_kb3_ans();
-                    self.selected_node = Some(2);
+                    if !self.load_preset(PatchGraph::preset_twin_tonewheels_kb3_ans(), 2) { ui.close_menu(); return; }
                     self.pending_wire = None;
                     self.canvas_action = CanvasAction::Fit;
                     actions.graph_changed = true;
@@ -2618,8 +2692,7 @@ impl PatchStudioUi {
                     .button("9 · Deep Listening Aquifer Swarm × Probes")
                     .clicked()
                 {
-                    self.graph = PatchGraph::preset_aquifer_pulsar_swarm();
-                    self.selected_node = Some(1);
+                    if !self.load_preset(PatchGraph::preset_aquifer_pulsar_swarm(), 1) { ui.close_menu(); return; }
                     self.pending_wire = None;
                     self.canvas_action = CanvasAction::Fit;
                     actions.graph_changed = true;
@@ -3214,6 +3287,13 @@ impl PatchStudioUi {
                 format!("{} #{}{}", def.module.badge(), def.id, word_badge),
                 egui::FontId::monospace(12.0),
                 egui::Color32::from_rgb(235, 242, 252),
+            );
+            painter.text(
+                egui::pos2(header_rect.right() - 28.0, header_rect.center().y),
+                egui::Align2::RIGHT_CENTER,
+                if def.run_mode == RunMode::Composition { "SEQ" } else { "FREE" },
+                egui::FontId::monospace(9.0),
+                if def.run_mode == RunMode::Composition { crate::ui_style::ACCENT_CYAN } else { crate::ui_style::TEXT_MUTED },
             );
 
             // Delete `×` hotspot on right of title bar
@@ -4032,6 +4112,12 @@ impl PatchStudioUi {
         ui.horizontal_wrapped(|ui| {
             ui.strong(format!("Inspector · {} #{}", def.module.title(), def.id));
             changed |= ui.checkbox(&mut def.bypassed, "Bypass").changed();
+            egui::ComboBox::from_id_salt(("module_run_mode", def.id))
+                .selected_text(match def.run_mode { RunMode::Free => "Free running", RunMode::Composition => "Follow composition" })
+                .show_ui(ui, |ui| {
+                    changed |= ui.selectable_value(&mut def.run_mode, RunMode::Free, "Free running").changed();
+                    changed |= ui.selectable_value(&mut def.run_mode, RunMode::Composition, "Follow composition").changed();
+                }).response.on_hover_text("Free running modules continue independently. Composition modules follow transport run/reset and sequenced controls.");
             if let Some(w) = telemetry.node_bus_words[ni] {
                 ui.monospace(format!("Live Bus: 0x{w:02X} ({w:08b})"));
             }
@@ -4979,6 +5065,78 @@ impl PatchStudioUi {
 mod tests {
     use super::*;
 
+    #[test]
+    fn removed_module_ids_are_not_reused_after_save_reload_or_undo() {
+        let mut studio = PatchStudioUi::default();
+        let module = PatchGraph::preset_aquifer_pulsar_swarm().nodes[0].module;
+        assert!(studio.add_module(module));
+        let first = studio.graph.nodes[0].id;
+        let before_remove = studio.edit_state();
+        assert!(studio.remove_node(first));
+        studio.history.observe(&before_remove, &studio.edit_state(), "Remove module".into(), false);
+        studio.step_history(HistoryAction::Undo);
+        assert_eq!(studio.graph.nodes[0].id, first);
+        studio.step_history(HistoryAction::Redo);
+        assert_eq!(studio.graph.node_count, 0);
+        let saved = studio.snapshot();
+        let encoded = serde_json::to_string(&saved).unwrap();
+        let restored: PatchSettings = serde_json::from_str(&encoded).unwrap();
+        assert!(restored.is_valid());
+        studio.restore(&restored);
+        assert!(studio.add_module(module));
+        assert!(studio.graph.nodes[0].id > first);
+    }
+
+    #[test]
+    fn starter_patch_replacement_allocates_new_identities_and_exhaustion_is_explicit() {
+        let mut studio = PatchStudioUi::default();
+        let preset = PatchGraph::preset_aquifer_pulsar_swarm();
+        assert!(studio.load_preset(preset, 1));
+        let last = studio.graph.nodes[..usize::from(studio.graph.node_count)].iter().map(|node| node.id).max().unwrap();
+        assert!(studio.load_preset(preset, 1));
+        assert!(studio.graph.nodes[..usize::from(studio.graph.node_count)].iter().all(|node| node.id > last));
+        assert!(studio.graph.compile_error.is_none());
+        let before = studio.graph;
+        studio.next_node_id = u16::MAX as u32 + 1;
+        assert!(!studio.add_module(preset.nodes[0].module));
+        assert!(!studio.load_preset(preset, 1));
+        assert_eq!(studio.graph, before);
+        assert!(studio.status_msg.contains("IDs"));
+        let mut invalid = studio.snapshot();
+        invalid.next_node_id += 1;
+        assert!(!invalid.is_valid());
+    }
+
+    #[test]
+    fn run_mode_roundtrips_and_legacy_nodes_default_to_free_running() {
+        let mut graph = PatchGraph::preset_aquifer_pulsar_swarm();
+        graph.nodes[0].run_mode = RunMode::Composition;
+        let saved = PatchSettings::from_graph(&graph, PatchLayoutMode::RightSplit);
+        let mut document = serde_json::to_value(&saved).unwrap();
+        let decoded: PatchSettings = serde_json::from_value(document.clone()).unwrap();
+        assert_eq!(decoded.to_graph().nodes[0].run_mode, RunMode::Composition);
+        document.as_object_mut().unwrap().remove("next_node_id");
+        for node in document["nodes"].as_array_mut().unwrap() { node.as_object_mut().unwrap().remove("run_mode"); }
+        let legacy: PatchSettings = serde_json::from_value(document).unwrap();
+        assert!(legacy.is_valid());
+        assert_eq!(legacy.to_graph().nodes[0].run_mode, RunMode::Free);
+        let mut studio = PatchStudioUi::default();
+        studio.restore(&legacy);
+        assert_eq!(studio.next_node_id, next_id_after_graph(&graph));
+    }
+
+    #[test]
+    fn imported_orphan_targets_reserve_their_identity() {
+        let mut studio = PatchStudioUi::default();
+        let mut pattern = leviathan_core::Pattern::default();
+        pattern.controls.lanes[2].target = leviathan_core::control::ControlTarget::Patch { node: 99, parameter: 0x105 };
+        studio.reserve_control_targets(&[pattern]);
+        let module = PatchGraph::preset_aquifer_pulsar_swarm().nodes[0].module;
+        assert!(studio.add_module(module));
+        assert_eq!(studio.graph.nodes[0].id, 100);
+        assert_eq!(studio.snapshot().next_node_id, 101);
+    }
+
     fn studio_frame(
         ctx: &egui::Context,
         studio: &mut PatchStudioUi,
@@ -5242,7 +5400,7 @@ mod tests {
         let mut studio = PatchStudioUi { layout: PatchLayoutMode::RightSplit,
             selected_node: Some(1), inspector_height: 1000.0, ..Default::default() };
         studio.graph.node_count = 1;
-        studio.graph.nodes[0] = PatchNodeDef { id: 1, pos: [240.0, 30.0], bypassed: false,
+        studio.graph.nodes[0] = PatchNodeDef { id: 1, pos: [240.0, 30.0], bypassed: false, run_mode: RunMode::Free,
             module: PatchModule::MurzinAns { params } };
         assert!(studio.graph.compile());
         let original = studio.graph;

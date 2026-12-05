@@ -231,6 +231,9 @@ fn require_new_folder(path: &Path) -> io::Result<()> {
 }
 
 fn validate_request(project: &Project, request: &HeavyRequest) -> io::Result<(String, String, LaunchTarget, [usize; NUM_LANES])> {
+    if project.patterns.iter().any(|pattern| pattern.controls.lanes.iter().any(|lane| lane.enabled)) {
+        return Err(invalid("Named control and visual lanes require native playback/export; Heavy does not implement this score data"));
+    }
     if !(40.0..=240.0).contains(&project.bpm) || !project.bpm.is_finite() {
         return Err(invalid("Tempo must be between 40 and 240 BPM"));
     }

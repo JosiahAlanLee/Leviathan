@@ -5,6 +5,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
 use leviathan_core::rack_routing::RackRouting;
+use leviathan_core::control::{ControlOp, ControlTarget, RunMode};
 use leviathan_core::{
     ChainOverrides, Pattern, PatternChain, MAX_CHAIN_ENTRIES, MAX_NUDGE, MAX_RETRIG, MAX_SWING, NUM_LANES,
     ROWS_PER_PATTERN, SOUND_PARAMS,
@@ -25,11 +26,12 @@ use crate::shader_bus;
 use crate::wav::{sample_peaks, DecodedWav};
 
 pub const PATTERN_BANK_CAPACITY: usize = 64;
-const PROJECT_VERSION: u32 = 2;
+const PROJECT_VERSION: u32 = 3;
 const MAX_PROJECT_BYTES: u64 = 8 * 1024 * 1024;
 const EXTENDED_PCM_BYTES: u64 = (EXTENDED_BANKS * ((EXTENDED_FRAMES * 2).div_ceil(3) * 4 + 256)) as u64;
 const LEGACY_PATTERN_CAPACITY: usize = 16;
 const ADDITIONAL_PATTERN_BYTES: u64 = 128 * 1024;
+
 
 const fn project_bytes(patterns: usize, extended: bool) -> u64 {
     MAX_PROJECT_BYTES + patterns.saturating_sub(LEGACY_PATTERN_CAPACITY) as u64 * ADDITIONAL_PATTERN_BYTES
@@ -764,7 +766,7 @@ impl From<&ExtendedSampler> for ExtendedSamplerFile {
 
 impl ProjectFile {
     fn into_project(self) -> Result<Project, String> {
-        if !matches!(self.version, 1 | PROJECT_VERSION) {
+        if !(1..=PROJECT_VERSION).contains(&self.version) {
             return Err(format!("Unsupported project version {}", self.version));
         }
         if !(40.0..=240.0).contains(&self.bpm) {
@@ -904,7 +906,41 @@ fn validate_sample_trims(regions: &[SampleRegion]) -> Result<(), String> {
     Ok(())
 }
 
-fn validate_pattern(pattern: &Pattern) -> Result<(), &'static str> {
+pub(crate) fn validate_pattern(pattern: &Pattern) -> Result<(), &'static str> {
+    if !pattern.controls.is_valid() {
+        return Err("Invalid control lane, duplicate target, or control event");
+    }
+    for lane in &pattern.controls.lanes {
+        if lane.target == ControlTarget::None { continue; }
+        let parameter = lane.target.parameter();
+        let bounds = match lane.target {
+            ControlTarget::None => None,
+            ControlTarget::Visual { parameter: 0 } => None,
+            ControlTarget::Visual { .. } => {
+                let descriptor = leviathan_gpu::visual_control::VISUAL_PARAMETERS.iter()
+                    .find(|descriptor| descriptor.id == parameter).ok_or("Unknown visual control parameter")?;
+                Some((descriptor.min, descriptor.max))
+            }
+            ControlTarget::Patch { .. } | ControlTarget::Voice { .. } if parameter == 0 => None,
+            ControlTarget::Patch { .. } | ControlTarget::Voice { .. } => {
+                let descriptor = leviathan_dsp::control::parameter_descriptor(parameter)
+                    .ok_or("Unknown instrument control parameter")?;
+                Some((descriptor.min, descriptor.max))
+            }
+        };
+        for cell in &lane.cells {
+            if matches!(cell.op, ControlOp::Set | ControlOp::Ramp) {
+                let (min, max) = bounds.ok_or("A value requires a scalar control target")?;
+                if !(min..=max).contains(&cell.value) { return Err("Control value is outside the parameter range"); }
+            }
+            if cell.op == ControlOp::Trigger && matches!(lane.target, ControlTarget::Visual { .. }) {
+                return Err("Visual controls support Reset, not Trigger");
+            }
+            if cell.op == ControlOp::Reset && matches!(lane.target, ControlTarget::Visual { .. }) {
+                return Err("Visual Reset requires the visual composition runtime");
+            }
+        }
+    }
     if !(1..=ROWS_PER_PATTERN).contains(&pattern.length) {
         return Err("Invalid pattern length");
     }
@@ -968,6 +1004,7 @@ pub fn save(path: &Path, project: Project) -> Result<(), String> {
 }
 
 pub fn encode(project: Project) -> Result<Vec<u8>, String> {
+    for pattern in &project.patterns { validate_pattern(pattern)?; }
     validate_sample_trims(&project.sample_regions)?;
     if let Some(sampler) = &project.instruments.extended_sampler {
         validate_sample_trims(&sampler.regions)?;
@@ -994,8 +1031,11 @@ pub fn encode(project: Project) -> Result<Vec<u8>, String> {
     {
         return Err("Invalid ByteBus shader route or take".into());
     }
+    let graph = project.instruments.patch_studio.to_graph();
+    let needs_control_version = project.patterns.iter().any(|pattern| !pattern.controls.is_empty())
+        || graph.nodes[..usize::from(graph.node_count)].iter().any(|node| node.run_mode != RunMode::Free);
     let project = ProjectFile {
-        version: PROJECT_VERSION,
+        version: if needs_control_version { PROJECT_VERSION } else { 2 },
         bpm: project.bpm,
         master_send: project.master_send,
         delay_mode: project.delay_mode,
@@ -1085,6 +1125,56 @@ fn atomic_write(path: &Path, bytes: &[u8]) -> io::Result<()> {
 mod tests {
     use super::*;
     use leviathan_core::{AutomationRow, FillCondition, NoteCell, PlaybackRate, SoundLock};
+
+    fn control_project() -> Project {
+        Project { bpm: 120.0, master_send: 0.0, delay_mode: Default::default(),
+            bender_params: Default::default(), lane_mix: Default::default(),
+            lane_patches: default_lane_patches(), patterns: vec![Pattern::default()],
+            selected_pattern: 0, chain: Default::default(), samples: Default::default(),
+            sample_regions: Default::default(), custom_shader: None, voice_calibration: false,
+            instruments: Default::default() }
+    }
+
+    #[test]
+    fn control_scores_round_trip_with_version_guard_and_preserve_orphan_targets() {
+        use leviathan_core::control::{ControlCell, ControlSource};
+        let legacy = encode(control_project()).unwrap();
+        assert_eq!(serde_json::from_slice::<serde_json::Value>(&legacy).unwrap()["version"], 2);
+        let mut project = decode(&legacy).unwrap();
+        assert!(project.patterns[0].controls.is_empty());
+        let lane = &mut project.patterns[0].controls.lanes[0];
+        lane.enabled = true;
+        lane.target = ControlTarget::Patch { node: 42, parameter: 0x109 };
+        lane.source = ControlSource::Notes(2);
+        lane.cells[3] = ControlCell { op: ControlOp::Ramp, value: 0.65, beats: 2.0 };
+        lane.cells[6].op = ControlOp::Return;
+        let expected = project.patterns[0].controls;
+        let bytes = encode(project).unwrap();
+        assert_eq!(serde_json::from_slice::<serde_json::Value>(&bytes).unwrap()["version"], 3);
+        let loaded = decode(&bytes).unwrap();
+        assert_eq!(loaded.patterns[0].controls, expected);
+        assert!(loaded.instruments.patch_studio.nodes.is_empty());
+    }
+
+    #[test]
+    fn control_validation_rejects_unknown_parameters_bad_values_and_visual_triggers() {
+        let mut project = control_project();
+        let lane = &mut project.patterns[0].controls.lanes[0];
+        lane.enabled = true;
+        lane.target = ControlTarget::Visual { parameter: 250 };
+        assert!(validate_pattern(&project.patterns[0]).unwrap_err().contains("Unknown"));
+        let lane = &mut project.patterns[0].controls.lanes[0];
+        lane.target = ControlTarget::Visual { parameter: 1 };
+        lane.cells[0].op = ControlOp::Set;
+        lane.cells[0].value = 2.0;
+        assert!(validate_pattern(&project.patterns[0]).unwrap_err().contains("range"));
+        let lane = &mut project.patterns[0].controls.lanes[0];
+        lane.cells[0].value = 0.5;
+        lane.cells[0].op = ControlOp::Trigger;
+        assert!(validate_pattern(&project.patterns[0]).unwrap_err().contains("Trigger"));
+        project.patterns[0].controls.lanes[0].cells[0].op = ControlOp::Reset;
+        assert!(validate_pattern(&project.patterns[0]).unwrap_err().contains("visual composition runtime"));
+    }
 
     #[test]
     fn project_replaces_saved_file_and_round_trips_patterns_and_embedded_samples() {

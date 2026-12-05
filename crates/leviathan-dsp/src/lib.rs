@@ -41,6 +41,7 @@ pub mod beater_impulse;
 pub mod dual_av_osc;
 pub mod murzin_ans;
 pub mod aquifer_swarm;
+pub mod control;
 mod polyphase;
 mod pvx;
 pub mod rework;
@@ -422,21 +423,21 @@ impl ByteBusCounter {
 enum ChipBackend {
     Macro(upd933::CzChipVoice, ym2151::OpmChannelPatch),
     Tone(cz_env::CzChipVoice, ym2151::OpmChannelPatch),
-    Opm(ym2151::FmChipVoice, Option<cz_env::CzTonePatch>),
+    Opm(ym2151::FmChipVoice, Option<cz_env::CzTonePatch>, ym2151::OpmChannelPatch),
     Jungle(jungle_sampler::JungleVoice, Option<cz_env::CzTonePatch>, ym2151::OpmChannelPatch),
     Opz(ym2414::Tx81zVoice, Option<cz_env::CzTonePatch>, ym2151::OpmChannelPatch),
 }
 impl ChipBackend {
     fn new() -> Self { Self::Macro(upd933::CzChipVoice::new(), ym2151::OpmChannelPatch::default()) }
     fn tone(&self) -> Option<cz_env::CzTonePatch> {
-        match self { Self::Tone(v, _) => v.custom_tone(), Self::Macro(..) => None, Self::Opm(_, tone) | Self::Jungle(_, tone, _) | Self::Opz(_, tone, _) => *tone }
+        match self { Self::Tone(v, _) => v.custom_tone(), Self::Macro(..) => None, Self::Opm(_, tone, _) | Self::Jungle(_, tone, _) | Self::Opz(_, tone, _) => *tone }
     }
     fn opm_patch(&self) -> ym2151::OpmChannelPatch {
-        match self { Self::Macro(_, p) | Self::Tone(_, p) | Self::Jungle(_, _, p) | Self::Opz(_, _, p) => *p, Self::Opm(v, _) => v.patch().unwrap_or_default() }
+        match self { Self::Macro(_, p) | Self::Tone(_, p) | Self::Jungle(_, _, p) | Self::Opz(_, _, p) => *p, Self::Opm(_, _, p) => *p }
     }
     fn set_tone(&mut self, tone: Option<cz_env::CzTonePatch>) {
         if self.tone() == tone { return; }
-        if let Self::Opm(_, saved) | Self::Jungle(_, saved, _) | Self::Opz(_, saved, _) = self { *saved = tone; return; }
+        if let Self::Opm(_, saved, _) | Self::Jungle(_, saved, _) | Self::Opz(_, saved, _) = self { *saved = tone; return; }
         let patch = self.opm_patch();
         *self = match tone {
             Some(t) => { let mut v = cz_env::CzChipVoice::new(); v.set_custom_tone(Some(t)); Self::Tone(v, patch) }
@@ -447,11 +448,11 @@ impl ChipBackend {
         if self.opm_patch() == patch { return; }
         match self {
             Self::Macro(_, p) | Self::Tone(_, p) | Self::Jungle(_, _, p) | Self::Opz(_, _, p) => *p = patch,
-            Self::Opm(v, _) => { v.set_patch(Some(patch)); v.reset(); }
+            Self::Opm(v, _, base) => { *base = patch; v.set_patch(Some(patch)); v.reset(); }
         }
     }
     fn reset(&mut self) {
-        match self { Self::Tone(v, _) => v.reset(), Self::Macro(v, _) => v.reset(), Self::Opm(v, _) => v.reset(), Self::Jungle(v, ..) => v.reset(), Self::Opz(v, ..) => v.reset() }
+        match self { Self::Tone(v, _) => v.reset(), Self::Macro(v, _) => v.reset(), Self::Opm(v, ..) => v.reset(), Self::Jungle(v, ..) => v.reset(), Self::Opz(v, ..) => v.reset() }
     }
     fn reset_cz(&mut self) {
         match self { Self::Tone(v, _) => v.reset(), Self::Macro(v, _) => v.reset(), Self::Opm(..) | Self::Jungle(..) | Self::Opz(..) => {} }
@@ -494,17 +495,21 @@ impl ChipBackend {
             _=>unreachable!(),
         }
     }
-    fn step_opm(&mut self, hz:f32, rate:f32, gate:bool, trigger:Option<f32>) -> f32 {
+    fn step_opm(&mut self, hz:f32, rate:f32, gate:bool, trigger:Option<f32>, effective:ym2151::OpmChannelPatch) -> f32 {
         if !matches!(self, Self::Opm(..)) {
             let tone = self.tone();
+            let base = self.opm_patch();
             let mut voice = ym2151::FmChipVoice::new();
-            voice.set_patch(Some(self.opm_patch()));
-            *self = Self::Opm(voice, tone);
+            voice.set_patch(Some(base));
+            *self = Self::Opm(voice, tone, base);
         }
         match self {
-            // Explicit register patch owns the timbre; neither old macro
-            // voicing nor the legacy one-shot gate policy is applied.
-            Self::Opm(v, _) => v.step(hz,rate,gate,trigger,&SoundLock::default(),false,true),
+            // Runtime overlays only dirty chip registers; authored base and all
+            // oscillator/envelope state remain separate from those registers.
+            Self::Opm(v, ..) => {
+                v.set_patch(Some(effective));
+                v.step(hz,rate,gate,trigger,&SoundLock::default(),false,true)
+            }
             _ => unreachable!(),
         }
     }
@@ -580,6 +585,8 @@ impl PercBackend {
         bus_word: Option<u8>,
         params: &[f32; leviathan_core::SOUND_PARAMS],
         rng: &mut u32,
+        lane: usize,
+        controls: &leviathan_core::control::ControlFrame,
     ) -> f32 {
         let defaults = MachineKind::ElectroPerc.spec().default_params();
         match mode {
@@ -605,7 +612,11 @@ impl PercBackend {
                 p.beater_hardness = (p.beater_hardness + (params[5] - defaults[5]) * d).clamp(0.0, 1.0);
                 p.shell_mix = (p.shell_mix + (params[6] - defaults[6]) * d).clamp(0.0, 1.0);
                 p.tension_glide = (p.tension_glide + (params[7] - defaults[7]) * d).clamp(0.0, 1.0);
-                v.step(hz, sample_rate, trigger, &p, rng)
+                if !controls.is_empty() {
+                    control::membrane_overlay(&mut p, &base, lane, controls);
+                }
+                let sample = v.step(hz, sample_rate, trigger, &p, rng);
+                if controls.is_empty() { sample } else { sample * control::voice_gain(lane, 0x500, controls) }
             }
             PercLaneMode::BeaterImpulse { params: base, macro_depth } => {
                 if !matches!(self, Self::Beater(_)) {
@@ -625,7 +636,11 @@ impl PercBackend {
                 p.alg_index = (p.alg_index + (params[5] - defaults[5]) * d).clamp(0.0, 1.0);
                 p.feedback = (p.feedback + (params[6] - defaults[6]) * d).clamp(0.0, 1.0);
                 p.pitch_sweep = (p.pitch_sweep + (params[7] - defaults[7]) * d).clamp(0.0, 1.0);
-                v.step(hz, sample_rate, trigger, bus_word, &p)
+                if !controls.is_empty() {
+                    control::beater_overlay(&mut p, &base, lane, controls);
+                }
+                let sample = v.step(hz, sample_rate, trigger, bus_word, &p);
+                if controls.is_empty() { sample } else { sample * control::voice_gain(lane, 0x600, controls) }
             }
         }
     }
@@ -777,12 +792,16 @@ impl VoiceState {
         release_on_gate_off: bool,
         ot2_frame: Option<u8>,
     ) -> f32 {
-        let gate = cv.gate_v[lane] > 2.5;
-        let velocity = cv.velocity_v[lane];
+        let (control_trigger, control_reset) = if cv.controls.is_empty() {
+            (false, false)
+        } else { control::voice_actions(lane, &cv.controls) };
+        if control_reset { self.reset_synthesis(); }
+        let gate = cv.gate_v[lane] > 2.5 || control_trigger;
+        let velocity = if control_trigger && cv.velocity_v[lane] <= 0.0 { 10.0 } else { cv.velocity_v[lane] };
         let mut pitch = cv.pitch_v[lane];
         let mut raw_lock = &cv.locks[lane];
         let machine = MachineKind::from_patch_and_lock(patch, raw_lock);
-        let mut attack = gate && (!self.prev_gate || cv.retrigger_mask & (1 << lane) != 0);
+        let mut attack = gate && (!self.prev_gate || cv.retrigger_mask & (1 << lane) != 0 || control_trigger);
         // CV holds the last lock during rests. A new machine takes over on
         // a gate, allowing an expansion voice's own release to complete.
         let previous = self.active_machine;
@@ -805,13 +824,14 @@ impl VoiceState {
             self.note_lock = *raw_lock;
         }
         if self.jungle.grain.is_some() && self.active_machine == Some(MachineKind::VarSampler) {
-            let settings = self.jungle;
+            let settings = control::jungle_overlay(self.jungle, lane, &cv.controls);
             let lock = patch.resolve_lock(&self.note_lock);
             let trigger = attack.then(|| if velocity.is_finite() { (velocity / 10.0).clamp(0.0,1.0) } else { 0.0 });
             let pitch_ratio = jungle_sampler::pitch_ratio(v_oct_to_hz(self.note_pitch));
             let memory = extended_sampler.unwrap_or(sample_bank);
             let raw = self.note_lock;
-            return self.cz_chip_voice.jungle().step(memory,sample_rate,pitch_ratio,&raw,&lock,sampler_window,gate,trigger,settings);
+            let sample = self.cz_chip_voice.jungle().step(memory,sample_rate,pitch_ratio,&raw,&lock,sampler_window,gate,trigger,settings);
+            return if cv.controls.is_empty() { sample } else { sample * control::voice_gain(lane, 0x400, &cv.controls) };
         }
         if !self.legacy_fm && self.active_machine == Some(MachineKind::FourOpFm) {
             // Native OPM owns its amplitude envelope, DAC and reconstruction.
@@ -819,9 +839,14 @@ impl VoiceState {
             // or fourfold oversampling. The rack mixer still owns stereo pan.
             let trigger = attack.then(|| if velocity.is_finite() { (velocity / 10.0).clamp(0.0,1.0) } else { 0.0 });
             let hz=v_oct_to_hz(self.note_pitch);
-            return if self.opz_fm {
-                self.cz_chip_voice.step_opz(hz,sample_rate,gate,trigger,self.opz_patch)
-            } else { self.cz_chip_voice.step_opm(hz,sample_rate,gate,trigger) };
+            let sample = if self.opz_fm {
+                let patch = control::opz_overlay(self.opz_patch, lane, &cv.controls);
+                self.cz_chip_voice.step_opz(hz,sample_rate,gate,trigger,patch)
+            } else {
+                let patch = control::opm_overlay(self.cz_chip_voice.opm_patch(), lane, &cv.controls);
+                self.cz_chip_voice.step_opm(hz,sample_rate,gate,trigger,patch)
+            };
+            return if cv.controls.is_empty() { sample } else { sample * control::voice_gain(lane, 0x700, &cv.controls) };
         }
         if let Some(active) = self.active_machine.filter(|machine| machine.is_expansion()) {
             let hz = voice::pitch_hz(self.note_pitch);
@@ -856,7 +881,7 @@ impl VoiceState {
                 MachineKind::VastFunSynth => self.vast.step(hz, sample_rate, trigger, &params),
                 MachineKind::VastTriple => self.vast_k26.step(hz, sample_rate, gate, trigger, &params),
                 MachineKind::ElectroPerc => {
-                    self.perc.step(self.perc_mode, hz, sample_rate, trigger, bus_word, &params, &mut self.rng)
+                    self.perc.step(self.perc_mode, hz, sample_rate, trigger, bus_word, &params, &mut self.rng, lane, &cv.controls)
                 }
                 MachineKind::WestCoastLpg => self.west.step(hz, sample_rate, gate, trigger, &params),
                 MachineKind::OtisTranswave => {
@@ -1058,8 +1083,9 @@ impl VoiceState {
             v2
         };
         if machine == MachineKind::VarSampler && self.jungle.active() && self.active_machine == Some(MachineKind::VarSampler) {
-            let settings = self.jungle;
-            return self.cz_chip_voice.jungle().effects(output,sample_rate,jungle_sampler::pitch_ratio(base_hz),settings);
+            let settings = control::jungle_overlay(self.jungle, lane, &cv.controls);
+            let sample = self.cz_chip_voice.jungle().effects(output,sample_rate,jungle_sampler::pitch_ratio(base_hz),settings);
+            return if cv.controls.is_empty() { sample } else { sample * control::voice_gain(lane, 0x400, &cv.controls) };
         }
         output
     }
@@ -1270,6 +1296,10 @@ pub struct ReleaseTails {
     voices: [VoiceState; NUM_LANES],
     cv: CvFrame,
     primary_cv: CvFrame,
+    // One held control context per retired voice; keep this optional memory
+    // in host-provided tail storage, outside SynthRack's fixed stack budget.
+    controls: [leviathan_core::control::ControlFrame; NUM_LANES],
+    primary_controls: [leviathan_core::control::ControlFrame; NUM_LANES],
     mask: u8,
     epoch: u64,
 }
@@ -1949,6 +1979,30 @@ impl SynthRack {
                 }
             }
         }
+        // Resolve lane actions before routing/kit/capture dispatch and before
+        // spillover attack detection. A Reset owns all states for this lane,
+        // including its retired tail and kit sample; it leaves base settings intact.
+        if !patched_cv.controls.is_empty() {
+            for lane in 0..NUM_LANES {
+                let (trigger, reset) = control::voice_actions(lane, &patched_cv.controls);
+                if reset {
+                    self.voices[lane].reset_synthesis();
+                    self.kit_voices[lane] = otis_kit::Voice::default();
+                    if let Some(storage) = tails.as_deref_mut() { storage.mask &= !(1 << lane); }
+                }
+                if trigger {
+                    patched_cv.gate_v[lane] = 10.0;
+                    patched_cv.retrigger_mask |= 1 << lane;
+                    if patched_cv.velocity_v[lane] <= 0.0 { patched_cv.velocity_v[lane] = 10.0; }
+                }
+            }
+            // A voice action is consumed once, never replayed by a cloned tail.
+            for value in &mut patched_cv.controls.values {
+                if matches!(value.target, leviathan_core::control::ControlTarget::Voice { .. }) {
+                    value.action = leviathan_core::control::ControlAction::None;
+                }
+            }
+        }
         let cv_for_lanes = &patched_cv;
         let mut lane_pre_fader = [[0.0_f32; 2]; NUM_LANES];
         let mut kit_sum = [0.0_f32; 2];
@@ -1970,15 +2024,25 @@ impl SynthRack {
                         tail.voices[lane].clone_from(v);
                         tail.cv.pitch_v[lane] = tail.primary_cv.pitch_v[lane];
                         tail.cv.locks[lane] = tail.primary_cv.locks[lane];
+                        tail.controls[lane] = tail.primary_controls[lane];
                         tail.mask |= bit;
                         v.reset_synthesis();
                         v.prev_gate = false;
                     }
                 }
             }
-            if let Some(tail) = tail.as_deref_mut().filter(|_| gate) {
-                tail.primary_cv.pitch_v[lane] = cv_for_lanes.pitch_v[lane];
-                tail.primary_cv.locks[lane] = cv_for_lanes.locks[lane];
+            if let Some(tail) = tail.as_deref_mut() {
+                if gate {
+                    tail.primary_cv.pitch_v[lane] = cv_for_lanes.pitch_v[lane];
+                    tail.primary_cv.locks[lane] = cv_for_lanes.locks[lane];
+                }
+                // Triggerless row automation affects the current voice, including
+                // release. On replacement, the retired voice keeps its last
+                // affine values; later rows/notes address the new primary voice.
+                tail.primary_controls[lane] = cv_for_lanes.controls;
+                for value in &mut tail.primary_controls[lane].values {
+                    value.action = leviathan_core::control::ControlAction::None;
+                }
             }
             let mut voice = v.render_capture(
                 cv_for_lanes,
@@ -2002,8 +2066,10 @@ impl SynthRack {
                 kit_sum[1] += voice[1];
             }
             if let Some(tail) = tail.filter(|tail| tail.mask & bit != 0) {
+                let mut tail_cv = tail.cv;
+                tail_cv.controls = tail.controls[lane];
                 let value = tail.voices[lane].render(
-                    &tail.cv, lane, &self.lane_patches[lane], self.sample_rate, &self.sample_bank,
+                    &tail_cv, lane, &self.lane_patches[lane], self.sample_rate, &self.sample_bank,
                     samples.extended_sampler, samples.sampler_window, lane_bus, self.voice_calibration,
                     self.note_release_lanes & bit != 0, None,
                 );
@@ -3275,6 +3341,245 @@ mod tests {
             e_beater += stems[0][0] * stems[0][0];
         }
         assert!(e_beater > 0.1 && (e_bessel - e_beater).abs() > 0.005);
+    }
+
+
+    fn raw_control_voice(voice: &mut VoiceState, patch: &LanePatch, cv: &CvFrame, bank: &SampleBank) -> f32 {
+        voice.render(cv, 0, patch, 48_000.0, bank, None, sampler::SamplerWindow::Off, None, false, false, None)
+    }
+
+    #[test]
+    fn jungle_control_ramps_and_return_match_a_continuous_grain_voice() {
+        use leviathan_core::control::{ControlTarget, ControlValue};
+        let mut voice = VoiceState::default();
+        let mut base = jungle_sampler::JungleLane::s950();
+        base.grain.as_mut().unwrap().anchor_rate = 0.0;
+        voice.jungle = base;
+        let patch = LanePatch::for_machine(MachineKind::VarSampler);
+        let bank = SampleBank::new();
+        let mut direct = jungle_sampler::JungleVoice::default();
+        let mut cv = CvFrame::default();
+        cv.gate_v[0] = 10.0;
+        cv.velocity_v[0] = 10.0;
+        let raw = SoundLock::default();
+        let resolved = patch.resolve_lock(&raw);
+        let pitch = jungle_sampler::pitch_ratio(v_oct_to_hz(0.0));
+        let mut energy = 0.0;
+        for frame in 0..2048 {
+            let mut settings = base;
+            if (512..1536).contains(&frame) {
+                let speed = (frame - 512) as f32 / 1024.0;
+                settings.grain.as_mut().unwrap().anchor_rate = speed;
+                settings.converter = jungle_converter::ConverterModel::S950 {
+                    clock_hz: 6000.0, tracking: jungle_converter::ClockTracking::Downward, carry_error: true,
+                };
+                cv.controls.values[0] = ControlValue { target: ControlTarget::Voice { lane: 0, parameter: 0x400 }, base_mix: 0.0, offset: speed, ..Default::default() };
+                cv.controls.values[1] = ControlValue { target: ControlTarget::Voice { lane: 0, parameter: 0x405 }, base_mix: 0.0, offset: 6000.0, ..Default::default() };
+            } else { cv.controls = Default::default(); }
+            let actual = raw_control_voice(&mut voice, &patch, &cv, &bank);
+            let expected = direct.step(&bank, 48_000.0, pitch, &raw, &resolved, sampler::SamplerWindow::Off, true,
+                (frame == 0).then_some(1.0), settings);
+            assert_eq!(actual, expected, "frame {frame}: state must not restart on a scalar edit");
+            assert!(actual.is_finite());
+            energy += actual * actual;
+        }
+        assert!(energy > 0.01);
+        assert_eq!(voice.jungle, base);
+    }
+
+    #[test]
+    fn native_fm_controls_preserve_chip_envelopes_and_authored_patches() {
+        use leviathan_core::control::{ControlTarget, ControlValue};
+        for opz in [false, true] {
+            let mut voice = VoiceState::default();
+            voice.opz_fm = opz;
+            let patch = LanePatch::for_machine(MachineKind::FourOpFm);
+            let opm_base = voice.cz_chip_voice.opm_patch();
+            let opz_base = voice.opz_patch;
+            let mut opm_direct = ym2151::FmChipVoice::new();
+            let mut opz_direct = ym2414::Tx81zVoice::new();
+            let bank = SampleBank::new();
+            let mut cv = CvFrame::default();
+            cv.gate_v[0] = 10.0; cv.velocity_v[0] = 10.0;
+            let mut energy = 0.0;
+            for frame in 0..2048 {
+                let changed = (512..1536).contains(&frame);
+                cv.controls.values[0] = if changed {
+                    ControlValue { target: ControlTarget::Voice { lane: 0, parameter: 0x703 }, base_mix: 0.0, offset: 95.0, ..Default::default() }
+                } else { ControlValue::default() };
+                let trigger = (frame == 0).then_some(1.0);
+                let actual = raw_control_voice(&mut voice, &patch, &cv, &bank);
+                let expected = if opz {
+                    let mut effective = opz_base;
+                    if changed { effective.ops[3].tl = 95; }
+                    opz_direct.set_patch(Some(effective));
+                    opz_direct.step(v_oct_to_hz(0.0), 48_000.0, true, trigger, &SoundLock::default(), &SoundLock::default(), false)
+                } else {
+                    let mut effective = opm_base;
+                    if changed { effective.ops[3].tl = 95; }
+                    opm_direct.set_patch(Some(effective));
+                    opm_direct.step(v_oct_to_hz(0.0), 48_000.0, true, trigger, &SoundLock::default(), false, true)
+                };
+                assert_eq!(actual, expected, "backend opz={opz}, frame {frame}: no key-on or envelope reset");
+                assert!(actual.is_finite());
+                energy += actual * actual;
+                assert_eq!(voice.cz_chip_voice.opm_patch(), opm_base);
+                assert_eq!(voice.opz_patch, opz_base);
+            }
+            assert!(energy > 0.01);
+        }
+    }
+
+    #[test]
+    fn deep_percussion_named_controls_reach_running_physical_models() {
+        use leviathan_core::control::{ControlTarget, ControlValue};
+        for membrane in [false, true] {
+            let mut voice = VoiceState::default();
+            let membrane_base = bessel_membrane::MembraneParams::default();
+            let beater_base = beater_impulse::BeaterParams::default();
+            let base = if membrane {
+                PercLaneMode::BesselMembrane { params: membrane_base, macro_depth: 0.0 }
+            } else { PercLaneMode::BeaterImpulse { params: beater_base, macro_depth: 0.0 } };
+            voice.perc_mode = base;
+            let mut membrane_direct = bessel_membrane::CompactMembraneVoice::default();
+            let mut beater_direct = beater_impulse::BeaterVoice::default();
+            let mut rng = voice.rng;
+            let patch = LanePatch::for_machine(MachineKind::ElectroPerc);
+            let bank = SampleBank::new();
+            let mut cv = CvFrame::default();
+            cv.gate_v[0] = 10.0; cv.velocity_v[0] = 10.0;
+            let mut energy = 0.0;
+            for frame in 0..2048 {
+                let changed = (512..1536).contains(&frame);
+                cv.controls.values[0] = if changed {
+                    ControlValue { target: ControlTarget::Voice { lane: 0, parameter: if membrane { 0x500 } else { 0x604 } },
+                        base_mix: 0.0, offset: 0.1, ..Default::default() }
+                } else { ControlValue::default() };
+                let actual = raw_control_voice(&mut voice, &patch, &cv, &bank);
+                let trigger = (frame == 0).then_some(1.0);
+                let expected = if membrane {
+                    let mut params = membrane_base;
+                    if changed { params.decay = 0.1; }
+                    membrane_direct.step(voice::pitch_hz(0.0), 48_000.0, trigger, &params, &mut rng)
+                } else {
+                    let mut params = beater_base;
+                    if changed { params.pitch_sweep = 0.1; }
+                    beater_direct.step(voice::pitch_hz(0.0), 48_000.0, trigger, None, &params)
+                };
+                assert_eq!(actual, expected, "membrane={membrane}, frame {frame}");
+                assert!(actual.is_finite());
+                energy += actual * actual;
+            }
+            assert!(energy > 0.01);
+            assert_eq!(voice.perc_mode, base);
+        }
+    }
+
+    #[test]
+    fn voice_control_actions_do_not_reset_other_lanes() {
+        use leviathan_core::control::{ControlAction, ControlTarget, ControlValue};
+        let mut rack = SynthRack::new(48_000.0);
+        let mut reference = SynthRack::new(48_000.0);
+        for synth in [&mut rack, &mut reference] {
+            for lane in [0, 1] { synth.set_lane_patch(lane, LanePatch::for_machine(MachineKind::ElectroPerc)); }
+        }
+        let mut cv = CvFrame::default();
+        cv.gate_v[0] = 10.0; cv.gate_v[1] = 10.0; cv.velocity_v[0] = 10.0; cv.velocity_v[1] = 10.0;
+        let mut stems = [[0.0; 2]; NUM_LANES];
+        let mut reference_stems = stems;
+        for frame in 0..1024 {
+            let mut controlled = cv;
+            if frame == 512 {
+                controlled.controls.values[0] = ControlValue { target: ControlTarget::Voice { lane: 0, parameter: 0 }, action: ControlAction::Reset, ..Default::default() };
+            }
+            rack.render_stereo_with_stems(&controlled, &mut stems);
+            reference.render_stereo_with_stems(&cv, &mut reference_stems);
+            assert_eq!(stems[1], reference_stems[1], "non-target lane changed at {frame}");
+        }
+        assert_ne!(stems[0], reference_stems[0]);
+    }
+
+
+    #[test]
+    fn control_spillover_keeps_the_retired_voices_overlay_and_reset_clears_it() {
+        use leviathan_core::control::{ControlAction, ControlTarget, ControlValue};
+        std::thread::Builder::new().stack_size(4 * 1024 * 1024).spawn(|| {
+            let tails = core::cell::RefCell::new(ReleaseTails::default());
+            let inputs = CaptureSamples { release_tails: Some(&tails), ..Default::default() };
+            let mut rack = SynthRack::new(48_000.0);
+            let mut reference = SynthRack::new(48_000.0);
+            for synth in [&mut rack, &mut reference] { synth.set_lane_patch(0, LanePatch::for_machine(MachineKind::FourOpFm)); }
+            rack.set_release_spillover(1);
+            let mut cv = CvFrame::default();
+            cv.gate_v[0] = 10.0; cv.velocity_v[0] = 10.0;
+            cv.controls.values[0] = ControlValue { target: ControlTarget::Voice { lane: 0, parameter: 0x7FF }, base_mix: 0.0, offset: 0.0, ..Default::default() };
+            for _ in 0..1024 {
+                let silent = rack.render_session(&cv, &inputs, Some(CaptureTap::Lane(0))).1;
+                reference.render_session(&CvFrame::default(), &CaptureSamples::default(), None);
+                assert_eq!(silent, [0.0; 2]);
+            }
+            // Return affects the new note. The previous note's still-running
+            // release must retain the zero-gain overlay that belonged to it.
+            cv.controls = Default::default();
+            cv.pitch_v[0] = 0.5;
+            let mut energy = 0.0;
+            for frame in 0..1024 {
+                cv.retrigger_mask = if frame == 0 { 1 } else { 0 };
+                let actual = rack.render_session(&cv, &inputs, Some(CaptureTap::Lane(0))).1;
+                let expected = reference.render_session(&cv, &CaptureSamples::default(), Some(CaptureTap::Lane(0))).1;
+                assert_eq!(actual, expected, "retired overlay changed at frame {frame}");
+                energy += actual[0].abs();
+            }
+            assert!(energy > 0.1);
+            assert_eq!(tails.borrow().mask & 1, 1);
+            assert_eq!(tails.borrow().controls[0].values[0].offset, 0.0);
+            assert_eq!(tails.borrow().controls[0].values[0].base_mix, 0.0);
+            cv.gate_v[0] = 0.0;
+            cv.controls.values[0] = ControlValue { target: ControlTarget::Voice { lane: 0, parameter: 0 }, action: ControlAction::Reset, ..Default::default() };
+            assert_eq!(rack.render_session(&cv, &inputs, Some(CaptureTap::Lane(0))).1, [0.0; 2]);
+            assert_eq!(tails.borrow().mask & 1, 0);
+        }).unwrap().join().unwrap();
+    }
+
+    #[test]
+    fn control_actions_reach_kit_and_captured_routes_before_voice_dispatch() {
+        use leviathan_core::control::{ControlAction, ControlTarget, ControlValue};
+        struct Memory;
+        static PCM: [i16; 2048] = [8192; 2048];
+        impl otis_kit::Memory for Memory {
+            fn current(&self, _: usize) -> Option<otis_kit::Sample<'_>> {
+                Some(otis_kit::Sample { generation: 1, rate: 48_000, pcm: &PCM })
+            }
+            fn previous(&self, _: usize, slot: usize, _: u64) -> Option<otis_kit::Sample<'_>> { self.current(slot) }
+        }
+        let action = |action| ControlValue { target: ControlTarget::Voice { lane: 0, parameter: 0 }, action, ..Default::default() };
+        let mut rack = SynthRack::new(48_000.0);
+        rack.set_lane_patch(0, LanePatch::for_machine(MachineKind::OtisKit));
+        let kit = CaptureSamples { kit: Some(&Memory), ..Default::default() };
+        let mut cv = CvFrame::default();
+        cv.controls.values[0] = action(ControlAction::Trigger);
+        let mut energy = rack.render_session(&cv, &kit, Some(CaptureTap::Lane(0))).1[0].abs();
+        assert_ne!(rack.kit_sounding()[0], 0);
+        cv.controls = Default::default();
+        for _ in 0..64 { energy += rack.render_session(&cv, &kit, Some(CaptureTap::Lane(0))).1[0].abs(); }
+        assert!(energy > 0.01);
+        cv.controls.values[0] = action(ControlAction::Reset);
+        assert_eq!(rack.render_session(&cv, &kit, Some(CaptureTap::Lane(0))).1, [0.0; 2]);
+        assert_eq!(rack.kit_sounding()[0], 0);
+
+        rack.set_lane_patch(0, LanePatch::for_machine(MachineKind::VarSampler));
+        let mut routing = RackRouting::default();
+        routing.inputs[0] = LaneInput::Capture;
+        assert!(rack.set_routing(routing));
+        let frames = [[8192, -4096]; 256];
+        let captured = CaptureSamples { current: Some(CaptureSample { generation: 1, rate: 48_000, frames: &frames }), ..Default::default() };
+        cv.controls.values[0] = action(ControlAction::Trigger);
+        let sample = rack.render_session(&cv, &captured, Some(CaptureTap::Lane(0))).1;
+        assert!(sample.iter().any(|sample| sample.abs() > 0.01));
+        assert_eq!(rack.voices[0].capture.generation(), Some(1));
+        cv.controls.values[0] = action(ControlAction::Reset);
+        assert_eq!(rack.render_session(&cv, &captured, Some(CaptureTap::Lane(0))).1, [0.0; 2]);
+        assert_eq!(rack.voices[0].capture.generation(), None);
     }
 
 }

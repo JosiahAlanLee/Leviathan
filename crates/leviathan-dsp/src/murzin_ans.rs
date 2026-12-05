@@ -513,6 +513,12 @@ impl MurzinAnsVoice {
         *self = Self::new();
     }
 
+    /// Restart only the glass transport, retaining oscillator phase, raster and photocell memory.
+    pub fn trigger_scan(&mut self) {
+        self.playhead = 0.0;
+        self.ctrl_tick = ANS_CONTROL_INTERVAL;
+    }
+
     fn update_osc_increments(&mut self, eff_base_hz: f32, scale: AnsDiskScale, sr: f32) {
         let nyquist = sr * 0.44;
         for i in 0..ANS_PARTIALS {

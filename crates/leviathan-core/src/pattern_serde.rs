@@ -77,3 +77,14 @@ pub(super) mod automation {
         Rows::deserialize(deserializer).map(|rows| rows.0)
     }
 }
+
+pub(crate) mod controls {
+    use super::*;
+    use crate::control::ControlCell;
+    pub fn serialize<S: Serializer>(rows: &[ControlCell; ROWS_PER_PATTERN], serializer: S) -> Result<S::Ok, S::Error> {
+        Rows(*rows).serialize(serializer)
+    }
+    pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<[ControlCell; ROWS_PER_PATTERN], D::Error> {
+        Rows::deserialize(deserializer).map(|rows| rows.0)
+    }
+}
