@@ -16,6 +16,7 @@ mod splice_ui;
 mod perc_ui;
 mod patch_studio_ui;
 mod ans_ui;
+mod swarm_ui;
 mod patch_host;
 mod dual_av_osc_ui;
 mod export;
@@ -2482,6 +2483,7 @@ impl eframe::App for LeviathanApp {
                 shader_rotation: self.instruments.shader_bus.rotation,
                 shader_latched_word: self.latest_shader.latched.map(|r| r.word),
                 chladni_shader_active: self.viewport.is_chladni_shader(),
+                aquifer_shader_active: self.viewport.is_aquifer_swarm_shader(),
                 scope: self.latest_scope,
             });
             let patch_actions = self.patch_studio_ui.show(
@@ -2496,6 +2498,9 @@ impl eframe::App for LeviathanApp {
             }
             if patch_actions.toggle_chladni_shader {
                 self.viewport.toggle_chladni_shader();
+            }
+            if patch_actions.toggle_aquifer_shader {
+                self.viewport.toggle_aquifer_swarm_shader();
             }
             if let Some(shader) = patch_actions.custom_shader_update {
                 self.viewport.restore_custom_shader(shader);

@@ -32,6 +32,9 @@ use crate::ans_ui::{
 use crate::dual_av_osc_ui::{
     draw_dual_av_osc_editor, paint_mini_chladni_oled, StoredDualAvOsc,
 };
+use crate::swarm_ui::{
+    draw_aquifer_swarm_editor, paint_mini_swarm_oled, StoredAquiferSwarm,
+};
 use crate::perc_ui::{draw_beater_editor, draw_membrane_editor, StoredBeater, StoredMembrane};
 use crate::editing_history::{self, Action as HistoryAction, History, Scope as HistoryScope};
 
@@ -507,6 +510,9 @@ pub enum StoredModule {
         keyclick: u8,
         gain: f32,
     },
+    AquiferSwarm {
+        params: StoredAquiferSwarm,
+    },
 }
 
 fn enc_clk(s: ClockSource) -> u8 {
@@ -938,6 +944,9 @@ impl From<PatchModule> for StoredModule {
                 keyclick,
                 gain,
             },
+            PatchModule::AquiferSwarm { params } => Self::AquiferSwarm {
+                params: params.into(),
+            },
         }
     }
 }
@@ -1351,6 +1360,9 @@ impl From<StoredModule> for PatchModule {
                 keyclick,
                 gain,
             },
+            StoredModule::AquiferSwarm { params } => Self::AquiferSwarm {
+                params: params.into(),
+            },
         }
     }
 }
@@ -1498,6 +1510,11 @@ fn patch_change_label(before: &PatchGraph, after: &PatchGraph) -> String {
                     return if erased { "Erase ANS stroke" } else { "Scratch ANS stroke" }.into();
                 }
             }
+            if let (PatchModule::AquiferSwarm { .. }, PatchModule::AquiferSwarm { params: b }) = (a.module, b.module) {
+                if let Some(preset) = leviathan_dsp::aquifer_swarm::AquiferPreset::ALL.into_iter().find(|p| p.params() == b) {
+                    return format!("Aquifer swarm: {}", preset.label());
+                }
+            }
             return format!("Edit {} #{}", b.module.title(), b.id);
         }
         if a.pos != b.pos { return format!("Move {} #{}", b.module.title(), b.id); }
@@ -1529,6 +1546,7 @@ pub struct AvPatchState {
     pub shader_rotation: u16,
     pub shader_latched_word: Option<u8>,
     pub chladni_shader_active: bool,
+    pub aquifer_shader_active: bool,
     pub scope: leviathan_gpu::AudioScopeSnapshot,
 }
 
@@ -1591,6 +1609,7 @@ pub struct StudioFrameActions {
     pub open_scene_deck: bool,
     pub shader_route_update: Option<crate::shader_bus::Route>,
     pub toggle_chladni_shader: bool,
+    pub toggle_aquifer_shader: bool,
     pub custom_shader_update: Option<Option<crate::project::CustomShader>>,
 }
 
@@ -2078,13 +2097,25 @@ impl PatchStudioUi {
             actions.layout_changed |= self.history_layout_only;
             actions.custom_shader_update = self.history_shader_update.take();
             actions.shader_route_update = self.history_route_update.take();
-        } else if actions.graph_changed || actions.layout_changed || actions.toggle_chladni_shader || actions.shader_route_update.is_some() {
+        } else if actions.graph_changed
+            || actions.layout_changed
+            || actions.toggle_chladni_shader
+            || actions.toggle_aquifer_shader
+            || actions.shader_route_update.is_some()
+        {
             let mut after = self.edit_state();
             if actions.toggle_chladni_shader {
                 after.shader = if self.av_state.chladni_shader_active { None } else {
                     Some(Arc::new(crate::project::CustomShader {
                         name: "chladni_av_feedback.wgsl".into(),
                         wgsl: leviathan_gpu::CHLADNI_FEEDBACK_SHADER_WGSL.into(),
+                    }))
+                };
+            } else if actions.toggle_aquifer_shader {
+                after.shader = if self.av_state.aquifer_shader_active { None } else {
+                    Some(Arc::new(crate::project::CustomShader {
+                        name: "aquifer_swarm_3d.wgsl".into(),
+                        wgsl: leviathan_gpu::AQUIFER_SWARM_SHADER_WGSL.into(),
                     }))
                 };
             }
@@ -2439,6 +2470,16 @@ impl PatchStudioUi {
                     ui.close_menu();
                 }
                 if ui
+                    .button("3D Aquifer Pulsar Swarm + Probes (25 Scales)")
+                    .clicked()
+                {
+                    actions.graph_changed |= self.add_module(PatchModule::AquiferSwarm {
+                        params: leviathan_dsp::aquifer_swarm::AquiferPreset::DeepListeningHive
+                            .params(),
+                    });
+                    ui.close_menu();
+                }
+                if ui
                     .button("Otis Capture (Beat-Loop -> OtisKit Slot)")
                     .clicked()
                 {
@@ -2570,6 +2611,20 @@ impl PatchStudioUi {
                     actions.graph_changed = true;
                     if !self.av_state.chladni_shader_active {
                         actions.toggle_chladni_shader = true;
+                    }
+                    ui.close_menu();
+                }
+                if ui
+                    .button("9 · Deep Listening Aquifer Swarm × Probes")
+                    .clicked()
+                {
+                    self.graph = PatchGraph::preset_aquifer_pulsar_swarm();
+                    self.selected_node = Some(1);
+                    self.pending_wire = None;
+                    self.canvas_action = CanvasAction::Fit;
+                    actions.graph_changed = true;
+                    if !self.av_state.aquifer_shader_active {
+                        actions.toggle_aquifer_shader = true;
                     }
                     ui.close_menu();
                 }
@@ -3215,7 +3270,15 @@ impl PatchStudioUi {
                 egui::pos2(card_rect.left() + 8.0, card_rect.bottom() - 24.0),
                 egui::pos2(card_rect.right() - 8.0, card_rect.bottom() - 6.0),
             );
-            Self::paint_module_oled(&painter, oled_rect, &def, telemetry.node_bus_words[ni]);
+            let now_secs = ui.input(|i| i.time);
+            Self::paint_module_oled(
+                &painter,
+                oled_rect,
+                &def,
+                telemetry.node_bus_words[ni],
+                telemetry.swarm_snapshot,
+                now_secs,
+            );
         }
 
         if let Some(id) = to_delete {
@@ -3282,6 +3345,8 @@ impl PatchStudioUi {
         rect: egui::Rect,
         def: &PatchNodeDef,
         bus_word: Option<u8>,
+        swarm_snapshot: Option<leviathan_dsp::aquifer_swarm::SwarmSnapshot>,
+        time_secs: f64,
     ) {
         painter.rect_filled(rect, 2.0, crate::ui_style::BG_WELL);
         painter.rect_stroke(
@@ -3386,6 +3451,9 @@ impl PatchStudioUi {
             }
             PatchModule::K2600Kb3 { drawbars, percussion, .. } => {
                 paint_mini_kb3_oled(painter, rect, drawbars, *percussion);
+            }
+            PatchModule::AquiferSwarm { params } => {
+                paint_mini_swarm_oled(painter, rect, params, swarm_snapshot, time_secs);
             }
             _ => {
                 let has_bus = bus_word.is_some()
@@ -3997,6 +4065,9 @@ impl PatchStudioUi {
             }
             PatchModule::K2600Kb3 { .. } => {
                 ui.small("Kurzweil K2600 KB3 79-wheel electromagnetic tonewheel organ. Patch Field Bus from ANS or GPU Probe to pull upper drawbars optically.");
+            }
+            PatchModule::AquiferSwarm { .. } => {
+                ui.small("3D Particle-Physics Pulsar Swarm & Underground Stone Cistern with Binaural Hydrophone Probes and all 25 Null Run non-Western tunings.");
             }
             PatchModule::CrtSpeaker {
                 model: CrtModel::Bedroom13Inch,
@@ -4833,6 +4904,18 @@ impl PatchStudioUi {
                     percussion_fast,
                     keyclick,
                     gain,
+                ) {
+                    changed = true;
+                }
+            }
+            PatchModule::AquiferSwarm { params } => {
+                let time = ui.input(|i| i.time);
+                if draw_aquifer_swarm_editor(
+                    ui,
+                    params,
+                    telemetry.swarm_snapshot,
+                    telemetry.node_bus_words[ni],
+                    time,
                 ) {
                     changed = true;
                 }

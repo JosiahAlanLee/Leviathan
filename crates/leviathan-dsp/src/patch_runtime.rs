@@ -5,6 +5,7 @@ use crate::beater_impulse::{BeaterAlgebra, BeaterVoice};
 use crate::bessel_membrane::MembraneVoice;
 use crate::dual_av_osc::{DualAvOsc, DualAvOscInputs};
 use crate::murzin_ans::{AnsInputs, MurzinAnsVoice};
+use crate::aquifer_swarm::{AquiferInputs, AquiferSwarmVoice};
 use crate::bytebus_lab::{
     byte_from_bipolar, byte_to_bipolar, byte_to_volts, eval_lookup, eval_lookup2, eval_switch,
     AdapterNode, BusSignal, ConverterNode, Counter2Node, CounterNode, FanNode, LatticeNode,
@@ -386,11 +387,13 @@ pub struct PatchState {
     membrane_owner: [Option<u16>; MAX_MEMBRANE_SLOTS],
     ans_owner: [Option<u16>; MAX_ANS_SLOTS],
     kb3_owner: [Option<u16>; MAX_KB3_SLOTS],
+    swarm_owner: [Option<u16>; MAX_SWARM_SLOTS],
     k2000_pool: [K2000SlotState; MAX_K2000_SLOTS],
     crt_pool: [CrtSpeaker; MAX_CRT_SLOTS],
     membrane_pool: [MembraneVoice; MAX_MEMBRANE_SLOTS],
     ans_pool: [MurzinAnsVoice; MAX_ANS_SLOTS],
     kb3_pool: [Kb3SlotState; MAX_KB3_SLOTS],
+    swarm_pool: [AquiferSwarmVoice; MAX_SWARM_SLOTS],
 }
 
 fn reconcile_owners<const N: usize>(
@@ -460,11 +463,13 @@ impl PatchState {
             membrane_owner: [None; MAX_MEMBRANE_SLOTS],
             ans_owner: [None; MAX_ANS_SLOTS],
             kb3_owner: [None; MAX_KB3_SLOTS],
+            swarm_owner: [None; MAX_SWARM_SLOTS],
             k2000_pool: core::array::from_fn(|_| K2000SlotState::new(rate)),
             crt_pool: core::array::from_fn(|_| CrtSpeaker::default()),
             membrane_pool: core::array::from_fn(|_| MembraneVoice::default()),
             ans_pool: core::array::from_fn(|_| MurzinAnsVoice::default()),
             kb3_pool: core::array::from_fn(|_| Kb3SlotState::new(rate)),
+            swarm_pool: core::array::from_fn(|_| AquiferSwarmVoice::default()),
         }
     }
     pub fn graph(&self) -> &PatchGraph {
@@ -493,6 +498,7 @@ impl PatchState {
             self.membrane_owner = [None; MAX_MEMBRANE_SLOTS];
             self.ans_owner = [None; MAX_ANS_SLOTS];
             self.kb3_owner = [None; MAX_KB3_SLOTS];
+            self.swarm_owner = [None; MAX_SWARM_SLOTS];
             self.reset_transport(rows);
             return Ok(());
         }
@@ -629,6 +635,20 @@ impl PatchState {
                 self.kb3_pool[i].reset(self.rate);
             }
         }
+        let swr = reconcile_owners(&mut self.swarm_owner, &next, |m| {
+            matches!(m, PatchModule::AquiferSwarm { .. })
+        });
+        for (i, reset) in swr.into_iter().enumerate() {
+            if reset
+                || self.swarm_owner[i].is_some_and(|id| {
+                    old.node_index(id).is_some_and(|j| {
+                        old.nodes[j].bypassed != next.nodes[next.node_index(id).unwrap()].bypassed
+                    })
+                })
+            {
+                self.swarm_pool[i].reset();
+            }
+        }
         // Retain outputs for stable delayed wires; discard previous rail overrides
         // when a graph changes its actual routing or processor configuration.
         let same = old.enabled == next.enabled
@@ -682,6 +702,9 @@ impl PatchState {
         }
         for kb3 in &mut self.kb3_pool {
             kb3.reset(self.rate);
+        }
+        for sw in &mut self.swarm_pool {
+            sw.reset();
         }
     }
 
@@ -848,6 +871,7 @@ impl PatchState {
 
         self.telemetry.active_nodes = n_nodes as u8;
         self.telemetry.otis_capture_recording = false;
+        self.telemetry.swarm_snapshot = None;
 
         for step_pos in 0..n_nodes {
             let ni = usize::from(self.graph.exec_order[step_pos]);
@@ -1625,6 +1649,31 @@ impl PatchState {
                         out.audio[0] = [mono * (0.86 + 0.14 * rs), mono * (0.86 + 0.14 * rc)];
                     }
                 }
+                PatchModule::AquiferSwarm { params } => {
+                    let excite = in_a.map_or(0.0, |pair| 0.5 * (pair[0] + pair[1]));
+                    if let Some(i) = self.swarm_owner.iter().position(|&id| id == Some(def.id)) {
+                        let res = self.swarm_pool[i].process(
+                            sr,
+                            &params,
+                            AquiferInputs {
+                                excite_audio: excite,
+                                voct: cv1.unwrap_or(0.0),
+                                locus_cv: cv2.unwrap_or(0.0),
+                                duty_cv: cv3.unwrap_or(0.0),
+                                swarm_cv: cv4.unwrap_or(0.0),
+                                field_bus_word: bus5.map_or(0, |b| b.word),
+                                field_bus_patched: bus5.is_some(),
+                            },
+                        );
+                        out.audio[0] = [res.out_l, res.out_r];
+                        out.audio[1] = [res.probes_dry, res.probes_dry];
+                        out.cv[2] = res.swarm_cv_out * 5.0; // 0..5V CV
+                        out.bus[3] = Some(BusSignal::unclocked(res.octant_word));
+                        if i == 0 {
+                            self.telemetry.swarm_snapshot = Some(self.swarm_pool[i].snapshot());
+                        }
+                    }
+                }
                 PatchModule::OtisCapture { .. } => unreachable!("validated runtime"),
             }
 
@@ -2126,6 +2175,7 @@ mod runtime_tests {
                 PatchGraph::preset_chladni_av_optical_loop(),
                 PatchGraph::preset_ans_chladni_optical_loop(),
                 PatchGraph::preset_twin_tonewheels_kb3_ans(),
+                PatchGraph::preset_aquifer_pulsar_swarm(),
             ];
             let mut saw_delay = false;
             let mut saw_bus = false;

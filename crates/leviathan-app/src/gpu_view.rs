@@ -9,8 +9,9 @@ use eframe::{egui, egui_wgpu, wgpu};
 use leviathan_core::{CvFrame, NUM_LANES};
 use leviathan_gpu::{
     is_wgsl_filename, validate_wgsl_contract, AudioScopeSnapshot, FeedbackSurface, VisualUniforms,
-    AUDIO_TEX_BYTES, AUDIO_TEX_HEIGHT, AUDIO_TEX_WIDTH, CHLADNI_FEEDBACK_SHADER_WGSL,
-    FEEDBACK_SHADER_WGSL, MAX_CUSTOM_WGSL_BYTES, STARTER_SHADER_TEMPLATE_WGSL,
+    AQUIFER_SWARM_SHADER_WGSL, AUDIO_TEX_BYTES, AUDIO_TEX_HEIGHT, AUDIO_TEX_WIDTH,
+    CHLADNI_FEEDBACK_SHADER_WGSL, FEEDBACK_SHADER_WGSL, MAX_CUSTOM_WGSL_BYTES,
+    STARTER_SHADER_TEMPLATE_WGSL,
 };
 
 use crate::project::CustomShader;
@@ -743,6 +744,24 @@ impl FeedbackViewport {
         }
     }
 
+    pub fn is_aquifer_swarm_shader(&self) -> bool {
+        self.active_shader
+            .as_ref()
+            .is_some_and(|s| s.name == "aquifer_swarm_3d.wgsl")
+    }
+
+    pub fn toggle_aquifer_swarm_shader(&mut self) {
+        if self.is_aquifer_swarm_shader() {
+            self.reset_builtin_shader();
+        } else {
+            let _ = self.apply_custom_shader_source(
+                "aquifer_swarm_3d.wgsl".to_string(),
+                AQUIFER_SWARM_SHADER_WGSL.to_string(),
+                None,
+            );
+        }
+    }
+
     fn export_starter_template(path: &Path) -> Result<(), String> {
         if let Some(parent) = path.parent() {
             if !parent.as_os_str().is_empty() {
@@ -922,6 +941,15 @@ impl FeedbackViewport {
                 .clicked()
             {
                 self.toggle_chladni_shader();
+            }
+
+            let swarm_on = self.is_aquifer_swarm_shader();
+            if ui
+                .selectable_label(swarm_on, "Aquifer Swarm 3D")
+                .on_hover_text("Load built-in 3D Subterranean Aquifer + Pulsar Bee-Swarm & Binaural Probes WGSL shader")
+                .clicked()
+            {
+                self.toggle_aquifer_swarm_shader();
             }
 
             let can_reset = self.active_shader.is_some()
