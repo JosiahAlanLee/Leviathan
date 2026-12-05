@@ -1813,6 +1813,15 @@ fn build_machine_voice(
         return (unpack, voice, None);
     }
 
+    // AnalogDrum and DigitalWave have no dedicated Heavy model yet; the native
+    // engine owns their sound. Map them onto the closest existing Pd voice so
+    // the UZDoom export stays valid until a dedicated model lands.
+    let machine = match machine {
+        MachineKind::AnalogDrum => MachineKind::SubBass,
+        MachineKind::DigitalWave => MachineKind::FourOpFm,
+        other => other,
+    };
+
     match machine {
         MachineKind::KickDrum => {
             // Deep Croydon / Perc industrial sub-kick: 155..235 Hz punch -> 52 Hz chest -> 42 Hz sub anchor
@@ -3641,6 +3650,9 @@ fn build_machine_voice(
             patch.connect(env, 0, vca, 1);
             patch.connect(vca, 0, out, 0);
             (unpack, out, None)
+        }
+        MachineKind::AnalogDrum | MachineKind::DigitalWave => {
+            unreachable!("AnalogDrum and DigitalWave are remapped above")
         }
     }
 }
