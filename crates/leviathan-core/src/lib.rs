@@ -3,6 +3,7 @@
 #[cfg(feature = "serde")]
 mod pattern_serde;
 pub mod rack_routing;
+pub mod control;
 mod song;
 
 pub use song::{ChainOverrides, LaunchTarget, PatternChain, SongPlayer, SongStatus, MAX_CHAIN_ENTRIES};
@@ -248,6 +249,8 @@ pub struct Pattern {
     pub lanes: [[NoteCell; ROWS_PER_PATTERN]; NUM_LANES],
     #[cfg_attr(feature = "serde", serde(with = "pattern_serde::automation"))]
     pub automation: [AutomationRow; ROWS_PER_PATTERN],
+    #[cfg_attr(feature = "serde", serde(default, skip_serializing_if = "control::ControlProgram::is_empty"))]
+    pub controls: control::ControlProgram,
 }
 
 impl Default for Pattern {
@@ -258,6 +261,7 @@ impl Default for Pattern {
             swing: straight_swing(),
             lanes: [[NoteCell::default(); ROWS_PER_PATTERN]; NUM_LANES],
             automation: [AutomationRow::default(); ROWS_PER_PATTERN],
+            controls: control::ControlProgram::default(),
         }
     }
 }
@@ -346,6 +350,9 @@ impl Default for EngineConfig {
 #[derive(Clone, Copy, Debug, Default)]
 pub struct CvFrame {
     pub beat: f64,
+    /// Audio-owned time, held during pause; epochs separate fresh auditions.
+    pub sample_position: u64,
+    pub transport_epoch: u64,
     pub row: usize,
     pub clock_v: f32,
     pub reset_v: f32,
@@ -361,6 +368,7 @@ pub struct CvFrame {
     pub roll_v: f32,
     pub feedback_v: f32,
     pub bytebus_v: [f32; 9],
+    pub controls: control::ControlFrame,
 }
 
 #[inline]
@@ -429,6 +437,9 @@ pub struct TrackerEvaluator {
     last_pulse: [Option<(u32, usize, u8)>; NUM_LANES],
     retrigger_held_notes: bool,
     sequence: u64,
+    control_state: control::ControlState,
+    sample_position: u64,
+    transport_epoch: u64,
 }
 
 struct SampleClock {
@@ -488,6 +499,9 @@ impl TrackerEvaluator {
             last_pulse: [None; NUM_LANES],
             retrigger_held_notes: true,
             sequence: 0,
+            control_state: control::ControlState::default(),
+            sample_position: 0,
+            transport_epoch: 0,
         }
     }
 
@@ -496,6 +510,9 @@ impl TrackerEvaluator {
         self.cycle_start_beat = 0.0;
         self.last_pulse = [None; NUM_LANES];
         self.held_mixer_locks = [MixerLock::default(); NUM_LANES];
+        self.control_state = control::ControlState::default();
+        self.sample_position = 0;
+        self.transport_epoch = self.transport_epoch.wrapping_add(1);
     }
 
     /// Emit an attack when a new step starts on an already-high gate.
@@ -529,11 +546,14 @@ impl TrackerEvaluator {
         if !self.playing {
             self.last_pulse = [None; NUM_LANES];
             return CvFrame {
+                sample_position: self.sample_position,
+                transport_epoch: self.transport_epoch,
                 pitch_v: self.held_pitch_v,
                 velocity_v: self.held_vel_v,
                 locks: self.held_locks,
                 mixer_locks: self.held_mixer_locks,
                 bytebus_v: encode_bytebus_frame(0, false),
+                controls: self.control_state.held(&pattern.controls),
                 ..CvFrame::default()
             };
         }
@@ -564,6 +584,8 @@ impl TrackerEvaluator {
         let mut gate_v = [0.0_f32; NUM_LANES];
         let mut hit_mask: u8 = 0;
         let mut retrigger_mask: u8 = 0;
+        let mut control_notes = [None; NUM_LANES];
+        let mut control_pulses = [None; NUM_LANES];
 
         for (lane, gate) in gate_v.iter_mut().enumerate() {
             if overrides.mute_mask & (1 << lane) != 0 {
@@ -622,6 +644,7 @@ impl TrackerEvaluator {
             }
             self.held_vel_v[lane] = (cell.velocity.min(127) as f32 / 127.0) * v_high;
             self.held_locks[lane] = cell.lock;
+            control_notes[lane] = Some(note_row);
 
             let count = cell.retrig.clamp(1, MAX_RETRIG);
             let interval = span / f64::from(count);
@@ -637,6 +660,7 @@ impl TrackerEvaluator {
                 width
             };
             if phase < width {
+                control_pulses[lane] = Some((note_row, pulse));
                 *gate = v_high;
                 self.held_mixer_locks[lane] = cell.mix;
                 hit_mask |= 1 << lane;
@@ -655,9 +679,17 @@ impl TrackerEvaluator {
 
         let auto = &pattern.automation[row];
         let bus_word = auto.fixed_byte().unwrap_or(hit_mask);
+        let controls = self.control_state.step(&pattern.controls, control::EventKey {
+            start: pattern_start_beat.to_bits(), pattern: self.active_pattern,
+            cycle: bar_count, row,
+        }, beat, control_notes, control_pulses);
+        let sample_position = self.sample_position;
+        self.sample_position = self.sample_position.wrapping_add(1);
 
         CvFrame {
             beat,
+            sample_position,
+            transport_epoch: self.transport_epoch,
             row,
             clock_v,
             reset_v,
@@ -672,6 +704,7 @@ impl TrackerEvaluator {
             roll_v: auto.roll.clamp(-1.0, 1.0) * 5.0,
             feedback_v: auto.feedback.clamp(0.0, 1.0) * v_high,
             bytebus_v: encode_bytebus_frame(bus_word, clock_high),
+            controls,
         }
     }
 

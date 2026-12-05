@@ -90,6 +90,7 @@ fn graph(enabled: bool) -> PatchGraph {
             id,
             pos: [0.0; 2],
             bypassed: false,
+            run_mode: Default::default(),
             module: PatchModule::Seance {
                 size: FftSize::S4096,
                 seed: 42 + i as u16,

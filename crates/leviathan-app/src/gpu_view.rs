@@ -1028,7 +1028,7 @@ impl FeedbackViewport {
             Backend::Hardware(gpu) => {
                 let mut uniforms = VisualUniforms::from_cv(&cv, frame, gpu.width, gpu.height);
                 if let Some(word) = word {
-                    uniforms.byte_mask = u32::from(word);
+                    uniforms.byte_mask = leviathan_gpu::visual_control::byte_mask(&cv.controls, u32::from(word));
                 }
                 let probe = probe.filter(|_| {
                     gpu.readback
@@ -1047,6 +1047,8 @@ impl FeedbackViewport {
                 let surf_w = surface.width;
                 let surf_h = surface.height;
                 let uniforms = VisualUniforms::from_cv(&cv, frame, surf_w as u32, surf_h as u32);
+                let word = word.map(|word| leviathan_gpu::visual_control::byte_mask(&cv.controls, u32::from(word)) as u8)
+                    .or_else(|| leviathan_gpu::visual_control::has_byte_overlay(&cv.controls).then_some(uniforms.byte_mask as u8));
                 let rgba = surface.step_with_bus(&uniforms, word);
                 if let Some(probe) = probe {
                     let pixels = probe.positions(surf_w as u32, surf_h as u32).map(|(x, y)| {
@@ -1201,6 +1203,76 @@ mod tests {
 
         viewport.render_frame(&ctx, 3.0 * FRAME_PERIOD, &cv, &scope, Some(probe(3, 0)));
         assert_eq!(viewport.take_probe_result().unwrap().word, sampled.word);
+    }
+
+    fn software_byte_pixels(cv: &CvFrame, word: Option<u8>) -> Vec<u8> {
+        use crate::shader_bus::{Probe, Request};
+
+        let mut viewport = FeedbackViewport::new_software();
+        let probe = word.map(|word| Probe {
+            request: Request { epoch: 1, pulse: 0, word },
+            rotation: 0,
+            threshold: 96,
+        });
+        viewport.render_frame(
+            &egui::Context::default(), 0.0, cv, &AudioScopeSnapshot::default(), probe,
+        );
+        match &viewport.backend {
+            Backend::Software { surface, .. } => surface.pixels().to_vec(),
+            Backend::Hardware(_) => unreachable!(),
+        }
+    }
+
+    #[test]
+    fn software_byte_pattern_controls_render_without_shader_bus() {
+        use leviathan_core::control::{ControlTarget, ControlValue};
+
+        let base = CvFrame::default();
+        let dark = software_byte_pixels(&base, None);
+        let bright = software_byte_pixels(&base, Some(255));
+        assert!(dark != bright, "the byte input must change the rendered image");
+        let mut cv = base;
+        // Preserve the legacy no-probe image even when ByteBus CV is high.
+        cv.bytebus_v[..8].fill(10.0);
+        assert!(software_byte_pixels(&cv, None) == dark, "unlocked no-probe rendering must retain its legacy image");
+        cv.controls.values[0] = ControlValue {
+            target: ControlTarget::Visual { parameter: 10 },
+            base_mix: 0.0,
+            offset: 255.0,
+            ..ControlValue::default()
+        };
+        assert!(software_byte_pixels(&cv, None) == bright, "Set must render even without a shader-bus probe");
+        cv.controls.values[0].offset = 0.0;
+        assert!(software_byte_pixels(&cv, None) == dark, "an explicit zero must clear the byte overlay");
+        cv.controls.values[0].base_mix = 1.0;
+        assert!(software_byte_pixels(&cv, None) == dark, "Return must restore the legacy no-probe image");
+    }
+
+    #[test]
+    fn software_byte_pattern_controls_override_and_return_to_probe_word() {
+        use leviathan_core::control::{ControlTarget, ControlValue};
+
+        let base = CvFrame::default();
+        let dark = software_byte_pixels(&base, Some(0));
+        let bright = software_byte_pixels(&base, Some(255));
+        let mut cv = base;
+        cv.controls.values[0] = ControlValue {
+            target: ControlTarget::Visual { parameter: 10 },
+            base_mix: 0.0,
+            offset: 255.0,
+            ..ControlValue::default()
+        };
+        assert!(software_byte_pixels(&cv, Some(0)) == bright, "Set must override a zero probe word");
+        cv.controls.values[0].offset = 0.0;
+        assert!(software_byte_pixels(&cv, Some(255)) == dark, "Set zero must override a nonzero probe word");
+        cv.controls.values[0].base_mix = 1.0;
+        assert!(software_byte_pixels(&cv, Some(255)) == bright, "Return must restore the probe word");
+        cv.controls.values[0].base_mix = 0.5;
+        cv.controls.values[0].offset = 10.0;
+        assert!(
+            software_byte_pixels(&cv, Some(200)) == software_byte_pixels(&base, Some(110)),
+            "a ramp must use the current probe word as its base",
+        );
     }
 
     #[test]

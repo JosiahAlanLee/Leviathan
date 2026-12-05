@@ -25,6 +25,7 @@ use crate::seance::{
 };
 use crate::{pvx, v_oct_to_hz};
 use leviathan_core::CvFrame;
+use leviathan_core::control::RunMode;
 
 /// Overrides produced by the previous graph frame, applied before the next lane pass.
 #[derive(Clone, Copy, Debug, Default)]
@@ -220,6 +221,10 @@ impl K2000SlotState {
 }
 
 struct NodeRuntime {
+    // Held output permits a click-limiting pause fade without advancing DSP state.
+    run_gain: f32,
+    held_output: PortValues,
+    control_excitation: u16,
     reg: RegisterNode,
     conv: ConverterNode,
     adapt: AdapterNode,
@@ -250,6 +255,9 @@ struct NodeRuntime {
 impl Default for NodeRuntime {
     fn default() -> Self {
         Self {
+            run_gain: 1.0,
+            held_output: PortValues::default(),
+            control_excitation: 0,
             reg: RegisterNode::default(),
             conv: ConverterNode::default(),
             adapt: AdapterNode::default(),
@@ -708,6 +716,26 @@ impl PatchState {
         }
     }
 
+    /// Reset one stable node owner, without disturbing adjacent instruments or routing.
+    fn reset_node(&mut self, node: usize, rows: &mut [SeanceRow]) {
+        let id = self.graph.nodes[node].id;
+        self.nodes[node] = NodeRuntime::default();
+        self.prev_out[node] = PortValues::default();
+        self.cur_out[node] = PortValues::default();
+        if let Some(slot) = self.seance_owner.iter().position(|&owner| owner == Some(id)) {
+            for row in &mut rows[slot * 2..slot * 2 + 2] { row.reset_all(); }
+        }
+        if let Some(slot) = self.k2000_owner.iter().position(|&owner| owner == Some(id)) {
+            let state = &mut self.k2000_pool[slot];
+            state.configure(state.program, self.rate);
+        }
+        if let Some(slot) = self.crt_owner.iter().position(|&owner| owner == Some(id)) { self.crt_pool[slot].reset(); }
+        if let Some(slot) = self.membrane_owner.iter().position(|&owner| owner == Some(id)) { self.membrane_pool[slot].reset(); }
+        if let Some(slot) = self.ans_owner.iter().position(|&owner| owner == Some(id)) { self.ans_pool[slot].reset(); }
+        if let Some(slot) = self.kb3_owner.iter().position(|&owner| owner == Some(id)) { self.kb3_pool[slot].reset(self.rate); }
+        if let Some(slot) = self.swarm_owner.iter().position(|&owner| owner == Some(id)) { self.swarm_pool[slot].reset(); }
+    }
+
     #[inline]
     pub fn pre_voice(&self) -> PreVoiceOverrides {
         if self.graph.is_empty() || self.graph.compile_error.is_some() {
@@ -763,8 +791,20 @@ impl PatchState {
                     [value, value]
                 }
             };
-            sum[0] += pair[0];
-            sum[1] += pair[1];
+            // A Free processor can keep running while a Composition source is
+            // paused. Fade that boundary as audio, while retaining unscaled
+            // internal wires between Composition nodes for exact resumption.
+            let gain = if self.graph.nodes[node].run_mode == RunMode::Free {
+                input.node_index.filter(|&source| self.graph.nodes[usize::from(source)].run_mode == RunMode::Composition)
+                    .map_or(1.0, |source| self.nodes[usize::from(source)].run_gain)
+            } else { 1.0 };
+            if gain == 1.0 {
+                sum[0] += pair[0];
+                sum[1] += pair[1];
+            } else {
+                sum[0] += pair[0] * gain;
+                sum[1] += pair[1] * gain;
+            }
         }
         any.then_some(sum)
     }
@@ -878,7 +918,33 @@ impl PatchState {
             if ni >= n_nodes {
                 continue;
             }
-            let def = self.graph.nodes[ni];
+            let mut def = self.graph.nodes[ni];
+            let overlay = crate::control::patch_overlay(def.module, def.id, &cv.controls);
+            def.module = overlay.module;
+            if overlay.reset { self.reset_node(ni, rows); }
+            if overlay.trigger { self.nodes[ni].control_excitation = 64; }
+            if overlay.trigger && matches!(def.module, PatchModule::MurzinAns { .. }) {
+                if let Some(slot) = self.ans_owner.iter().position(|&owner| owner == Some(def.id)) {
+                    self.ans_pool[slot].trigger_scan();
+                }
+            }
+            let fade_step = 1.0 / (sr * 0.004).max(1.0);
+            if def.run_mode == RunMode::Composition && cv.run_v <= 2.5 {
+                let rt = &mut self.nodes[ni];
+                rt.run_gain = (rt.run_gain - fade_step).max(0.0);
+                let held = rt.held_output;
+                // Keep feedback wires intact. The pause fade belongs to external
+                // audio returns, not the closed-loop simulation state.
+                self.cur_out[ni] = held;
+                self.telemetry.node_rms_peak[ni] = held.audio[0][0].abs().max(held.audio[0][1].abs()) * rt.run_gain;
+                self.telemetry.node_bus_words[ni] = held.bus.iter().flatten().next().map(|bus| bus.word);
+                if matches!(def.module, PatchModule::AquiferSwarm { .. }) {
+                    if let Some(slot) = self.swarm_owner.iter().position(|&owner| owner == Some(def.id)) {
+                        if slot == 0 { self.telemetry.swarm_snapshot = Some(self.swarm_pool[slot].snapshot()); }
+                    }
+                }
+                continue;
+            }
             let mut out = PortValues::default();
 
             let in_a = self.read_audio_input(ni, 0, cv, transport_clk_high, lane_audio, kit_audio);
@@ -906,8 +972,11 @@ impl PatchState {
                         _ => {}
                     }
                 }
+                let rt = &mut self.nodes[ni];
+                rt.held_output = out;
+                rt.run_gain = if def.run_mode == RunMode::Composition { (rt.run_gain + fade_step).min(1.0) } else { 1.0 };
                 self.telemetry.node_bus_words[ni] = out.bus.iter().flatten().next().map(|b| b.word);
-                self.telemetry.node_rms_peak[ni] = out.audio[0][0].abs().max(out.audio[0][1].abs());
+                self.telemetry.node_rms_peak[ni] = out.audio[0][0].abs().max(out.audio[0][1].abs()) * rt.run_gain;
                 self.cur_out[ni] = out;
                 continue;
             }
@@ -917,6 +986,8 @@ impl PatchState {
             // node-generated gates retain their ordinary edge semantics.
             let gate_retrigger = self.gate_retrigger(ni, cv);
             let rt = &mut self.nodes[ni];
+            let control_excite = f32::from(rt.control_excitation) / 128.0;
+            rt.control_excitation = rt.control_excitation.saturating_sub(1);
             match def.module {
                 PatchModule::Seance {
                     size,
@@ -1505,7 +1576,7 @@ impl PatchState {
                     // center is the left output and rim is the right output.
                     let excite = in_a.map_or(0.0, |pair| 0.5 * (pair[0] + pair[1]));
                     let (gate, edge) = rt.membrane_trig.step(cv1.unwrap_or(0.0));
-                    let trigger = (edge || (gate && gate_retrigger))
+                    let trigger = (overlay.trigger || edge || (gate && gate_retrigger))
                         .then(|| (cv1.unwrap_or(8.0) * 0.1).clamp(0.15, 1.25));
                     let hz = (base_hz * (v_oct_to_hz(cv2.unwrap_or(0.0)) / 261.625_58))
                         .clamp(22.0, 1800.0);
@@ -1526,7 +1597,7 @@ impl PatchState {
                 PatchModule::BeaterImpulse { base_hz, mut params } => {
                     let (gate, edge) = rt.beater_trig.step(cv0.unwrap_or(0.0));
                     let velocity = cv2.map_or(1.0, |v| (v * 0.1).clamp(0.1, 1.35));
-                    let trigger = (edge || (gate && gate_retrigger)).then_some(velocity);
+                    let trigger = (overlay.trigger || edge || (gate && gate_retrigger)).then_some(velocity);
                     let hz = (base_hz * (v_oct_to_hz(cv1.unwrap_or(0.0)) / 261.625_58))
                         .clamp(24.0, 3200.0);
                     if let Some(index) = cv2 {
@@ -1541,7 +1612,7 @@ impl PatchState {
                     out.audio[1] = [click, click];
                 }
                 PatchModule::DualAvOsc { params } => {
-                    let excite = in_a.map_or(0.0, |pair| 0.5 * (pair[0] + pair[1]));
+                    let excite = in_a.map_or(0.0, |pair| 0.5 * (pair[0] + pair[1])) + control_excite;
                     let res = rt.avosc.process(
                         sr,
                         &params,
@@ -1650,7 +1721,7 @@ impl PatchState {
                     }
                 }
                 PatchModule::AquiferSwarm { params } => {
-                    let excite = in_a.map_or(0.0, |pair| 0.5 * (pair[0] + pair[1]));
+                    let excite = in_a.map_or(0.0, |pair| 0.5 * (pair[0] + pair[1])) + control_excite;
                     if let Some(i) = self.swarm_owner.iter().position(|&id| id == Some(def.id)) {
                         let res = self.swarm_pool[i].process(
                             sr,
@@ -1677,10 +1748,19 @@ impl PatchState {
                 PatchModule::OtisCapture { .. } => unreachable!("validated runtime"),
             }
 
+            if overlay.gain != 1.0 {
+                for pair in &mut out.audio { for sample in pair { *sample *= overlay.gain; } }
+            }
+            // Default Free mode never scales output, retaining historical sample values.
+            rt.held_output = out;
+            if def.run_mode == RunMode::Composition {
+                rt.run_gain = (rt.run_gain + fade_step).min(1.0);
+            } else { rt.run_gain = 1.0; }
+
             // Record live telemetry for UI badges & glowing cables
             let primary_bus = out.bus.iter().flatten().next().map(|b| b.word);
             self.telemetry.node_bus_words[ni] = primary_bus;
-            let pk = out.audio[0][0].abs().max(out.audio[0][1].abs());
+            let pk = out.audio[0][0].abs().max(out.audio[0][1].abs()) * rt.run_gain;
             self.telemetry.node_rms_peak[ni] =
                 self.telemetry.node_rms_peak[ni] * 0.995_f32 + pk * 0.005_f32;
 
@@ -1872,7 +1952,9 @@ impl PatchState {
             PatchSource::KitAudio => kit_audio,
             PatchSource::NodeOut { node_id, port } => {
                 if let Some(si) = self.graph.node_index(node_id) {
-                    Self::source_as_audio(&self.graph.nodes[si].module, &self.cur_out[si], port)
+                    let pair = Self::source_as_audio(&self.graph.nodes[si].module, &self.cur_out[si], port);
+                    let gain = self.nodes[si].run_gain;
+                    if gain == 1.0 { pair } else { pair.map(|sample| sample * gain) }
                 } else {
                     [0.0_f32; 2]
                 }
@@ -1888,7 +1970,10 @@ impl PatchState {
         match src {
             PatchSource::NodeOut { node_id, port } => {
                 if let Some(si) = self.graph.node_index(node_id) {
-                    Self::source_as_cv(&self.graph.nodes[si].module, &self.cur_out[si], port)
+                    let definition = &self.graph.nodes[si];
+                    if definition.run_mode == RunMode::Composition && cv.run_v <= 2.5
+                        && definition.module.output_ports().get(usize::from(port)).is_some_and(|(_, kind)| *kind == SignalKind::Gate)
+                    { 0.0 } else { Self::source_as_cv(&definition.module, &self.cur_out[si], port) }
                 } else {
                     0.0_f32
                 }
@@ -2270,7 +2355,7 @@ mod runtime_tests {
             let module = |base_hz| PatchModule::BesselMembrane { base_hz, params };
             let mut graph = percussion_graph(module(91.0), 1);
             graph.node_count = 2;
-            graph.nodes[1] = PatchNodeDef { id: 2, pos: [200.0, 0.0], bypassed: false, module: module(173.0) };
+            graph.nodes[1] = PatchNodeDef { id: 2, pos: [200.0, 0.0], bypassed: false, run_mode: leviathan_core::control::RunMode::Free, module: module(173.0) };
             graph.cables[2] = PatchCable {
                 source: PatchSource::LaneGate(1),
                 dest: PatchDest::NodeIn { node_id: 2, port: 1 },
@@ -2299,7 +2384,7 @@ mod runtime_tests {
                     state.set_graph(graph, rows).unwrap();
                 }
                 if t == 512 {
-                    graph.nodes[1] = PatchNodeDef { id: 3, pos: [400.0, 0.0], bypassed: false, module: module(91.0) };
+                    graph.nodes[1] = PatchNodeDef { id: 3, pos: [400.0, 0.0], bypassed: false, run_mode: leviathan_core::control::RunMode::Free, module: module(91.0) };
                     graph.node_count = 2;
                     state.set_graph(graph, rows).unwrap();
                 }
@@ -3209,4 +3294,190 @@ mod runtime_tests {
             assert!(out[0].is_finite() && out[1].is_finite());
         });
     }
+
+    fn controlled_graph(module: PatchModule) -> PatchGraph {
+        let mut graph = PatchGraph::default();
+        graph.aux_gain = 1.0;
+        graph.node_count = 1;
+        graph.nodes[0].id = 41;
+        graph.nodes[0].module = module;
+        graph.cables[0] = PatchCable { source: PatchSource::NodeOut { node_id: 41, port: 0 }, dest: PatchDest::MasterAuxReturn };
+        graph.cable_count = 1;
+        graph
+    }
+
+    fn control_sample(state: &mut PatchState, rows: &mut [SeanceRow], cv: &CvFrame, bank: &SampleBank) -> [f32; 2] {
+        state.step_frame(cv, 120.0, 48_000.0, &mut [[0.0; 2]; NUM_LANES], [0.0; 2], bank, None, rows)
+    }
+
+    #[test]
+    fn native_parameter_overlays_reach_all_five_patch_engines_without_changing_base() {
+        use leviathan_core::control::{ControlAction, ControlTarget, ControlValue};
+        with_host(|state, rows| {
+            let mut reference = PatchState::new(48_000.0);
+            let mut reference_rows: std::vec::Vec<_> = (0..MAX_SEANCE_SLOTS * 2).map(|_| SeanceRow::default()).collect();
+            let bank = SampleBank::new();
+            let cases = [
+                (PatchModule::AquiferSwarm { params: Default::default() }, 0x100, 261.6256,
+                 PatchModule::AquiferSwarm { params: crate::aquifer_swarm::AquiferSwarmParams { base_hz: 261.6256, ..Default::default() } }),
+                (PatchModule::DualAvOsc { params: Default::default() }, 0x201, 2.5,
+                 PatchModule::DualAvOsc { params: crate::dual_av_osc::DualAvOscParams { ratio_b: 2.5, ..Default::default() } }),
+                (PatchModule::MurzinAns { params: Default::default() }, 0x305, 0.1,
+                 PatchModule::MurzinAns { params: crate::murzin_ans::AnsParams { lamp_drive: 0.1, ..Default::default() } }),
+                (PatchModule::BesselMembrane { base_hz: 180.0, params: Default::default() }, 0x500, 0.08,
+                 PatchModule::BesselMembrane { base_hz: 180.0, params: MembraneParams { decay: 0.08, ..Default::default() } }),
+                (PatchModule::BeaterImpulse { base_hz: 55.0, params: Default::default() }, 0x604, 0.02,
+                 PatchModule::BeaterImpulse { base_hz: 55.0, params: crate::beater_impulse::BeaterParams { pitch_sweep: 0.02, ..Default::default() } }),
+            ];
+            for (base, parameter, value, expected) in cases {
+                state.set_graph(controlled_graph(base), rows).unwrap();
+                state.reset_transport(rows);
+                reference.set_graph(controlled_graph(expected), &mut reference_rows).unwrap();
+                reference.reset_transport(&mut reference_rows);
+                let mut cv = CvFrame { run_v: 10.0, ..Default::default() };
+                cv.controls.values[0] = ControlValue { target: ControlTarget::Patch { node: 41, parameter }, base_mix: 0.0, offset: value, ..Default::default() };
+                let mut energy = 0.0;
+                for frame in 0..1024 {
+                    let action = if frame == 0 { ControlAction::Trigger } else { ControlAction::None };
+                    cv.controls.values[1] = ControlValue { target: ControlTarget::Patch { node: 41, parameter: 0 }, action, ..Default::default() };
+                    let mut reference_cv = CvFrame { run_v: 10.0, ..Default::default() };
+                    reference_cv.controls.values[0] = cv.controls.values[1];
+                    let got = control_sample(state, rows, &cv, &bank);
+                    let want = control_sample(&mut reference, &mut reference_rows, &reference_cv, &bank);
+                    assert_eq!(got, want, "native parameter {parameter:#x}, frame {frame}");
+                    assert!(got.iter().all(|sample| sample.is_finite()));
+                    energy += got[0] * got[0] + got[1] * got[1];
+                }
+                assert!(energy > 1.0e-8, "parameter {parameter:#x} exercised a silent engine");
+                assert_eq!(state.graph.nodes[0].module, base);
+            }
+        });
+    }
+
+    #[test]
+    fn composition_pause_freezes_feedback_state_and_fades_only_external_audio() {
+        with_host(|state, rows| {
+            let mut reference = PatchState::new(48_000.0);
+            let mut reference_rows: std::vec::Vec<_> = (0..MAX_SEANCE_SLOTS * 2).map(|_| SeanceRow::default()).collect();
+            let mut graph = PatchGraph::preset_chladni_av_optical_loop();
+            for node in &mut graph.nodes[..usize::from(graph.node_count)] { node.run_mode = RunMode::Composition; }
+            state.set_graph(graph, rows).unwrap();
+            reference.set_graph(graph, &mut reference_rows).unwrap();
+            let bank = SampleBank::new();
+            let running = CvFrame { run_v: 10.0, ..Default::default() };
+            for _ in 0..1000 {
+                assert_eq!(control_sample(state, rows, &running, &bank), control_sample(&mut reference, &mut reference_rows, &running, &bank));
+            }
+            let before = state.cur_out;
+            for frame in 0..512 {
+                let paused = control_sample(state, rows, &CvFrame::default(), &bank);
+                if frame > 200 { assert_eq!(paused, [0.0; 2]); }
+                for node in 0..usize::from(graph.node_count) {
+                    assert_eq!(state.cur_out[node].audio, before[node].audio);
+                    assert_eq!(state.cur_out[node].bus, before[node].bus);
+                }
+            }
+            // The graph itself takes exactly the same next steps, including delayed wires.
+            for frame in 0..512 {
+                let actual = control_sample(state, rows, &running, &bank);
+                let expected = control_sample(&mut reference, &mut reference_rows, &running, &bank);
+                for node in 0..usize::from(graph.node_count) {
+                    assert_eq!(state.cur_out[node].audio, reference.cur_out[node].audio);
+                    assert_eq!(state.cur_out[node].bus, reference.cur_out[node].bus);
+                }
+                if frame > 200 { assert_eq!(actual, expected); }
+            }
+        });
+    }
+
+    #[test]
+    fn runtime_gain_return_preserves_voice_history_and_free_mode_advances_while_paused() {
+        use leviathan_core::control::{ControlTarget, ControlValue};
+        with_host(|state, rows| {
+            let mut reference = PatchState::new(48_000.0);
+            let mut reference_rows: std::vec::Vec<_> = (0..MAX_SEANCE_SLOTS * 2).map(|_| SeanceRow::default()).collect();
+            let graph = controlled_graph(PatchModule::DualAvOsc { params: Default::default() });
+            state.set_graph(graph, rows).unwrap();
+            reference.set_graph(graph, &mut reference_rows).unwrap();
+            let bank = SampleBank::new();
+            let mut cv = CvFrame::default(); // Free advances even with transport stopped.
+            let mut energy = 0.0;
+            for frame in 0..2048 {
+                cv.controls.values[0] = if (512..1024).contains(&frame) {
+                    ControlValue { target: ControlTarget::Patch { node: 41, parameter: 0x2FF }, base_mix: 0.0, offset: 0.0, ..Default::default() }
+                } else { ControlValue::default() };
+                let actual = control_sample(state, rows, &cv, &bank);
+                let expected = control_sample(&mut reference, &mut reference_rows, &CvFrame::default(), &bank);
+                if (512..1024).contains(&frame) { assert_eq!(actual, [0.0; 2]); }
+                else { assert_eq!(actual, expected); }
+                energy += expected[0].abs();
+            }
+            assert!(energy > 0.1);
+            assert_eq!(state.graph.nodes[0].module, graph.nodes[0].module);
+        });
+    }
+
+    #[test]
+    fn reset_action_affects_only_the_target_node_and_is_not_repeated() {
+        use leviathan_core::control::{ControlAction, ControlTarget, ControlValue};
+        with_host(|state, rows| {
+            let mut graph = controlled_graph(PatchModule::DualAvOsc { params: Default::default() });
+            graph.nodes[1] = graph.nodes[0]; graph.nodes[1].id = 42; graph.node_count = 2;
+            state.set_graph(graph, rows).unwrap();
+            let mut reference = PatchState::new(48_000.0);
+            let mut reference_rows: std::vec::Vec<_> = (0..MAX_SEANCE_SLOTS * 2).map(|_| SeanceRow::default()).collect();
+            reference.set_graph(graph, &mut reference_rows).unwrap();
+            let bank = SampleBank::new();
+            let mut cv = CvFrame::default();
+            for _ in 0..600 {
+                control_sample(state, rows, &cv, &bank);
+                control_sample(&mut reference, &mut reference_rows, &cv, &bank);
+            }
+            cv.controls.values[0] = ControlValue { target: ControlTarget::Patch { node: 41, parameter: 0 }, action: ControlAction::Reset, ..Default::default() };
+            control_sample(state, rows, &cv, &bank);
+            control_sample(&mut reference, &mut reference_rows, &CvFrame::default(), &bank);
+            assert_ne!(state.cur_out[0].audio, reference.cur_out[0].audio);
+            assert_eq!(state.cur_out[1].audio, reference.cur_out[1].audio);
+            cv.controls.values[0] = ControlValue::default();
+            let after_reset = state.cur_out[0].audio;
+            control_sample(state, rows, &cv, &bank);
+            assert_ne!(state.cur_out[0].audio, after_reset);
+        });
+    }
+
+
+    #[test]
+    fn composition_source_fades_when_routed_through_a_free_processor() {
+        with_host(|state, rows| {
+            let mut graph = controlled_graph(PatchModule::DualAvOsc { params: Default::default() });
+            graph.nodes[0].run_mode = RunMode::Composition;
+            graph.nodes[1] = graph.nodes[0];
+            graph.nodes[1].id = 42;
+            graph.nodes[1].run_mode = RunMode::Free;
+            graph.nodes[1].module = PatchModule::DacStage {
+                profile: ConverterProfile::Bypass, clock_hold: 0.0, drive: 1.0,
+            };
+            graph.node_count = 2;
+            graph.cables[0].dest = PatchDest::NodeIn { node_id: 42, port: 0 };
+            graph.cables[1] = PatchCable { source: PatchSource::NodeOut { node_id: 42, port: 0 }, dest: PatchDest::MasterAuxReturn };
+            graph.cable_count = 2;
+            state.set_graph(graph, rows).unwrap();
+            let bank = SampleBank::new();
+            let running = CvFrame { run_v: 10.0, ..Default::default() };
+            let mut energy = 0.0;
+            for _ in 0..1024 {
+                let sample = control_sample(state, rows, &running, &bank);
+                energy += sample[0].abs();
+            }
+            assert!(energy > 0.1);
+            let held = state.cur_out[0].audio;
+            assert!(held[0].iter().any(|sample| sample.abs() > 1.0e-6));
+            for frame in 0..512 {
+                let sample = control_sample(state, rows, &CvFrame::default(), &bank);
+                assert_eq!(state.cur_out[0].audio, held, "the Composition source advanced while paused");
+                if frame > 200 { assert_eq!(sample, [0.0; 2], "Free processing received an unfaded frozen signal"); }
+            }
+        });
+    }
+
 }

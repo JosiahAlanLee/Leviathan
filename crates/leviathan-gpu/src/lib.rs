@@ -1,6 +1,8 @@
 use bytemuck::{Pod, Zeroable};
 use leviathan_core::CvFrame;
 
+pub mod visual_control;
+
 /// Maximum accepted custom `.wgsl` shader source size (`256 KiB`).
 pub const MAX_CUSTOM_WGSL_BYTES: usize = 256 * 1024;
 
@@ -255,7 +257,7 @@ impl VisualUniforms {
                 mask |= 1 << b;
             }
         }
-        Self {
+        let mut uniforms = Self {
             beat: cv.beat as f32,
             z_norm: (cv.z_v * v_scale).clamp(0.0, 1.0),
             roll_rad: (cv.roll_v / 5.0) * core::f32::consts::PI,
@@ -276,7 +278,9 @@ impl VisualUniforms {
             frame_index,
             width: width.max(1) as f32,
             height: height.max(1) as f32,
-        }
+        };
+        visual_control::apply(&mut uniforms, &cv.controls);
+        uniforms
     }
 
     #[inline]
@@ -826,6 +830,11 @@ impl FeedbackSurface {
     pub fn clear(&mut self) {
         self.front.fill(0);
         self.back.fill(0);
+    }
+
+    /// Current completed frame, without advancing the feedback simulation.
+    pub fn pixels(&self) -> &[u8] {
+        &self.back
     }
 
     pub fn step_with_bus(&mut self, u: &VisualUniforms, word: Option<u8>) -> &[u8] {

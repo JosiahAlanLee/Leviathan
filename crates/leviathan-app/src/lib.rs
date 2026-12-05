@@ -1863,6 +1863,7 @@ impl LeviathanApp {
         self.visual_sampler = visual_sampler::VisualSampler::default();
         self.split_undo = None;
         self.patch_studio_ui.restore(&project.instruments.patch_studio);
+        self.patch_studio_ui.reserve_control_targets(&project.patterns);
         project.instruments.patch_studio = self.patch_studio_ui.snapshot();
         let prepared = Arc::new(AudioProject::prepare(&project, self.project_generation));
         self.bpm = project.bpm;

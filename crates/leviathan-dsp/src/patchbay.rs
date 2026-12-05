@@ -881,6 +881,8 @@ pub struct PatchNodeDef {
     pub id: u16,
     pub pos: [f32; 2],
     pub bypassed: bool,
+    /// Free keeps the historical autonomous clock; Composition freezes on pause.
+    pub run_mode: leviathan_core::control::RunMode,
     pub module: PatchModule,
 }
 
@@ -919,6 +921,7 @@ impl Default for PatchGraph {
             id: 0,
             pos: [0.0_f32, 0.0_f32],
             bypassed: false,
+            run_mode: leviathan_core::control::RunMode::Free,
             module: PatchModule::BbRegister {
                 seed: 0,
                 source: ClockSource::Auto,
@@ -1198,6 +1201,7 @@ impl PatchGraph {
             id: 1,
             pos: [260.0, 90.0],
             bypassed: false,
+            run_mode: leviathan_core::control::RunMode::Free,
             module: PatchModule::Seance {
                 size: FftSize::S2048,
                 seed: 42,
@@ -1225,6 +1229,7 @@ impl PatchGraph {
             id: 2,
             pos: [530.0, 110.0],
             bypassed: false,
+            run_mode: leviathan_core::control::RunMode::Free,
             module: PatchModule::BbRegister {
                 seed: 0x0f,
                 source: ClockSource::Internal,
@@ -1235,6 +1240,7 @@ impl PatchGraph {
             id: 3,
             pos: [770.0, 110.0],
             bypassed: false,
+            run_mode: leviathan_core::control::RunMode::Free,
             module: PatchModule::BbLookup {
                 family: LookupFamily::Walsh,
                 shape: 12.0,
@@ -1307,6 +1313,7 @@ impl PatchGraph {
             id: 1,
             pos: [250.0, 100.0],
             bypassed: false,
+            run_mode: leviathan_core::control::RunMode::Free,
             module: PatchModule::BbNamagiri {
                 params: NamagiriParams {
                     radius: 0.84,
@@ -1325,6 +1332,7 @@ impl PatchGraph {
             id: 2,
             pos: [560.0, 100.0],
             bypassed: false,
+            run_mode: leviathan_core::control::RunMode::Free,
             module: PatchModule::K2000Vast {
                 preset: K2000Preset::HybridOrbitPad,
                 mono: false,
@@ -1406,6 +1414,7 @@ impl PatchGraph {
             id: 1,
             pos: [240.0, 120.0],
             bypassed: false,
+            run_mode: leviathan_core::control::RunMode::Free,
             module: PatchModule::GenesisPcmDac {
                 mode: PcmMode::Ladder9,
             },
@@ -1414,6 +1423,7 @@ impl PatchGraph {
             id: 2,
             pos: [500.0, 120.0],
             bypassed: false,
+            run_mode: leviathan_core::control::RunMode::Free,
             module: PatchModule::GenesisBoard {
                 model: BoardModel::Model1Va2,
             },
@@ -1422,6 +1432,7 @@ impl PatchGraph {
             id: 3,
             pos: [760.0, 120.0],
             bypassed: false,
+            run_mode: leviathan_core::control::RunMode::Free,
             module: PatchModule::CrtSpeaker {
                 model: CrtModel::Bedroom13Inch,
             },
@@ -1474,6 +1485,7 @@ impl PatchGraph {
             id: 1,
             pos: [220.0, 90.0],
             bypassed: false,
+            run_mode: leviathan_core::control::RunMode::Free,
             module: PatchModule::BeaterImpulse {
                 base_hz: 132.0,
                 params: BeaterPreset::XorGlitchTick.params(),
@@ -1483,6 +1495,7 @@ impl PatchGraph {
             id: 2,
             pos: [220.0, 310.0],
             bypassed: false,
+            run_mode: leviathan_core::control::RunMode::Free,
             module: PatchModule::BbNamagiri {
                 params: NamagiriParams {
                     radius: 0.72,
@@ -1498,6 +1511,7 @@ impl PatchGraph {
             id: 3,
             pos: [540.0, 160.0],
             bypassed: false,
+            run_mode: leviathan_core::control::RunMode::Free,
             module: PatchModule::BesselMembrane {
                 base_hz: 98.0,
                 params: MembranePreset::SympatheticResonator.params(),
@@ -1524,6 +1538,7 @@ impl PatchGraph {
             id: 1,
             pos: [220.0, 90.0],
             bypassed: false,
+            run_mode: leviathan_core::control::RunMode::Free,
             module: PatchModule::DualAvOsc {
                 params: DualAvOscPreset::ChladniSandLoop.params(),
             },
@@ -1532,6 +1547,7 @@ impl PatchGraph {
             id: 2,
             pos: [520.0, 270.0],
             bypassed: false,
+            run_mode: leviathan_core::control::RunMode::Free,
             module: PatchModule::BbRegister {
                 seed: 0x5A,
                 source: ClockSource::Auto,
@@ -1542,6 +1558,7 @@ impl PatchGraph {
             id: 3,
             pos: [520.0, 70.0],
             bypassed: false,
+            run_mode: leviathan_core::control::RunMode::Free,
             module: PatchModule::Seance {
                 size: FftSize::S1024,
                 seed: 73,
@@ -1616,6 +1633,7 @@ impl PatchGraph {
             id: 1,
             pos: [220.0, 90.0],
             bypassed: false,
+            run_mode: leviathan_core::control::RunMode::Free,
             module: PatchModule::DualAvOsc {
                 params: DualAvOscPreset::PolarCymatics.params(),
             },
@@ -1624,6 +1642,7 @@ impl PatchGraph {
             id: 2,
             pos: [530.0, 90.0],
             bypassed: false,
+            run_mode: leviathan_core::control::RunMode::Free,
             module: PatchModule::MurzinAns {
                 params: AnsPreset::CoilAnsDrone.params(),
             },
@@ -1678,6 +1697,7 @@ impl PatchGraph {
             id: 1,
             pos: [215.0, 60.0],
             bypassed: false,
+            run_mode: leviathan_core::control::RunMode::Free,
             module: PatchModule::K2600Kb3 {
                 drawbars: [8, 0, 8, 6, 0, 4, 0, 5, 7],
                 percussion: true,
@@ -1691,6 +1711,7 @@ impl PatchGraph {
             id: 2,
             pos: [520.0, 60.0],
             bypassed: false,
+            run_mode: leviathan_core::control::RunMode::Free,
             module: PatchModule::MurzinAns {
                 params: AnsPreset::CoilAnsDrone.params(),
             },
@@ -1699,6 +1720,7 @@ impl PatchGraph {
             id: 3,
             pos: [370.0, 290.0],
             bypassed: false,
+            run_mode: leviathan_core::control::RunMode::Free,
             module: PatchModule::DualAvOsc {
                 params: DualAvOscPreset::PolarCymatics.params(),
             },
@@ -1765,6 +1787,7 @@ impl PatchGraph {
             id: 1,
             pos: [220.0, 75.0],
             bypassed: false,
+            run_mode: leviathan_core::control::RunMode::Free,
             module: PatchModule::AquiferSwarm {
                 params: AquiferPreset::DeepListeningHive.params(),
             },
@@ -1773,6 +1796,7 @@ impl PatchGraph {
             id: 2,
             pos: [540.0, 75.0],
             bypassed: false,
+            run_mode: leviathan_core::control::RunMode::Free,
             module: PatchModule::DualAvOsc {
                 params: DualAvOscPreset::PolarCymatics.params(),
             },
@@ -1781,6 +1805,7 @@ impl PatchGraph {
             id: 3,
             pos: [540.0, 300.0],
             bypassed: false,
+            run_mode: leviathan_core::control::RunMode::Free,
             module: PatchModule::BesselMembrane {
                 base_hz: 65.4064,
                 params: MembranePreset::SympatheticResonator.params(),
@@ -1831,6 +1856,7 @@ impl PatchGraph {
             id: 1,
             pos: [220.0, 80.0],
             bypassed: false,
+            run_mode: leviathan_core::control::RunMode::Free,
             module: PatchModule::BbCounter2 {
                 n: 3,
                 d: 16,
@@ -1843,6 +1869,7 @@ impl PatchGraph {
             id: 2,
             pos: [450.0, 80.0],
             bypassed: false,
+            run_mode: leviathan_core::control::RunMode::Free,
             module: PatchModule::BbLattice {
                 steps,
                 jump_mode: LatticeJumpMode::Follow,
@@ -1859,6 +1886,7 @@ impl PatchGraph {
             id: 3,
             pos: [450.0, 290.0],
             bypassed: false,
+            run_mode: leviathan_core::control::RunMode::Free,
             module: PatchModule::BbWheel {
                 loop_length: 16,
                 offset: 0,
@@ -1872,6 +1900,7 @@ impl PatchGraph {
             id: 4,
             pos: [710.0, 170.0],
             bypassed: false,
+            run_mode: leviathan_core::control::RunMode::Free,
             module: PatchModule::BbParallelSum {
                 mask: 0xb8,
                 xnor_sense: true,
@@ -1887,6 +1916,7 @@ impl PatchGraph {
             id: 5,
             pos: [950.0, 140.0],
             bypassed: false,
+            run_mode: leviathan_core::control::RunMode::Free,
             module: PatchModule::PvxVoice {
                 wave_mix: 0.4,
                 cutoff: 0.48,
