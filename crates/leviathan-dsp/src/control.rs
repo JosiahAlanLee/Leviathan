@@ -820,6 +820,78 @@ mod tests {
         assert_eq!(macro_params.decay, 0.8);
         assert_eq!(base, MembraneParams::default());
     }
+
+    #[test]
+    fn effective_identity_returns_base_unchanged() {
+        let descriptor = &PARAMETERS[0];
+        let value = ControlValue::default();
+        assert_eq!(effective(5.0, &value, descriptor), 5.0);
+    }
+
+    #[test]
+    fn effective_clamps_to_descriptor_range() {
+        let descriptor = &PARAMETERS[0];
+        let value = ControlValue { base_mix: 1.0, offset: 1.0e9, ..ControlValue::default() };
+        let out = effective(5.0, &value, descriptor);
+        assert_eq!(out, descriptor.max);
+        let value = ControlValue { base_mix: 1.0, offset: -1.0e9, ..ControlValue::default() };
+        assert_eq!(effective(5.0, &value, descriptor), descriptor.min);
+    }
+
+    #[test]
+    fn effective_non_finite_result_falls_back_to_base() {
+        let descriptor = &PARAMETERS[0];
+        let value = ControlValue { base_mix: f32::NAN, offset: 0.0, ..ControlValue::default() };
+        assert_eq!(effective(5.0, &value, descriptor), 5.0);
+        let value = ControlValue { base_mix: 1.0, offset: f32::INFINITY, ..ControlValue::default() };
+        assert_eq!(effective(5.0, &value, descriptor), 5.0);
+    }
+
+    #[test]
+    fn parameter_lookup_misses_return_none() {
+        assert_eq!(parameter_descriptor(0x0000), None);
+        assert_eq!(parameter_descriptor(0xFFFF), None);
+        assert_eq!(parameter_by_key("does.not.exist"), None);
+        assert_eq!(parameter_by_key(""), None);
+    }
+
+    #[test]
+    fn parameter_descriptor_is_deterministic() {
+        let first = parameter_descriptor(0x100);
+        let second = parameter_descriptor(0x100);
+        assert_eq!(first.map(|d| d.key), second.map(|d| d.key));
+        assert_eq!(parameter_by_key("aquifer.base_hz").map(|d| d.id), Some(0x100));
+    }
+
+    #[test]
+    fn voice_actions_ignore_identity_and_wrong_lane() {
+        let controls = ControlFrame::default();
+        assert_eq!(voice_actions(0, &controls), (false, false));
+
+        let mut controls = ControlFrame::default();
+        controls.values[0] = ControlValue { target: ControlTarget::Voice { lane: 1, parameter: 0x100 },
+            action: ControlAction::Trigger, ..ControlValue::default() };
+        assert_eq!(voice_actions(0, &controls), (false, false));
+        assert_eq!(voice_actions(1, &controls), (true, false));
+
+        controls.values[1] = ControlValue { target: ControlTarget::Voice { lane: 0, parameter: 0x101 },
+            action: ControlAction::Reset, ..ControlValue::default() };
+        assert_eq!(voice_actions(0, &controls), (false, true));
+    }
+
+    #[test]
+    fn patch_supports_action_none_and_reset_are_always_true() {
+        let module = PatchModule::AquiferSwarm { params: AquiferSwarmParams::default() };
+        assert!(patch_supports_action(&module, ControlAction::None));
+        assert!(patch_supports_action(&module, ControlAction::Reset));
+    }
+
+    #[test]
+    fn patch_supports_parameter_is_false_for_unknown_id() {
+        let module = PatchModule::AquiferSwarm { params: AquiferSwarmParams::default() };
+        assert!(!patch_supports_parameter(&module, 0x0000));
+        assert!(!patch_supports_parameter(&module, 0xFFFF));
+    }
 }
 
 #[cfg(test)]
