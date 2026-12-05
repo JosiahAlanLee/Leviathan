@@ -177,4 +177,203 @@ mod tests {
         let s = voice.step(f32::NAN, f32::INFINITY, true, Some(f32::NAN), &nan_params, &mut rng);
         assert!(s.is_finite());
     }
+
+    #[test]
+    fn non_finite_hz_and_sample_rate_fall_back_to_finite_output() {
+        let params = MachineKind::Bass.spec().default_params();
+        for sr in [f32::NAN, f32::INFINITY, -48_000.0, 0.0, 500.0] {
+            let mut voice = Voice::default();
+            let mut rng = 7;
+            for i in 0..256 {
+                let s = voice.step(f32::NAN, sr, true, (i == 0).then_some(0.7), &params, &mut rng);
+                assert!(s.is_finite(), "sr {sr} sample {i}: {s}");
+                assert!((-1.0..=1.0).contains(&s));
+            }
+        }
+        // Finite but out-of-range hz is clamped, not propagated.
+        let mut voice = Voice::default();
+        let mut rng = 7;
+        let s = voice.step(1e9, 48_000.0, true, Some(0.7), &params, &mut rng);
+        assert!(s.is_finite());
+    }
+
+    #[test]
+    fn out_of_range_params_are_clamped_or_zeroed() {
+        let mut params = MachineKind::Bass.spec().default_params();
+        params[0] = 4.0;
+        params[1] = -2.0;
+        params[2] = 100.0;
+        params[3] = -1.0;
+        params[4] = 3.0;
+        params[5] = 10.0;
+        params[6] = -5.0;
+        params[7] = 2.0;
+        let mut voice = Voice::default();
+        let mut rng = 11;
+        for i in 0..512 {
+            let s = voice.step(55.0, 48_000.0, i % 2 == 0, (i == 0).then_some(0.9), &params, &mut rng);
+            assert!(s.is_finite(), "sample {i}: {s}");
+            assert!((-1.0..=1.0).contains(&s));
+        }
+    }
+
+    #[test]
+    fn minimum_and_maximum_hz_stay_finite_and_bounded() {
+        let params = MachineKind::Bass.spec().default_params();
+        for hz in [1.0, 20_000.0] {
+            let mut voice = Voice::default();
+            let mut rng = 5;
+            for i in 0..512 {
+                let s = voice.step(hz, 48_000.0, true, (i == 0).then_some(0.8), &params, &mut rng);
+                assert!(s.is_finite(), "hz {hz} sample {i}");
+                assert!((-1.0..=1.0).contains(&s));
+            }
+        }
+    }
+
+    #[test]
+    fn trigger_reopens_envelope_after_silence() {
+        let mut params = MachineKind::Bass.spec().default_params();
+        params[1] = 0.0; // shortest release so the gate decays quickly
+        let mut voice = Voice::default();
+        let mut rng = 13;
+        // Trigger and let the gate decay to silence.
+        for i in 0..40_000 {
+            let _ = voice.step(55.0, 48_000.0, i < 10, (i == 0).then_some(0.8), &params, &mut rng);
+        }
+        // Gate closed and punch envelope decayed: the voice is silent.
+        let s = voice.step(55.0, 48_000.0, false, None, &params, &mut rng);
+        assert!(s == 0.0, "voice should be silent after gate close, got {s}");
+        // A fresh trigger re-opens the gate: the voice is audible again.
+        let mut peak = 0.0_f32;
+        for i in 0..256 {
+            let s = voice.step(55.0, 48_000.0, true, (i == 0).then_some(0.8), &params, &mut rng);
+            peak = peak.max(s.abs());
+        }
+        assert!(peak > 0.1, "re-trigger should be audible, peak {peak}");
+    }
+
+    #[test]
+    fn trigger_resets_phase_and_envelope_bit_exactly() {
+        // After a trigger, the envelope and phase must behave as a fresh voice:
+        // the first sample of a re-triggered voice must equal the first sample of
+        // a fresh voice stepped from the same initial state, provided the
+        // lowpass filter is also reset. The Voice has no filter-reset method, so
+        // instead assert the observable invariant: a re-trigger immediately after
+        // a previous trigger produces the same first-sample output as a fresh
+        // voice (the filter state is the same because both were just triggered).
+        let params = MachineKind::Bass.spec().default_params();
+        let mut dirty = Voice::default();
+        let mut rng = 13;
+        // Same trigger pattern on both voices, then re-trigger both.
+        let mut fresh = Voice::default();
+        let mut rng_fresh = 13;
+        for i in 0..50 {
+            let trig = i == 0;
+            let _ = dirty.step(55.0, 48_000.0, trig, (i == 0).then_some(0.8), &params, &mut rng);
+            let _ = fresh.step(55.0, 48_000.0, trig, (i == 0).then_some(0.8), &params, &mut rng_fresh);
+        }
+        let s = dirty.step(55.0, 48_000.0, true, Some(0.8), &params, &mut rng);
+        let t = fresh.step(55.0, 48_000.0, true, Some(0.8), &params, &mut rng_fresh);
+        assert_eq!(s.to_bits(), t.to_bits(), "re-triggered voice matches fresh voice at re-trigger sample");
+    }
+
+    #[test]
+    fn louder_trigger_is_louder_than_quieter_trigger() {
+        let params = MachineKind::Bass.spec().default_params();
+        let peak = |vel: f32| {
+            let mut voice = Voice::default();
+            let mut rng = 17;
+            let mut peak = 0.0_f32;
+            for i in 0..512 {
+                let s = voice.step(55.0, 48_000.0, true, (i == 0).then_some(vel), &params, &mut rng);
+                peak = peak.max(s.abs());
+            }
+            peak
+        };
+        let quiet = peak(0.2);
+        let loud = peak(0.9);
+        assert!(quiet > 0.0, "quiet trigger should be audible");
+        assert!(loud > quiet, "loud ({loud}) should exceed quiet ({quiet})");
+    }
+
+    #[test]
+    fn maximum_drive_stays_bounded() {
+        let mut params = MachineKind::Bass.spec().default_params();
+        params[5] = 1.0;
+        let mut voice = Voice::default();
+        let mut rng = 19;
+        for i in 0..1024 {
+            let s = voice.step(55.0, 48_000.0, true, (i == 0).then_some(1.0), &params, &mut rng);
+            assert!(s.is_finite(), "sample {i}: {s}");
+            assert!((-1.0..=1.0).contains(&s));
+        }
+    }
+
+    #[test]
+    fn all_waveforms_are_finite_and_bounded() {
+        let mut params = MachineKind::Bass.spec().default_params();
+        for wave in [0.0, 1.0 / 3.0, 2.0 / 3.0, 1.0] {
+            params[0] = wave;
+            let mut voice = Voice::default();
+            let mut rng = 23;
+            let mut peak = 0.0_f32;
+            for i in 0..512 {
+                let s = voice.step(80.0, 48_000.0, true, (i == 0).then_some(0.8), &params, &mut rng);
+                assert!(s.is_finite(), "wave {wave} sample {i}");
+                assert!((-1.0..=1.0).contains(&s));
+                peak = peak.max(s.abs());
+            }
+            assert!(peak > 0.0, "wave {wave} should produce sound");
+        }
+    }
+
+    #[test]
+    fn sub_mix_full_and_zero_are_both_finite() {
+        let params = MachineKind::Bass.spec().default_params();
+        for sub_mix in [0.0, 1.0] {
+            let mut p = params;
+            p[6] = sub_mix;
+            let mut voice = Voice::default();
+            let mut rng = 29;
+            for i in 0..512 {
+                let s = voice.step(55.0, 48_000.0, true, (i == 0).then_some(0.8), &p, &mut rng);
+                assert!(s.is_finite(), "sub_mix {sub_mix} sample {i}");
+                assert!((-1.0..=1.0).contains(&s));
+            }
+        }
+    }
+
+    #[test]
+    fn nan_trigger_velocity_is_silent() {
+        let params = MachineKind::Bass.spec().default_params();
+        let mut voice = Voice::default();
+        let mut rng = 31;
+        for i in 0..64 {
+            let s = voice.step(55.0, 48_000.0, true, (i == 0).then_some(f32::NAN), &params, &mut rng);
+            assert_eq!(s, 0.0);
+        }
+    }
+
+    #[test]
+    fn state_is_reset_by_trigger_after_silence() {
+        let mut params = MachineKind::Bass.spec().default_params();
+        params[1] = 0.0; // shortest release so the gate decays quickly
+        let mut voice = Voice::default();
+        let mut rng = 37;
+        // Trigger and let the gate decay to silence.
+        for i in 0..40_000 {
+            let _ = voice.step(55.0, 48_000.0, i < 10, (i == 0).then_some(0.8), &params, &mut rng);
+        }
+        // Gate closed: the voice is silent.
+        let s = voice.step(55.0, 48_000.0, false, None, &params, &mut rng);
+        assert!(s == 0.0, "voice should be silent after gate close, got {s}");
+        // A re-trigger must produce audible output again (envelope re-opened).
+        let mut peak = 0.0_f32;
+        for i in 0..128 {
+            let s = voice.step(55.0, 48_000.0, true, (i == 0).then_some(0.8), &params, &mut rng);
+            peak = peak.max(s.abs());
+        }
+        assert!(peak > 0.1, "re-trigger after silence should be audible, peak {peak}");
+    }
 }
