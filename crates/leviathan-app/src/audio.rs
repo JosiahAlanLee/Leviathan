@@ -353,6 +353,7 @@ impl AudioControl {
 
 #[derive(Clone, Copy, Default)]
 pub struct AudioTelemetry {
+    pub render_health: crate::audio_health::AudioRenderHealth,
     pub generation: u64,
     pub cv: CvFrame,
     pub song: SongStatus,
@@ -399,6 +400,7 @@ struct RtAudioWorker {
     cmd_rx: rtrb::Consumer<AudioCommand>,
     tel_tx: rtrb::Producer<AudioTelemetry>,
     tel_divider: u32,
+    render_health: crate::audio_health::AudioRenderHealth,
     #[cfg(test)]
     telemetry_snapshots: usize,
     last_reported_gates: [f32; NUM_LANES],
@@ -494,6 +496,7 @@ impl RtAudioWorker {
             cmd_rx,
             tel_tx,
             tel_divider: 0,
+            render_health: Default::default(),
             #[cfg(test)]
             telemetry_snapshots: 0,
             last_reported_gates: [0.0; NUM_LANES],
@@ -1095,6 +1098,7 @@ impl RtAudioWorker {
             #[cfg(test)]
             { self.telemetry_snapshots += 1; }
             let telemetry = AudioTelemetry {
+                render_health: self.render_health,
                 generation: self.generation,
                 cv,
                 song: self.player.status(),
@@ -1145,7 +1149,9 @@ impl RtAudioWorker {
         silence: T,
     ) {
         debug_assert!(channels > 0 && (!shader_cv || channels >= SHADER_CV_OUTPUT_CHANNELS));
-        self.begin_block(data.len() / channels, Instant::now());
+        let started = Instant::now();
+        let frames_in_block = data.len() / channels;
+        self.begin_block(frames_in_block, started);
         let used_channels = if shader_cv {
             SHADER_CV_OUTPUT_CHANNELS
         } else {
@@ -1169,6 +1175,8 @@ impl RtAudioWorker {
             frame[used_channels..].fill(silence);
         }
         frames.into_remainder().fill(silence);
+        self.render_health.observe(frames_in_block,
+            self.player.evaluator.config.sample_rate as u32, started.elapsed());
     }
 }
 
@@ -1392,13 +1400,13 @@ pub fn try_start_audio(
             other => Err(format!("Unsupported sample format: {other:?}")),
         }
     };
-    let mut block = "device default".to_string();
+    let mut block = "device-default buffer".to_string();
     let stream = match fixed {
         Some(frames) => {
             config.buffer_size = cpal::BufferSize::Fixed(frames);
             match build(&config) {
                 Ok(stream) => {
-                    block = format!("{frames}-frame blocks");
+                    block = format!("requested {frames}-frame buffer");
                     stream
                 }
                 Err(_) => {
@@ -3142,6 +3150,39 @@ mod tests {
         assert_eq!(reported.clipped, peaks.clipped);
         assert!(reported.output[0] >= peaks.output[0] && reported.output[1] >= peaks.output[1]);
         assert_eq!(worker.synth.master_peaks(), MasterPeaks::default());
+    }
+
+    #[test]
+    fn render_health_counts_complete_frames_and_survives_telemetry_backpressure() {
+        let (_tx, rx) = rtrb::RingBuffer::new(1);
+        let (tel_tx, mut tel_rx) = rtrb::RingBuffer::new(1);
+        let mut worker = RtAudioWorker::new(Pattern::default(), 48_000.0, rx, tel_tx, None);
+        assert!(worker.tel_tx.push(AudioTelemetry { generation: 90, ..Default::default() }).is_ok());
+        // Three device channels and one incomplete frame distinguish observed
+        // audio frames from both the sample count and the requested block size.
+        let mut first = [1.0; 257 * 3 + 1];
+        worker.render_output(&mut first, 3, false, |sample| sample, -7.0);
+        let completed = worker.render_health;
+        assert_eq!(completed.sample_rate_hz, 48_000);
+        assert_eq!(completed.frames, 257);
+        assert_eq!(completed.frame_budget_ns, 5_354_166);
+        assert_eq!(completed.completed_callbacks, 1);
+        assert_eq!(worker.telemetry_snapshots, 0);
+        assert_eq!(first[first.len() - 1], -7.0);
+        assert_eq!(tel_rx.pop().unwrap().generation, 90);
+
+        worker.tel_divider = 255;
+        let mut second = [0.0; 32 * 2];
+        worker.render_output(&mut second, 2, false, |sample| sample, 0.0);
+        // In-render telemetry carries the last completed callback, never a
+        // partial duration. The next publication will carry this second block.
+        assert_eq!(tel_rx.pop().unwrap().render_health, completed);
+        assert_eq!(worker.render_health.frames, 32);
+        assert_eq!(worker.render_health.completed_callbacks, 2);
+        assert!(worker.render_health.peak_render_ns >= completed.peak_render_ns);
+        let before_empty = worker.render_health;
+        worker.render_output(&mut [], 2, false, |sample| sample, 0.0);
+        assert_eq!(worker.render_health, before_empty);
     }
 
     #[test]
