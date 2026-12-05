@@ -785,4 +785,118 @@ mod tests {
         }
         assert!(e_lit > e_dark * 4.0, "Lit Field Bus ({e_lit}) should strongly illuminate ANS vs dark ({e_dark})");
     }
+
+    #[test]
+    fn stroke_new_stores_fields() {
+        let s = AnsStroke::new(1, 2, 3, 4, 10, 200);
+        assert_eq!((s.x0, s.y0, s.x1, s.y1, s.width, s.intensity), (1, 2, 3, 4, 10, 200));
+    }
+
+    #[test]
+    fn disk_scale_index_round_trip_and_label() {
+        for (i, scale) in AnsDiskScale::ALL.iter().enumerate() {
+            assert_eq!(scale.index(), i as u8);
+            assert_eq!(AnsDiskScale::from_index(i), *scale);
+            assert!(!scale.label().is_empty());
+            assert!(!scale.short_tag().is_empty());
+        }
+        assert_eq!(AnsDiskScale::from_index(5), AnsDiskScale::ALL[0]);
+        assert_eq!(AnsDiskScale::from_index(100), AnsDiskScale::ALL[100 % 5]);
+    }
+
+    #[test]
+    fn preset_params_are_valid() {
+        for preset in AnsPreset::ALL {
+            let p = preset.params();
+            assert!(p.is_valid(), "{preset:?} invalid");
+        }
+    }
+
+    #[test]
+    fn push_stroke_keeps_at_most_max_and_clear_plate_empties() {
+        let mut p = AnsPreset::CoilAnsDrone.params();
+        for _ in 0..(MAX_ANS_STROKES + 5) {
+            p.push_stroke(AnsStroke::new(0, 0, 255, 71, 4, 128));
+        }
+        assert!(usize::from(p.stroke_count) <= MAX_ANS_STROKES);
+        p.clear_plate();
+        assert_eq!(p.stroke_count, 0);
+    }
+
+    #[test]
+    fn process_is_deterministic_for_same_inputs() {
+        let params = AnsPreset::CathedralArc.params();
+        let mut a = MurzinAnsVoice::new();
+        let mut b = MurzinAnsVoice::new();
+        for _ in 0..4_096 {
+            let oa = a.process(48_000.0, &params, AnsInputs::default());
+            let ob = b.process(48_000.0, &params, AnsInputs::default());
+            assert_eq!(oa.out_l, ob.out_l);
+            assert_eq!(oa.out_r, ob.out_r);
+            assert_eq!(oa.low_mono, ob.low_mono);
+            assert_eq!(oa.high_mono, ob.high_mono);
+            assert_eq!(oa.spec_word, ob.spec_word);
+        }
+    }
+
+    #[test]
+    fn process_output_is_finite_and_bounded() {
+        let params = AnsPreset::StalkerGlass.params();
+        let mut v = MurzinAnsVoice::new();
+        for sr in [8_000.0_f32, 48_000.0, 192_000.0] {
+            for _ in 0..2_048 {
+                let out = v.process(sr, &params, AnsInputs {
+                    lamp_audio: 0.5,
+                    lamp_patched: true,
+                    voct: 1.0,
+                    scan_cv: 0.5,
+                    scan_cv_patched: true,
+                    speed_cv: 0.5,
+                    slew_cv: 0.5,
+                    field_bus_word: 0xAA,
+                    field_bus_patched: true,
+                });
+                for x in [out.out_l, out.out_r, out.low_mono, out.high_mono] {
+                    assert!(x.is_finite(), "non-finite output at {sr}: {x}");
+                    assert!(x.abs() <= 1.05, "output out of range: {x}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn reset_restores_initial_state_output() {
+        let params = AnsPreset::SolarisOcean.params();
+        let mut v = MurzinAnsVoice::new();
+        for _ in 0..2_000 {
+            v.process(48_000.0, &params, AnsInputs::default());
+        }
+        v.reset();
+        let mut fresh = MurzinAnsVoice::new();
+        let o1 = v.process(48_000.0, &params, AnsInputs::default());
+        let o2 = fresh.process(48_000.0, &params, AnsInputs::default());
+        assert_eq!(o1.out_l, o2.out_l);
+        assert_eq!(o1.out_r, o2.out_r);
+        assert_eq!(o1.spec_word, o2.spec_word);
+    }
+
+    #[test]
+    #[ignore = "possible bug: NaN lamp/voct inputs propagate non-finite output"]
+    fn nan_inputs_are_handled_without_non_finite_output() {
+        let params = AnsPreset::OpticalChladniMask.params();
+        let mut v = MurzinAnsVoice::new();
+        let out = v.process(48_000.0, &params, AnsInputs {
+            lamp_audio: f32::NAN,
+            lamp_patched: true,
+            voct: f32::NAN,
+            scan_cv: f32::NAN,
+            scan_cv_patched: true,
+            speed_cv: f32::NAN,
+            slew_cv: f32::NAN,
+            field_bus_word: 0x00,
+            field_bus_patched: false,
+        });
+        assert!(out.out_l.is_finite());
+        assert!(out.out_r.is_finite());
+    }
 }
