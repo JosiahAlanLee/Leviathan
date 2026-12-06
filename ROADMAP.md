@@ -8,6 +8,10 @@ The [UI specification](docs/UI_SPEC.md) records the desktop workflow pass and th
 
 - **Implemented in `3f69e02`**. Project version 5 saves eight lanes, and versions 1–4 load with two empty lanes. `Tab` and `Shift+Tab` cycle through the new lanes, and `Alt+7` / `Alt+8` mute them. Add Shift to solo. Existing audio commands carry the expanded lane arrays and masks.
 
+## MIDI Output
+
+- **Live MIDI output — implemented** in [`0b68b05`](https://github.com/JosiahAlanLee/Leviathan/commit/0b68b057dac0383b7619e6714d4d94f98d59717b) on `feat/midi-output`: one explicitly selected output port, optional 24-PPQN clock/transport and eight sequencer note routes, session-only settings, paused/audio-device enable checks, held-note cleanup and visible disarm on queue or audio-progress faults. Sender deadlines use predicted audio playback plus a signed timing offset; an advance is capped once per callback while preserving event spacing. The existing MIDI menu gains Output controls and Panic. Adds `AudioCommand::InstallMidiOutput`; no new keyboard shortcuts. All four local Linux gates passed with zero compiler warnings: 1,427 tests passed, 0 failed, 4 existing ignored, including 58 new MIDI regressions. Native Xvfb/PulseAudio smoke covered the menu and nonmodal device-error path; no virtual/physical MIDI loop or hardware timing measurement was available. [Behavior, limits, and verification](docs/MIDI_OUTPUT.md).
+
 ## Composition Control PR Series
 
 - **Named control runtime — implemented** in [`13111c8`](https://github.com/JosiahAlanLee/Leviathan/commit/13111c8874f2ac235b6b9ae7c06f726779bda807): eight bounded score lanes, stable targets, native parameter overlays, persistent node IDs and per-node Free/Composition policy. Reuses existing pattern/project commands; no new keyboard shortcuts. [Runtime semantics](docs/score-controls.md).

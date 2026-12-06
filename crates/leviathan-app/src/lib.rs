@@ -37,6 +37,9 @@ mod bytebus_studio;
 mod locks_ui;
 mod master_ui;
 mod midi;
+mod midi_output;
+mod midi_output_sequence;
+mod midi_output_ui;
 mod mixer_ui;
 mod morph_ui;
 mod control_lanes_ui;
@@ -84,6 +87,7 @@ use link::SoundLinkBridge;
 use locks_ui::draw_lane_patch_inspector;
 use master_ui::MasterMeters;
 use midi::{MidiControls, MidiEvent, MidiReceiver, MidiTarget};
+use midi_output_ui::MidiOutputControls;
 
 use audio::{try_start_audio, AudioCommand, AudioControl, AudioProject, AudioTelemetry};
 use capture::{CapturePort, Outcome, Recorder, Take};
@@ -277,6 +281,9 @@ struct LeviathanApp {
     lan_last: Option<u8>,
     lan_refreshed: Option<std::time::Instant>,
     midi: MidiControls,
+    midi_output: MidiOutputControls,
+    midi_output_pending: Option<midi_output::Producer>,
+    midi_output_audio_generation: Option<u64>,
     midi_target: MidiTarget,
     play_request: u64,
     applied_play_request: u64,
@@ -367,6 +374,7 @@ impl LeviathanApp {
         let (cmd_tx, cmd_rx) = rtrb::RingBuffer::<AudioCommand>::new(256);
         let (tel_tx, tel_rx) = rtrb::RingBuffer::<AudioTelemetry>::new(256);
         let (midi, midi_events) = MidiControls::new();
+        let (midi_output, midi_output_producer) = MidiOutputControls::new();
         let (capture_port, recorder) = Recorder::channel();
 
         let (_audio_stream, offline_player, audio_status) = match start_audio(
@@ -443,6 +451,9 @@ impl LeviathanApp {
             lan_last: None,
             lan_refreshed: None,
             midi,
+            midi_output,
+            midi_output_pending: Some(midi_output_producer),
+            midi_output_audio_generation: None,
             midi_target: MidiTarget::default(),
             play_request: 0,
             applied_play_request: 0,
@@ -503,7 +514,12 @@ impl LeviathanApp {
         };
         // The audio engine starts from the rack's legacy defaults: give it
         // the session's calibrated voicing and factory patches.
-        if app._audio_stream.is_some() { app.audio.enable_visual_stream(); }
+        if app._audio_stream.is_some() {
+            app.audio.enable_visual_stream();
+            if let Some(producer) = app.midi_output_pending.take() {
+                app.send_audio(AudioCommand::InstallMidiOutput(producer));
+            }
+        }
         app.send_audio(AudioCommand::SetVoiceCalibration(app.voice_calibration));
         for (lane, patch) in app.lane_patches.into_iter().enumerate() {
             app.send_audio(AudioCommand::SetLanePatch { lane, patch });
@@ -515,6 +531,9 @@ impl LeviathanApp {
     #[cfg(target_os = "android")]
     #[inline(never)]
     fn start_diagnostic_audio(&mut self) {
+        if self._audio_stream.is_some() { return; }
+        self.midi_output.disarm();
+        self.midi_output_audio_generation = None;
         log::info!("Starting AAudio on request");
         let (cmd_tx, cmd_rx) = rtrb::RingBuffer::new(256);
         let (tel_tx, tel_rx) = rtrb::RingBuffer::new(256);
@@ -525,6 +544,9 @@ impl LeviathanApp {
                 self._audio_stream = Some(stream);
                 self.audio = AudioControl::new(cmd_tx);
                 self.audio.enable_visual_stream();
+                if let Some(producer) = self.midi_output_pending.take() {
+                    self.audio.send(AudioCommand::InstallMidiOutput(producer));
+                }
                 self.tel_rx = tel_rx;
                 self.capture_port = capture_port;
                 self.rack_panel.timing = None;
@@ -701,6 +723,11 @@ impl LeviathanApp {
             self.fill_active = active;
             self.send_audio(AudioCommand::SetFill(active));
         }
+    }
+
+    fn midi_output_transport_settled(&self) -> bool {
+        self.applied_play_request == self.play_request
+            && self.midi_output_audio_generation == Some(self.project_generation)
     }
 
     fn send_audio(&mut self, command: AudioCommand) {
@@ -2076,6 +2103,10 @@ impl LeviathanApp {
     }
 
     fn install_project(&mut self, mut project: project::Project) {
+        // A validated replacement releases external notes immediately. Device
+        // and channel choices stay visible, but a new project never arms them.
+        self.midi_output.disarm();
+        self.midi_output_audio_generation = None;
         self.project_generation = self.project_generation.wrapping_add(1);
         self.visual_sampler = visual_sampler::VisualSampler::default();
         self.split_undo = None;
@@ -2164,6 +2195,15 @@ impl LeviathanApp {
     }
 }
 
+impl Drop for LeviathanApp {
+    fn drop(&mut self) {
+        // The producer can hold shared output state on the audio callback.
+        // Stop that callback before joining/dropping the UI-owned controller.
+        drop(self._audio_stream.take());
+        self.midi_output.shutdown();
+    }
+}
+
 impl eframe::App for LeviathanApp {
     fn raw_input_hook(&mut self, ctx: &egui::Context, input: &mut egui::RawInput) {
         let blocked = self.editor_input_blocked(ctx)
@@ -2172,6 +2212,7 @@ impl eframe::App for LeviathanApp {
     }
 
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.midi_output.poll(ctx, self._audio_stream.is_some(), self.midi.follow_clock);
         self.tracker_focus.deliver_navigation(ctx);
         self.chain_history.begin_frame(ctx);
         self.histories[self.selected_pattern].begin_control_frame(ctx);
@@ -2205,6 +2246,7 @@ impl eframe::App for LeviathanApp {
         let telemetry_generation = self.project_generation;
         while let Ok(telemetry) = self.tel_rx.pop() {
             if telemetry.generation == self.project_generation {
+                self.midi_output_audio_generation = Some(telemetry.generation);
                 self.audio_render_health = telemetry.render_health;
                 if telemetry.play_request == self.play_request {
                     self.playing = telemetry.playing;
@@ -2387,6 +2429,7 @@ impl eframe::App for LeviathanApp {
                     self.master_meters.draw(ui, now);
                     ui.separator();
                     let follow = self.midi.follow_clock;
+                    let audio_ready = self._audio_stream.is_some();
                     let midi_label = if self.midi.record_armed { "MIDI · REC" } else { "MIDI" };
                     ui.menu_button(
                         if self.midi.record_armed {
@@ -2394,14 +2437,21 @@ impl eframe::App for LeviathanApp {
                         } else {
                             egui::RichText::new(midi_label)
                         },
-                        |ui| self.midi.draw(ui),
+                        |ui| {
+                            ui.set_max_width(420.0);
+                            ui.strong("Input");
+                            self.midi.draw(ui);
+                            ui.separator();
+                            let transport_settled = self.midi_output_transport_settled();
+                            self.midi_output.draw(ui, audio_ready, self.playing, self.midi.follow_clock, transport_settled);
+                        },
                     );
                     if self.midi.follow_clock != follow {
                         let follow = self.midi.follow_clock;
                         self.send_audio(AudioCommand::SetMidiClockFollow(follow));
                     }
                     self.midi.request_repaint(ctx);
-                    let audio_ready = self._audio_stream.is_some();
+                    self.midi_output.draw_indicator(ui);
                     let (alabel, acolor) = if audio_ready {
                         ("Audio ready", ui_style::ACCENT_EMERALD)
                     } else {
@@ -3744,6 +3794,73 @@ mod tests {
     }
 
     #[test]
+    fn midi_output_successful_project_open_disarms_without_saving_device_settings() {
+        let ctx = egui::Context::default();
+        let mut app = offline_app(&ctx);
+        let config = midi_output::Config {
+            clock: true,
+            channels: [Some(0), Some(1), None, None, None, None, None, None],
+            offset_ms: 17,
+        };
+        app.midi_output.test_arm(config);
+        app.playing = true;
+        let path = std::env::temp_dir().join(format!("leviathan-midi-output-open-{}.json", std::process::id()));
+        project::save(&path, app.project_snapshot()).unwrap();
+        let saved: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert!(saved.get("midi_output").is_none());
+        assert!(saved.get("instruments").and_then(|value| value.get("midi_output")).is_none());
+
+        let generation = app.project_generation;
+        app.apply_project_action(ProjectAction::Open(path.clone()));
+        assert_eq!(app.project_generation, generation + 1);
+        assert!(!app.playing);
+        assert!(!app.midi_output.test_armed());
+        assert_eq!(app.midi_output.test_config(), config, "session choices remain available for rearming");
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn midi_output_failed_project_open_preserves_the_current_session() {
+        let ctx = egui::Context::default();
+        let mut app = offline_app(&ctx);
+        app.midi_output.test_arm(midi_output::Config { clock: true, ..Default::default() });
+        app.playing = true;
+        let generation = app.project_generation;
+        let path = std::env::temp_dir().join(format!("leviathan-midi-output-invalid-{}.json", std::process::id()));
+        std::fs::write(&path, b"{invalid project}").unwrap();
+        app.apply_project_action(ProjectAction::Open(path.clone()));
+        assert_eq!(app.project_generation, generation);
+        assert!(app.playing);
+        assert!(app.midi_output.test_armed());
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn midi_output_waits_for_pause_and_project_audio_acknowledgment_before_rearming() {
+        let ctx = egui::Context::default();
+        let mut app = offline_app(&ctx);
+        app.midi_output.test_arm(midi_output::Config { clock: true, ..Default::default() });
+        app.midi_output.disarm();
+        app.midi_output_audio_generation = Some(app.project_generation);
+        app.play_request = 2;
+        app.applied_play_request = 1;
+        assert!(!app.midi_output.test_try_arm(app.midi_output_transport_settled()),
+            "UI pause must be acknowledged by audio before arming");
+        app.applied_play_request = 2;
+        assert!(app.midi_output.test_try_arm(app.midi_output_transport_settled()));
+
+        let previous_generation = app.project_generation;
+        app.install_project(app.project_snapshot());
+        assert!(!app.midi_output.test_try_arm(app.midi_output_transport_settled()),
+            "newly loaded project must reach audio before arming");
+        app.midi_output_audio_generation = Some(previous_generation);
+        assert!(!app.midi_output.test_try_arm(app.midi_output_transport_settled()),
+            "stale audio telemetry cannot acknowledge the new project");
+        app.midi_output_audio_generation = Some(app.project_generation);
+        assert!(app.midi_output.test_try_arm(app.midi_output_transport_settled()));
+    }
+
+    #[test]
     fn optical_scanner_and_guides_follow_audio_telemetry_without_changing_saved_knobs() {
         let ctx = egui::Context::default();
         let mut app = offline_app(&ctx);
@@ -4627,7 +4744,7 @@ mod tests {
             app.enter_visual_hit(slot).unwrap();
         }
         let bytes = project::encode(app.project_snapshot()).unwrap();
-        drop(app.visual_sampler);
+        drop(std::mem::take(&mut app.visual_sampler));
         let from_disk = project::decode(&bytes).unwrap();
         for (row, slot) in (2..6).enumerate() {
             let sample = from_disk.instruments.kit.samples[slot].as_ref().unwrap();
@@ -5346,7 +5463,7 @@ mod tests {
         assert_eq!(app.chain, source.chain);
         assert_eq!(app.bpm, source.bpm);
         assert_eq!(app.master_send, 0.35);
-        for (actual, expected) in app.patterns.iter().zip(source.patterns) {
+        for (actual, expected) in app.patterns.iter().zip(&source.patterns) {
             assert_eq!(
                 (actual.length, actual.rate),
                 (expected.length, expected.rate)

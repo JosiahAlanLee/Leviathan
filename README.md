@@ -190,11 +190,20 @@ For a Rack loopback, keep the device and Rack at the same sample rate and preser
 - **Export Starter .wgsl** writes a documented template matching the `@group(0)` ABI, and saving edits on disk automatically hot-reloads the shader while keeping the last valid GPU pipeline running if validation fails (**Reset Built-In Shader** restores the default Möbius/PDE shader).
 - Toggle **LINK** in the telemetry strip to stream eight lanes over native UDP v3 (`432` bytes, `127.0.0.1:9477` by default). Select a [six-lane compatibility mode](docs/SOUNDLINK_UDP_V1.md) for existing receivers.
 
-## MIDI Input
+## MIDI Input and Output
 
-Select an input in the **MIDI** menu (**Refresh MIDI** rescans ports; **Off** disconnects). Holding MIDI notes auditions the active lane's instrument and cursor sound locks in real time, **MIDI REC** step-records incoming notes and velocities at the tracker cursor with full `Ctrl+Z` undo support, and MIDI `Start` / `Continue` / `Stop` messages synchronize transport playback.
+### Input
+
+Select an input in the transport's **MIDI** menu (**Refresh MIDI** rescans input ports; **Off** disconnects). Holding MIDI notes auditions the active lane's instrument and cursor sound locks in real time, **MIDI REC** step-records incoming notes and velocities at the tracker cursor with full `Ctrl+Z` undo support, and MIDI `Start` / `Continue` / `Stop` messages synchronize transport playback.
+
 - Incoming MIDI plays on its exact sample, one audio block after it arrives: a steady latency instead of up to a block of jitter. Leviathan asks the device for 256-frame blocks (about 5 ms at 48 kHz) and falls back to the device default.
 - **Follow MIDI clock** (on by default) takes tempo from an incoming clock and stays phase-locked to the ticks counted since Start or Continue, so the transport does not drift against outboard gear. While a clock is running, Start and Continue wait for the next tick. The menu shows the clock's tempo.
+
+### Output
+
+In the MIDI menu's **Output** section, select one output port, choose **Clock + transport** and/or route the six sequencer lanes to **Channel 1–16**, then **Enable output** while paused with a working audio output. Sending clock requires **Follow MIDI clock** to be off. Output sends 24-PPQN MIDI clock, Start/Continue/Stop and Song Position Pointer, plus the evaluated sequencer notes and velocities. It follows swing, probability, FILL, ratchets, gate lengths, and mute/solo. It does not send incoming audition, tracker preview, or patch/DSP pitch and gate overrides.
+
+Output settings are session-only and start off. Device/configuration changes, a successful project load, and **Panic** disarm it and release held notes. Shared channel/key routes sustain one note until all owning lanes release it. **Timing offset (ms)** adjusts scheduling by −100 to +100 ms against predicted audio playback; a negative advance is capped to available audio-buffer lead. Queue or audio-progress faults disarm output instead of replaying stale events. Hardware timing accuracy is unmeasured. See [MIDI output behavior, limits, and recovery](docs/MIDI_OUTPUT.md) before connecting a performance setup.
 
 ## Quick Start
 
