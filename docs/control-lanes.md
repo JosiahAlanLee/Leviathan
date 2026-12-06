@@ -1,6 +1,6 @@
 # Control lanes
 
-The tracker has eight control columns, C1–C8, after its six audio lanes. They use the same rows, playhead, vertical scrolling and horizontal header alignment as the notes. A control cell can run on an otherwise silent row.
+The tracker has eight control columns, C1–C8, after its eight audio lanes. They use the same rows, playhead, vertical scrolling and horizontal header alignment as the notes. A control cell can run on an otherwise silent row.
 
 ## Bind a column
 
@@ -21,14 +21,15 @@ Double-click an empty bound cell to enter a Set event at its base value. For an 
 
 | Cell | Behavior |
 | --- | --- |
-| Empty | Holds the previous row-control value. In note-lock mode, the next accepted note with an empty lock restores the base. |
+| Empty | Holds the previous row-control value. In note-lock mode, the next accepted note with an empty lock restores the base unless an LFO is active. |
 | Set / hold | Sets a parameter in its named units and holds it. |
 | Ramp | Moves toward the value over the specified number of quarter-note beats. |
+| LFO | Starts a repeating waveform with a period in beats, a centre, a depth and a phase offset. |
 | Return to base | Removes that scalar overlay and restores the authored parameter. |
 | Trigger | Sends one trigger event to the target instrument. |
 | Reset | Sends one reset event to the target instrument, or clears visual feedback. |
 
-Ramp duration is independent of the pattern row rate. An eight-beat ramp lasts eight quarter notes whether the pattern runs at ½×, 1× or 2×.
+Ramp duration and LFO period are independent of the pattern row rate. An eight-beat ramp lasts eight quarter notes whether the pattern runs at ½×, 1× or 2×. [LFO fields and phase](score-controls.md#tempo-modulation-json)
 
 Visual targets have Reset but no generic Trigger operation. Trigger and Reset can appear on a scalar-bound instrument column without changing its parameter binding. Use the separate action target when an independent event column is more convenient.
 
@@ -36,7 +37,7 @@ Visual targets have Reset but no generic Trigger operation. Trigger and Reset ca
 
 **Independent rows** evaluate each control row without requiring an audio note. Use this for camera movement, changes in the swarm, source-speed ramps, fades and events that occur during rests.
 
-**Note locks · lane N** follows accepted notes from the chosen audio lane. Probability, FILL, nudges and retriggers determine when those controls take effect. A later accepted note with an empty lock returns the parameter to its base. A skipped note does not clear an existing lock.
+**Note locks · lane N** follows accepted notes from the chosen audio lane. Probability, FILL, nudges and retriggers determine when those controls take effect. A later accepted note with an empty lock returns the parameter to its base unless an LFO is active. A skipped note does not clear an existing lock.
 
 ## Edit and undo
 
@@ -75,4 +76,4 @@ Module numbers are not recycled after deletion, undo, save/reload or starter-pat
 
 The catalog contains the bounded parameters supported by the current native control registry. Settings that replace samples, rebuild storage, change topology or choose an entire engine remain editor operations. FM register controls use native integer units; the runtime rounds fractional ramp values to the nearest register value.
 
-The existing row automation and six audio lanes continue to work independently of C1–C8. Projects using controls or composition modes require a version of Leviathan that understands the new project features; older software must not silently discard them.
+The existing row automation and eight audio lanes continue to work independently of C1–C8. Projects using controls or composition modes require a version of Leviathan that understands the new project features; older software must not silently discard them.
