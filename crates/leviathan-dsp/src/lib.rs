@@ -2,6 +2,7 @@
 
 mod bbus;
 pub mod audio_analysis;
+pub mod eq;
 pub mod loop_buffer;
 mod bender;
 mod byte_route;
@@ -1353,7 +1354,19 @@ pub struct ReleaseTails {
     epoch: u64,
 }
 
+/// Stereo signals from the most recent mixer pass.
+#[derive(Clone, Copy, Default)]
+pub struct MixTaps {
+    pub lanes: [[f32; 2]; NUM_LANES],
+    pub fx_return: [f32; 2],
+    pub aux_return: [f32; 2],
+    pub master: [f32; 2],
+}
+
 pub struct SynthRack {
+    mixer_eq: eq::MixerEq,
+    lane_eq: [eq::EqProcessor; NUM_LANES],
+    mix_taps: Option<MixTaps>,
     sample_rate: f32,
     voices: [VoiceState; NUM_LANES],
     audible_mask: u8,
@@ -1396,6 +1409,20 @@ pub struct SynthRack {
 const _: () = assert!(core::mem::size_of::<SynthRack>() < 360 * 1024);
 
 impl SynthRack {
+    pub fn set_mixer_eq(&mut self, settings: eq::MixerEq) {
+        self.mixer_eq = settings;
+    }
+
+    pub fn enable_mix_taps(&mut self, enabled: bool) {
+        if enabled != self.mix_taps.is_some() {
+            self.mix_taps = enabled.then(MixTaps::default);
+        }
+    }
+
+    pub fn mix_taps(&self) -> Option<MixTaps> {
+        self.mix_taps
+    }
+
     pub fn new(sample_rate: f32) -> Self {
         let sample_rate = sample_rate.max(8_000.0);
         Self {
@@ -1433,6 +1460,9 @@ impl SynthRack {
             kit_lanes: [otis_kit::Lane::default(); NUM_LANES],
             kit_bytebus: false,
             lane_inserts: [LaneInsert::default(); NUM_LANES],
+            mixer_eq: Default::default(),
+            lane_eq: Default::default(),
+            mix_taps: None,
             insert_fx: Default::default(),
         }
     }
@@ -1490,6 +1520,7 @@ impl SynthRack {
     }
 
     pub fn reset_voices(&mut self) {
+        self.lane_eq = Default::default();
         let configs = self.voices.each_ref().map(|v| (v.cz_chip_voice.tone(),v.cz_chip_voice.opm_patch(),v.jungle,v.opz_patch,v.perc_mode));
         self.voices = Self::fresh_voices(self.audible_mask, self.channels);
         for (voice,(tone,opm,jungle,opz,perc_mode)) in self.voices.iter_mut().zip(configs) {
@@ -2307,6 +2338,8 @@ impl SynthRack {
                 self.lane_inserts[lane]
             };
             let voice = self.insert_fx[lane].step(lane_pre_fader[lane], insert, self.sample_rate);
+            let eq = eq::effective(self.mixer_eq.lanes[lane], Some(lane), &cv.controls, active_morph);
+            let voice = self.lane_eq[lane].process(voice, eq, self.sample_rate);
             let v = &self.voices[lane];
             let [pan_l, pan_r] = stereo_pan(v.channel.pan);
             let signal = voice.map(|sample| sample * v.output_gain * v.channel.level * 0.45);
@@ -2330,7 +2363,11 @@ impl SynthRack {
             }
         }
 
+        self.master.eq = eq::effective(self.mixer_eq.master, None, &cv.controls, active_morph);
         let ([left, right], wet) = self.master.process(cv, dry_mix, delay_mix, fx_mix, echo_storage);
+        if let Some(taps) = &mut self.mix_taps {
+            *taps = MixTaps { lanes: lane_dry, fx_return: wet, aux_return: patch_aux, master: [left, right] };
+        }
         let captured = match tap {
             Some(CaptureTap::Lane(lane)) => {
                 lane_dry.get(usize::from(lane)).copied().unwrap_or_default()

@@ -9,6 +9,44 @@ use crate::seance::sqrt_f32;
 use crate::voice::StateVariable;
 use core::f32::consts::{PI, SQRT_2};
 
+mod probe;
+pub use probe::{ProbeReading, StereoProbe, PROBE_BANDS, PROBE_BAND_HZ};
+
+pub(crate) fn finite_stereo(frame: [f32; 2]) -> [f32; 2] {
+    frame.map(|sample| if sample.is_finite() { sample } else { 0.0 })
+}
+
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Biquad {
+    pub b: [f32; 3],
+    pub a: [f32; 2],
+    state: [[f32; 2]; 2],
+}
+
+impl Biquad {
+    pub(crate) fn new(b: [f32; 3], a: [f32; 2]) -> Self {
+        Self { b, a, state: [[0.; 2]; 2] }
+    }
+
+    pub(crate) fn keep_state(&mut self, old: &Self) { self.state = old.state; }
+
+    pub(crate) fn clear(&mut self) { self.state = [[0.; 2]; 2]; }
+
+    #[inline]
+    pub(crate) fn process(&mut self, frame: [f32; 2]) -> [f32; 2] {
+        core::array::from_fn(|ch| {
+            let input = frame[ch];
+            let [z1, z2] = self.state[ch];
+            let output = self.b[0] * input + z1;
+            self.state[ch] = [
+                crate::master::flush_tail(self.b[1] * input - self.a[0] * output + z2),
+                crate::master::flush_tail(self.b[2] * input - self.a[1] * output),
+            ];
+            output
+        })
+    }
+}
+
 const LOW_SPLIT_HZ: f32 = 250.0;
 const HIGH_SPLIT_HZ: f32 = 4000.0;
 
@@ -103,8 +141,8 @@ impl AudioAnalyzer {
             }
             // Sanitize each channel independently. One invalid sample must not
             // discard valid audio from the other channel or poison its filters.
-            for (channel, &sample) in frame.iter().enumerate() {
-                let sample = if sample.is_finite() { sample.clamp(-4.0, 4.0) } else { 0.0 };
+            for (channel, sample) in finite_stereo(*frame).into_iter().enumerate() {
+                let sample = sample.clamp(-4.0, 4.0);
                 // Butterworth damping avoids resonant crossover humps.
                 let split_low = self.svf_low[channel].step(sample, g_low, SQRT_2, 0.0);
                 let split_high = self.svf_high[channel].step(split_low.high, g_high, SQRT_2, 0.0);
