@@ -50,12 +50,10 @@ fn module_rate_label(sample_rate_hz: f32) -> Option<String> {
         return None;
     }
 
-    let rate_khz = f64::from(sample_rate_hz) / 1_000.0;
-    if rate_khz.fract() == 0.0 {
-        Some(format!("{rate_khz:.0} kHz RT"))
-    } else {
-        Some(format!("{rate_khz:.1} kHz RT"))
-    }
+    // Up to three decimals, so 22,050 Hz reads 22.05 and not 22.1.
+    let rate_khz = format!("{:.3}", f64::from(sample_rate_hz) / 1_000.0);
+    let rate_khz = rate_khz.trim_end_matches('0').trim_end_matches('.');
+    Some(format!("{rate_khz} kHz RT"))
 }
 
 pub(crate) fn describe_runtime_error(graph: &PatchGraph, error: &RuntimeError) -> String {
@@ -5978,6 +5976,11 @@ mod tests {
             (96_000.0, "96 kHz RT"),
             (88_200.0, "88.2 kHz RT"),
             (8_000.0, "8 kHz RT"),
+            (22_050.0, "22.05 kHz RT"),
+            (11_025.0, "11.025 kHz RT"),
+            (176_400.0, "176.4 kHz RT"),
+            (192_000.0, "192 kHz RT"),
+            (100.0, "0.1 kHz RT"),
         ] {
             assert_eq!(module_rate_label(rate).as_deref(), Some(expected));
         }
