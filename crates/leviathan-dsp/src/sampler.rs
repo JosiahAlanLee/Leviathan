@@ -182,11 +182,14 @@ impl SampleBank {
         bank
     }
 
+    /// Copy another bank into this one without building a bank on the stack.
     pub fn copy_from(&mut self, source: &Self) {
-        self.waves.copy_from_slice(&source.waves);
-        self.lengths = source.lengths;
-        self.c4_rates = source.c4_rates;
-        self.regions = source.regions;
+        // Naming every field makes a new one a compile error here.
+        let Self { waves, lengths, c4_rates, regions } = source;
+        self.waves.copy_from_slice(waves);
+        self.lengths = *lengths;
+        self.c4_rates = *c4_rates;
+        self.regions = *regions;
     }
 
     pub fn reset_rom_bank(&mut self, bank_idx: usize) {

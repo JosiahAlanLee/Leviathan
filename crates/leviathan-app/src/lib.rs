@@ -4054,7 +4054,7 @@ mod tests {
 
     #[test]
     fn default_project_centers_mono_audio_on_every_lane() {
-        use leviathan_dsp::{LaneChannel, SynthRack};
+        use leviathan_dsp::LaneChannel;
 
         let project = offline_app(&egui::Context::default()).project_snapshot();
         let channels = project.lane_mix.dsp_channels();
@@ -4068,7 +4068,7 @@ mod tests {
         assert_eq!(project.instruments.echo.echo_mix, 0.0);
         assert_eq!(project.instruments.echo.spread, 0.0);
 
-        let mut rack = SynthRack::new(48_000.0);
+        let mut rack = crate::boxed_rack(48_000.0);
         rack.set_lane_channels(channels);
         rack.set_lane_patches([LanePatch::for_machine(MachineKind::KickDrum); NUM_LANES]);
         rack.reset_master(project.master_send);
