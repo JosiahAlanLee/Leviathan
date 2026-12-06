@@ -322,4 +322,166 @@ mod tests {
         assert!(endpoints[0] > endpoints[1]);
         assert!(endpoints[1] > endpoints[2]);
     }
+
+    #[test]
+    fn default_state_is_zeroed() {
+        let lattice = Lattice::default();
+        assert_eq!(lattice.real, [0.0; 3]);
+        assert_eq!(lattice.imag, [0.0; 3]);
+        assert_eq!(lattice.previous, 0.0);
+        assert_eq!(lattice.other, 0.25);
+    }
+
+    #[test]
+    fn step_with_zero_phase_and_zero_excite_is_silent() {
+        let mut lattice = Lattice::default();
+        let out = lattice.step(0.0, 0.0, 1.0, 0.0, 0.0);
+        assert_eq!(out, 0.0);
+        assert_eq!(lattice.real, [0.0; 3]);
+        assert_eq!(lattice.imag, [0.0; 3]);
+    }
+
+    #[test]
+    fn step_wrap_with_zero_excite_is_identical_to_non_wrap_step() {
+        let mut wrapped = Lattice {
+            real: [0.1, -0.2, 0.3],
+            previous: 0.5,
+            ..Lattice::default()
+        };
+        let mut steady = wrapped.clone();
+        // Wrap from 0.5 to 0.1, but excite is zero so the impulse term must
+        // be a no-op; damping and resonator state updates are unaffected.
+        let out_wrapped = wrapped.step(0.1, 0.0, 1.0, 0.0, 0.0);
+        let out_steady = steady.step(0.5, 0.0, 1.0, 0.0, 0.0);
+        assert_eq!(out_wrapped, out_steady);
+        assert_eq!(wrapped.real, steady.real);
+        assert_eq!(wrapped.imag, steady.imag);
+    }
+
+    #[test]
+    fn step_output_is_mean_of_resonator_reals() {
+        let mut lattice = Lattice::default();
+        let mut phase = 0.0;
+        for _ in 0..100 {
+            phase = wrap_turns(phase + 0.11);
+            let out = lattice.step(phase, 0.11, 0.6, 0.7, 0.8);
+            let expected = (lattice.real[0] + lattice.real[1] + lattice.real[2]) / 3.0;
+            assert_eq!(out, expected);
+        }
+    }
+
+    #[test]
+    fn step_impulse_scales_linearly_with_excite() {
+        // A wrapped phase with excite > 0 injects the impulse term; scaling
+        // excite by k scales the impulse and nothing else.
+        let mut full = Lattice::default();
+        full.step(0.5, 0.0, 0.0, 0.0, 0.0);
+        let full_out = full.step(0.1, 0.0, 0.0, 0.0, 1.0);
+        let mut half = Lattice::default();
+        half.step(0.5, 0.0, 0.0, 0.0, 0.0);
+        let half_out = half.step(0.1, 0.0, 0.0, 0.0, 0.5);
+        assert!((full_out - half_out * 2.0).abs() <= 1.0e-6);
+        assert!((full.real[0] - half.real[0] * 2.0).abs() <= 1.0e-6);
+        assert!((full.real[1] - half.real[1] * 2.0).abs() <= 1.0e-6);
+        assert!((full.real[2] - half.real[2] * 2.0).abs() <= 1.0e-6);
+    }
+
+    #[test]
+    fn step_is_deterministic_for_identical_inputs() {
+        let mut a = Lattice::default();
+        let mut b = Lattice::default();
+        let mut phase = 0.0;
+        for _ in 0..500 {
+            phase = wrap_turns(phase + 0.13);
+            let oa = a.step(phase, 0.13, 0.6, 0.7, 0.8);
+            let ob = b.step(phase, 0.13, 0.6, 0.7, 0.8);
+            assert_eq!(oa.to_bits(), ob.to_bits());
+        }
+        assert_eq!(a.real[0].to_bits(), b.real[0].to_bits());
+        assert_eq!(a.real[1].to_bits(), b.real[1].to_bits());
+        assert_eq!(a.real[2].to_bits(), b.real[2].to_bits());
+        assert_eq!(a.imag[0].to_bits(), b.imag[0].to_bits());
+        assert_eq!(a.imag[1].to_bits(), b.imag[1].to_bits());
+        assert_eq!(a.imag[2].to_bits(), b.imag[2].to_bits());
+    }
+
+    #[test]
+    fn step_outputs_stay_finite_across_swept_phases() {
+        let mut lattice = Lattice::default();
+        let mut phase = 0.0;
+        for _ in 0..200 {
+            phase = wrap_turns(phase + 0.11);
+            let out = lattice.step(phase, 0.11, 0.7, 0.7, 1.0);
+            assert!(out.is_finite());
+            for value in lattice.real.iter().chain(lattice.imag.iter()) {
+                assert!(value.is_finite());
+            }
+        }
+    }
+
+    #[test]
+    fn oscillator_zero_w_is_pure_sine_of_phase() {
+        let mut lattice = Lattice::default();
+        let out = lattice.oscillator(0.25, 0.1, 1.0, 1.0, 0.0);
+        assert!((out - 1.0).abs() <= 1.2e-7);
+    }
+
+    #[test]
+    fn oscillator_zero_interaction_advances_secondary_by_half_inc() {
+        let mut lattice = Lattice::default();
+        // x = sin(other - phase) = sin(0.25 - 0.75) = -0.7071..., but
+        // interaction = 0 so x does not enter the secondary phase:
+        // other = wrap(0.25 + inc * 0.5) = wrap(0.25 + 0.1) = 0.35.
+        lattice.oscillator(0.75, 0.2, 0.0, 0.0, 0.75);
+        assert!((lattice.other - 0.35).abs() <= 1.0e-6);
+    }
+
+    #[test]
+    fn oscillator_negative_huge_inc_wraps_and_stays_bounded() {
+        let mut lattice = Lattice::default();
+        for _ in 0..100 {
+            let out = lattice.oscillator(0.3, -1.0e6, 1.0, 1.0, 1.0);
+            assert!(out.is_finite() && out.abs() <= 1.0);
+            assert!((0.0..1.0).contains(&lattice.other));
+        }
+    }
+
+    #[test]
+    fn oscillator_is_deterministic_for_identical_inputs() {
+        let mut a = Lattice::default();
+        let mut b = Lattice::default();
+        let mut phase = 0.0;
+        for _ in 0..10_000 {
+            phase = wrap_turns(phase + 0.13);
+            let oa = a.oscillator(phase, 0.13, 0.7, 0.3, 0.9);
+            let ob = b.oscillator(phase, 0.13, 0.7, 0.3, 0.9);
+            assert_eq!(oa.to_bits(), ob.to_bits());
+        }
+        assert_eq!(a.other.to_bits(), b.other.to_bits());
+    }
+
+    #[test]
+    fn safe_bipolar_clamps_to_unit_bound() {
+        assert_eq!(safe_bipolar(2.0), 1.0);
+        assert_eq!(safe_bipolar(-2.0), -1.0);
+        assert_eq!(safe_bipolar(0.5), 0.5);
+        assert_eq!(safe_bipolar(-0.5), -0.5);
+        assert_eq!(safe_bipolar(0.0), 0.0);
+        assert_eq!(safe_bipolar(1.0), 1.0);
+        assert_eq!(safe_bipolar(-1.0), -1.0);
+    }
+
+    #[test]
+    fn safe_bipolar_non_finite_input_is_silent() {
+        assert_eq!(safe_bipolar(f32::INFINITY), 0.0);
+        assert_eq!(safe_bipolar(f32::NEG_INFINITY), 0.0);
+        assert_eq!(safe_bipolar(f32::NAN), 0.0);
+    }
+
+    #[test]
+    fn safe_bipolar_is_deterministic() {
+        for value in [-3.0_f32, -1.5, -0.1, 0.0, 0.1, 1.5, 3.0] {
+            assert_eq!(safe_bipolar(value), safe_bipolar(value));
+        }
+    }
 }
