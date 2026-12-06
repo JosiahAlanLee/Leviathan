@@ -4,6 +4,10 @@ Read [AGENTS.md](AGENTS.md) before picking up a ticket for `#![no_std]`, lock-fr
 
 The [UI specification](docs/UI_SPEC.md) records the desktop workflow pass and the decisions to validate for future grid, sample, and performance controls.
 
+## Heavy Native Processing
+
+- **Static processor parity — implemented** in [`3e71a9d`](https://github.com/JosiahAlanLee/Leviathan/commit/3e71a9d706431f33c56b0b384b8aed22e16d3edc): lane/master EQ and Drive, native floating-point BEND Space and Echo, feedback Drive, and composed return routing now generate real Pd/C++ processing. The verified target is matching input PCM, static settings, 48 kHz scalar processing, and ESP off. Adds 58 native-versus-generated PCM comparisons, host-contract checks, and required Heavy CI including complete-score compilation/rendering. All four local Linux gates passed on main `2379599` with zero compiler warnings: 1,573 tests passed, 0 failed, 4 existing ignored. No new keyboard shortcuts or `AudioCommand` variants. Existing exports change audibly when regenerated; native playback arithmetic is retained. [Behavior, host requirements, evidence and remaining parity work](docs/HEAVY_PARITY.md).
+
 ## Leviathan Droid Rust Ports
 
 - **Classic voices — implemented** in [`b34c708`](https://github.com/JosiahAlanLee/Leviathan/commit/b34c708cf76344375cc677c843ddc3a5111a89c9): Folded phase, two-operator FM, Inharmonic and Phase feedback become compact machines 24–27 with eight macros, SoundLocks, named controls/morph, persistence and native WAV/stem export. Original C++ oscillator observations provide reference tests; bounded retrigger fading and spillover preserve note/control lifecycle. Heavy preflight explicitly rejects these unsupported models. Reuses existing lane/project commands and shortcuts. All four local Linux gates passed with zero warnings: 1,475 tests passed, 0 failed, 4 existing ignored, including 16 new Droid tests. [Behavior, provenance, verification and staged scope](docs/DROID_PORTS.md).
