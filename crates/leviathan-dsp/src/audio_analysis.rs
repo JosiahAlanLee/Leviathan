@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: BSD-3-Clause
 //! Compact, allocation-free audio analysis for the shader pipeline.
 //!
-//! Computes a smoothed master level, three band energies (split at 250 Hz and
+//! Computes a smoothed stereo-power level, three band energies (split at 250 Hz and
 //! 4 kHz) and a transient onset, once per audio block. This is the single
 //! source of truth the audio worker publishes so live playback and offline
 //! export drive the same picture. See `docs/AUDIO_SHADER_ANALYSIS.md`.
@@ -39,8 +39,8 @@ pub struct AudioAnalysis {
 
 #[derive(Clone, Debug)]
 pub struct AudioAnalyzer {
-    svf_low: StateVariable,
-    svf_high: StateVariable,
+    svf_low: [StateVariable; 2],
+    svf_high: [StateVariable; 2],
     level: f32,
     low: f32,
     mid: f32,
@@ -53,8 +53,8 @@ const _: () = assert!(core::mem::size_of::<AudioAnalyzer>() <= 128);
 impl Default for AudioAnalyzer {
     fn default() -> Self {
         Self {
-            svf_low: StateVariable::default(),
-            svf_high: StateVariable::default(),
+            svf_low: Default::default(),
+            svf_high: Default::default(),
             level: 0.0,
             low: 0.0,
             mid: 0.0,
@@ -84,7 +84,8 @@ impl AudioAnalyzer {
 
     /// Analyze one block of stereo frames. `sample_rate` selects the filter
     /// tuning; the result is smoothed across calls, so callers should feed
-    /// contiguous blocks in time order.
+    /// contiguous blocks in time order. Channels are filtered independently,
+    /// then their powers are averaged, so opposite polarity cannot cancel.
     pub fn process(&mut self, frames: &[[f32; 2]], sample_rate: f32) -> AudioAnalysis {
         if frames.is_empty() || !sample_rate.is_finite() || sample_rate < 1_000.0 {
             return self.snapshot();
@@ -97,18 +98,21 @@ impl AudioAnalyzer {
         let mut high = 0.0_f32;
         let mut finite_count = 0usize;
         for frame in frames {
-            let mono = 0.5 * (frame[0] + frame[1]);
-            if !mono.is_finite() {
+            if !frame.iter().any(|sample| sample.is_finite()) {
                 continue;
             }
-            let mono = mono.clamp(-4.0, 4.0);
-            // Butterworth damping (1/Q = sqrt(2)) avoids resonant crossover humps.
-            let split_low = self.svf_low.step(mono, g_low, SQRT_2, 0.0);
-            let split_high = self.svf_high.step(split_low.high, g_high, SQRT_2, 0.0);
-            level += mono * mono;
-            low += split_low.low * split_low.low;
-            mid += split_high.low * split_high.low;
-            high += split_high.high * split_high.high;
+            // Sanitize each channel independently. One invalid sample must not
+            // discard valid audio from the other channel or poison its filters.
+            for (channel, &sample) in frame.iter().enumerate() {
+                let sample = if sample.is_finite() { sample.clamp(-4.0, 4.0) } else { 0.0 };
+                // Butterworth damping avoids resonant crossover humps.
+                let split_low = self.svf_low[channel].step(sample, g_low, SQRT_2, 0.0);
+                let split_high = self.svf_high[channel].step(split_low.high, g_high, SQRT_2, 0.0);
+                level += 0.5 * sample * sample;
+                low += 0.5 * split_low.low * split_low.low;
+                mid += 0.5 * split_high.low * split_high.low;
+                high += 0.5 * split_high.high * split_high.high;
+            }
             finite_count += 1;
         }
         if finite_count == 0 {
@@ -228,5 +232,45 @@ mod tests {
         let before = analyzer.snapshot();
         assert_eq!(analyzer.process(&hot, 0.0), before);
         assert_eq!(analyzer.process(&hot, f32::NAN), before);
+    }
+
+    #[test]
+    fn opposite_polarity_stereo_has_the_same_power_and_bands_as_matching_channels() {
+        for hz in [100.0, 1000.0, 8000.0] {
+            let frames = tone(hz, 48_000.0, 256);
+            let opposite: Vec<_> = frames.iter().map(|frame| [frame[0], -frame[1]]).collect();
+            let mut matching = AudioAnalyzer::default();
+            let mut stereo = AudioAnalyzer::default();
+            for _ in 0..16 {
+                let expected = matching.process(&frames, 48_000.0);
+                let actual = stereo.process(&opposite, 48_000.0);
+                assert_eq!(actual, expected, "{hz} Hz opposite-polarity content cancelled");
+            }
+            assert!(stereo.snapshot().level > 0.4);
+        }
+    }
+
+    #[test]
+    fn channel_swaps_preserve_analysis_and_single_channel_uses_half_the_power() {
+        let left = [[0.5, 0.0]; 1024];
+        let right = [[0.0, 0.5]; 1024];
+        let mono = [[0.5, 0.5]; 1024];
+        let a = AudioAnalyzer::default().process(&left, 48_000.0);
+        let b = AudioAnalyzer::default().process(&right, 48_000.0);
+        let c = AudioAnalyzer::default().process(&mono, 48_000.0);
+        assert_eq!(a, b);
+        assert!((a.level - c.level * core::f32::consts::FRAC_1_SQRT_2).abs() < 1e-5);
+    }
+
+    #[test]
+    fn one_nonfinite_channel_does_not_discard_the_other_or_poison_history() {
+        let expected = AudioAnalyzer::default().process(&[[0.0, 0.5]; 256], 48_000.0);
+        for invalid in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            let mut analyzer = AudioAnalyzer::default();
+            assert_eq!(analyzer.process(&[[invalid, 0.5]; 256], 48_000.0), expected);
+            let before = analyzer.snapshot();
+            assert_eq!(analyzer.process(&[[invalid, invalid]; 256], 48_000.0), before);
+            assert!(analyzer.process(&[[0.3, -0.3]; 256], 48_000.0).level > 0.0);
+        }
     }
 }

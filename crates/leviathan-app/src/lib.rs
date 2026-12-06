@@ -974,6 +974,7 @@ impl LeviathanApp {
         if self.selected_pattern == index {
             return;
         }
+        self.histories[self.selected_pattern].finish_control_edit();
         self.selected_pattern = index;
         self.cursor.anchor = None;
         self.cursor.clamp_to_pattern(self.patterns[index].length);
@@ -2845,12 +2846,13 @@ impl eframe::App for LeviathanApp {
             }
         }
 
-        if self.control_lanes_ui.open {
+        {
             let sel_pat = self.selected_pattern;
             if self.control_lanes_ui.draw_window(
                 ctx,
                 sel_pat,
                 &mut self.patterns[sel_pat],
+                &mut self.histories[sel_pat],
                 &self.lane_patches,
             ) {
                 self.push_full_pattern(sel_pat);
@@ -3817,6 +3819,60 @@ mod tests {
             frame(&ctx, &mut app, tap(Key::Z, Modifiers::COMMAND));
             assert!(app.project_ui.dialog_open());
             assert_eq!(app.patch_studio_ui.graph, loaded, "text entry keeps native undo");
+        }
+    }
+
+    #[test]
+    fn control_lane_ui_undo_preserves_notes_and_publishes_restored_patterns() {
+        for passes in [1, 2] {
+            let ctx = egui::Context::default();
+            ctx.options_mut(|options| options.max_passes = std::num::NonZeroUsize::new(passes).unwrap());
+            let mut app = offline_app(&ctx);
+            app.patterns[0] = Pattern::default();
+            app.deck = Deck::Grid;
+            app.cursor.select(0, 0, SubColumn::Note, false);
+            for _ in 0..3 { frame(&ctx, &mut app, Vec::new()); }
+            frame(&ctx, &mut app, tap(Key::Q, Modifiers::NONE));
+            let notes = app.patterns[0].lanes;
+            assert!(notes[0][0].active);
+            assert_eq!(app.histories[0].undo_len(), 1);
+            frame(&ctx, &mut app, tap(Key::F7, Modifiers::NONE));
+            assert_eq!(editing_history::scope(&ctx), editing_history::Scope::Song);
+            click_text(&ctx, &mut app, "Controls");
+            click_text(&ctx, &mut app, "Unassigned");
+            click_text(&ctx, &mut app, "Performance");
+            let assigned = app.patterns[0].controls;
+            assert!(assigned.lanes[0].enabled);
+            assert_eq!(editing_history::scope(&ctx), editing_history::Scope::Pattern);
+            assert_eq!(app.histories[0].undo_len(), 2);
+            click_text(&ctx, &mut app, "0 → 1 Ramp");
+            let ramp = app.patterns[0].controls;
+            assert_ne!(ramp, assigned);
+            assert_eq!(app.histories[0].undo_len(), 3);
+
+            app.offline_player = None;
+            let (tx, mut rx) = rtrb::RingBuffer::new(32);
+            app.audio = AudioControl::new(tx);
+            frame(&ctx, &mut app, tap(Key::Z, Modifiers::COMMAND));
+            assert_eq!(app.patterns[0].controls, assigned, "undo only removes the curve");
+            assert_eq!(app.patterns[0].lanes, notes);
+            let mut restored = 0;
+            while let Ok(command) = rx.pop() {
+                if let AudioCommand::SetPattern { index, pattern } = command {
+                    assert_eq!(index, 0);
+                    assert_eq!(pattern.controls, assigned);
+                    assert_eq!(pattern.lanes, notes);
+                    restored += 1;
+                }
+            }
+            assert_eq!(restored, 1, "one restored pattern reaches the audio command ring");
+            frame(&ctx, &mut app, tap(Key::Y, Modifiers::CTRL));
+            assert_eq!(app.patterns[0].controls, ramp);
+            assert_eq!(app.patterns[0].lanes, notes);
+            frame(&ctx, &mut app, tap(Key::Z, Modifiers::COMMAND));
+            frame(&ctx, &mut app, tap(Key::Z, Modifiers::COMMAND));
+            assert!(app.patterns[0].controls.is_empty(), "second undo removes the target assignment");
+            assert_eq!(app.patterns[0].lanes, notes, "both control undos preserve the note");
         }
     }
 

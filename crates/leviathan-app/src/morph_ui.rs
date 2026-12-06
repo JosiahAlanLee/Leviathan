@@ -12,7 +12,7 @@ use leviathan_dsp::lane_fx::LaneInsert;
 use leviathan_dsp::{BenderParams, LaneChannel, LanePatch};
 use leviathan_gpu::visual_control::VISUAL_PARAMETERS;
 
-use crate::project::{OpticalReaderSettings, PerformanceMorphSettings};
+use crate::project::{OpticalReaderSettings, PerformanceMorphSettings, MAX_SNAPSHOT_NAME_CHARS};
 use crate::ui_style;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -92,7 +92,7 @@ impl TargetGroup {
             ],
             Self::Visual => &[
                 (1, "Zoom (z_norm)"),
-                (2, "Roll (rad)"),
+                (2, "Roll (×π rad)"),
                 (3, "Feedback"),
             ],
         }
@@ -119,6 +119,8 @@ pub struct LiveMorphSnapshot<'a> {
     pub bender_params: BenderParams,
     pub optical: OpticalReaderSettings,
     pub visual_z: f32,
+    /// Radians as published by VisualUniforms; convert to native parameter
+    /// units (multiples of PI) only when capturing the roll target.
     pub visual_roll: f32,
     pub visual_feedback: f32,
 }
@@ -186,7 +188,7 @@ impl LiveMorphSnapshot<'_> {
             },
             ControlTarget::Visual { parameter } => match parameter {
                 1 => self.visual_z,
-                2 => self.visual_roll,
+                2 => self.visual_roll / std::f32::consts::PI,
                 3 => self.visual_feedback,
                 _ => 0.0,
             },
@@ -464,7 +466,7 @@ impl MorphUiState {
                         .add(
                             egui::TextEdit::singleline(name)
                                 .desired_width(130.0)
-                                .char_limit(32)
+                                .char_limit(MAX_SNAPSHOT_NAME_CHARS)
                                 .hint_text("e.g. Dub Throw"),
                         )
                         .changed()
@@ -793,6 +795,34 @@ pub fn capture_visual_optical_into(entries: &mut Vec<MorphEntry>, live: &LiveMor
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn capturing_and_recalling_visual_roll_preserves_the_live_angle() {
+        let patches = leviathan_dsp::default_lane_patches();
+        let inserts = [LaneInsert::default(); NUM_LANES];
+        for roll_v in [-5.0, -2.5, -0.5, 0.5, 2.5, 5.0] {
+            let cv = leviathan_core::CvFrame { roll_v, ..Default::default() };
+            let original = leviathan_gpu::VisualUniforms::from_cv(&cv, 0, 640, 480);
+            let live = LiveMorphSnapshot {
+                lane_patches: &patches,
+                lane_channels: crate::lane_mix::LaneMix::default().dsp_channels(),
+                lane_inserts: &inserts,
+                master_send: 0.0,
+                bender_params: BenderParams::default(),
+                optical: OpticalReaderSettings::default(),
+                visual_z: original.z_norm,
+                visual_roll: original.roll_rad,
+                visual_feedback: original.feedback_norm,
+            };
+            let mut settings = PerformanceMorphSettings::default();
+            capture_visual_optical_into(&mut settings.snapshots[1].entries, &live);
+            assert!(settings.is_valid());
+            let mut recalled = original;
+            leviathan_gpu::visual_control::apply_morph(&mut recalled, &settings.to_bank(), 1.0);
+            assert!((recalled.roll_rad - original.roll_rad).abs() < 1e-6,
+                "roll_v={roll_v}: captured {} rad, recalled {} rad", original.roll_rad, recalled.roll_rad);
+        }
+    }
 
     #[test]
     fn capture_helpers_populate_valid_unique_entries_within_bounds() {

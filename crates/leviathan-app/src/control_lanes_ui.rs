@@ -13,6 +13,8 @@ use leviathan_dsp::LanePatch;
 use leviathan_gpu::visual_control::VISUAL_PARAMETERS;
 
 use crate::morph_ui::{describe_target, target_bounds};
+use crate::editing_history::{self, Scope};
+use crate::tracker_edit::EditHistory;
 use crate::ui_style;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -118,7 +120,7 @@ impl ControlGroup {
             ],
             Self::Visual => &[
                 (1, "Zoom (z_norm)"),
-                (2, "Roll (rad)"),
+                (2, "Roll (×π rad)"),
                 (3, "Feedback"),
                 (4, "Gate 1"),
                 (5, "Gate 2"),
@@ -148,6 +150,7 @@ impl ControlGroup {
 pub struct ControlLanesUiState {
     pub open: bool,
     pub selected_lane: usize,
+    text_focus: Option<egui::Id>,
 }
 
 impl Default for ControlLanesUiState {
@@ -155,6 +158,7 @@ impl Default for ControlLanesUiState {
         Self {
             open: false,
             selected_lane: 0,
+            text_focus: None,
         }
     }
 }
@@ -183,11 +187,21 @@ impl ControlLanesUiState {
         ctx: &egui::Context,
         pattern_index: usize,
         pattern: &mut Pattern,
+        history: &mut EditHistory,
         lane_patches: &[LanePatch; NUM_LANES],
     ) -> bool {
         if !self.open {
+            history.finish_control_edit();
+            self.text_focus = None;
             return false;
         }
+        let focused = ctx.memory(|memory| memory.focused());
+        if (self.text_focus.is_some() && self.text_focus != focused)
+            || ctx.input(|input| input.pointer.any_pressed() || !input.focused)
+        {
+            history.finish_control_edit();
+        }
+        let before = pattern.clone();
         let mut open = self.open;
         let mut changed = false;
         egui::Window::new(format!("Control Lanes — Pattern {pattern_index:02X}"))
@@ -197,9 +211,25 @@ impl ControlLanesUiState {
             .default_width(580.0)
             .default_height(480.0)
             .show(ctx, |ui| {
+                editing_history::mark_interaction(ui, Scope::Pattern);
                 changed = self.draw_contents(ui, pattern, lane_patches);
             });
         self.open = open;
+        // Compare actual data: assigning the same target or clearing empty
+        // cells must neither create history nor publish an unchanged pattern.
+        changed &= before.controls != pattern.controls;
+        history.observe_control_edit(before, pattern);
+        if !self.open || !editing_history::gesture_active(ctx) {
+            history.finish_control_edit();
+        }
+        self.text_focus = if crate::tracker_focus::owns_keyboard(ctx) {
+            None
+        } else {
+            ctx.memory(|memory| memory.focused())
+        };
+        if changed {
+            editing_history::set_scope(ctx, Scope::Pattern);
+        }
         changed
     }
 
