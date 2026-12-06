@@ -51,6 +51,17 @@ pub trait PatchHost {
         sample_bank: &SampleBank,
         extended_sampler: Option<&dyn ExtendedMemory>,
     ) -> [f32; 2];
+    /// Override in hosts that own scalar patch nodes. Kept separate so hosts
+    /// implementing only audio routing retain their original contract.
+    fn process_frame_with_morph(
+        &self, cv: &CvFrame, bpm: f64, sample_rate: f32,
+        lane_audio: &mut [[f32; 2]; NUM_LANES], kit_audio: [f32; 2],
+        sample_bank: &SampleBank, extended_sampler: Option<&dyn ExtendedMemory>,
+        _morph: leviathan_core::morph_compiled::MorphInput<'_>,
+    ) -> [f32; 2] {
+        self.process_frame(cv, bpm, sample_rate, lane_audio, kit_audio, sample_bank, extended_sampler)
+    }
+
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -963,6 +974,24 @@ impl PatchState {
         rows: &mut [SeanceRow],
         loop_storage: &mut [[f32; 2]],
     ) -> [f32; 2] {
+        self.step_frame_with_loop_and_morph(cv, bpm, sample_rate, lane_audio, kit_audio,
+            sample_bank, extended_sampler, rows, loop_storage, None)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn step_frame_with_loop_and_morph(
+        &mut self,
+        cv: &CvFrame,
+        bpm: f64,
+        sample_rate: f32,
+        lane_audio: &mut [[f32; 2]; NUM_LANES],
+        kit_audio: [f32; 2],
+        sample_bank: &SampleBank,
+        extended_sampler: Option<&dyn ExtendedMemory>,
+        rows: &mut [SeanceRow],
+        loop_storage: &mut [[f32; 2]],
+        morph: leviathan_core::morph_compiled::MorphInput<'_>,
+    ) -> [f32; 2] {
         let sr = if sample_rate.is_finite() && sample_rate >= 8000.0_f32 {
             sample_rate
         } else {
@@ -1005,7 +1034,7 @@ impl PatchState {
                 continue;
             }
             let mut def = self.graph.nodes[ni];
-            let overlay = crate::control::patch_overlay(def.module, def.id, &cv.controls);
+            let overlay = crate::control::patch_overlay_with_morph(def.module, def.id, &cv.controls, morph);
             def.module = overlay.module;
             if overlay.reset { self.reset_node(ni, rows); }
             if overlay.trigger { self.nodes[ni].control_excitation = 64; }
