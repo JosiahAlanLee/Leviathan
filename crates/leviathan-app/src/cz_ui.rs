@@ -69,6 +69,7 @@ fn canonical(mut tone:CzTonePatch)->CzTonePatch {
 pub struct CzSettings {
     version:u8,
     pub chip_lanes:u8,
+    #[serde(deserialize_with = "leviathan_core::lane_serde::deserialize")]
     pub tones:[Option<StoredTone>;NUM_LANES],
 }
 impl Default for CzSettings {
@@ -77,7 +78,7 @@ impl Default for CzSettings {
 impl CzSettings {
     pub fn is_default(&self)->bool {*self==Self::default()}
     pub fn is_valid(&self)->bool {
-        self.version==1 && (u16::from(self.chip_lanes) & !((1u16<<NUM_LANES)-1))==0
+        self.version==1
         && self.tones.iter().flatten().all(|s|valid(&s.tone()))
     }
     pub fn apply(self,rack:&mut SynthRack) {

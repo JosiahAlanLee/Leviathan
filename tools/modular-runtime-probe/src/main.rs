@@ -122,12 +122,14 @@ impl Native {
                 MachineKind::ElectroPerc,
                 MachineKind::Fs77FormantFm,
                 MachineKind::VastTriple,
+                MachineKind::SubBass,
+                MachineKind::AcidLead,
             ]
             .map(LanePatch::for_machine),
         );
         rack.set_lane_channels(core::array::from_fn(|lane| LaneChannel {
             level: 0.65,
-            pan: [-0.6, -0.35, -0.1, 0.1, 0.35, 0.6][lane],
+            pan: 1.2 * lane as f32 / (NUM_LANES - 1) as f32 - 0.6,
             delay_send: 0.15,
             fx_send: 0.2,
         }));
@@ -147,7 +149,7 @@ impl Native {
             for row in 0..16 {
                 patterns[0].lanes[lane][row] = NoteCell {
                     active: true,
-                    midi: [48, 60, 55, 42, 67, 60][lane] + [0, 3, 7, 5][row % 4],
+                    midi: [48, 60, 55, 42, 67, 60, 45, 72][lane] + [0, 3, 7, 5][row % 4],
                     velocity: 90 + (lane * 4) as u8,
                     gate_fraction: 0.85,
                     ..NoteCell::default()

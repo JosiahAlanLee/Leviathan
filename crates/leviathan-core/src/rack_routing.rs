@@ -79,6 +79,7 @@ pub struct ByteRoute {
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "serde", serde(default))]
 pub struct RackRouting {
+    #[cfg_attr(feature = "serde", serde(deserialize_with = "crate::lane_serde::deserialize"))]
     pub inputs: [LaneInput; NUM_LANES],
     pub region: SampleRegion,
     pub frame_size: u16,
@@ -270,10 +271,7 @@ mod tests {
     #[test]
     fn render_order_default_is_identity_permutation() {
         let order = RackRouting::default().render_order().unwrap();
-        let mut sorted = order;
-        sorted.sort_unstable();
-        assert_eq!(sorted, [0, 1, 2, 3, 4, 5]);
-        assert_eq!(order, [0, 1, 2, 3, 4, 5]);
+        assert_eq!(order, core::array::from_fn(|lane| lane));
     }
 
     #[test]
@@ -331,6 +329,6 @@ mod tests {
         assert!(position(2) < position(4));
         let mut sorted = order;
         sorted.sort_unstable();
-        assert_eq!(sorted, [0, 1, 2, 3, 4, 5]);
+        assert_eq!(sorted, core::array::from_fn(|lane| lane));
     }
 }

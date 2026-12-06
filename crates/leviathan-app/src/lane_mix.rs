@@ -21,13 +21,22 @@ fn default_channels() -> [StoredLaneChannel; NUM_LANES] {
     DEFAULT_LANE_CHANNELS.map(StoredLaneChannel)
 }
 
+fn deserialize_channels<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<[StoredLaneChannel; NUM_LANES], D::Error> {
+    leviathan_core::lane_serde::deserialize_with_defaults(
+        deserializer,
+        |lane| StoredLaneChannel(DEFAULT_LANE_CHANNELS[lane]),
+    )
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct LaneMix {
     #[serde(default)]
     pub mute_mask: u8,
     #[serde(default)]
     pub solo_mask: u8,
-    #[serde(default = "default_channels")]
+    #[serde(default = "default_channels", deserialize_with = "deserialize_channels")]
     pub channels: [StoredLaneChannel; NUM_LANES],
 }
 
@@ -54,14 +63,13 @@ impl LaneMix {
     }
 
     pub fn audible_mask(self) -> u8 {
-        let solo = self.solo_mask & ALL_LANES_AUDIBLE;
+        let solo = self.solo_mask;
         let selected = if solo == 0 { ALL_LANES_AUDIBLE } else { solo };
         selected & !self.mute_mask
     }
 
     pub fn is_valid(self) -> bool {
-        (self.mute_mask | self.solo_mask) & !ALL_LANES_AUDIBLE == 0
-            && self.channels.iter().all(|channel| channel.0.is_valid())
+        self.channels.iter().all(|channel| channel.0.is_valid())
     }
 
     pub fn apply(&mut self, action: LaneMixAction) {
@@ -137,16 +145,16 @@ mod tests {
     #[test]
     fn mute_excludes_a_lane_even_when_soloed() {
         let mut mix = LaneMix::default();
-        assert_eq!(mix.audible_mask(), 0x3f);
-        mix.apply(LaneMixAction::Mute(1));
-        assert_eq!(mix.audible_mask(), 0x3d);
-        mix.apply(LaneMixAction::Solo(1));
+        assert_eq!(mix.audible_mask(), 0xff);
+        mix.apply(LaneMixAction::Mute(6));
+        assert_eq!(mix.audible_mask(), 0xbf);
+        mix.apply(LaneMixAction::Solo(6));
         assert_eq!(mix.audible_mask(), 0);
-        mix.apply(LaneMixAction::Solo(5));
-        assert_eq!(mix.audible_mask(), 0x20);
+        mix.apply(LaneMixAction::Solo(7));
+        assert_eq!(mix.audible_mask(), 0x80);
         mix.channels[0].0.pan = -1.0;
         mix.apply(LaneMixAction::Clear);
-        assert_eq!(mix.audible_mask(), 0x3f);
+        assert_eq!(mix.audible_mask(), 0xff);
         assert_eq!(mix.channels[0].0.pan, -1.0);
     }
 }

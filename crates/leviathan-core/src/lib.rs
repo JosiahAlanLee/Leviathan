@@ -1,22 +1,29 @@
 #![cfg_attr(not(feature = "std"), no_std)]
 
 #[cfg(feature = "serde")]
+pub mod lane_serde;
+#[cfg(feature = "serde")]
 mod pattern_serde;
 pub mod rack_routing;
 pub mod control;
 pub mod morph;
 pub mod morph_compiled;
 mod song;
+mod sound_link;
 
 pub use song::{ChainOverrides, LaunchTarget, PatternChain, SongPlayer, SongStatus, MAX_CHAIN_ENTRIES};
+pub use sound_link::LEGACY_SOUND_LINK_BYTES;
 
 pub const MAX_PATTERNS: usize = 128;
-pub const NUM_LANES: usize = 6;
+pub const NUM_LANES: usize = 8;
+/// Lane count in project versions 1–4 and the original SoundLink formats.
+pub const LEGACY_NUM_LANES: usize = 6;
+pub const LANE_MASK: u8 = u8::MAX >> (8 - NUM_LANES);
 pub const ROWS_PER_PATTERN: usize = 64;
 pub const SOUND_PARAMS: usize = 8;
 
 pub const SOUND_LINK_MAGIC: u64 = 0x474f_5247_534e_4431; // "GORGSND1"
-pub const SOUND_LINK_VERSION: u32 = 2;
+pub const SOUND_LINK_VERSION: u32 = 3;
 pub const PROB_SALT: u32 = 0x7072_6f62; // "prob"
 
 #[repr(C)]
@@ -93,7 +100,7 @@ pub struct SoundLinkPacket {
 
 const _: () = assert!(core::mem::size_of::<SoundLock>() == 36);
 const _: () = assert!(core::mem::size_of::<SoundLane>() == 48);
-const _: () = assert!(core::mem::size_of::<SoundLinkPacket>() == 336);
+const _: () = assert!(core::mem::size_of::<SoundLinkPacket>() == 432);
 
 impl Default for SoundLinkPacket {
     fn default() -> Self {
@@ -668,6 +675,7 @@ impl TrackerEvaluator {
                 control_pulses[lane] = Some((note_row, pulse));
                 *gate = v_high;
                 self.held_mixer_locks[lane] = cell.mix;
+                // The tracker word places lane i on ByteBus bit i.
                 hit_mask |= 1 << lane;
                 let explicit_pulse = count > 1 || cell.micro_offset != 0;
                 if explicit_pulse || self.retrigger_held_notes {
@@ -776,6 +784,8 @@ mod tests {
                 ..NoteCell::default()
             };
         }
+        pattern.lanes[6][0] = pattern.lanes[1][0];
+        pattern.lanes[7][0] = pattern.lanes[1][0];
         pattern.automation[1].byte_override = true;
         pattern.automation[2].byte_word = 0xa4;
         let mut eval = TrackerEvaluator::new(EngineConfig {
@@ -791,7 +801,7 @@ mod tests {
             }
         }
         let [auto, fixed_zero, legacy_nonzero] = row_starts.map(Option::unwrap);
-        assert_eq!(auto.bytebus_v, encode_bytebus_frame(0x02, true));
+        assert_eq!(auto.bytebus_v, encode_bytebus_frame(0xc2, true));
         assert_eq!(fixed_zero.gate_v[1], 10.0);
         assert_eq!(fixed_zero.bytebus_v, encode_bytebus_frame(0x00, true));
         assert_eq!(legacy_nonzero.bytebus_v, encode_bytebus_frame(0xa4, true));

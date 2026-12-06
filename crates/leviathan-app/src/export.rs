@@ -1082,6 +1082,8 @@ mod tests {
             MachineKind::ElectroPerc,
             MachineKind::WestCoastLpg,
             MachineKind::OtisTranswave,
+            MachineKind::FourOpFm,
+            MachineKind::AcidLead,
         ];
         for (lane, engine) in engines.into_iter().enumerate() {
             snapshot.lane_patches[lane] = LanePatch::for_machine(engine);
@@ -1145,6 +1147,41 @@ mod tests {
         assert!(legacy.peaks.iter().any(|&peak| peak > 0.01));
         assert!(twin.peaks.iter().any(|&peak| peak > 0.01));
         assert_ne!(legacy.samples, twin.samples);
+    }
+
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    #[test]
+    fn six_lane_control_demo_keeps_its_pcm_and_gets_two_neutral_lanes() {
+        let fixture = crate::project::decode(include_bytes!(
+            "../../../examples/control-lanes-demo.leviathan.json"
+        )).unwrap();
+        let channels = fixture.lane_mix.dsp_channels();
+        for lane in leviathan_core::LEGACY_NUM_LANES..NUM_LANES {
+            assert!(fixture.patterns.iter().all(|pattern|
+                pattern.lanes[lane].iter().all(|cell| *cell == NoteCell::default())
+            ));
+            assert_eq!(channels[lane], leviathan_dsp::DEFAULT_LANE_CHANNELS[lane]);
+            assert_eq!(fixture.lane_patches[lane], LanePatch::default());
+            assert_eq!(fixture.instruments.lane_sweeps[lane], None);
+        }
+
+        let settings = ExportSettings {
+            source: ExportSource::Chain,
+            tail_seconds: 0.0,
+            ..ExportSettings::default()
+        };
+        let plan = RenderPlan::new(&fixture, settings).unwrap();
+        assert_eq!(plan.frames, 384_000);
+        let mut wav = StereoWav::new(Vec::new(), WavEncoding::Pcm16, settings.sample_rate, plan.frames).unwrap();
+        render(&fixture, false, plan, &AtomicU32::new(0), |master, _, _, _| {
+            wav.write_frame(master)
+        }).unwrap();
+        let bytes = wav.finish().unwrap();
+        let hash = wav_payload(&bytes).iter().fold(0xcbf2_9ce4_8422_2325u64, |hash, &byte| {
+            (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
+        });
+        // FNV-1a of the 48 kHz PCM16 chain render from main at d237722.
+        assert_eq!(hash, 0x86bc_91d0_eb02_eea7);
     }
 
     #[cfg(all(target_os = "linux", target_arch = "x86_64"))]

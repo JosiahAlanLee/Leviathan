@@ -9,7 +9,7 @@ use std::path::PathBuf;
 
 use lab::*;
 use leviathan_core::{Pattern, NUM_LANES};
-use leviathan_dsp::{BenderParams, LanePatch, MachineKind};
+use leviathan_dsp::{BenderParams, LanePatch, MachineKind, DEFAULT_LANE_CHANNELS, DEFAULT_LANE_PATCHES};
 use MachineKind::*;
 
 const SNARE: f32 = 0.10;
@@ -51,6 +51,12 @@ fn trim(machine: MachineKind) -> f32 {
 
 fn lane(machine: MachineKind, mix: f32, pan: f32, delay: f32, fx: f32) -> leviathan_dsp::LaneChannel {
     channel((trim(machine) * mix).min(1.25), pan, delay, fx)
+}
+
+// Preserve the authored mix and patches when placing the score in the larger rack.
+fn with_lane_defaults<T: Copy, const N: usize>(authored: [T; N], mut defaults: [T; NUM_LANES]) -> [T; NUM_LANES] {
+    defaults[..N].copy_from_slice(&authored);
+    defaults
 }
 
 fn bend(shift: f32, feedback: f32, decay: f32) -> BenderParams {
@@ -244,22 +250,22 @@ fn undertow(e: usize) -> (Pattern, Scene) {
         }
     }
     let scene = Scene {
-        patches: [
+        patches: with_lane_defaults([
             patch(KickDrum, &[(1, 0.5), (0, 0.32)]),
             patch(SubBass, &[(1, if peak { 0.62 } else { 0.4 })]),
             patch(AcidLead, &[(3, if peak { 0.84 } else { 0.6 }), (1, if peak { 0.7 } else { 0.45 })]),
             patch(ElectroPerc, &[(3, 0.7)]),
             patch(ChordStab, &[(0, 0.3)]),
             patch(NoiseWash, &[]),
-        ],
-        channels: [
+        ], DEFAULT_LANE_PATCHES),
+        channels: with_lane_defaults([
             lane(KickDrum, 1.6, 0.0, 0.0, 0.0),
             lane(SubBass, 1.2, 0.0, 0.0, 0.0),
             lane(AcidLead, 0.8, 0.08, 0.3, if sec == 6 { 0.6 } else { 0.15 }),
             lane(ElectroPerc, 0.7, 0.15, 0.25, 0.05),
             lane(ChordStab, 1.0, -0.25, 0.6, 0.45),
             lane(NoiseWash, 0.6, 0.3, 0.5, 0.5),
-        ],
+        ], DEFAULT_LANE_CHANNELS),
         bender: if sec == 6 { bend(0.53, 0.7, 0.85) } else { bend(0.5, 0.35, 0.45) },
         send: if sec == 6 { 0.2 } else { 0.05 },
     };
@@ -349,22 +355,22 @@ fn phase_garden(e: usize) -> (Pattern, Scene) {
     let bell = matches!(sec, 5 | 9 | 11);
     let wide = matches!(sec, 5 | 11);
     let scene = Scene {
-        patches: [
+        patches: with_lane_defaults([
             patch(KickDrum, &[(0, 0.28), (1, 0.45), (4, 0.7)]),
             patch(ElectroPerc, &[]),
             patch(CzPhaseDist, &[(0, wave_a), (5, 0.15)]),
             patch(PolivoksSub, &[(1, 0.5), (7, 0.5), (4, 0.58), (2, if matches!(sec, 7 | 8) { 0.45 } else { 0.21 })]),
             patch(FourOpFm, &[(4, if bell { 1.0 } else { 0.45 }), (3, if bell { 0.0 } else { 0.28 }), (0, if bell { 0.6 } else { 0.3 })]),
             patch(VastFunSynth, &[(0, algorithm), (7, 1.0), (4, 0.2)]),
-        ],
-        channels: [
+        ], DEFAULT_LANE_PATCHES),
+        channels: with_lane_defaults([
             lane(KickDrum, 1.5, 0.0, 0.0, 0.0),
             lane(ElectroPerc, 0.75, 0.1, 0.2, if metal { 0.35 } else { 0.05 }),
             lane(CzPhaseDist, 1.0, 0.0, 0.1, 0.0),
             lane(PolivoksSub, 0.8, 0.15, 0.5, 0.25),
             lane(FourOpFm, 0.75, -0.35, 0.6, if wide { 0.6 } else { 0.3 }),
             lane(VastFunSynth, 0.65, 0.2, 0.4, 0.5),
-        ],
+        ], DEFAULT_LANE_CHANNELS),
         bender: if wide { bend(0.51, 0.65, 0.8) } else { bend(0.5, 0.35, 0.5) },
         send: if wide { 0.15 } else { 0.04 },
     };
@@ -441,7 +447,7 @@ fn cold_tables(e: usize) -> (Pattern, Scene) {
     }
     let table = [0.0, 0.0, 0.34, 0.34, 0.67, 1.0, 0.34, 0.0, 0.0][sec];
     let scene = Scene {
-        patches: [
+        patches: with_lane_defaults([
             patch(WestCoastLpg, &[
                 (6, [0.5, 0.5, 0.0, 0.5, 1.0, 0.5, 0.0, 0.5, 0.5][sec]),
                 (3, [0.1, 0.2, 0.25, 0.3, 0.45, 0.25, 0.5, 0.35, 0.15][sec]),
@@ -457,15 +463,15 @@ fn cold_tables(e: usize) -> (Pattern, Scene) {
                 (7, if sec == 5 { 0.8 } else { 0.36 }),
             ]),
             patch(KickDrum, &[(0, 0.42), (1, 0.3), (4, 0.4)]),
-        ],
-        channels: [
+        ], DEFAULT_LANE_PATCHES),
+        channels: with_lane_defaults([
             lane(WestCoastLpg, 0.8, -0.3, 0.5, 0.3),
             lane(OtisTranswave, 1.2, 0.3, 0.5, 0.5),
             lane(OtisTwin, 0.8, -0.1, 0.4, 0.5),
             lane(Fs77FormantFm, 0.9, 0.1, 0.45, 0.35),
             lane(VastTriple, 1.0, 0.0, 0.1, 0.05),
             lane(KickDrum, 1.4, 0.0, 0.05, 0.03),
-        ],
+        ], DEFAULT_LANE_CHANNELS),
         bender: if sec == 5 { bend(0.49, 0.7, 0.9) } else { bend(0.5, 0.4, 0.6) },
         send: if sec == 5 { 0.2 } else { 0.08 },
     };
@@ -560,22 +566,22 @@ fn byte_bus(e: usize) -> (Pattern, Scene) {
     }
     let wet = matches!(sec, 0 | 6 | 12);
     let scene = Scene {
-        patches: [
+        patches: with_lane_defaults([
             patch(KickDrum, &[(1, 0.85), (4, 0.65)]),
             patch(ElectroPerc, &[(6, 0.6)]),
             patch(ByteBusR2r, &[(0, 0.3), (7, [0.35, 0.35, 0.35, 0.6, 0.35, 0.8, 0.35, 0.6, 0.8, 0.35, 0.6, 0.8, 0.35][sec])]),
             patch(VarSampler, &[(7, [0.55, 0.55, 0.55, 0.2, 0.55, 0.9, 0.2, 0.55, 0.9, 0.2, 0.55, 0.9, 0.55][sec]), (5, 0.6)]),
             patch(VastTriple, &[(1, 0.0), (0, 0.3), (2, 0.4)]),
             patch(AcidLead, &[(3, 0.86), (1, 0.75)]),
-        ],
-        channels: [
+        ], DEFAULT_LANE_PATCHES),
+        channels: with_lane_defaults([
             lane(KickDrum, 1.6, 0.0, 0.0, 0.03),
             lane(ElectroPerc, 0.75, -0.12, 0.2, 0.08),
             lane(ByteBusR2r, 0.6, 0.0, 0.2, if wet { 0.6 } else { 0.1 }),
             lane(VarSampler, 1.1, 0.35, 0.5, if wet { 0.6 } else { 0.25 }),
             lane(VastTriple, 0.9, -0.3, 0.3, 0.15),
             lane(AcidLead, 0.65, 0.2, 0.4, 0.2),
-        ],
+        ], DEFAULT_LANE_CHANNELS),
         bender: if glitch {
             BenderParams { shift_norm: 0.56, feedback: 0.8, decay: 0.9, freeze: e % 2 == 1 }
         } else if wet {
@@ -684,22 +690,22 @@ fn kit_machine(e: usize) -> (Pattern, Scene) {
     }
     let wet = matches!(sec, 0 | 3);
     let scene = Scene {
-        patches: [
+        patches: with_lane_defaults([
             patch(OtisKit, &[]),
             patch(OtisKit, &[(7, 0.42)]),
             patch(SubBass, &[(1, 0.5)]),
             patch(OtisTwin, &[(0, 0.4), (3, 0.7)]),
             patch(VastTriple, &[(0, 0.2), (2, 0.35)]),
             patch(Fs77FormantFm, &[]),
-        ],
-        channels: [
+        ], DEFAULT_LANE_PATCHES),
+        channels: with_lane_defaults([
             lane(OtisKit, 1.5, 0.0, 0.0, 0.05),
             lane(OtisKit, 0.8, 0.2, 0.35, 0.1),
             lane(SubBass, 1.15, 0.0, 0.0, 0.0),
             lane(OtisTwin, 0.85, -0.15, 0.45, 0.3),
             lane(VastTriple, 0.75, 0.25, 0.25, if wet { 0.6 } else { 0.25 }),
             lane(Fs77FormantFm, 0.6, -0.3, 0.6, 0.4),
-        ],
+        ], DEFAULT_LANE_CHANNELS),
         bender: if wet { bend(0.48, 0.55, 0.75) } else { bend(0.5, 0.3, 0.4) },
         send: if wet { 0.15 } else { 0.05 },
     };
@@ -779,22 +785,22 @@ fn long_notes(e: usize) -> (Pattern, Scene) {
         }
     }
     let scene = Scene {
-        patches: [
+        patches: with_lane_defaults([
             patch(OtisKit, &[]),
             patch(AcidLead, &[(3, 0.7), (1, 0.6)]),
             patch(CzPhaseDist, &[]),
             patch(OtisTwin, &[(0, 0.8), (6, 0.8)]),
             patch(Fs77FormantFm, &[]),
             patch(PolivoksSub, &[]),
-        ],
-        channels: [
+        ], DEFAULT_LANE_PATCHES),
+        channels: with_lane_defaults([
             lane(OtisKit, 1.4, 0.0, 0.1, 0.05),
             lane(AcidLead, 0.8, 0.1, 0.35, 0.2),
             lane(CzPhaseDist, 0.9, -0.1, 0.35, 0.2),
             lane(OtisTwin, 0.9, 0.0, 0.2, 0.5),
             lane(Fs77FormantFm, 0.7, 0.35, 0.7, 0.6),
             lane(PolivoksSub, 0.8, -0.3, 0.2, 0.1),
-        ],
+        ], DEFAULT_LANE_CHANNELS),
         bender: bend(0.5, 0.35, 0.5),
         send: 0.08,
     };

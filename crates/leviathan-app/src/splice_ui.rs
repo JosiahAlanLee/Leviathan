@@ -20,7 +20,9 @@ impl SpliceLane{
 #[derive(Clone,Copy,Debug,PartialEq,Serialize,Deserialize)]
 #[serde(default)]
 pub struct SpliceSettings{
-    version:u8,lanes:[SpliceLane;NUM_LANES],
+    version: u8,
+    #[serde(deserialize_with = "leviathan_core::lane_serde::deserialize")]
+    lanes: [SpliceLane; NUM_LANES],
 }
 impl Default for SpliceSettings{
     fn default()->Self{Self{version:1,lanes:[SpliceLane::default();NUM_LANES]}}

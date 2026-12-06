@@ -41,7 +41,7 @@ const CTRL_SHIFT: Modifiers = Modifiers {
 
 pub fn apply_lane_mix_shortcuts(ctx: &egui::Context, mix: &mut LaneMix) {
     const DIGITS: [Key; NUM_LANES] = [
-        Key::Num1, Key::Num2, Key::Num3, Key::Num4, Key::Num5, Key::Num6,
+        Key::Num1, Key::Num2, Key::Num3, Key::Num4, Key::Num5, Key::Num6, Key::Num7, Key::Num8,
     ];
     ctx.input_mut(|input| {
         input.events.retain(|event| {
@@ -490,7 +490,7 @@ impl TrackerCursor {
                     self.anchor = Some((0, 0));
                     self.lane = NUM_LANES - 1;
                     self.row = length - 1;
-                    self.last_edit_msg = "Selected all 6 lanes".to_string();
+                    self.last_edit_msg = format!("Selected all {NUM_LANES} lanes");
                 } else {
                     self.anchor = Some((self.lane, 0));
                     self.row = length - 1;
@@ -837,6 +837,27 @@ mod tests {
     }
 
     #[test]
+    fn tab_crosses_both_upper_lanes_and_the_number_shortcuts_mute_and_solo_them() {
+        let mut pattern = Pattern::default();
+        let mut cursor = TrackerCursor { lane: 5, ..TrackerCursor::default() };
+        let mut history = EditHistory::default();
+        for (modifiers, lane) in [(Modifiers::NONE, 6), (Modifiers::NONE, 7),
+            (Modifiers::NONE, 0), (Modifiers::SHIFT, 7)] {
+            input(&mut cursor, &mut pattern, &mut history, vec![key(Key::Tab, modifiers)]);
+            assert_eq!(cursor.lane, lane);
+        }
+
+        let mut mix = LaneMix::default();
+        let ctx = egui::Context::default();
+        let _ = ctx.run(egui::RawInput {
+            events: vec![key(Key::Num7, Modifiers::ALT), key(Key::Num8, Modifiers::ALT | Modifiers::SHIFT)],
+            ..Default::default()
+        }, |ctx| apply_lane_mix_shortcuts(ctx, &mut mix));
+        assert_eq!(mix.mute_mask, 1 << 6);
+        assert_eq!(mix.solo_mask, 1 << 7);
+    }
+
+    #[test]
     fn eight_step_four_notes_wrap_inside_a_32_row_pattern() {
         let mut pattern = Pattern { length: 32, ..Pattern::default() };
         pattern.lanes[0][32].midi = 99;
@@ -873,7 +894,7 @@ mod tests {
             input(&mut cursor, &mut pattern, &mut history, vec![key(Key::A, CTRL_ONLY)]);
             assert_eq!(cursor.active_rect().dimensions(), (1, length));
             input(&mut cursor, &mut pattern, &mut history, vec![key(Key::A, CTRL_ONLY)]);
-            assert_eq!(cursor.active_rect().dimensions(), (6, length));
+            assert_eq!(cursor.active_rect().dimensions(), (NUM_LANES, length));
             let copied = cursor.copy_selection(&pattern).unwrap();
             assert_eq!(BlockClipboard::from_text(&copied).unwrap().height_rows, length);
         }

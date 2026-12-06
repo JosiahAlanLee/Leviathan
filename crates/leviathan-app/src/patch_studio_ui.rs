@@ -3841,7 +3841,7 @@ impl PatchStudioUi {
             if routed.is_some() { egui::Color32::WHITE } else { crate::ui_style::TEXT_MUTED },
         );
         if route_resp
-            .on_hover_text("Click to cycle 60 Hz GPU optical probe return target (Off / L1..L6)")
+            .on_hover_text("Click to cycle the 60 Hz GPU optical probe return through the lanes or turn it off")
             .clicked()
         {
             let next_lane = match routed {
@@ -5936,8 +5936,9 @@ mod tests {
                 let _ = studio.show(ctx, false, 120.0, &PatchTelemetry::default(), &mut bytebus);
             },
         );
+        // The two additional lanes add visible pin rows on both rails.
         assert!(
-            output.shapes.len() < 5000,
+            output.shapes.len() < 5200,
             "{} drawn shapes",
             output.shapes.len()
         );

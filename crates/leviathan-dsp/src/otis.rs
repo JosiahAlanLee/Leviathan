@@ -13,7 +13,7 @@ const FRACTION_BITS: u32 = 12;
 const FRACTION: u32 = 1 << FRACTION_BITS;
 const CYCLE: u32 = SAMPLES as u32 * FRACTION;
 
-// Compile-time, single-cycle Fourier banks. All six lanes share these samples.
+// Compile-time, single-cycle Fourier banks. All lanes share these samples.
 static ROM: [[[i16; SAMPLES]; FRAMES]; TABLES] = make_rom();
 
 const fn rom_sine(index: usize) -> f32 {

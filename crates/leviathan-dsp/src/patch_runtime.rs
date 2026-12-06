@@ -2252,10 +2252,10 @@ mod runtime_tests {
             run_v: if frame % 257 < 230 { 10.0 } else { 0.0 },
             clock_v: if frame % 16 < 8 { 10.0 } else { 0.0 },
             reset_v: if frame % 512 == 0 { 10.0 } else { 0.0 },
-            pitch_v: [-0.5, 0.0, 0.25, 0.5, -0.25, 1.0],
+            pitch_v: [-0.5, 0.0, 0.25, 0.5, -0.25, 1.0, 0.75, -0.75],
             gate_v: core::array::from_fn(|lane| if frame % (19 + lane) < 13 { 10.0 } else { 0.0 }),
             retrigger_mask: if frame % 11 == 0 { 1 << ((frame / 11) % NUM_LANES) } else { 0 },
-            velocity_v: [5.0, 6.0, 7.0, 8.0, 9.0, 10.0],
+            velocity_v: [5.0, 6.0, 7.0, 8.0, 9.0, 10.0, 7.0, 8.0],
             z_v: (frame % 13) as f32 * 0.025,
             roll_v: (frame % 7) as f32 * -0.01,
             feedback_v: 0.1,
@@ -2318,7 +2318,7 @@ mod runtime_tests {
                 dest: PatchDest::NodeIn { node_id: 9, port: 0 },
             };
             graph.cable_count = 7;
-            let cv = CvFrame { pitch_v: [1e20, -1e20, 0.25, 0.0, 0.0, 0.0], ..CvFrame::default() };
+            let cv = CvFrame { pitch_v: [1e20, -1e20, 0.25, 0.0, 0.0, 0.0, 0.0, 0.0], ..CvFrame::default() };
             let mut lanes = [[0.0; 2]; NUM_LANES];
             lanes[0] = [1e20, -1e20];
             lanes[1] = [-1e20, 1e20];
@@ -3368,6 +3368,42 @@ mod runtime_tests {
             }
             assert!(peak > 0.01);
             assert_eq!(cv.gate_v[0], 10.0);
+        });
+    }
+
+    #[test]
+    fn patch_rail_routes_audio_gate_pitch_and_bytebus_on_the_upper_lanes() {
+        with_host(|state, rows| {
+            let cables = [
+                PatchCable { source: PatchSource::LaneAudio(6), dest: PatchDest::LaneAudioReturn(7) },
+                PatchCable { source: PatchSource::LaneAudio(7), dest: PatchDest::LaneAudioReturn(6) },
+                PatchCable { source: PatchSource::LaneGate(6), dest: PatchDest::LaneGateOverride(7) },
+                PatchCable { source: PatchSource::LanePitch(7), dest: PatchDest::LanePitchMod(6) },
+                PatchCable { source: PatchSource::TrackerByteBus, dest: PatchDest::LaneByteBus(7) },
+            ];
+            let mut graph = PatchGraph { cable_count: cables.len() as u8, ..PatchGraph::default() };
+            graph.cables[..cables.len()].copy_from_slice(&cables);
+            state.set_graph(graph, rows).unwrap();
+
+            let mut cv = CvFrame {
+                run_v: 10.0,
+                retrigger_mask: 1 << 6,
+                bytebus_v: leviathan_core::encode_bytebus_frame(0xc0, true),
+                ..CvFrame::default()
+            };
+            cv.gate_v[6] = 10.0;
+            cv.pitch_v[7] = 0.75;
+            let mut lanes = [[0.0; 2]; NUM_LANES];
+            lanes[6] = [0.25, -0.5];
+            lanes[7] = [-0.125, 0.375];
+            state.step_frame(&cv, 120.0, 48_000.0, &mut lanes, [0.0; 2], &SampleBank::new(), None, rows);
+            assert_eq!(lanes[6], [-0.125, 0.375]);
+            assert_eq!(lanes[7], [0.25, -0.5]);
+            let pending = state.pre_voice();
+            assert_eq!(pending.gate_override[7], Some(true));
+            assert_eq!(pending.pitch_add_voct[6], 0.75);
+            assert_eq!(pending.retrigger_mask, 1 << 7);
+            assert_eq!(pending.lane_bytebus[7], Some(0xc0));
         });
     }
 

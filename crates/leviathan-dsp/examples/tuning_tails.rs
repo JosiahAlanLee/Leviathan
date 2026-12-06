@@ -1,7 +1,7 @@
 //! Tuning and tail checks. Tuning: each pitched machine at its defaults,
 //! MIDI 36-96 in fifths, at 44.1 / 48 / 96 kHz; the fundamental is estimated
 //! by autocorrelation of 0.25 s of sustain and reported in cents. Tails: CPU
-//! per second while six lanes ring out into silence after one hit.
+//! per second while all lanes ring out into silence after one hit.
 //!
 //! `cargo run --release -p leviathan-dsp --example tuning_tails`
 
@@ -76,7 +76,7 @@ fn main() {
             println!("{:6} {:6} {}", machine.spec().slug, rate as u32, row.join(" "));
         }
     }
-    println!("\ntails: six lanes, one hit each, then 20 s of ringing out (us per audio second, per 2 s block)");
+    println!("\ntails: {NUM_LANES} lanes, one hit each, then 20 s of ringing out (us per audio second, per 2 s block)");
     for machine in MachineKind::ALL {
         if machine == MachineKind::OtisKit || machine == MachineKind::VarSampler {
             continue;

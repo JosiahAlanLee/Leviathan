@@ -939,7 +939,7 @@ impl LeviathanApp {
         }
         if import.dropped_notes > 0 {
             message.push_str(&format!(
-                " · {} notes exceeded six lanes",
+                " · {} notes exceeded {NUM_LANES} lanes",
                 import.dropped_notes
             ));
         }
@@ -2904,6 +2904,7 @@ impl eframe::App for LeviathanApp {
             let drawer = !touch_layout
                 && (self.patch_studio_ui.layout == patch_studio_ui::PatchLayoutMode::RightSplit
                     || workspace.width() < 950.0);
+            let mixer_deck = self.deck == Deck::Mixer;
             let draw_deck = |ui: &mut egui::Ui| {
                 if self.deck != Deck::Song {
                     editing_history::mark_interaction(ui, editing_history::Scope::Pattern);
@@ -2965,12 +2966,14 @@ impl eframe::App for LeviathanApp {
                     .height_range(100.0..=max_height)
                     .show(ctx, draw_deck);
             } else {
-                let width = if screen.width() >= 1200.0 {
+                let width = if screen.width() >= 1200.0 && mixer_deck {
+                    (screen.width() * 0.44).clamp(520.0, 600.0)
+                } else if screen.width() >= 1200.0 {
                     (screen.width() * 0.40).clamp(440.0, 560.0)
                 } else {
                     (screen.width() * 0.35).clamp(320.0, 420.0)
                 };
-                egui::SidePanel::right("workflow_deck")
+                egui::SidePanel::right(if mixer_deck { "mixer_deck" } else { "workflow_deck" })
                     .resizable(true)
                     .default_width(width)
                     .width_range(320.0..=640.0)
@@ -3730,7 +3733,7 @@ mod tests {
         for step in 0..4 {
             let now = step as f64 / 60.0;
             let cv = CvFrame {
-                gate_v: [10.0, 10.0, 0.0, 10.0, 0.0, 0.0],
+                gate_v: [10.0, 10.0, 0.0, 10.0, 0.0, 0.0, 0.0, 0.0],
                 feedback_v: 7.5, z_v: 6.0, beat: now, ..Default::default()
             };
             assert!(tel_tx.push(audio::AudioTelemetry {
@@ -4283,7 +4286,7 @@ mod tests {
                     }).unwrap_or_else(|| panic!("Missing {label} at {size:?}, {deck:?}"))
                 };
                 let first = visible_text(&format!("1 {}", app.lane_patches[0].machine.short_name()));
-                let last = visible_text(&format!("6 {}", app.lane_patches[5].machine.short_name()));
+                let last = visible_text(&format!("{NUM_LANES} {}", app.lane_patches[NUM_LANES - 1].machine.short_name()));
                 let inspector = visible_text(inspector_label);
                 assert!(first.right() < last.left());
                 assert!((first.top() - last.top()).abs() < 1.0);
@@ -4478,7 +4481,7 @@ mod tests {
     }
 
     #[test]
-    fn portrait_keeps_six_lanes_and_the_note_keyboard_in_view() {
+    fn portrait_keeps_eight_lanes_and_the_note_keyboard_in_view() {
         let ctx = egui::Context::default();
         let mut app = offline_app(&ctx);
         app.deck = Deck::Grid;
@@ -4505,7 +4508,7 @@ mod tests {
         }
 
         let output = frame_at(&ctx, &mut app, size, Vec::new());
-        let last_lane = format!("6 {}", app.lane_patches[5].machine.short_name());
+        let last_lane = format!("{NUM_LANES} {}", app.lane_patches[NUM_LANES - 1].machine.short_name());
         let first_lane = format!("1 {}", app.lane_patches[0].machine.short_name());
         let first = bounds(&output, &first_lane);
         let last = bounds(&output, &last_lane);

@@ -33,7 +33,8 @@ fn main() {
                 let mut rack = SynthRack::new(48_000.0);
                 let machines = [MachineKind::OtisTranswave, MachineKind::FourOpFm,
                     MachineKind::WestCoastLpg, MachineKind::ElectroPerc,
-                    MachineKind::Fs77FormantFm, MachineKind::VastTriple];
+                    MachineKind::Fs77FormantFm, MachineKind::VastTriple,
+                    MachineKind::SubBass, MachineKind::AcidLead];
                 let patches = machines.map(LanePatch::for_machine);
                 rack.set_lane_patches(patches);
                 let mut bank = MorphBank { active_a: 0, active_b: 1, ..Default::default() };

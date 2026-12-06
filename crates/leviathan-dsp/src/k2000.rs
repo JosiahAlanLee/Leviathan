@@ -1358,7 +1358,7 @@ pub fn encode_portamento_rate(keys_per_second:f32)->u8{
     best
 }
 
-/// Complete 3-layer Kurzweil K2000 Program (`522` bytes, stack-safe for 6-lane `SynthRack`).
+/// Complete 3-layer Kurzweil K2000 Program (`522` bytes, sized for the per-lane `SynthRack` voice state).
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct K2000Program {

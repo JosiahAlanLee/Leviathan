@@ -92,7 +92,7 @@ pub use spec::{
 };
 
 pub const MACHINE_COUNT: usize = 24;
-pub const ALL_LANES_AUDIBLE: u8 = (1 << NUM_LANES) - 1;
+pub const ALL_LANES_AUDIBLE: u8 = leviathan_core::LANE_MASK;
 const NOTE_RELEASE_SECONDS: f32 = 0.004;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -146,6 +146,8 @@ pub const DEFAULT_LANE_CHANNELS: [LaneChannel; NUM_LANES] = [
     LaneChannel::dry(0.712_179_8, 0.144_335_06),
     LaneChannel::dry(0.751_531_8, 0.421_323_33),
     LaneChannel::dry(0.824_621_14, 0.668_698_43),
+    LaneChannel::dry(1.0, 0.0),
+    LaneChannel::dry(1.0, 0.0),
 ];
 
 #[inline]
@@ -1398,10 +1400,8 @@ pub struct SynthRack {
 }
 
 // Leave stack headroom for worker initialization and Windows test threads.
-// Rate-scaled compact membrane delay storage brings the rack to 262,256 bytes
-// on 64-bit targets; stereo lane inserts add independent short delay/history
-// pools. Keep a bounded 270 KiB budget instead of reducing their stereo image.
-const _: () = assert!(core::mem::size_of::<SynthRack>() < 276_480);
+// Bound the eight voices and independent stereo insert histories to 360 KiB.
+const _: () = assert!(core::mem::size_of::<SynthRack>() < 360 * 1024);
 
 impl SynthRack {
     pub fn new(sample_rate: f32) -> Self {
@@ -2899,6 +2899,44 @@ mod tests {
     }
 
     #[test]
+    fn upper_lanes_play_step_locks_and_follow_sweeps_and_the_audible_mask() {
+        let mut rack = SynthRack::new(48_000.0);
+        let sweep = LaneSweep { bars: 1, cutoff_hz: None, level: Some([0.0, 1.0]) };
+        let mut sweeps = [None; NUM_LANES];
+        let mut cv = CvFrame { run_v: 10.0, ..CvFrame::default() };
+        for lane in [6, 7] {
+            cv.gate_v[lane] = 10.0;
+            cv.velocity_v[lane] = 10.0;
+            cv.locks[lane].machine = MachineKind::FourOpFm as i16;
+            cv.locks[lane].mask = 1;
+            cv.locks[lane].values[0] = 0.8;
+            sweeps[lane] = Some(sweep);
+        }
+        rack.set_lane_sweeps(sweeps);
+        let mut stems = [[0.0; 2]; NUM_LANES];
+        rack.render_stereo_with_stems(&cv, &mut stems);
+        assert_eq!(stems, [[0.0; 2]; NUM_LANES]);
+
+        cv.beat = 2.0;
+        let mut peak = [0.0_f32; NUM_LANES];
+        for _ in 0..256 {
+            rack.render_stereo_with_stems(&cv, &mut stems);
+            for lane in [6, 7] {
+                assert_eq!(rack.voices[lane].active_machine, Some(MachineKind::FourOpFm));
+                peak[lane] = peak[lane].max(stems[lane][0].abs());
+            }
+        }
+        assert!(peak[6] > 0.01 && peak[7] > 0.01);
+
+        rack.set_lane_audible_mask(1 << 7);
+        for _ in 0..3000 {
+            rack.render_stereo_with_stems(&cv, &mut stems);
+        }
+        assert_eq!(stems[6], [0.0; 2]);
+        assert!(stems[7][0].abs() > 1e-5);
+    }
+
+    #[test]
     fn synth_rack_renders_fm_and_sampler_sound_locks() {
         let mut pat = Pattern::default();
         pat.lanes[1][0] = NoteCell {
@@ -2939,14 +2977,14 @@ mod tests {
     }
 
     #[test]
-    fn master_bounds_hot_six_lane_chords_and_reports_the_overload() {
+    fn master_bounds_hot_eight_lane_chords_and_reports_the_overload() {
         let lock = SoundLock {
             machine: MachineKind::AcidLead as i16,
             mask: 0b101,
             values: [0.98, 0.0, 0.88, 0.0, 0.0, 0.0, 0.0, 0.0],
         };
         let cv = CvFrame {
-            pitch_v: [-12, -8, -5, 0, 4, 7].map(|semitones| semitones as f32 / 12.0),
+            pitch_v: [-12, -8, -5, 0, 4, 7, 12, 16].map(|semitones| semitones as f32 / 12.0),
             gate_v: [10.0; NUM_LANES],
             velocity_v: [10.0; NUM_LANES],
             locks: [lock; NUM_LANES],

@@ -330,8 +330,8 @@ mod tests {
 
     #[test]
     fn base_value_covers_every_documented_id() {
-        let cv = CvFrame { z_v: 5.0, roll_v: 2.5, feedback_v: 4.0, gate_v: [10.0, 5.0, 0.0, 1.0, 0.0, 0.0],
-            pitch_v: [1.5, -2.5, 0.0, 3.0, 0.0, 0.0], bytebus_v: [5.1, 5.0, 10.0, 0.0, 7.5, 0.0, 0.0, 0.0, 0.0], ..CvFrame::default() };
+        let cv = CvFrame { z_v: 5.0, roll_v: 2.5, feedback_v: 4.0, gate_v: [10.0, 5.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0],
+            pitch_v: [1.5, -2.5, 0.0, 3.0, 0.0, 0.0, 0.0, 0.0], bytebus_v: [5.1, 5.0, 10.0, 0.0, 7.5, 0.0, 0.0, 0.0, 0.0], ..CvFrame::default() };
         assert!((base_value(1, &cv).unwrap() - 0.5).abs() < 1e-6);
         assert!((base_value(2, &cv).unwrap() - 0.5).abs() < 1e-6);
         assert!((base_value(3, &cv).unwrap() - 0.4).abs() < 1e-6);
@@ -355,8 +355,8 @@ mod tests {
 
     #[test]
     fn base_value_clamps_bounded_fields_but_not_roll_pitch() {
-        let cv = CvFrame { z_v: 20.0, roll_v: 20.0, feedback_v: 20.0, gate_v: [20.0, -20.0, 0.0, 0.0, 0.0, 0.0],
-            pitch_v: [99.0, -99.0, 0.0, 0.0, 0.0, 0.0], ..CvFrame::default() };
+        let cv = CvFrame { z_v: 20.0, roll_v: 20.0, feedback_v: 20.0, gate_v: [20.0, -20.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+            pitch_v: [99.0, -99.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0], ..CvFrame::default() };
         assert!((base_value(1, &cv).unwrap() - 1.0).abs() < 1e-6);
         assert!((base_value(3, &cv).unwrap() - 0.98).abs() < 1e-6);
         assert!((base_value(4, &cv).unwrap() - 1.0).abs() < 1e-6);
@@ -435,7 +435,7 @@ mod tests {
 
     #[test]
     fn apply_gate_and_pitch_indices_cover_four_gates_two_pitches() {
-        let mut u = VisualUniforms::from_cv(&CvFrame { gate_v: [1.0, 2.0, 3.0, 4.0, 0.0, 0.0], pitch_v: [1.0, 2.0, 3.0, 4.0, 0.0, 0.0], ..CvFrame::default() }, 0, 1, 1);
+        let mut u = VisualUniforms::from_cv(&CvFrame { gate_v: [1.0, 2.0, 3.0, 4.0, 0.0, 0.0, 0.0, 0.0], pitch_v: [1.0, 2.0, 3.0, 4.0, 0.0, 0.0, 0.0, 0.0], ..CvFrame::default() }, 0, 1, 1);
         let mut controls = ControlFrame::default();
         controls.values[0] = control_value(4, 0.0, 1.0);
         controls.values[1] = control_value(7, 0.0, 0.5);

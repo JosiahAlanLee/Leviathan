@@ -56,7 +56,10 @@ pub(super) mod lanes {
     pub fn deserialize<'de, D: Deserializer<'de>>(
         deserializer: D,
     ) -> Result<[[NoteCell; ROWS_PER_PATTERN]; NUM_LANES], D::Error> {
-        let lanes = <[Rows<NoteCell>; NUM_LANES]>::deserialize(deserializer)?;
+        let lanes = crate::lane_serde::deserialize_with_defaults(
+            deserializer,
+            |_| Rows([NoteCell::default(); ROWS_PER_PATTERN]),
+        )?;
         Ok(lanes.map(|rows| rows.0))
     }
 }

@@ -101,7 +101,7 @@ where F: FnMut(&CvFrame) -> [f32; 2] {
     if settled {
         // Exercise the idle path after a real strike, not merely an unused lane.
         cv.gate_v = [10.0; NUM_LANES];
-        cv.retrigger_mask = (1 << NUM_LANES) - 1;
+        cv.retrigger_mask = leviathan_core::LANE_MASK;
         black_box(render(black_box(&cv)));
         for _ in 0..rate * 20 {
             fill_cv(&mut cv, frame, rate, Triggers::Silent);
@@ -248,14 +248,14 @@ fn main() {
                 for (device_rate, factor) in [(48000, 1), (96000, 1), (48000, 2), (96000, 2)] {
                     let cfg = Config { device_rate, factor, blocks, warmup, round };
                     measure("harness_only", cfg, Triggers::Musical, false, |cv| [black_box(cv.gate_v[0]) * 0.0; 2]);
-                    rack_case("rack_classic6_idle", cfg, 0, Triggers::Silent, false);
-                    rack_case("rack_bessel6_dormant", cfg, 1, Triggers::Silent, false);
-                    rack_case("rack_bessel6_settled", cfg, 1, Triggers::Silent, true);
-                    rack_case("rack_beater6_settled", cfg, 2, Triggers::Silent, true);
-                    rack_case("rack_bessel6_musical", cfg, 1, Triggers::Musical, false);
-                    rack_case("rack_beater6_musical", cfg, 2, Triggers::Musical, false);
-                    rack_case("rack_bessel6_dense", cfg, 1, Triggers::Dense, false);
-                    rack_case("rack_beater6_dense", cfg, 2, Triggers::Dense, false);
+                    rack_case("rack_classic8_idle", cfg, 0, Triggers::Silent, false);
+                    rack_case("rack_bessel8_dormant", cfg, 1, Triggers::Silent, false);
+                    rack_case("rack_bessel8_settled", cfg, 1, Triggers::Silent, true);
+                    rack_case("rack_beater8_settled", cfg, 2, Triggers::Silent, true);
+                    rack_case("rack_bessel8_musical", cfg, 1, Triggers::Musical, false);
+                    rack_case("rack_beater8_musical", cfg, 2, Triggers::Musical, false);
+                    rack_case("rack_bessel8_dense", cfg, 1, Triggers::Dense, false);
+                    rack_case("rack_beater8_dense", cfg, 2, Triggers::Dense, false);
                     graph_case("patch_membrane4_idle", cfg, false, Triggers::Silent, false);
                     graph_case("patch_membrane4_settled", cfg, false, Triggers::Silent, true);
                     graph_case("patch_membrane4_musical", cfg, false, Triggers::Musical, false);

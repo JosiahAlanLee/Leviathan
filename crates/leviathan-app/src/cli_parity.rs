@@ -161,6 +161,7 @@ pub fn build_catalog(section: Option<&str>) -> Result<Value, String> {
         },
     });
 
+    let lane_indices = format!("0..{}", NUM_LANES - 1);
     let enums = json!({
         "rate": [
             PlaybackRate::Quarter,
@@ -177,7 +178,7 @@ pub fn build_catalog(section: Option<&str>) -> Result<Value, String> {
         ],
         "delay_mode": ["slapback", "long_ping_pong"],
         "insert_kind": ["off", "chorus", "phaser", "ring_mod"],
-        "lane_input": ["instrument", "capture", { "lane": "0..5" }],
+        "lane_input": ["instrument", "capture", { "lane": lane_indices }],
         "byte_lookup": ["identity", "invert", "square", "fold"],
         "sampler_window": ["off", "trim", "slices4", "slices8", "slices16"],
         "optical_mode": ["slit", "contour_xy", "hybrid"],
@@ -200,9 +201,9 @@ pub fn build_catalog(section: Option<&str>) -> Result<Value, String> {
             ControlTarget::None,
             { "visual": { "parameter": "u16" } },
             { "patch": { "node": "u16", "parameter": "u16" } },
-            { "voice": { "lane": "0..5", "parameter": "u16" } },
-            { "mixer": { "lane": "0..5", "parameter": "0x800..=0x803" } },
-            { "lane_insert": { "lane": "0..5", "parameter": "0x810..=0x813" } },
+            { "voice": { "lane": lane_indices, "parameter": "u16" } },
+            { "mixer": { "lane": lane_indices, "parameter": "0x800..=0x803" } },
+            { "lane_insert": { "lane": lane_indices, "parameter": "0x810..=0x813" } },
             { "master": { "parameter": "0x820..=0x824" } },
             { "optical": { "parameter": "0x830..=0x835" } },
             { "performance": { "parameter": "0x840..=0x842" } },
@@ -228,7 +229,7 @@ pub fn build_catalog(section: Option<&str>) -> Result<Value, String> {
 
     let quirks = json!([
         "ControlLane.enabled defaults to false; set enabled: true for control automation to fire.",
-        "instruments.visual_mode selects free/composition. Composition or a visual Reset requires project version 4; visual targets reject Trigger.",
+        "instruments.visual_mode selects free/composition. Composition and visual Reset were introduced in project version 4; visual targets reject Trigger.",
         "Voice macro IDs are 0x001..=0x008 (LanePatch.params[0..8]); 0x000 is reserved for Trigger/Reset actions.",
         "PlaybackRate ('OneX') and FillCondition ('Always') are PascalCase; delay_mode/insert_kind/optical_mode/control_op are snake_case.",
         "Legacy P2 lock mask bit-2 on machines 0..=6 sweeps tonal/filter character; check p2_lock_coverage in --inspect.",
@@ -263,6 +264,10 @@ pub fn build_catalog(section: Option<&str>) -> Result<Value, String> {
 }
 
 pub fn collect_warnings(project: &Project) -> Vec<Diagnostic> {
+    collect_warnings_for_lanes(project, NUM_LANES)
+}
+
+fn collect_warnings_for_lanes(project: &Project, lane_count: usize) -> Vec<Diagnostic> {
     let mut warnings = Vec::new();
     if project.instruments.optical_reader.enabled {
         warnings.push(Diagnostic {
@@ -274,7 +279,7 @@ pub fn collect_warnings(project: &Project) -> Vec<Diagnostic> {
     let channels = project.lane_mix.dsp_channels();
     let audible_mask = project.lane_mix.audible_mask();
 
-    let level_sum: f32 = (0..NUM_LANES)
+    let level_sum: f32 = (0..lane_count)
         .filter(|&l| audible_mask & (1 << l) != 0)
         .map(|l| channels[l].level)
         .sum();
@@ -311,7 +316,7 @@ pub fn collect_warnings(project: &Project) -> Vec<Diagnostic> {
         });
     }
 
-    for lane in 0..NUM_LANES {
+    for lane in 0..lane_count {
         let mut active_notes = 0usize;
         let mut sub_min_midi = u8::MAX;
         let mut sub_notes = 0usize;
@@ -378,8 +383,8 @@ pub fn validate_project_file(path: &Path) -> Result<ValidationReport, String> {
     if !path.exists() {
         return Err(format!("Project file not found: {}", path.display()));
     }
-    match project::load(path) {
-        Ok(proj) => {
+    match project::load_with_lane_count(path) {
+        Ok((proj, lane_count)) => {
             let mut errors = Vec::new();
             let graph = proj.instruments.patch_studio.to_graph();
             if !graph.is_empty() {
@@ -391,7 +396,7 @@ pub fn validate_project_file(path: &Path) -> Result<ValidationReport, String> {
                     });
                 }
             }
-            let warnings = collect_warnings(&proj);
+            let warnings = collect_warnings_for_lanes(&proj, lane_count);
             Ok(ValidationReport {
                 ok: errors.is_empty(),
                 errors,
