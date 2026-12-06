@@ -66,6 +66,7 @@ pub mod beater_impulse;
 pub mod dual_av_osc;
 pub mod murzin_ans;
 pub mod aquifer_swarm;
+pub mod disorder_resonator;
 pub mod control;
 pub mod optical_reader;
 mod polyphase;

@@ -255,6 +255,17 @@ pub const PARAMETERS: &[ParameterDescriptor] = &[
     ParameterDescriptor { id: 0xD06, key: "mn3209_chorus.stereo_width", name: "Wet stereo width", unit: "", min: 0.0, max: 1.0, default: 1.0, update: ParameterUpdate::Continuous },
     ParameterDescriptor { id: 0xD07, key: "mn3209_chorus.mode", name: "Chorus modulation mode", unit: "", min: 0.0, max: 2.0, default: 0.0, update: ParameterUpdate::Continuous },
     ParameterDescriptor { id: 0xDFF, key: "mn3209_chorus.output_gain", name: "Chorus output gain", unit: "x", min: 0.0, max: 2.0, default: 1.0, update: ParameterUpdate::Continuous },
+    ParameterDescriptor { id: 0xE00, key: "disorder.base_hz", name: "Centre frequency", unit: "Hz", min: 20.0, max: 2000.0, default: 261.625_58, update: ParameterUpdate::Continuous },
+    ParameterDescriptor { id: 0xE01, key: "disorder.coupling", name: "Coupling", unit: "", min: 0.0, max: 1.0, default: 0.6, update: ParameterUpdate::Continuous },
+    ParameterDescriptor { id: 0xE02, key: "disorder.disorder", name: "Disorder", unit: "", min: 0.0, max: 1.0, default: 0.35, update: ParameterUpdate::Continuous },
+    ParameterDescriptor { id: 0xE03, key: "disorder.decay_s", name: "Amplitude decay RT60", unit: "s", min: 0.05, max: 20.0, default: 4.0, update: ParameterUpdate::Continuous },
+    ParameterDescriptor { id: 0xE04, key: "disorder.excite_position", name: "Excitation position", unit: "", min: 0.0, max: 1.0, default: 0.2, update: ParameterUpdate::Continuous },
+    ParameterDescriptor { id: 0xE05, key: "disorder.excite_width", name: "Excitation width", unit: "", min: 0.0, max: 1.0, default: 0.08, update: ParameterUpdate::Continuous },
+    ParameterDescriptor { id: 0xE06, key: "disorder.pickup_position", name: "Pickup position", unit: "", min: 0.0, max: 1.0, default: 0.5, update: ParameterUpdate::Continuous },
+    ParameterDescriptor { id: 0xE07, key: "disorder.pickup_spread", name: "Pickup spacing", unit: "", min: 0.0, max: 1.0, default: 0.0, update: ParameterUpdate::Continuous },
+    ParameterDescriptor { id: 0xE08, key: "disorder.input_gain", name: "External excitation gain", unit: "x", min: 0.0, max: 2.0, default: 1.0, update: ParameterUpdate::Continuous },
+    ParameterDescriptor { id: 0xE09, key: "disorder.strike_level", name: "Strike level", unit: "", min: 0.0, max: 1.0, default: 0.8, update: ParameterUpdate::OnTrigger },
+    ParameterDescriptor { id: 0xEFF, key: "disorder.output_gain", name: "Output gain", unit: "x", min: 0.0, max: 2.0, default: 1.0, update: ParameterUpdate::Continuous },
 ];
 
 /// Compact voice macro IDs (`0x001..=0x008` -> `LanePatch.params[0..8]`).
@@ -642,6 +653,7 @@ fn patch_family(module: &PatchModule) -> Option<u16> {
         PatchModule::Esq1Voice { .. } => Some(0xB00),
         PatchModule::Cz5000 { .. } => Some(0xC00),
         PatchModule::Mn3209Chorus { .. } => Some(0xD00),
+        PatchModule::DisorderResonator { .. } => Some(0xE00),
         _ => None,
     }
 }
@@ -685,6 +697,19 @@ fn patch_field(module: &mut PatchModule, id: u16) -> Option<&mut f32> {
         PatchModule::BeaterImpulse { base_hz, params } => {
             if id == 0x640 { Some(base_hz) } else { beater_field(params, id) }
         }
+        PatchModule::DisorderResonator { base_hz, params } => match id {
+            0xE00 => Some(base_hz),
+            0xE01 => Some(&mut params.coupling),
+            0xE02 => Some(&mut params.disorder),
+            0xE03 => Some(&mut params.decay_s),
+            0xE04 => Some(&mut params.excite_position),
+            0xE05 => Some(&mut params.excite_width),
+            0xE06 => Some(&mut params.pickup_position),
+            0xE07 => Some(&mut params.pickup_spread),
+            0xE08 => Some(&mut params.input_gain),
+            0xE09 => Some(&mut params.strike_level),
+            _ => None,
+        },
         PatchModule::DroidGraph { params } => match id {
             0xA01..=0xA04 => Some(&mut params.xyzw[usize::from(id - 0xA01)]),
             0xA07 => Some(&mut params.neural_mix),
@@ -1266,6 +1291,47 @@ pub(crate) fn opz_overlay_with_morph(base: crate::ym2414::OpzChannelPatch, lane:
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn disorder_controls_preserve_the_authored_body_and_bound_every_scalar() {
+        let base = PatchModule::DisorderResonator {
+            base_hz: 261.625_58, params: crate::disorder_resonator::DisorderParams::default(),
+        };
+        for descriptor in PARAMETERS {
+            assert_eq!(patch_supports_parameter(&base, descriptor.id),
+                (0xE00..=0xE09).contains(&descriptor.id) || descriptor.id == 0xEFF);
+        }
+        for parameter in (0xE00..=0xE09).chain(core::iter::once(0xEFF)) {
+            let descriptor = parameter_descriptor(parameter).unwrap();
+            assert_eq!(patch_parameter_base(&base, parameter), Some(descriptor.default));
+            for bound in [descriptor.min, descriptor.max] {
+                let mut controls = ControlFrame::default();
+                controls.values[0] = ControlValue {
+                    target: ControlTarget::Patch { node: 42, parameter }, base_mix: 0.0,
+                    offset: if bound == descriptor.min { bound - 100.0 } else { bound + 100.0 },
+                    ..Default::default()
+                };
+                let overlay = patch_overlay(base, 42, &controls);
+                let actual = if parameter == 0xEFF { overlay.gain } else {
+                    patch_parameter_base(&overlay.module, parameter).unwrap()
+                };
+                assert_eq!(actual, bound, "parameter {parameter:#x}");
+                assert!(overlay.module.valid_parameters());
+                let PatchModule::DisorderResonator { params, .. } = overlay.module else { unreachable!() };
+                let defaults = crate::disorder_resonator::DisorderParams::default();
+                assert_eq!((params.seed, params.topology), (defaults.seed, defaults.topology));
+                assert!(!overlay.trigger && !overlay.reset);
+                assert_eq!(patch_overlay(base, 43, &controls).module, base);
+                controls.values[0].target = ControlTarget::Voice { lane: 0, parameter };
+                assert_eq!(patch_overlay(base, 42, &controls).module, base);
+            }
+        }
+        assert!(patch_supports_action(&base, ControlAction::Trigger));
+        assert!(patch_supports_action(&base, ControlAction::Reset));
+        assert_eq!(parameter_descriptor(0xE09).unwrap().update, ParameterUpdate::OnTrigger);
+        assert!(parameter_by_key("disorder.seed").is_none());
+        assert!(parameter_by_key("disorder.topology").is_none());
+    }
 
     #[test]
     fn cz_and_chorus_controls_are_bounded_scoped_and_match_defaults() {

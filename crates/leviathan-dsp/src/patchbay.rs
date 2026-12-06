@@ -5,6 +5,7 @@
 use crate::beater_impulse::{BeaterParams, BeaterPreset};
 use crate::bessel_membrane::{MembraneParams, MembranePreset};
 use crate::dual_av_osc::{DualAvOscParams, DualAvOscPreset};
+use crate::disorder_resonator::DisorderParams;
 use crate::murzin_ans::{AnsParams, AnsPreset};
 use crate::aquifer_swarm::{AquiferPreset, AquiferSwarmParams, SwarmSnapshot};
 use crate::bytebus_lab::{
@@ -43,6 +44,8 @@ pub const MAX_DELAY_SLOTS: usize = 4;
 pub const MAX_ESQ1_SLOTS: usize = 2;
 pub const MAX_CZ5000_SLOTS: usize = 2;
 pub const MAX_CHORUS_SLOTS: usize = 4;
+/// Two independent 32-site disordered resonators, including bypassed nodes.
+pub const MAX_DISORDER_SLOTS: usize = 2;
 /// Bounded editor coordinates keep saved layouts renderable on every host.
 pub const MAX_PATCH_POSITION: f32 = 1_000_000.0;
 /// Maximum frames recorded by `OtisCapture` on the host before slot commit (`8` beats at 120 BPM @ 48k = 192,000 frames).
@@ -390,6 +393,11 @@ pub enum PatchModule {
     Mn3209Chorus {
         params: crate::mn3209_chorus::Mn3209Params,
     },
+    /// A seeded graph of 32 resonators with independent stereo excitation paths.
+    DisorderResonator {
+        base_hz: f32,
+        params: DisorderParams,
+    },
     /// Synced, overdub-capable loop: records the audio on its input for a
     /// fixed number of beats, then plays and layers it. The loop buffer is
     /// caller-owned; the node keeps only the read/write heads.
@@ -421,6 +429,9 @@ impl PatchModule {
                 crate::cz5000::valid_tone(&tone_a) && crate::cz5000::valid_tone(&tone_b) && perf.is_valid()
             },
             Self::Mn3209Chorus { params } => params.is_valid(),
+            Self::DisorderResonator { base_hz, params } => {
+                range(base_hz, 20.0, 2000.0) && params.is_valid()
+            },
             Self::Vca { gain_db, .. } => (-60.0..=24.0).contains(&gain_db),
             Self::Mixer { levels, pans } => {
                 levels.into_iter().all(unit) && pans.into_iter().all(|pan| (-1.0..=1.0).contains(&pan))
@@ -657,6 +668,7 @@ impl PatchModule {
             Self::Esq1Voice { .. } => "ESQ1",
             Self::Cz5000 { .. } => "CZ5K",
             Self::Mn3209Chorus { .. } => "BBD",
+            Self::DisorderResonator { .. } => "DISORDER",
             Self::PickupLooper { .. } => "LOOP",
             Self::Delay { .. } => "DELAY",
         }
@@ -702,6 +714,7 @@ impl PatchModule {
             Self::Esq1Voice { .. } => "ESQ-1 Hybrid Synth",
             Self::Cz5000 { .. } => "CZ-5000 Twin uPD933 + Chorus",
             Self::Mn3209Chorus { .. } => "MN3209-inspired Stereo Chorus",
+            Self::DisorderResonator { .. } => "Disordered Resonator Network",
             Self::PickupLooper { .. } => "Pickup Looper",
             Self::Delay { .. } => "Delay",
         }
@@ -932,6 +945,17 @@ impl PatchModule {
                 ("Depth CV", SignalKind::Cv),
                 ("Rate CV", SignalKind::Cv),
             ],
+            Self::DisorderResonator { .. } => &[
+                ("V/Oct", SignalKind::Cv),
+                ("Strike", SignalKind::Gate),
+                ("Excite L/R", SignalKind::Audio),
+                ("Strength", SignalKind::Cv),
+                ("Coupling CV", SignalKind::Cv),
+                ("Disorder CV", SignalKind::Cv),
+                ("Excite position", SignalKind::Cv),
+                ("Pickup position", SignalKind::Cv),
+                ("Reset", SignalKind::Gate),
+            ],
             Self::Esq1Voice { .. } => &[
                 ("Ext Audio", SignalKind::Audio),
                 ("Gate", SignalKind::Gate),
@@ -1072,6 +1096,10 @@ impl PatchModule {
             Self::Mn3209Chorus { .. } => &[
                 ("Stereo", SignalKind::Audio),
                 ("Wet BBD", SignalKind::Audio),
+            ],
+            Self::DisorderResonator { .. } => &[
+                ("Audio", SignalKind::Audio),
+                ("Energy", SignalKind::Cv),
             ],
             Self::Esq1Voice { .. } => &[
                 ("Stereo", SignalKind::Audio),
@@ -1282,6 +1310,7 @@ impl PatchGraph {
             (9, MAX_ESQ1_SLOTS),
             (10, MAX_CZ5000_SLOTS),
             (11, MAX_CHORUS_SLOTS),
+            (12, MAX_DISORDER_SLOTS),
         ] {
             let count = self.nodes[..n]
                 .iter()
@@ -1297,7 +1326,8 @@ impl PatchGraph {
                     8 => matches!(node.module, PatchModule::PickupLooper { .. }),
                     9 => matches!(node.module, PatchModule::Esq1Voice { .. }),
                     10 => matches!(node.module, PatchModule::Cz5000 { .. }),
-                    _ => matches!(node.module, PatchModule::Mn3209Chorus { .. }),
+                    11 => matches!(node.module, PatchModule::Mn3209Chorus { .. }),
+                    _ => matches!(node.module, PatchModule::DisorderResonator { .. }),
                 })
                 .count();
             if count > limit {
@@ -1388,6 +1418,13 @@ impl PatchGraph {
     }
 }
 
+/// Actual energy at each site, addressed by the persistent node identity.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DisorderSnapshot {
+    pub node_id: u16,
+    pub energy: [f32; 32],
+}
+
 /// Live UI telemetry snapshot of the patchbay (`Copy` & small so it rides `AudioTelemetry` lock-free).
 #[derive(Clone, Copy, Debug)]
 pub struct PatchTelemetry {
@@ -1402,6 +1439,8 @@ pub struct PatchTelemetry {
     pub otis_capture_progress: f32,
     /// Live 3D particle & probe coordinates from the active `AquiferSwarm` node, if any.
     pub swarm_snapshot: Option<SwarmSnapshot>,
+    /// Filled by `PatchState::telemetry_snapshot`, only when telemetry is requested.
+    pub disorder_snapshots: [Option<DisorderSnapshot>; MAX_DISORDER_SLOTS],
 }
 
 impl Default for PatchTelemetry {
@@ -1416,12 +1455,42 @@ impl Default for PatchTelemetry {
             otis_capture_slot: 0,
             otis_capture_progress: 0.0_f32,
             swarm_snapshot: None,
+            disorder_snapshots: [None; MAX_DISORDER_SLOTS],
         }
     }
 }
 
 /// Convenience preset graphs demonstrating the newly integrated Rust ecosystem!
 impl PatchGraph {
+    /// Play the disordered network from tracker lane 1 and return it on lane 4.
+    /// The return replaces the destination's oscillator and retains its mixer path.
+    pub fn preset_disorder_resonator() -> Self {
+        let mut graph = Self::default();
+        graph.nodes[0] = PatchNodeDef {
+            id: 1,
+            pos: [280.0, 150.0],
+            bypassed: false,
+            run_mode: leviathan_core::control::RunMode::Composition,
+            module: PatchModule::DisorderResonator { base_hz: 261.625_58, params: DisorderParams::default() },
+        };
+        graph.node_count = 1;
+        for (index, (source, port)) in [
+            (PatchSource::LanePitch(0), 0),
+            (PatchSource::LaneGate(0), 1),
+            (PatchSource::LaneVel(0), 3),
+        ].into_iter().enumerate() {
+            graph.cables[index] = PatchCable { source, dest: PatchDest::NodeIn { node_id: 1, port } };
+        }
+        graph.cables[3] = PatchCable {
+            source: PatchSource::NodeOut { node_id: 1, port: 0 },
+            dest: PatchDest::LaneAudioReturn(3),
+        };
+        graph.cable_count = 4;
+        graph.lane_return_modes[3] = LaneReturnMode::Replace;
+        graph.compile();
+        graph
+    }
+
     /// Preset 1: `OTIS × Séance` Spectral ByteBus Feedback (`Lane 5 -> Seance(Scramble + Bridge) -> Register -> Lookup(Walsh) -> Bridge Mask + Lane 5 ByteBus`).
     pub fn preset_seance_spectral_feedback() -> Self {
         let mut g = Self::default();
@@ -2261,6 +2330,49 @@ impl PatchGraph {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn disorder_ports_parameters_and_capacity_are_validated_before_installation() {
+        let voice = PatchModule::DisorderResonator { base_hz: 261.625_58, params: DisorderParams::default() };
+        assert!(voice.valid_parameters());
+        assert_eq!(voice.input_ports(), &[
+            ("V/Oct", SignalKind::Cv), ("Strike", SignalKind::Gate),
+            ("Excite L/R", SignalKind::Audio), ("Strength", SignalKind::Cv),
+            ("Coupling CV", SignalKind::Cv), ("Disorder CV", SignalKind::Cv),
+            ("Excite position", SignalKind::Cv), ("Pickup position", SignalKind::Cv),
+            ("Reset", SignalKind::Gate),
+        ]);
+        assert_eq!(voice.output_ports(), &[("Audio", SignalKind::Audio), ("Energy", SignalKind::Cv)]);
+        let mut graph = PatchGraph::preset_disorder_resonator();
+        assert!(graph.compile());
+        assert_eq!(graph.nodes[0].run_mode, leviathan_core::control::RunMode::Composition);
+        assert_eq!(graph.lane_return_modes[3], LaneReturnMode::Replace);
+        graph.cables[1].source = PatchSource::LaneAudio(0);
+        assert!(!graph.compile(), "audio cannot replace the typed Strike gate");
+        assert_eq!(graph.compile_error, Some(GraphError::SignalType));
+
+        graph = PatchGraph::default();
+        for index in 0..=MAX_DISORDER_SLOTS {
+            graph.nodes[index].id = index as u16 + 1;
+            graph.nodes[index].module = voice;
+        }
+        graph.node_count = MAX_DISORDER_SLOTS as u8;
+        assert!(graph.compile());
+        graph.node_count += 1;
+        assert!(!graph.compile());
+        assert_eq!(graph.compile_error, Some(GraphError::ProcessorCapacity));
+        graph.nodes[MAX_DISORDER_SLOTS].bypassed = true;
+        assert!(!graph.compile(), "bypassed nodes still reserve a disordered body");
+        assert_eq!(graph.compile_error, Some(GraphError::ProcessorCapacity));
+        graph.node_count = 1;
+        for base_hz in [f32::NAN, f32::INFINITY, 0.0, 2001.0] {
+            graph.nodes[0].module = PatchModule::DisorderResonator { base_hz, params: DisorderParams::default() };
+            assert!(!graph.compile());
+            assert_eq!(graph.compile_error, Some(GraphError::Parameter));
+        }
+        let params = DisorderParams { decay_s: f32::NAN, ..DisorderParams::default() };
+        assert!(!PatchModule::DisorderResonator { base_hz: 220.0, params }.valid_parameters());
+    }
 
     #[test]
     fn esq1_nodes_validate_registers_ports_and_bounded_pool_capacity() {

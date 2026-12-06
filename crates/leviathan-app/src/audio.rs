@@ -2950,6 +2950,167 @@ mod tests {
     }
 
     #[test]
+    fn disorder_saved_score_matches_live_wav_stems_and_callback_sizes() {
+        use crate::patch_studio_ui::{PatchLayoutMode, PatchSettings};
+        use leviathan_core::control::{ControlCell, ControlOp, ControlTarget, RunMode};
+        use leviathan_dsp::disorder_resonator::{DisorderParams, Topology};
+        use leviathan_dsp::patchbay::{LaneReturnMode, PatchCable, PatchDest, PatchGraph, PatchModule, PatchSource};
+        use std::path::Path;
+
+        let make = |spread| {
+            let mut project = modular_test_project();
+            project.instruments.routing = Default::default();
+            project.instruments.note_gates.enabled = true;
+            project.lane_mix = LaneMix::default();
+            project.patterns[0] = Pattern { length: 4, rate: PlaybackRate::FourX, ..Default::default() };
+            for row in 0..4 {
+                project.patterns[0].lanes[0][row] = NoteCell {
+                    active: true, midi: 60 + (row * 3) as u8,
+                    velocity: 80 + (row * 12) as u8,
+                    gate_fraction: 1.0, retrig: if row == 1 { 2 } else { 1 },
+                    ..Default::default()
+                };
+            }
+            let mut graph = PatchGraph::preset_disorder_resonator();
+            graph.nodes[0].run_mode = RunMode::Free;
+            graph.nodes[0].module = PatchModule::DisorderResonator {
+                base_hz: 261.625_58,
+                params: DisorderParams {
+                    topology: Topology::Ring, seed: 0x1370_0246,
+                    coupling: 0.75, disorder: 0.45, decay_s: 0.7,
+                    excite_position: 0.21, excite_width: 0.1,
+                    pickup_position: 0.35, pickup_spread: spread,
+                    input_gain: 0.0, strike_level: 0.8,
+                },
+            };
+            // Lane 1 supplies only note events. A silent VCA return explicitly
+            // removes its native oscillator, so every audible sample must come
+            // from the disordered node on lane 4, including its stereo image.
+            graph.nodes[1] = graph.nodes[0];
+            graph.nodes[1].id = 73;
+            graph.nodes[1].module = PatchModule::Vca { gain_db: 0.0, exponential: false };
+            graph.nodes[1].pos = [500.0, 150.0];
+            graph.node_count = 2;
+            graph.cables[4] = PatchCable {
+                source: PatchSource::NodeOut { node_id: 73, port: 0 },
+                dest: PatchDest::LaneAudioReturn(0),
+            };
+            graph.cable_count = 5;
+            graph.lane_return_modes[0] = LaneReturnMode::Replace;
+            assert!(graph.compile());
+            project.instruments.patch_studio = PatchSettings::from_graph(&graph, PatchLayoutMode::Off);
+            let control = &mut project.patterns[0].controls.lanes[0];
+            control.enabled = true;
+            control.target = ControlTarget::Patch { node: 1, parameter: 0xE02 };
+            control.cells[0] = ControlCell { op: ControlOp::Set, value: 0.15, ..Default::default() };
+            control.cells[1] = ControlCell { op: ControlOp::Ramp, value: 0.7, beats: 0.125, ..Default::default() };
+            project
+        };
+
+        fn start(project: &Project, rate: u32) -> (AudioControl, RtAudioWorker) {
+            let (tx, rx) = rtrb::RingBuffer::new(8);
+            let (tel_tx, _tel_rx) = rtrb::RingBuffer::new(16);
+            let mut audio = AudioControl::new(tx);
+            let mut worker = RtAudioWorker::new(&Pattern::default(), f64::from(rate), rx, tel_tx, None);
+            audio.send(AudioCommand::ReplaceProject(Arc::new(AudioProject::prepare(project, 1))));
+            audio.send(AudioCommand::SetPlaying { playing: true, request: 1 });
+            worker.drain_commands();
+            worker.synth.enable_mix_taps(true);
+            (audio, worker)
+        }
+
+        fn read_float_stereo(path: &Path) -> Vec<[f32; 2]> {
+            let bytes = std::fs::read(path).unwrap();
+            let start = bytes.windows(4).position(|chunk| chunk == b"data").unwrap() + 8;
+            assert_eq!((bytes.len() - start) % 8, 0);
+            bytes[start..].chunks_exact(8).map(|frame| [
+                f32::from_le_bytes(frame[..4].try_into().unwrap()),
+                f32::from_le_bytes(frame[4..].try_into().unwrap()),
+            ]).collect()
+        }
+
+        let directory = std::env::temp_dir().join(format!("leviathan-disorder-native-parity-{}", std::process::id()));
+        std::fs::create_dir_all(&directory).unwrap();
+        let project_path = directory.join("disorder.leviathan.json");
+        crate::project::save(&project_path, make(0.5)).unwrap();
+        let project = crate::project::load(&project_path).unwrap();
+        assert_eq!(project.instruments.patch_studio, make(0.5).instruments.patch_studio);
+        assert_eq!(project.patterns[0].controls, make(0.5).patterns[0].controls);
+
+        for rate in crate::export::SAMPLE_RATES {
+            let destination = directory.join(rate.to_string());
+            let tail_seconds = 0.04;
+            ExportJob::start(crate::project::load(&project_path).unwrap(), false, ExportRequest {
+                destination: destination.clone(),
+                settings: ExportSettings { sample_rate: rate, encoding: WavEncoding::Float32,
+                    stems: true, tail_seconds, ..Default::default() },
+            }).unwrap().finish().unwrap();
+            let master = read_float_stereo(&destination.join("master.wav"));
+            let frames = master.len();
+            let music_frames = frames - (tail_seconds * f64::from(rate)).round() as usize;
+            let stem_path = std::fs::read_dir(&destination).unwrap().map(|entry| entry.unwrap().path())
+                .find(|path| path.file_name().unwrap().to_string_lossy().starts_with("3-")).unwrap();
+            let stem = read_float_stereo(&stem_path);
+            assert_eq!(stem.len(), frames);
+            assert!(stem.iter().all(|pair| pair.iter().all(|sample| sample.is_finite())));
+            let channel_energy: [f64; 2] = core::array::from_fn(|channel| {
+                stem.iter().map(|frame| f64::from(frame[channel]).powi(2)).sum()
+            });
+            let difference: f64 = stem.iter().map(|frame| f64::from(frame[0] - frame[1]).powi(2)).sum();
+            assert!(channel_energy.iter().all(|energy| *energy > 1e-5), "{rate} Hz must contain both pickups: {channel_energy:?}");
+            assert!(difference > 1e-5, "{rate} Hz separated pickups must retain distinct stereo audio");
+            assert!(stem[music_frames..].iter().flatten().any(|sample| sample.abs() > 1e-5),
+                "{rate} Hz Free-mode body must ring into the export tail");
+
+            let before_reload = render_test_project_live_at(&make(0.5), f64::from(rate), music_frames, frames);
+            let (mut audio, mut worker) = start(&project, rate);
+            for frame in 0..frames {
+                if frame == music_frames {
+                    audio.send(AudioCommand::SetPlaying { playing: false, request: 2 });
+                    worker.drain_commands();
+                }
+                let live = worker.next_stereo();
+                assert_eq!(live, before_reload[frame], "save/reload: {rate} Hz frame {frame}");
+                assert_eq!([live.0, live.1], master[frame], "native master: {rate} Hz frame {frame}");
+                let taps = worker.synth.mix_taps().unwrap();
+                // All sends are zero, so the exported lane's independent delay
+                // adds nothing: it must equal the live post-fader stereo tap.
+                assert_eq!(taps.lanes[3], stem[frame], "native stem: {rate} Hz frame {frame}");
+                assert_eq!(taps.lanes[0], [0.0; 2], "trigger lane must have no native oscillator leak");
+            }
+
+            if rate == 48_000 {
+                // Exercise the actual callback entry path and split the stop
+                // command at the same audio sample for three host block sizes.
+                for block in [1, 127, 1024] {
+                    let (mut audio, mut worker) = start(&project, rate);
+                    let mut output = vec![0.0_f32; block * 2];
+                    let mut cursor = 0;
+                    while cursor < frames {
+                        if cursor == music_frames {
+                            audio.send(AudioCommand::SetPlaying { playing: false, request: 2 });
+                        }
+                        let boundary = if cursor < music_frames { music_frames } else { frames };
+                        let count = block.min(boundary - cursor);
+                        worker.render_output(&mut output[..count * 2], 2, false, |sample| sample, 0.0);
+                        for (offset, pair) in output[..count * 2].chunks_exact(2).enumerate() {
+                            assert_eq!([pair[0], pair[1]], master[cursor + offset],
+                                "callback {block}, frame {}", cursor + offset);
+                        }
+                        cursor += count;
+                    }
+                }
+                let centred = render_test_project_live_at(&make(0.0), f64::from(rate), music_frames, frames);
+                assert!(centred.iter().any(|pair| pair.0.abs() > 1e-5));
+                assert!(centred.iter().all(|pair| pair.0 == pair.1),
+                    "coincident pickups must preserve equal channels through the centered mixer");
+                assert_ne!(centred, before_reload, "the explicit pickup spacing must affect the saved sound");
+            }
+        }
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
     fn esq1_audio_command_matches_project_install_and_ignores_invalid_settings() {
         let mut project = esq1_test_project();
         project.instruments.esq1.patch.filt.pan = 0;

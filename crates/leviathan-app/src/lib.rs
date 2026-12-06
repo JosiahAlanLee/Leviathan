@@ -20,6 +20,7 @@ mod ans_ui;
 mod swarm_ui;
 mod patch_host;
 mod droid_memory_host;
+mod disorder_ui;
 mod esq1_ui;
 mod cz5000_ui;
 mod dual_av_osc_ui;

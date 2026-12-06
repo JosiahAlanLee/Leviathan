@@ -260,3 +260,29 @@ and paired three-phase LFOs. The software effect is therefore described as an
 authored fractional-delay, MN3209-inspired chorus. It does not claim the original
 charge-transfer, compander, circuit or factory-preset behavior. Sources, musical
 interfaces and further limitations are recorded in [CZ-5000 adaptation](docs/CZ5000.md).
+
+## Disorder Resonator
+
+`crates/leviathan-dsp/src/disorder_resonator.rs` is an original BSD-3-Clause
+implementation of a finite Hermitian resonator network, using normalized complex
+plane rotations, a symmetric split step, uniform damping, spatial excitation
+and pickups. It reuses Leviathan's existing `lowbias32` helper. No implementation,
+proof artifact, dataset or generated coefficient table was imported from
+`openai/math`.
+
+The mathematical research review used
+[`openai/math` at `231fff3d84657fd4e36282e32c099d048bbe6b68`](https://github.com/openai/math/tree/231fff3d84657fd4e36282e32c099d048bbe6b68),
+whose repository license is Apache-2.0. Family 261 supplied the background
+question about localization and propagation, through
+[Pure-Point Spectrum for the Two-Dimensional Anderson Model at Every Positive Disorder](https://github.com/openai/math/blob/231fff3d84657fd4e36282e32c099d048bbe6b68/preprints/Pure-Point-Spectrum-for-the-Two-Dimensional-Anderson-Model-at-Every-Positive-Disorder-September-23-2026/paper.pdf)
+and
+[Absolutely Continuous Spectrum for Weak-Disorder Anderson Models in Dimensions at Least Three](https://github.com/openai/math/blob/231fff3d84657fd4e36282e32c099d048bbe6b68/preprints/Absolutely-Continuous-Spectrum-for-Weak-Disorder-Anderson-Models-in-Dimensions-at-Least-Three-September-23-2026/paper.pdf).
+The collection's [README](https://github.com/openai/math/blob/231fff3d84657fd4e36282e32c099d048bbe6b68/README.md)
+describes it as raw research with differing verification status.
+
+Those manuscripts concern infinite random lattices. The implemented instrument
+has 32 sites, a fixed pseudorandom detuning field and discrete modes at every
+setting; its stability follows directly from its finite rotation and damping
+construction. This implementation neither reproduces the manuscripts' new
+theorems nor claims a novel synthesis principle. Its numerical, stereo and
+control contracts are documented in [Disorder Resonator](docs/DISORDER_RESONATOR.md).
