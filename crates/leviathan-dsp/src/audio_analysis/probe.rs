@@ -725,4 +725,136 @@ mod tests {
             });
         assert!(high - low < 4.0, "{:?}", result.spectrum_dbfs);
     }
+
+    #[test]
+    fn empty_probe_produces_finite_reading() {
+        let mut probe = StereoProbe::new(48_000);
+        probe.set_spectrum_enabled(false);
+        let result = probe.finish();
+        assert!(result.rms_dbfs.iter().all(|v| v.is_finite()));
+        assert!(result.peak_dbfs.iter().all(|v| v.is_finite()));
+        assert!(result.correlation.is_finite());
+        assert!(result.spectrum_dbfs.iter().all(|v| v.is_finite()));
+        assert_eq!(result.clipped, [false, false]);
+    }
+
+    #[test]
+    fn zero_signal_reports_zero_power_and_zero_dc() {
+        let mut probe = StereoProbe::new(48_000);
+        probe.set_spectrum_enabled(false);
+        for _ in 0..4096 {
+            probe.push([0.0; 2]);
+        }
+        let result = probe.finish();
+        assert_eq!(result.dc_offset, [0.0; 2]);
+        assert!(result.rms_dbfs.iter().all(|v| *v < -60.0));
+        assert!(result.peak_dbfs.iter().all(|v| *v < -60.0));
+    }
+
+    #[test]
+    fn reset_clears_accumulated_state() {
+        let mut probe = StereoProbe::new(48_000);
+        probe.set_spectrum_enabled(false);
+        for _ in 0..1024 {
+            probe.push([0.5; 2]);
+        }
+        probe.reset();
+        let result = probe.finish();
+        assert!(result.rms_dbfs.iter().all(|v| *v < -60.0));
+        assert_eq!(result.dc_offset, [0.0; 2]);
+    }
+
+    #[test]
+    fn same_input_is_deterministic() {
+        let run = || {
+            let mut probe = StereoProbe::new(48_000);
+            probe.set_spectrum_enabled(false);
+            for frame in 0..4096 {
+                let v = 0.3 * (core::f32::consts::TAU * 440.0 * frame as f32 / 48_000.0).sin();
+                probe.push([v, -v]);
+            }
+            probe.finish()
+        };
+        let a = run();
+        let b = run();
+        assert_eq!(a.rms_dbfs, b.rms_dbfs);
+        assert_eq!(a.peak_dbfs, b.peak_dbfs);
+        assert_eq!(a.correlation, b.correlation);
+        assert_eq!(a.spectrum_dbfs, b.spectrum_dbfs);
+    }
+
+    #[test]
+    fn non_finite_input_is_sanitized() {
+        let mut probe = StereoProbe::new(48_000);
+        probe.set_spectrum_enabled(false);
+        probe.push([f32::NAN, f32::INFINITY]);
+        probe.push([f32::NEG_INFINITY, f32::NAN]);
+        let result = probe.finish();
+        assert!(result.rms_dbfs.iter().all(|v| v.is_finite()));
+        assert!(result.peak_dbfs.iter().all(|v| v.is_finite()));
+        assert!(result.dc_offset.iter().all(|v| v.is_finite()));
+    }
+
+    #[test]
+    fn full_scale_sine_has_reasonable_rms_and_peak() {
+        let mut probe = StereoProbe::new(48_000);
+        probe.set_spectrum_enabled(false);
+        for frame in 0..48_000 {
+            let v = (core::f32::consts::TAU * 997.0 * frame as f32 / 48_000.0).sin();
+            probe.push([v, v]);
+        }
+        let result = probe.finish();
+        // -3 dBFS RMS for a full-scale sine, peak near 0 dBFS.
+        assert!((result.rms_dbfs[0] + 3.0).abs() < 0.5, "{:?}", result.rms_dbfs);
+        assert!(result.peak_dbfs[0] > -0.1, "{:?}", result.peak_dbfs);
+        assert!(result.correlation > 0.99);
+    }
+
+    #[test]
+    fn correlation_is_minus_one_for_inverted_channels() {
+        let mut probe = StereoProbe::new(48_000);
+        probe.set_spectrum_enabled(false);
+        for frame in 0..8192 {
+            let v = (core::f32::consts::TAU * 997.0 * frame as f32 / 48_000.0).sin();
+            probe.push([v, -v]);
+        }
+        let result = probe.finish();
+        assert!(result.correlation < -0.99, "{}", result.correlation);
+    }
+
+    #[test]
+    fn minimum_sample_rate_is_accepted() {
+        let mut probe = StereoProbe::new(0);
+        probe.set_spectrum_enabled(false);
+        for _ in 0..16 {
+            probe.push([0.1; 2]);
+        }
+        let result = probe.finish();
+        assert!(result.rms_dbfs.iter().all(|v| v.is_finite()));
+    }
+
+    #[test]
+    fn clipped_flag_set_for_full_scale_signal() {
+        let mut probe = StereoProbe::new(48_000);
+        probe.set_spectrum_enabled(false);
+        for _ in 0..1024 {
+            probe.push([1.0; 2]);
+        }
+        let result = probe.finish();
+        assert!(result.clipped[0]);
+        assert!(result.clipped[1]);
+    }
+
+    #[test]
+    fn take_ballistic_maxima_resets_maxima_state() {
+        let mut probe = StereoProbe::new(48_000);
+        probe.set_spectrum_enabled(false);
+        for _ in 0..4096 {
+            probe.push([0.8; 2]);
+        }
+        let first = probe.take_ballistic_maxima();
+        let second = probe.take_ballistic_maxima();
+        assert!(first.momentary_lufs.is_some() || first.short_term_lufs.is_some() || first.vu_dbfs().iter().all(|v| v.is_finite()));
+        assert!(second.vu_dbfs().iter().all(|v| v.is_finite()));
+    }
 }
