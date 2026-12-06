@@ -1020,6 +1020,8 @@ impl KitFile {
 struct EchoParamsDef {
     echo_mix: f32,
     space_mix: f32,
+    #[serde(default = "default_space_level")]
+    space_level: f32,
     time: f32,
     #[serde(with = "EchoSyncDef")]
     sync: echo::Sync,
@@ -1033,6 +1035,8 @@ struct EchoParamsDef {
     esp: esp::Mode,
     limit_64k: bool,
 }
+
+fn default_space_level() -> f32 { echo::Params::default().space_level }
 
 #[derive(Serialize, Deserialize)]
 #[serde(remote = "echo::Sync", rename_all = "snake_case")]

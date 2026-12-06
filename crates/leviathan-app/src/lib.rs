@@ -2973,6 +2973,7 @@ impl eframe::App for LeviathanApp {
                 mixer_eq: self.instruments.mixer_eq,
                 mixer_drive: self.instruments.mixer_drive,
                 master_send: self.master_send,
+                space_level: self.instruments.echo.space_level,
                 bender_params: self.bender_params,
                 optical: self.instruments.optical_reader,
                 visual_z: live_uniforms.z_norm,

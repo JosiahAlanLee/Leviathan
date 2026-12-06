@@ -5,7 +5,7 @@ use leviathan_core::control::{
 use leviathan_core::{Pattern, NUM_LANES};
 use leviathan_dsp::control::{
     INSERT_DEPTH, INSERT_MIX, INSERT_RATE, INSERT_TONE, MASTER_BEND_DECAY, MASTER_BEND_FEEDBACK,
-    MASTER_BEND_FREEZE, MASTER_BEND_SHIFT, MASTER_DELAY_SEND, MIXER_DELAY_SEND, MIXER_FX_SEND,
+    MASTER_BEND_FREEZE, MASTER_BEND_SHIFT, MASTER_DELAY_SEND, MASTER_SPACE_LEVEL, MIXER_DELAY_SEND, MIXER_FX_SEND,
     MIXER_LEVEL, MIXER_PAN, OPTICAL_GAIN, OPTICAL_SCAN_HZ, OPTICAL_SLIT_SPREAD, OPTICAL_SLIT_X,
     OPTICAL_THRESHOLD, OPTICAL_TONE_HZ, PERFORMANCE_MORPH, VOICE_MACRO_BASE,
 };
@@ -124,6 +124,7 @@ impl ControlGroup {
                 (MASTER_BEND_FEEDBACK, "BEND Feedback"),
                 (MASTER_BEND_DECAY, "BEND Decay"),
                 (MASTER_BEND_FREEZE, "BEND Freeze"),
+                (MASTER_SPACE_LEVEL, "BEND Space Level"),
                 (0x850, "HPF frequency"),
                 (0x851, "HPF gain"),
                 (0x852, "Low shelf frequency"),

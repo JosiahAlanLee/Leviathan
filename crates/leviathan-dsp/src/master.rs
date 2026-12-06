@@ -131,6 +131,7 @@ pub(super) struct MasterBus {
     bender_params: BenderParams,
     echo: echo::Echo,
     echo_params: echo::Params,
+    space_level: f32,
     echo_timing: echo::Timing,
     echo_clock: echo::Clock,
     free_seconds: f32,
@@ -156,6 +157,7 @@ impl MasterBus {
             bender_params: BenderParams::default(),
             echo: echo::Echo::new(sample_rate),
             echo_params: echo::Params::default(),
+            space_level: echo::Params::default().space_level,
             echo_timing: echo::Timing::default(),
             echo_clock: echo::Clock::default(),
             free_seconds: echo::Params::default().free_seconds(),
@@ -203,6 +205,14 @@ impl MasterBus {
         }
     }
 
+    pub(super) fn base_space_level(&self) -> f32 {
+        self.echo_params.space_level
+    }
+
+    pub(super) fn set_effective_space_level(&mut self, level: f32) {
+        self.space_level = level;
+    }
+
     pub(super) fn set_echo_params(&mut self, params: echo::Params) {
         if !params.is_valid() {
             return;
@@ -222,6 +232,7 @@ impl MasterBus {
             self.echo.reset_shift();
         }
         self.echo_params = params;
+        self.space_level = params.space_level;
         self.free_seconds = params.free_seconds();
     }
 
@@ -298,13 +309,14 @@ impl MasterBus {
     ) -> ([f32; 2], [f32; 2]) {
         let mix = self.delay.mix(dry.map(finite_sample), delay_send);
         let params = self.echo_params;
+        let space_gain = params.space_mix * self.space_level;
         if params.sync == echo::Sync::ByteBus {
             self.echo_clock.step(cv, self.rate);
         }
         self.echo_timing = self.echo_clock.timing(params, self.free_seconds, self.bpm, self.rate);
         let wet = if params.echo_mix == 0.0 && self.esp.is_none() {
             let space = self.bender.process(fx_send);
-            if params.space_mix == 1.0 { space } else { space.map(|v| v * params.space_mix) }
+            if space_gain == 1.0 { space } else { space.map(|v| v * space_gain) }
         } else {
             let time = self.echo_timing.effective_seconds;
             let echo = &mut self.echo;
@@ -328,7 +340,7 @@ impl MasterBus {
                 let mut process = process;
                 process(fx_send)
             };
-            core::array::from_fn(|ch| echo[ch] * params.echo_mix * (1.0 - params.space_mix) + space[ch] * params.space_mix)
+            core::array::from_fn(|ch| echo[ch] * params.echo_mix * (1.0 - params.space_mix) + space[ch] * space_gain)
         };
         let sum = [mix[0] + wet[0], mix[1] + wet[1]];
         let sum = self.eq_processor.process(sum, self.eq, self.rate);
@@ -388,6 +400,26 @@ mod tests {
     fn render(bus: &mut MasterBus, dry: [f32; 2]) -> [f32; 2] {
         let send = bus.next_send();
         bus.process(&CvFrame::default(), dry, dry.map(|sample| sample * send), [0.0; 2], &mut []).0
+    }
+
+    #[test]
+    fn space_level_trims_the_return_after_the_tank() {
+        let returns = |level| {
+            let rate = 48_000.0;
+            let mut master = MasterBus::new(rate);
+            master.set_echo_params(echo::Params { space_level: level, ..Default::default() });
+            let mut peak = 0.0_f32;
+            for frame in 0..4096 {
+                let send = if frame < 800 { [0.2, 0.1] } else { [0.0; 2] };
+                let (_, wet) = master.process(&CvFrame::default(), [0.0; 2], [0.0; 2], send, &mut []);
+                peak = peak.max(wet[0].abs()).max(wet[1].abs());
+            }
+            peak
+        };
+        let reference = returns(1.0);
+        assert!(reference > 0.01);
+        assert_eq!(returns(0.0), 0.0);
+        assert_eq!(returns(2.0), 2.0 * reference);
     }
 
     #[test]

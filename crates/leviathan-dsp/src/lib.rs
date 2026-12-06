@@ -2132,9 +2132,15 @@ impl SynthRack {
             let target_send = control::resolve_master_send(self.master.base_send(), &cv.controls, bank, m);
             let eff_bend = control::resolve_bender_params(self.master.base_bender_params(), &cv.controls, bank, m);
             self.master.set_effective_bender_params(eff_bend);
+            self.master.set_effective_space_level(control::resolve_scalar(
+                self.master.base_space_level(),
+                leviathan_core::control::ControlTarget::Master { parameter: control::MASTER_SPACE_LEVEL },
+                &cv.controls, bank, m,
+            ));
             self.master.next_send_override(target_send)
         } else {
             self.master.set_effective_bender_params(self.master.base_bender_params());
+            self.master.set_effective_space_level(self.master.base_space_level());
             self.master.next_send()
         };
         let mut lane_dry = [[0.0; 2]; NUM_LANES];

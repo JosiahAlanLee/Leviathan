@@ -1354,15 +1354,16 @@ mod tests {
         let settings = ExportSettings { stems: true, ..ExportSettings::default() };
         let plan = RenderPlan::new(&fixture, settings).unwrap();
         write_outputs(&fixture, false, plan, &stems, &AtomicU32::new(0)).unwrap();
-        for (name, expected) in reference {
+        let actual = reference.map(|(name, _)| {
             let bytes = fs::read(stems.join(name)).unwrap();
             assert_eq!(&bytes[36..40], b"data");
             assert_eq!(bytes.len() - 44, plan.frames as usize * 4);
             let hash = bytes[44..].iter().fold(0xcbf2_9ce4_8422_2325u64, |hash, &byte| {
                 (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
             });
-            assert_eq!(hash, expected, "{name}");
-        }
+            (name, hash)
+        });
+        assert_eq!(actual, reference);
     }
 
     #[test]

@@ -29,6 +29,7 @@ pub enum Sync {
 pub struct Params {
     pub echo_mix: f32,
     pub space_mix: f32,
+    pub space_level: f32,
     pub time: f32,
     pub sync: Sync,
     pub ratio: u8,
@@ -46,6 +47,7 @@ impl Default for Params {
         Self {
             echo_mix: 0.0,
             space_mix: 1.0,
+            space_level: 1.0,
             time: 0.76,
             sync: Sync::Free,
             ratio: 5,
@@ -71,6 +73,7 @@ impl Params {
         ]
         .iter()
         .all(|v| (0.0..=1.0).contains(v))
+            && (0.0..=4.0).contains(&self.space_level)
             && (0.0..=1.10).contains(&self.feedback)
             && (-200.0..=200.0).contains(&self.shift_hz)
             && usize::from(self.ratio) < RATIOS.len()

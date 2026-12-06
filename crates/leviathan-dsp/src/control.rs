@@ -153,6 +153,7 @@ pub const PARAMETERS: &[ParameterDescriptor] = &[
     ParameterDescriptor { id: 0x821, key: "master.bend_shift", name: "BEND shift", unit: "", min: 0.0, max: 1.0, default: 0.5, update: ParameterUpdate::Continuous },
     ParameterDescriptor { id: 0x822, key: "master.bend_feedback", name: "BEND feedback", unit: "", min: 0.0, max: 1.0, default: 0.3, update: ParameterUpdate::Continuous },
     ParameterDescriptor { id: 0x823, key: "master.bend_decay", name: "BEND decay", unit: "", min: 0.0, max: 1.0, default: 0.5, update: ParameterUpdate::Continuous },
+    ParameterDescriptor { id: MASTER_SPACE_LEVEL, key: "master.space_level", name: "BEND Space level", unit: "x", min: 0.0, max: 4.0, default: 1.0, update: ParameterUpdate::Continuous },
     ParameterDescriptor { id: 0x824, key: "master.bend_freeze", name: "BEND freeze", unit: "", min: 0.0, max: 1.0, default: 0.0, update: ParameterUpdate::Continuous },
     ParameterDescriptor { id: 0x830, key: "optical.gain", name: "Optical gain", unit: "", min: 0.0, max: 1.0, default: 0.8, update: ParameterUpdate::Continuous },
     ParameterDescriptor { id: 0x831, key: "optical.scan_hz", name: "Optical scan rate", unit: "Hz", min: 20.0, max: 440.0, default: 100.0, update: ParameterUpdate::Continuous },
@@ -210,6 +211,7 @@ pub const MASTER_BEND_SHIFT: u16 = 0x821;
 pub const MASTER_BEND_FEEDBACK: u16 = 0x822;
 pub const MASTER_BEND_DECAY: u16 = 0x823;
 pub const MASTER_BEND_FREEZE: u16 = 0x824;
+pub const MASTER_SPACE_LEVEL: u16 = 0x825;
 pub const OPTICAL_GAIN: u16 = 0x830;
 pub const OPTICAL_SCAN_HZ: u16 = 0x831;
 pub const OPTICAL_TONE_HZ: u16 = 0x832;
