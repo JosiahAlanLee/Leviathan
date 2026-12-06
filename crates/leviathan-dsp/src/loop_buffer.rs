@@ -221,4 +221,258 @@ mod tests {
         buffer.resize_preserving_phase(16, 8);
         assert_eq!((buffer.length(), buffer.read_pos(), buffer.write_pos()), (8, 0, 0));
     }
+
+    #[test]
+    fn pickup_loop_capacity_clamps_sample_rate_and_defaults_non_finite() {
+        assert_eq!(pickup_loop_capacity(48_000.0), 384_000);
+        assert_eq!(pickup_loop_capacity(96_000.0), 768_000);
+        // Below the 8 kHz floor clamps up; above 192 kHz clamps down.
+        assert_eq!(pickup_loop_capacity(0.0), 64_000);
+        assert_eq!(pickup_loop_capacity(1_000.0), 64_000);
+        assert_eq!(pickup_loop_capacity(200_000.0), 1_536_000);
+        assert_eq!(pickup_loop_capacity(192_000.0), 1_536_000);
+        // Non-finite rates fall back to the 48 kHz default.
+        assert_eq!(pickup_loop_capacity(f32::NAN), 384_000);
+        assert_eq!(pickup_loop_capacity(f32::INFINITY), 384_000);
+        assert_eq!(pickup_loop_capacity(f32::NEG_INFINITY), 384_000);
+        // Huge finite rates stay clamped finite (8 s * clamped rate).
+        assert_eq!(pickup_loop_capacity(f32::MAX), 1_536_000);
+    }
+
+    #[test]
+    fn set_length_resets_heads_to_zero() {
+        let mut buffer = LoopBuffer::default();
+        let mut storage = [[0.0; 2]; 4];
+        buffer.set_length(4, 4);
+        for _ in 0..3 {
+            buffer.record(&mut storage, [0.5; 2], 1.0);
+            buffer.play(&storage);
+        }
+        assert_ne!((buffer.read_pos(), buffer.write_pos()), (0, 0));
+        buffer.set_length(4, 4);
+        assert_eq!(buffer.read_pos(), 0);
+        assert_eq!(buffer.write_pos(), 0);
+    }
+
+    #[test]
+    fn record_with_zero_length_is_noop() {
+        let mut buffer = LoopBuffer::default();
+        let mut storage = [[1.0, 2.0]; 4];
+        buffer.set_length(4, 0);
+        buffer.record(&mut storage, [9.0, 9.0], 1.0);
+        assert_eq!(storage[0], [1.0, 2.0]);
+        assert_eq!(buffer.write_pos(), 0);
+    }
+
+    #[test]
+    fn record_with_empty_storage_is_noop() {
+        let mut buffer = LoopBuffer::default();
+        let mut storage: [[f32; 2]; 0] = [];
+        buffer.set_length(4, 4);
+        buffer.record(&mut storage, [1.0, 1.0], 1.0);
+        assert_eq!(buffer.write_pos(), 0);
+    }
+
+    #[test]
+    fn play_with_empty_storage_returns_zeros() {
+        let mut buffer = LoopBuffer::default();
+        let storage: [[f32; 2]; 0] = [];
+        buffer.set_length(4, 4);
+        assert_eq!(buffer.play(&storage), [0.0, 0.0]);
+        assert_eq!(buffer.read_pos(), 0);
+    }
+
+    #[test]
+    fn record_feedback_is_clamped_to_zero_one() {
+        let mut buffer = LoopBuffer::default();
+        let mut storage = [[1.0, 0.5]; 4];
+        buffer.set_length(4, 4);
+        buffer.record(&mut storage, [2.0, 0.25], 2.5); // > 1.0 clamps to 1.0
+        assert_eq!(storage[0], [2.0, 0.25]);
+        let mut buffer = LoopBuffer::default();
+        let mut storage = [[1.0, 0.5]; 4];
+        buffer.set_length(4, 4);
+        buffer.record(&mut storage, [2.0, 0.25], -1.0); // < 0.0 clamps to 0.0
+        assert_eq!(storage[0], [1.0, 0.5]);
+    }
+
+    #[test]
+    fn record_non_finite_feedback_behaves_as_zero() {
+        let mut buffer = LoopBuffer::default();
+        let mut storage = [[1.0, 0.5]; 4];
+        buffer.set_length(4, 4);
+        buffer.record(&mut storage, [2.0, 2.0], f32::NAN);
+        assert_eq!(storage[0], [1.0, 0.5]);
+        let mut buffer = LoopBuffer::default();
+        let mut storage = [[1.0, 0.5]; 4];
+        buffer.set_length(4, 4);
+        buffer.record(&mut storage, [2.0, 2.0], f32::INFINITY);
+        assert_eq!(storage[0], [1.0, 0.5]);
+    }
+
+    #[test]
+    fn record_replaces_content_at_full_feedback() {
+        let mut buffer = LoopBuffer::default();
+        let mut storage = [[1.0, 1.0]; 4];
+        buffer.set_length(4, 4);
+        buffer.record(&mut storage, [0.25, -0.5], 1.0);
+        assert_eq!(storage[0], [0.25, -0.5]);
+    }
+
+    #[test]
+    fn record_preserves_old_content_at_zero_feedback() {
+        let mut buffer = LoopBuffer::default();
+        let mut storage = [[1.0, 2.0]; 4];
+        buffer.set_length(4, 4);
+        buffer.record(&mut storage, [9.0, 9.0], 0.0);
+        assert_eq!(storage[0], [1.0, 2.0]);
+    }
+
+    #[test]
+    fn record_with_write_out_of_bounds_wraps() {
+        let mut buffer = LoopBuffer::default();
+        let mut storage = [[0.0; 2]; 4];
+        buffer.set_length(4, 4);
+        for _ in 0..3 {
+            buffer.record(&mut storage, [0.5; 2], 1.0);
+        }
+        // write = 3; shorter storage slice of length 2 forces a wrap of 3 -> 1.
+        let mut short = [[0.0; 2]; 2];
+        buffer.record(&mut short, [1.0, 1.0], 1.0);
+        assert_eq!(short[1], [1.0, 1.0]);
+        assert_eq!(buffer.write_pos(), 0);
+    }
+
+    #[test]
+    fn play_with_read_out_of_bounds_wraps() {
+        let mut buffer = LoopBuffer::default();
+        let storage = [[1.0, 2.0], [3.0, 4.0], [5.0, 6.0], [7.0, 8.0]];
+        buffer.set_length(4, 4);
+        for _ in 0..3 {
+            buffer.play(&storage);
+        }
+        // Short storage slice of length 2: read = 3 -> wraps to 1.
+        let short = [[9.0, 9.0], [8.0, 8.0]];
+        let out = buffer.play(&short);
+        assert_eq!(out, [8.0, 8.0]);
+    }
+
+    #[test]
+    fn clear_zeroes_storage_and_resets_heads() {
+        let mut buffer = LoopBuffer::default();
+        let mut storage = [[1.0, 2.0], [3.0, 4.0], [5.0, 6.0], [7.0, 8.0]];
+        buffer.set_length(4, 4);
+        buffer.record(&mut storage, [1.0; 2], 1.0);
+        buffer.play(&storage);
+        buffer.clear(&mut storage);
+        assert!(storage.iter().all(|f| f[0] == 0.0 && f[1] == 0.0));
+        assert_eq!(buffer.read_pos(), 0);
+        assert_eq!(buffer.write_pos(), 0);
+    }
+
+    #[test]
+    fn retrigger_resets_only_playback_head() {
+        let mut buffer = LoopBuffer::default();
+        let mut storage = [[0.0; 2]; 4];
+        buffer.set_length(4, 4);
+        for _ in 0..3 {
+            buffer.play(&storage);
+            buffer.record(&mut storage, [0.5; 2], 1.0);
+        }
+        let write_before = buffer.write_pos();
+        buffer.retrigger();
+        assert_eq!(buffer.read_pos(), 0);
+        assert_eq!(buffer.write_pos(), write_before);
+    }
+
+    #[test]
+    fn begin_capture_resets_only_record_head() {
+        let mut buffer = LoopBuffer::default();
+        let mut storage = [[0.0; 2]; 4];
+        buffer.set_length(4, 4);
+        for _ in 0..3 {
+            buffer.record(&mut storage, [0.5; 2], 1.0);
+            buffer.play(&storage);
+        }
+        let read_before = buffer.read_pos();
+        buffer.begin_capture();
+        assert_eq!(buffer.write_pos(), 0);
+        assert_eq!(buffer.read_pos(), read_before);
+    }
+
+    #[test]
+    fn sync_write_to_read_aligns_heads() {
+        let mut buffer = LoopBuffer::default();
+        let mut storage = [[0.0; 2]; 4];
+        buffer.set_length(4, 4);
+        for _ in 0..3 {
+            buffer.play(&storage);
+            buffer.record(&mut storage, [0.5; 2], 1.0);
+        }
+        buffer.sync_write_to_read();
+        assert_eq!(buffer.write_pos(), buffer.read_pos());
+    }
+
+    #[test]
+    fn resize_preserving_phase_same_length_is_noop() {
+        let mut buffer = LoopBuffer::default();
+        let mut storage = [[0.0; 2]; 4];
+        buffer.set_length(4, 4);
+        for _ in 0..2 {
+            buffer.play(&storage);
+            buffer.record(&mut storage, [0.5; 2], 1.0);
+        }
+        let (read, write) = (buffer.read_pos(), buffer.write_pos());
+        buffer.resize_preserving_phase(4, 4);
+        assert_eq!((buffer.read_pos(), buffer.write_pos()), (read, write));
+    }
+
+    #[test]
+    fn resize_preserving_phase_keeps_heads_in_bounds() {
+        let mut buffer = LoopBuffer::default();
+        let mut storage = [[0.0; 2]; 16];
+        buffer.set_length(16, 8);
+        for _ in 0..5 {
+            buffer.play(&storage);
+            buffer.record(&mut storage, [0.5; 2], 1.0);
+        }
+        buffer.resize_preserving_phase(16, 1);
+        assert_eq!(buffer.length(), 1);
+        assert!(buffer.read_pos() < 1);
+        assert!(buffer.write_pos() < 1);
+        buffer.resize_preserving_phase(16, 16);
+        assert_eq!(buffer.length(), 16);
+        assert!(buffer.read_pos() < 16);
+        assert!(buffer.write_pos() < 16);
+    }
+
+    #[test]
+    fn determinism_same_sequence_produces_same_storage() {
+        let run = || {
+            let mut buffer = LoopBuffer::default();
+            let mut storage = [[0.0; 2]; 8];
+            buffer.set_length(8, 8);
+            for i in 0..10 {
+                buffer.record(&mut storage, [i as f32 * 0.5, -i as f32 * 0.25], 0.75);
+                buffer.play(&storage);
+            }
+            storage
+        };
+        let a = run();
+        let b = run();
+        assert_eq!(a, b);
+    }
+
+    #[test]
+    fn play_advances_read_head_and_wraps() {
+        let mut buffer = LoopBuffer::default();
+        let storage = [[0.0; 2]; 4];
+        buffer.set_length(4, 4);
+        for _ in 0..4 {
+            buffer.play(&storage);
+        }
+        assert_eq!(buffer.read_pos(), 0);
+        buffer.play(&storage);
+        assert_eq!(buffer.read_pos(), 1);
+    }
 }
