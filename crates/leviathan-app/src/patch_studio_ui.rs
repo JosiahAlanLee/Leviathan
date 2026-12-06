@@ -732,6 +732,16 @@ pub enum StoredModule {
         #[serde(default)]
         params: StoredDelay,
     },
+    Esq1Voice {
+        #[serde(default)]
+        patch: crate::esq1_ui::StoredPatch,
+        #[serde(default)]
+        wave_scan_mode: bool,
+        #[serde(default)]
+        bytebus_modes: bool,
+        #[serde(default)]
+        performance: [f32; 3],
+    },
     PickupLooper {
         feedback: f32,
         beats: f32,
@@ -1183,6 +1193,9 @@ impl From<PatchModule> for StoredModule {
                 params: params.into(),
             },
             PatchModule::Delay { params } => Self::Delay { params: params.into() },
+            PatchModule::Esq1Voice { patch, wave_scan_mode, bytebus_modes, performance } => Self::Esq1Voice {
+                patch: patch.into(), wave_scan_mode, bytebus_modes, performance,
+            },
             PatchModule::PickupLooper {
                 feedback,
                 beats,
@@ -1620,6 +1633,9 @@ impl From<StoredModule> for PatchModule {
                 params: params.into(),
             },
             StoredModule::Delay { params } => Self::Delay { params: params.into() },
+            StoredModule::Esq1Voice { patch, wave_scan_mode, bytebus_modes, performance } => Self::Esq1Voice {
+                patch: patch.patch(), wave_scan_mode, bytebus_modes, performance,
+            },
             StoredModule::PickupLooper {
                 feedback,
                 beats,
@@ -2790,6 +2806,13 @@ impl PatchStudioUi {
             });
 
             ui.menu_button("+ Synths & Capture", |ui| {
+                if ui.button("ESQ-1 · 8-voice hybrid").clicked() {
+                    actions.graph_changed |= self.add_module(PatchModule::Esq1Voice {
+                        patch: Default::default(), wave_scan_mode: false,
+                        bytebus_modes: false, performance: [0.0; 3],
+                    });
+                    ui.close_menu();
+                }
                 ui.menu_button("Leviathan Droid Graph", |ui| {
                     for source in droid_graph::Source::ALL {
                         if ui.button(source.label()).clicked() {
@@ -3866,6 +3889,15 @@ impl PatchStudioUi {
             PatchModule::AquiferSwarm { params } => {
                 paint_mini_swarm_oled(painter, rect, params, swarm_snapshot, time_secs);
             }
+            PatchModule::Esq1Voice { patch, .. } => {
+                painter.text(
+                    egui::pos2(rect.left() + 7.0, rect.center().y),
+                    egui::Align2::LEFT_CENTER,
+                    format!("8 voices · {}", leviathan_dsp::esq1::WaveId::from_u8(patch.oscs[0].wave).label()),
+                    egui::FontId::monospace(9.0),
+                    crate::ui_style::ACCENT_CYAN,
+                );
+            }
             PatchModule::DroidGraph { params } => {
                 painter.text(
                     egui::pos2(rect.left() + 7.0, rect.center().y),
@@ -4508,6 +4540,11 @@ impl PatchStudioUi {
             }
             PatchModule::BeaterImpulse { .. } => {
                 ui.small("Drum Out and Click Spike are mono on both channels. Vel / Idx controls both strike velocity and algebra index.");
+            }
+            PatchModule::Esq1Voice { .. } => {
+                ui.small("Eight rotating voices; up to two ESQ-1 nodes per patch. V/Oct: 0 V = C4. A gate opens the voice; its falling edge begins release.");
+                ui.small("Ext Audio averages (L+R)/2 before the active voice filter and envelope. For external filtering, hold Gate and disable DCA1–3. Stereo follows patch pan; Raw DOC is mono on both channels. Env2 CV is bipolar ±5 V.");
+                ui.small("Procedural waves and an inspired filter model; hardware parity has not been established.");
             }
             PatchModule::DroidGraph { .. } => {
                 ui.small("Gate holds the voice; tracker note events retrigger even while Gate stays high. Audio is mono on both channels; Envelope is 0–10 V.");
@@ -5387,6 +5424,13 @@ impl PatchStudioUi {
                     changed = true;
                 }
             }
+            PatchModule::Esq1Voice { patch, wave_scan_mode, bytebus_modes, performance } => {
+                changed |= ui.checkbox(wave_scan_mode, "Sync / Wave input scans OSC1 waves").changed();
+                changed |= ui.checkbox(bytebus_modes, "ByteBus B6 controls Sync; B7 controls AM").changed();
+                ui.small("With wave scan off, the input offsets OSC2 pitch. ByteBus always feeds the XCtrl modulation source.");
+                changed |= crate::esq1_ui::performance_editor(ui, performance);
+                changed |= crate::esq1_ui::patch_editor(ui, patch);
+            }
             PatchModule::DroidGraph { params } => {
                 ui.horizontal_wrapped(|ui| {
                     egui::ComboBox::from_id_salt(("droid_source", def.id))
@@ -5679,6 +5723,47 @@ impl PatchStudioUi {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn esq1_nodes_round_trip_complete_patches_and_reject_invalid_settings() {
+        for preset in leviathan_dsp::esq1::Esq1Preset::ALL {
+            let module = PatchModule::Esq1Voice {
+                patch: preset.patch(), wave_scan_mode: true,
+                bytebus_modes: true, performance: [0.25, 0.5, 0.75],
+            };
+            let mut studio = PatchStudioUi::default();
+            assert!(studio.add_module(module));
+            let settings = studio.snapshot();
+            assert!(settings.is_valid());
+            let json = serde_json::to_vec(&settings).unwrap();
+            let loaded: PatchSettings = serde_json::from_slice(&json).unwrap();
+            assert_eq!(loaded, settings);
+            assert_eq!(loaded.to_graph().nodes[0].module, module);
+            let mut invalid: serde_json::Value = serde_json::from_slice(&json).unwrap();
+            invalid["nodes"][0]["module"]["patch"]["oscs"][1]["wave"] = 32.into();
+            let invalid: PatchSettings = serde_json::from_value(invalid).unwrap();
+            assert!(!invalid.is_valid());
+        }
+        let stored: StoredModule = serde_json::from_str(r#"{"type":"esq1_voice"}"#).unwrap();
+        assert_eq!(PatchModule::from(stored), PatchModule::Esq1Voice {
+            patch: Default::default(), wave_scan_mode: false,
+            bytebus_modes: false, performance: [0.0; 3],
+        });
+    }
+
+    #[test]
+    fn esq1_ui_rejects_a_third_node_without_invalidating_existing_patch() {
+        let mut studio = PatchStudioUi::default();
+        let module = PatchModule::Esq1Voice {
+            patch: Default::default(), wave_scan_mode: false,
+            bytebus_modes: false, performance: [0.0; 3],
+        };
+        assert!(studio.add_module(module));
+        assert!(studio.add_module(module));
+        assert!(!studio.add_module(module));
+        assert_eq!(studio.graph.node_count, 2);
+        assert!(studio.snapshot().is_valid());
+    }
 
     #[test]
     fn droid_graph_json_preserves_every_source_shaper_filter_and_parameter() {

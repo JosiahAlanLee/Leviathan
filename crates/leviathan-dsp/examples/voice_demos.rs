@@ -27,7 +27,7 @@ const HAT: f32 = 0.90;
 
 /// Lane level that brings each machine's default patch to about the same RMS
 /// (from `voice_survey`), so the mix numbers below are musical balances.
-/// Droid voices use an authored demo trim until their survey is calibrated.
+/// Droid and ESQ voices use an authored demo trim until their survey is calibrated.
 fn trim(machine: MachineKind) -> f32 {
     let rms_db = match machine {
         KickDrum => -18.9,
@@ -59,7 +59,7 @@ fn trim(machine: MachineKind) -> f32 {
         // change to the instrument's normal lane level.
         DroidFoldedPhase | DroidFm | DroidInharmonic | DroidPhaseFeedback
         | DroidResonator | DroidCoupledPhase | DroidNeural | DroidRecurrent
-        | DroidGranular | DroidImprint => return 0.125,
+        | DroidGranular | DroidImprint | Esq1Hybrid => return 0.125,
     };
     10f32.powf((-29.0 - rms_db) / 20.0)
 }
@@ -152,6 +152,7 @@ fn tour(e: usize) -> (Pattern, Scene) {
         DroidRecurrent => (2, 7), // Latent control against recurrent depth.
         DroidGranular => (0, 1), // Memory lookback against grain length.
         DroidImprint => (0, 1), // Analysis-window lookback against harmonic tilt.
+        Esq1Hybrid => (0, 4), // Filter cutoff against sync/AM depth.
     };
     let drum = matches!(machine, KickDrum | ElectroPerc | NoiseWash | AnalogDrum | FmPercussion);
     let mut p = empty();

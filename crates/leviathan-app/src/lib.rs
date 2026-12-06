@@ -20,6 +20,7 @@ mod ans_ui;
 mod swarm_ui;
 mod patch_host;
 mod droid_memory_host;
+mod esq1_ui;
 mod dual_av_osc_ui;
 mod eq_file;
 mod drive_file;
@@ -309,6 +310,7 @@ struct LeviathanApp {
     perc_ui: perc_ui::PercUi,
     patch_studio_ui: patch_studio_ui::PatchStudioUi,
     droid_memory_ui: droid_memory_host::MemoryUi,
+    esq1_ui: esq1_ui::Esq1Ui,
     droid_memory_seconds: [f32; NUM_LANES],
     morph_ui: morph_ui::MorphUiState,
     control_lanes_ui: control_lanes_ui::ControlLanesUiState,
@@ -496,6 +498,7 @@ impl LeviathanApp {
             perc_ui: perc_ui::PercUi::default(),
             patch_studio_ui: patch_studio_ui::PatchStudioUi::default(),
             droid_memory_ui: droid_memory_host::MemoryUi::default(),
+            esq1_ui: esq1_ui::Esq1Ui::default(),
             droid_memory_seconds: [0.0; NUM_LANES],
             morph_ui: morph_ui::MorphUiState::default(),
             control_lanes_ui: control_lanes_ui::ControlLanesUiState::default(),
@@ -1093,6 +1096,9 @@ impl LeviathanApp {
             let lock = &self.patterns[pattern].lanes[lane][row].lock;
             MachineKind::from_patch_and_lock(patch, lock)
         };
+        if machine == MachineKind::Esq1Hybrid {
+            self.esq1_ui.button(ui, &self.instruments.esq1);
+        }
         if machine == MachineKind::FourOpFm {
             self.opm_ui.button(ui,lane,&self.instruments.opm);
             if self.instruments.opm.opz(lane) { ui.small("Native OPZ / TX81Z · register patch owns the sound; legacy FM macro locks are inactive."); }
@@ -2206,6 +2212,7 @@ impl LeviathanApp {
         self.jungle_ui.reset();
         self.splice_ui.reset();
         self.droid_memory_ui.reset();
+        self.esq1_ui.reset();
         self.droid_memory_seconds = [0.0; NUM_LANES];
         self.perc_ui.reset();
         self.rack_panel.status = "";
@@ -2418,6 +2425,28 @@ impl eframe::App for LeviathanApp {
         let now = ctx.input(|input| input.time);
         self.master_meters.update(peaks, now);
 
+        // Reserve Space before any toolbar can turn it into a focused-button
+        // click. Buttons may keep focus after a dialog closes; text entry and
+        // menus retain their own keyboard handling.
+        let focused = ctx.memory(|memory| memory.focused());
+        let text_has_focus = focused.is_some_and(|id| egui::TextEdit::load_state(ctx, id).is_some());
+        let button_has_focus = focused.and_then(|id| ctx.read_response(id)).is_some_and(|response| {
+            response.sense.senses_click() && !response.sense.senses_drag()
+        });
+        if ctx.viewport_id() == egui::ViewportId::ROOT
+            && ctx.input(|input| input.focused)
+            && !self.editor_input_blocked(ctx)
+            && ctx.memory(|memory| memory.top_modal_layer().is_none())
+            && !text_has_focus
+            && (tracker_focus::owns_keyboard(ctx) || button_has_focus)
+        {
+            match TransportShortcut::read(ctx) {
+                Some(TransportShortcut::Toggle) => self.toggle_playing(),
+                Some(TransportShortcut::FromCursor) => self.play_from_cursor(),
+                None => {}
+            }
+        }
+
         let (file, audio_status_open_unused) = egui::TopBottomPanel::top("master_bar")
             .frame(ui_style::panel_frame())
             .show(ctx, |ui| {
@@ -2584,11 +2613,6 @@ impl eframe::App for LeviathanApp {
                 self.deck = Deck::Grid;
             }
             tracker_keys::apply_lane_mix_shortcuts(ctx, &mut self.lane_mix);
-            match TransportShortcut::read(ctx) {
-                Some(TransportShortcut::Toggle) => self.toggle_playing(),
-                Some(TransportShortcut::FromCursor) => self.play_from_cursor(),
-                None => {}
-            }
         }
 
         if editor_has_keys {
@@ -3317,6 +3341,9 @@ impl eframe::App for LeviathanApp {
         }
         if !modal_open && self.jungle_ui.draw(ctx, &mut self.instruments.jungle) {
             self.send_audio(AudioCommand::SetJungle(self.instruments.jungle));
+        }
+        if !modal_open && self.esq1_ui.draw(ctx, &mut self.instruments.esq1) {
+            self.send_audio(AudioCommand::SetEsq1(self.instruments.esq1));
         }
         if !modal_open && self.opm_ui.draw(ctx, &mut self.instruments.opm) {
             self.send_audio(AudioCommand::SetOpm(self.instruments.opm));
@@ -4805,6 +4832,49 @@ mod tests {
             assert!(output.shapes.iter().any(|shape| matches!(&shape.shape,
                 egui::Shape::Text(text) if text.galley.text() == label
                     && shape.clip_rect.contains_rect(text.visual_bounding_rect()))), "Missing {label}");
+        }
+    }
+
+    #[test]
+    fn transport_space_does_not_activate_a_focused_transpose_button() {
+        for passes in [1, 2] {
+            let ctx = egui::Context::default();
+            ctx.options_mut(|options| options.max_passes = std::num::NonZeroUsize::new(passes).unwrap());
+            let mut app = offline_app(&ctx);
+            app.deck = Deck::Grid;
+            app.patterns[0] = Pattern::default();
+            app.patterns[0].lanes[0][0] = NoteCell { active: true, midi: 60, ..NoteCell::default() };
+            app.cursor.select(0, 0, SubColumn::Note, false);
+            click_text(&ctx, &mut app, "+1");
+            assert_eq!(app.patterns[0].lanes[0][0].midi, 61);
+            let transpose = ctx.interaction_snapshot(|interaction| interaction.clicked)
+                .expect("the real transpose button was clicked");
+            ctx.memory_mut(|memory| memory.request_focus(transpose));
+            frame(&ctx, &mut app, Vec::new());
+            assert!(ctx.memory(|memory| memory.has_focus(transpose)));
+            let notes = app.patterns[0].lanes;
+            let undo = app.histories[0].undo_len();
+
+            for (modifiers, playing) in [
+                (Modifiers::NONE, true),
+                (Modifiers::NONE, false),
+                (Modifiers::SHIFT, true),
+                (Modifiers::NONE, false),
+            ] {
+                frame(&ctx, &mut app, tap(Key::Space, modifiers));
+                assert_eq!(app.playing, playing, "passes={passes}, modifiers={modifiers:?}");
+                assert_eq!(app.patterns[0].lanes, notes, "Space must not transpose notes");
+                assert_eq!(app.histories[0].undo_len(), undo);
+            }
+
+            click_text(&ctx, &mut app, "132.0");
+            let text = ctx.memory(|memory| memory.focused()).expect("BPM text edit has focus");
+            assert!(egui::TextEdit::load_state(&ctx, text).is_some());
+            for modifiers in [Modifiers::NONE, Modifiers::SHIFT] {
+                frame(&ctx, &mut app, tap(Key::Space, modifiers));
+                assert!(!app.playing, "numeric text entry keeps Space");
+                assert_eq!(app.patterns[0].lanes, notes);
+            }
         }
     }
 

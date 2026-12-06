@@ -307,6 +307,7 @@ fn render_observed(
     rack.set_alias_grit_lanes(project.instruments.oversample.grit_lanes());
     project.instruments.cz.apply(&mut rack);
     project.instruments.opm.apply(&mut rack);
+    project.instruments.esq1.apply(&mut rack);
     project.instruments.jungle.apply(&mut rack);
     project.instruments.splice.apply(&mut rack);
     project.instruments.perc.apply(&mut rack);

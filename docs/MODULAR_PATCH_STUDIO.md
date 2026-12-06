@@ -66,11 +66,15 @@ explicit processor choices, described in their inspectors:
 - Bessel Membrane explicitly outputs its center pickup on the left and rim pickup
   on the right. Its separate Center/Rim outputs are dual mono; the Excite input
   averages `(L+R)/2`. Beater audio and its separate transient output are dual mono.
+- ESQ-1 Hybrid averages Ext Audio to mono inside its gated filter/DCA/pan path;
+  its Raw DOC tap is dual mono, while its Stereo output preserves the authored
+  pan. Each node has an independent full patch and eight rotating voices, with
+  at most two nodes per graph. [ESQ-1 ports, controls and limits](ESQ1.md).
 
 Pitch, gate, gate-retrigger and lane ByteBus overrides are applied one sample after
 the graph produces them. A gate override owns its retrigger events, so the original
 destination lane's pattern cannot create unrelated attacks. Direct tracker gate
-connections preserve held-note retriggers for K2000 and PVX instruments.
+connections preserve held-note retriggers for K2000, PVX and ESQ-1 instruments.
 
 Every compiler-marked feedback cable reads the previous graph frame. Stable node
 IDs determine execution tie-breaking and state ownership; moving a node in the

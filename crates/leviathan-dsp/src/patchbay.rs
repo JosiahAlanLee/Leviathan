@@ -38,6 +38,9 @@ pub const MAX_SWARM_SLOTS: usize = 2;
 pub const MAX_PICKUP_SLOTS: usize = 2;
 /// Independent stereo delay lines, including bypassed nodes.
 pub const MAX_DELAY_SLOTS: usize = 4;
+/// Two independent eight-voice ESQ-1-inspired engines, owned by the patch host.
+/// Bypassed nodes retain their slots so admission never depends on bypass state.
+pub const MAX_ESQ1_SLOTS: usize = 2;
 /// Bounded editor coordinates keep saved layouts renderable on every host.
 pub const MAX_PATCH_POSITION: f32 = 1_000_000.0;
 /// Maximum frames recorded by `OtisCapture` on the host before slot commit (`8` beats at 120 BPM @ 48k = 192,000 frames).
@@ -365,6 +368,16 @@ pub enum PatchModule {
     DroidGraph {
         params: crate::droid_graph::Params,
     },
+    /// ESQ-1-inspired polyphonic voice. External stereo audio is averaged to
+    /// mono before the voice filter; the result uses the patch's stereo pan.
+    Esq1Voice {
+        patch: crate::esq1::Esq1Patch,
+        wave_scan_mode: bool,
+        /// Opt in to ByteBus B6/B7 overriding authored Sync/AM flags.
+        bytebus_modes: bool,
+        /// Saved Wheel, Pedal and Pressure sources, each in 0..=1.
+        performance: [f32; 3],
+    },
     /// Synced, overdub-capable loop: records the audio on its input for a
     /// fixed number of beats, then plays and layers it. The loop buffer is
     /// caller-owned; the node keeps only the read/write heads.
@@ -389,6 +402,9 @@ impl PatchModule {
         match *self {
             Self::Probe { .. } => true,
             Self::Drive { params } => params.is_valid(),
+            Self::Esq1Voice { patch, performance, .. } => {
+                patch.is_valid() && performance.iter().all(|&value| unit(value))
+            },
             Self::Vca { gain_db, .. } => (-60.0..=24.0).contains(&gain_db),
             Self::Mixer { levels, pans } => {
                 levels.into_iter().all(unit) && pans.into_iter().all(|pan| (-1.0..=1.0).contains(&pan))
@@ -622,6 +638,7 @@ impl PatchModule {
             Self::K2600Kb3 { .. } => "KB3",
             Self::AquiferSwarm { .. } => "SWARM",
             Self::DroidGraph { .. } => "DROID",
+            Self::Esq1Voice { .. } => "ESQ1",
             Self::PickupLooper { .. } => "LOOP",
             Self::Delay { .. } => "DELAY",
         }
@@ -664,6 +681,7 @@ impl PatchModule {
             Self::K2600Kb3 { .. } => "K2600 KB3 Tonewheel Organ",
             Self::AquiferSwarm { .. } => "3D Aquifer Pulsar Swarm + Probes",
             Self::DroidGraph { .. } => "Leviathan Droid Graph Synth",
+            Self::Esq1Voice { .. } => "ESQ-1 Hybrid Synth",
             Self::PickupLooper { .. } => "Pickup Looper",
             Self::Delay { .. } => "Delay",
         }
@@ -881,6 +899,14 @@ impl PatchModule {
                 ("Reset", SignalKind::Gate),
             ],
             Self::Delay { .. } => &[("In", SignalKind::Audio), ("Send CV", SignalKind::Cv)],
+            Self::Esq1Voice { .. } => &[
+                ("Ext Audio", SignalKind::Audio),
+                ("Gate", SignalKind::Gate),
+                ("V/Oct", SignalKind::Cv),
+                ("Cutoff CV", SignalKind::Cv),
+                ("Sync / Wave", SignalKind::Cv),
+                ("ByteBus", SignalKind::ByteBus),
+            ],
             Self::PickupLooper { .. } => &[
                 ("In", SignalKind::Audio),
                 ("Record", SignalKind::Gate),
@@ -1004,6 +1030,11 @@ impl PatchModule {
             Self::DroidGraph { .. } => &[
                 ("Audio", SignalKind::Audio),
                 ("Envelope", SignalKind::Cv),
+            ],
+            Self::Esq1Voice { .. } => &[
+                ("Stereo", SignalKind::Audio),
+                ("Raw DOC", SignalKind::Audio),
+                ("Env2 CV", SignalKind::Cv),
             ],
             Self::PickupLooper { .. } => &[("Loop Out", SignalKind::Audio)],
             Self::Delay { .. } => &[("Out", SignalKind::Audio)],
@@ -1206,6 +1237,7 @@ impl PatchGraph {
             (6, MAX_KB3_SLOTS),
             (7, MAX_SWARM_SLOTS),
             (8, MAX_PICKUP_SLOTS),
+            (9, MAX_ESQ1_SLOTS),
         ] {
             let count = self.nodes[..n]
                 .iter()
@@ -1218,7 +1250,8 @@ impl PatchGraph {
                     5 => matches!(node.module, PatchModule::MurzinAns { .. }),
                     6 => matches!(node.module, PatchModule::K2600Kb3 { .. }),
                     7 => matches!(node.module, PatchModule::AquiferSwarm { .. }),
-                    _ => matches!(node.module, PatchModule::PickupLooper { .. }),
+                    8 => matches!(node.module, PatchModule::PickupLooper { .. }),
+                    _ => matches!(node.module, PatchModule::Esq1Voice { .. }),
                 })
                 .count();
             if count > limit {
@@ -2182,6 +2215,51 @@ impl PatchGraph {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn esq1_nodes_validate_registers_ports_and_bounded_pool_capacity() {
+        let patch = crate::esq1::Esq1Patch::default();
+        let module = |patch, performance| PatchModule::Esq1Voice {
+            patch, performance, wave_scan_mode: false, bytebus_modes: false,
+        };
+        let voice = module(patch, [0.0; 3]);
+        assert!(voice.valid_parameters());
+        assert_eq!(voice.input_ports(), &[
+            ("Ext Audio", SignalKind::Audio), ("Gate", SignalKind::Gate),
+            ("V/Oct", SignalKind::Cv), ("Cutoff CV", SignalKind::Cv),
+            ("Sync / Wave", SignalKind::Cv), ("ByteBus", SignalKind::ByteBus),
+        ]);
+        assert_eq!(voice.output_ports(), &[
+            ("Stereo", SignalKind::Audio), ("Raw DOC", SignalKind::Audio),
+            ("Env2 CV", SignalKind::Cv),
+        ]);
+        let mut graph = PatchGraph::default();
+        for i in 0..=MAX_ESQ1_SLOTS {
+            graph.nodes[i].id = 41 + i as u16;
+            graph.nodes[i].module = voice;
+        }
+        graph.node_count = MAX_ESQ1_SLOTS as u8;
+        assert!(graph.compile());
+        graph.node_count += 1;
+        assert!(!graph.compile());
+        assert_eq!(graph.compile_error, Some(GraphError::ProcessorCapacity));
+        graph.nodes[MAX_ESQ1_SLOTS].bypassed = true;
+        assert!(!graph.compile(), "bypassed ESQ-1 nodes still reserve their pool slot");
+        assert_eq!(graph.compile_error, Some(GraphError::ProcessorCapacity));
+        graph.node_count = 1;
+        for performance in [[f32::NAN, 0.0, 0.0], [0.0, -0.1, 0.0], [0.0, 0.0, 1.01]] {
+            graph.nodes[0].module = module(patch, performance);
+            assert!(!graph.compile());
+            assert_eq!(graph.compile_error, Some(GraphError::Parameter));
+        }
+        let mut invalid = patch;
+        invalid.oscs[0].wave = 32;
+        graph.nodes[0].module = module(invalid, [0.0; 3]);
+        assert!(!graph.compile());
+        assert_eq!(graph.compile_error, Some(GraphError::Parameter));
+        graph.nodes[0].module = module(patch, [1.0; 3]);
+        assert!(graph.compile());
+    }
 
     #[test]
     fn droid_graph_validates_saved_ranges_and_exposes_ten_inputs() {

@@ -6,6 +6,7 @@ use crate::bessel_membrane::MembraneVoice;
 use crate::dual_av_osc::{DualAvOsc, DualAvOscInputs};
 use crate::murzin_ans::{AnsInputs, MurzinAnsVoice};
 use crate::aquifer_swarm::{AquiferInputs, AquiferSwarmVoice};
+use crate::esq1::{Esq1PolySynth, MODE_AM, MODE_SYNC};
 use crate::bytebus_lab::{
     byte_from_bipolar, byte_to_bipolar, byte_to_volts, eval_lookup, eval_lookup2, eval_switch,
     AdapterNode, BusSignal, ConverterNode, Counter2Node, CounterNode, FanNode, LatticeNode,
@@ -138,7 +139,7 @@ fn trigger_port(module: PatchModule) -> Option<u8> {
     match module {
         PatchModule::K2000Vast { .. } | PatchModule::PvxVoice { .. }
         | PatchModule::BesselMembrane { .. } | PatchModule::K2600Kb3 { .. }
-        | PatchModule::DroidGraph { .. } => Some(1),
+        | PatchModule::DroidGraph { .. } | PatchModule::Esq1Voice { .. } => Some(1),
         PatchModule::BeaterImpulse { .. } => Some(0),
         PatchModule::PickupLooper { .. } => Some(2),
         _ => None,
@@ -455,6 +456,7 @@ pub struct PatchState {
     swarm_owner: [Option<u16>; MAX_SWARM_SLOTS],
     pickup_owner: [Option<u16>; MAX_PICKUP_SLOTS],
     delay_owner: [Option<u16>; MAX_DELAY_SLOTS],
+    esq1_owner: [Option<u16>; MAX_ESQ1_SLOTS],
     k2000_pool: [K2000SlotState; MAX_K2000_SLOTS],
     crt_pool: [CrtSpeaker; MAX_CRT_SLOTS],
     membrane_pool: [MembraneVoice; MAX_MEMBRANE_SLOTS],
@@ -464,6 +466,7 @@ pub struct PatchState {
     pickup_pool: [PickupSlotState; MAX_PICKUP_SLOTS],
     delay_pool: [DelayState; MAX_DELAY_SLOTS],
     delay_epoch: u64,
+    esq1_pool: [Esq1PolySynth; MAX_ESQ1_SLOTS],
 }
 
 fn reconcile_owners<const N: usize>(
@@ -552,6 +555,7 @@ impl PatchState {
             swarm_owner: [None; MAX_SWARM_SLOTS],
             pickup_owner: [None; MAX_PICKUP_SLOTS],
             delay_owner: [None; MAX_DELAY_SLOTS],
+            esq1_owner: [None; MAX_ESQ1_SLOTS],
             k2000_pool: core::array::from_fn(|_| K2000SlotState::new(rate)),
             crt_pool: core::array::from_fn(|_| CrtSpeaker::default()),
             membrane_pool: core::array::from_fn(|_| MembraneVoice::default()),
@@ -561,6 +565,7 @@ impl PatchState {
             pickup_pool: core::array::from_fn(|_| PickupSlotState::default()),
             delay_pool: core::array::from_fn(|_| DelayState::default()),
             delay_epoch: 0,
+            esq1_pool: core::array::from_fn(|_| Esq1PolySynth::default()),
         }
     }
     pub fn graph(&self) -> &PatchGraph {
@@ -592,6 +597,7 @@ impl PatchState {
             self.swarm_owner = [None; MAX_SWARM_SLOTS];
             self.pickup_owner = [None; MAX_PICKUP_SLOTS];
             self.delay_owner = [None; MAX_DELAY_SLOTS];
+            self.esq1_owner = [None; MAX_ESQ1_SLOTS];
             self.reset_transport(rows);
             return Ok(());
         }
@@ -769,6 +775,20 @@ impl PatchState {
                 self.delay_pool[slot] = DelayState::default();
             }
         }
+        let er = reconcile_owners(&mut self.esq1_owner, &next, |m| {
+            matches!(m, PatchModule::Esq1Voice { .. })
+        });
+        for (i, reset) in er.into_iter().enumerate() {
+            if reset
+                || self.esq1_owner[i].is_some_and(|id| {
+                    old.node_index(id).is_some_and(|j| {
+                        old.nodes[j].bypassed != next.nodes[next.node_index(id).unwrap()].bypassed
+                    })
+                })
+            {
+                self.esq1_pool[i].reset();
+            }
+        }
         // Retain outputs for stable delayed wires; discard previous rail overrides
         // when a graph changes its actual routing or processor configuration.
         let same = old.enabled == next.enabled
@@ -842,6 +862,9 @@ impl PatchState {
         for pk in &mut self.pickup_pool {
             pk.mark_reset();
         }
+        for esq1 in &mut self.esq1_pool {
+            esq1.reset();
+        }
     }
 
     /// Eagerly zero any pickup looper slots flagged for reset (call after
@@ -882,6 +905,7 @@ impl PatchState {
         if let Some(slot) = self.delay_owner.iter().position(|&owner| owner == Some(id)) {
             self.delay_pool[slot] = DelayState::default();
         }
+        if let Some(slot) = self.esq1_owner.iter().position(|&owner| owner == Some(id)) { self.esq1_pool[slot].reset(); }
     }
 
     #[inline]
@@ -1870,6 +1894,25 @@ impl PatchState {
                     );
                     out.audio[0] = [sample; 2];
                     out.cv[1] = rt.droid.envelope() * 10.0;
+                }
+                PatchModule::Esq1Voice { mut patch, wave_scan_mode, bytebus_modes, performance } => {
+                    if let Some(slot) = self.esq1_owner.iter().position(|&id| id == Some(def.id)) {
+                        if bytebus_modes {
+                            if let Some(bus) = bus5 {
+                                patch.filt.mode_bits = (patch.filt.mode_bits & !(MODE_SYNC | MODE_AM))
+                                    | if bus.word & 0x40 != 0 { MODE_SYNC } else { 0 }
+                                    | if bus.word & 0x80 != 0 { MODE_AM } else { 0 };
+                            }
+                        }
+                        let gate = if overlay.trigger { Some(10.0) } else { cv1 };
+                        let frame = self.esq1_pool[slot].step_patchbay_event_with_performance(
+                            &patch, in_a, gate, cv2, cv3, cv4, bus5.map(|bus| bus.word),
+                            wave_scan_mode, sr, gate_retrigger || overlay.trigger, performance,
+                        );
+                        out.audio[0] = frame.stereo;
+                        out.audio[1] = frame.raw_doc;
+                        out.cv[2] = frame.env2_cv;
+                    }
                 }
                 PatchModule::GenesisPcmDac { mode } => {
                     rt.gendac.set_mode(mode);
@@ -3961,6 +4004,264 @@ mod runtime_tests {
                 rows,
             );
             assert!(out[0].is_finite() && out[1].is_finite());
+        });
+    }
+
+    fn esq1_module(patch: crate::esq1::Esq1Patch) -> PatchModule {
+        PatchModule::Esq1Voice {
+            patch, wave_scan_mode: false, bytebus_modes: false, performance: [0.0; 3],
+        }
+    }
+
+    #[test]
+    fn esq1_ports_match_poly_engine_with_retriggers_performance_and_optional_bus_modes() {
+        use crate::esq1::{pack_srcs, Esq1Patch, ModSrc};
+        with_host(|state, rows| {
+            let bank = SampleBank::new();
+            let mut patch = Esq1Patch::default();
+            patch.filt.pan = 3;
+            patch.filt.filt_srcs = pack_srcs(ModSrc::Wheel, ModSrc::XCtrl);
+            patch.filt.mod1_depth = 24;
+            patch.filt.mod2_depth = 7;
+            patch.dcas[0].mod_srcs = pack_srcs(ModSrc::Pedal, ModSrc::Press);
+            patch.dcas[0].mod1_depth = 17;
+            patch.dcas[0].mod2_depth = 9;
+            let performance = [0.7, 0.3, 0.5];
+            for wave_scan_mode in [false, true] {
+                for bytebus_modes in [false, true] {
+                    for bus_connected in [false, true] {
+                        let module = PatchModule::Esq1Voice { patch, wave_scan_mode, bytebus_modes, performance };
+                        let mut graph = PatchGraph::default();
+                        graph.aux_gain = 1.0;
+                        graph.node_count = 1;
+                        graph.nodes[0].id = 1;
+                        graph.nodes[0].module = module;
+                        for (source, dest) in [
+                            (PatchSource::LaneAudio(1), PatchDest::NodeIn { node_id: 1, port: 0 }),
+                            (PatchSource::LaneGate(0), PatchDest::NodeIn { node_id: 1, port: 1 }),
+                            (PatchSource::LanePitch(0), PatchDest::NodeIn { node_id: 1, port: 2 }),
+                            (PatchSource::AutomationZ, PatchDest::NodeIn { node_id: 1, port: 3 }),
+                            (PatchSource::AutomationRoll, PatchDest::NodeIn { node_id: 1, port: 4 }),
+                            (PatchSource::TrackerByteBus, PatchDest::NodeIn { node_id: 1, port: 5 }),
+                            (PatchSource::NodeOut { node_id: 1, port: 0 }, PatchDest::MasterAuxReturn),
+                            (PatchSource::NodeOut { node_id: 1, port: 1 }, PatchDest::LaneAudioReturn(6)),
+                            (PatchSource::NodeOut { node_id: 1, port: 2 }, PatchDest::LanePitchMod(7)),
+                        ] {
+                            if !bus_connected && source == PatchSource::TrackerByteBus { continue; }
+                            graph.cables[usize::from(graph.cable_count)] = PatchCable { source, dest };
+                            graph.cable_count += 1;
+                        }
+                        state.set_graph(graph, rows).unwrap();
+                        state.reset_transport(rows);
+                        let mut reference = Esq1PolySynth::default();
+                        let mut energy = 0.0;
+                        for frame in 0..2048 {
+                            let gate = (64..700).contains(&frame) || (800..1500).contains(&frame);
+                            let retrigger = matches!(frame, 64 | 320 | 512 | 960 | 1280 | 1800);
+                            let word = [0x00, 0x40, 0x80, 0xc0][frame / 512];
+                            let mut cv = CvFrame { run_v: 10.0, z_v: 0.375, roll_v: 2.0, ..Default::default() };
+                            cv.gate_v[0] = if gate { 7.0 } else { 0.0 };
+                            cv.pitch_v[0] = if frame < 1024 { 0.0 } else { 0.5 };
+                            // An unrelated lane event must never rotate this node's voice.
+                            cv.retrigger_mask = if retrigger { 1 } else if frame == 400 { 2 } else { 0 };
+                            for bit in 0..8 { cv.bytebus_v[bit] = if word & (1 << bit) != 0 { 10.0 } else { 0.0 }; }
+                            let mut effective = patch;
+                            if bytebus_modes && bus_connected {
+                                effective.filt.mode_bits &= !(MODE_SYNC | MODE_AM);
+                                if word & 0x40 != 0 { effective.filt.mode_bits |= MODE_SYNC; }
+                                if word & 0x80 != 0 { effective.filt.mode_bits |= MODE_AM; }
+                            }
+                            let external = [0.0625, -0.03125];
+                            let expected = reference.step_patchbay_event_with_performance(
+                                &effective, Some(external), Some(cv.gate_v[0]), Some(cv.pitch_v[0]),
+                                Some(cv.z_v), Some(cv.roll_v), bus_connected.then_some(word),
+                                wave_scan_mode, 48_000.0, retrigger, performance,
+                            );
+                            let mut lanes = [[0.0; 2]; NUM_LANES];
+                            lanes[1] = external;
+                            let actual = state.step_frame(&cv, 120.0, 48_000.0, &mut lanes, [0.0; 2], &bank, None, rows);
+                            assert_eq!(actual, expected.stereo, "frame {frame}, scan={wave_scan_mode}, modes={bytebus_modes}, bus={bus_connected}");
+                            if frame < 64 { assert_eq!(actual, [0.0; 2], "external audio cannot open an idle voice's envelope"); }
+                            assert_eq!(lanes[6], expected.raw_doc);
+                            assert_eq!(state.pre_voice().pitch_add_voct[7], expected.env2_cv);
+                            assert_eq!(lanes[1], external, "node mono fold must not alter the source stereo lane");
+                            assert_eq!(state.graph.nodes[0].module, module, "CV/ByteBus overlays must not rewrite saved registers");
+                            assert!(actual.into_iter().all(f32::is_finite));
+                            energy += actual[0].abs() + actual[1].abs();
+                        }
+                        assert!(energy > 0.001);
+                    }
+                }
+            }
+        });
+    }
+
+    #[test]
+    fn esq1_pool_follows_node_ids_through_edits_reorder_bypass_remove_and_reuse() {
+        use crate::esq1::Esq1Patch;
+        with_host(|state, rows| {
+            let mut patch = Esq1Patch::default();
+            let mut graph = percussion_graph(esq1_module(patch), 1);
+            graph.node_count = 2;
+            graph.nodes[1] = graph.nodes[0];
+            graph.nodes[1].id = 2;
+            graph.cables[2] = PatchCable { source: PatchSource::LaneGate(1), dest: PatchDest::NodeIn { node_id: 2, port: 1 } };
+            graph.cable_count = 3;
+            state.set_graph(graph, rows).unwrap();
+            let stable_slot = state.esq1_owner.iter().position(|&id| id == Some(2)).unwrap();
+            let mut reference = Esq1PolySynth::default();
+            let mut cv = CvFrame { run_v: 10.0, gate_v: [10.0; NUM_LANES], ..Default::default() };
+            let bank = SampleBank::new();
+            for frame in 0..768 {
+                if frame == 128 {
+                    graph.nodes.swap(0, 1);
+                    graph.nodes[0].pos = [330.0, 40.0];
+                    state.set_graph(graph, rows).unwrap();
+                }
+                if frame == 192 {
+                    patch.filt.cutoff = 82;
+                    graph.nodes[graph.node_index(2).unwrap()].module = esq1_module(patch);
+                    state.set_graph(graph, rows).unwrap();
+                }
+                if frame == 256 {
+                    graph.nodes[graph.node_index(1).unwrap()].bypassed = true;
+                    state.set_graph(graph, rows).unwrap();
+                }
+                if frame == 384 {
+                    graph.nodes[0] = graph.nodes[graph.node_index(2).unwrap()];
+                    graph.node_count = 1;
+                    graph.cables[0] = graph.cables[2];
+                    graph.cable_count = 1;
+                    state.set_graph(graph, rows).unwrap();
+                }
+                if frame == 512 {
+                    graph.nodes[1] = graph.nodes[0];
+                    graph.nodes[1].id = 3;
+                    graph.node_count = 2;
+                    state.set_graph(graph, rows).unwrap();
+                }
+                if frame == 576 {
+                    let before = *state.graph();
+                    let mut invalid = graph;
+                    invalid.nodes[2] = invalid.nodes[0];
+                    invalid.nodes[2].id = 4;
+                    invalid.node_count = 3;
+                    assert_eq!(state.set_graph(invalid, rows), Err(RuntimeError::Graph));
+                    assert_eq!(state.graph(), &before, "failed admission must leave the running graph intact");
+                }
+                assert_eq!(state.esq1_owner[stable_slot], Some(2));
+                cv.gate_v[1] = if frame < 640 { 10.0 } else { 0.0 };
+                let expected = reference.step_patchbay(
+                    &patch, None, Some(cv.gate_v[1]), None, None, None, None, false, 48_000.0,
+                );
+                state.step_frame(&cv, 120.0, 48_000.0, &mut [[0.0; 2]; NUM_LANES], [0.0; 2], &bank, None, rows);
+                let node = state.graph.node_index(2).unwrap();
+                assert_eq!(state.cur_out[node].audio[0], expected.stereo, "stable node frame {frame}");
+                assert_eq!(state.cur_out[node].cv[2], expected.env2_cv);
+                if frame >= 512 {
+                    let added = state.graph.node_index(3).unwrap();
+                    assert_eq!(state.cur_out[added].audio[0], [0.0; 2], "new owner must not inherit a released voice");
+                }
+            }
+            state.reset_transport(rows);
+            cv.gate_v = [0.0; NUM_LANES];
+            for _ in 0..32 {
+                state.step_frame(&cv, 120.0, 48_000.0, &mut [[0.0; 2]; NUM_LANES], [0.0; 2], &bank, None, rows);
+                assert!(state.cur_out[..2].iter().all(|out| out.audio[0] == [0.0; 2] && out.cv[2] == 0.0));
+            }
+        });
+    }
+
+    #[test]
+    fn esq1_composition_pause_preserves_state_and_bypass_disable_reset_clear_it() {
+        use crate::esq1::Esq1Patch;
+        with_host(|state, rows| {
+            let patch = Esq1Patch::default();
+            let mut graph = percussion_graph(esq1_module(patch), 1);
+            graph.nodes[0].run_mode = RunMode::Composition;
+            state.set_graph(graph, rows).unwrap();
+            let mut reference = Esq1PolySynth::default();
+            let bank = SampleBank::new();
+            let mut cv = CvFrame { run_v: 10.0, gate_v: [10.0; NUM_LANES], ..Default::default() };
+            for _ in 0..512 {
+                let expected = reference.step_patchbay(&patch, None, Some(10.0), None, None, None, None, false, 48_000.0);
+                control_sample(state, rows, &cv, &bank);
+                assert_eq!(state.cur_out[0].audio[0], expected.stereo);
+            }
+            let held_env = state.cur_out[0].cv[2];
+            cv.run_v = 0.0;
+            for frame in 0..256 {
+                let output = control_sample(state, rows, &cv, &bank);
+                assert_eq!(state.cur_out[0].cv[2], held_env);
+                if frame >= 220 { assert_eq!(output, [0.0; 2]); }
+            }
+            cv.run_v = 10.0;
+            for _ in 0..256 {
+                let expected = reference.step_patchbay(&patch, None, Some(10.0), None, None, None, None, false, 48_000.0);
+                control_sample(state, rows, &cv, &bank);
+                assert_eq!(state.cur_out[0].audio[0], expected.stereo, "pause must not advance voices");
+            }
+            for reset_kind in 0..3 {
+                match reset_kind {
+                    0 => {
+                        graph.nodes[0].bypassed = true;
+                        state.set_graph(graph, rows).unwrap();
+                        assert_eq!(control_sample(state, rows, &cv, &bank), [0.0; 2]);
+                        graph.nodes[0].bypassed = false;
+                        state.set_graph(graph, rows).unwrap();
+                    }
+                    1 => {
+                        graph.enabled = false;
+                        state.set_graph(graph, rows).unwrap();
+                        assert_eq!(control_sample(state, rows, &cv, &bank), [0.0; 2]);
+                        graph.enabled = true;
+                        state.set_graph(graph, rows).unwrap();
+                    }
+                    _ => state.reset_transport(rows),
+                }
+                reference.reset();
+                for _ in 0..128 {
+                    let expected = reference.step_patchbay(&patch, None, Some(10.0), None, None, None, None, false, 48_000.0);
+                    control_sample(state, rows, &cv, &bank);
+                    assert_eq!(state.cur_out[0].audio[0], expected.stereo, "reset kind {reset_kind}");
+                }
+            }
+        });
+    }
+
+    #[test]
+    fn esq1_control_triggers_and_resets_reach_the_owned_poly_engine() {
+        use crate::esq1::Esq1Patch;
+        use leviathan_core::control::{ControlAction, ControlTarget, ControlValue};
+        with_host(|state, rows| {
+            let patch = Esq1Patch::default();
+            let graph = controlled_graph(esq1_module(patch));
+            state.set_graph(graph, rows).unwrap();
+            let bank = SampleBank::new();
+            let mut reference = Esq1PolySynth::default();
+            let mut energy = 0.0;
+            for frame in 0..1024 {
+                let trigger = matches!(frame, 32 | 96 | 512);
+                let reset = frame == 384;
+                let mut cv = CvFrame { run_v: 10.0, ..Default::default() };
+                if trigger || reset {
+                    cv.controls.values[0] = ControlValue {
+                        target: ControlTarget::Patch { node: 41, parameter: 0 },
+                        action: if reset { ControlAction::Reset } else { ControlAction::Trigger },
+                        ..Default::default()
+                    };
+                }
+                if reset { reference.reset(); }
+                let expected = reference.step_patchbay_event(
+                    &patch, None, trigger.then_some(10.0), None, None, None, None,
+                    false, 48_000.0, trigger,
+                );
+                let actual = control_sample(state, rows, &cv, &bank);
+                assert_eq!(actual, expected.stereo, "control frame {frame}");
+                if frame < 32 || reset { assert_eq!(actual, [0.0; 2]); }
+                energy += actual[0].abs() + actual[1].abs();
+            }
+            assert!(energy > 0.001, "named Trigger must sound without a physical Gate cable");
         });
     }
 
