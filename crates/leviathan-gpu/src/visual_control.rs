@@ -6,7 +6,8 @@
 //! by this scalar mapper. There is no generic visual Trigger operation.
 
 use leviathan_core::control::{ControlFrame, ControlTarget};
-use leviathan_core::morph::MorphBank;
+use leviathan_core::morph::{MorphBank, MorphEntry};
+use leviathan_core::morph_compiled::MorphLookup;
 use leviathan_core::CvFrame;
 
 use crate::VisualUniforms;
@@ -75,34 +76,90 @@ pub fn apply(uniforms: &mut VisualUniforms, controls: &ControlFrame) {
     uniforms.byte_mask = byte_mask(controls, uniforms.byte_mask);
 }
 
+/// Fixed-size visual subset of one effective morph. Captured at an audio-owned
+/// simulation tick, so stalled presentation never borrows a newer bank/fader.
+/// Preserve the original resolver's float operation order rather than folding
+/// its equations into approximate affine coefficients.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct VisualMorphState {
+    entries: [[Option<MorphEntry>; 2]; 10],
+    amount: f32,
+    active: u16,
+}
+
+impl VisualMorphState {
+    pub fn capture(bank: &dyn MorphLookup, amount: f32) -> Self {
+        let mut state = Self { amount, ..Self::default() };
+        if !bank.affects(ControlTarget::Visual { parameter: 0 }) { return state; }
+        for (index, entries) in state.entries.iter_mut().enumerate() {
+            let (a, b) = bank.entries(ControlTarget::Visual { parameter: index as u16 + 1 });
+            *entries = [a, b];
+            if a.is_some() || b.is_some() { state.active |= 1 << index; }
+        }
+        state
+    }
+
+    pub fn affects(&self, parameter: u16) -> bool {
+        (1..=10).contains(&parameter) && self.active & (1 << (parameter - 1)) != 0
+    }
+
+    /// Resolve a captured CV frame and optional live bus word together. Byte
+    /// controls retain their fractional score value through morph and quantize
+    /// only at the final integer uniform boundary.
+    pub fn uniforms_from_cv(&self, cv: &CvFrame, frame: u32, width: u32, height: u32,
+        word: Option<u8>) -> VisualUniforms {
+        let mut uniforms = VisualUniforms::from_cv(cv, frame, width, height);
+        if self.affects(10) {
+            let base = word.map(f32::from).unwrap_or_else(|| base_value(10, cv).unwrap());
+            let score = effective(&cv.controls, 10, base).unwrap_or(base);
+            self.apply_with_byte_value(&mut uniforms, score);
+        } else {
+            if let Some(word) = word {
+                uniforms.byte_mask = byte_mask(&cv.controls, u32::from(word));
+            }
+            self.apply(&mut uniforms);
+        }
+        uniforms
+    }
+
+    /// Blend already-resolved uniforms. When a score and morph can both target
+    /// the integer byte field, use `uniforms_from_cv` to retain fractional input.
+    pub fn apply(&self, uniforms: &mut VisualUniforms) {
+        let byte_value = uniforms.byte_mask as f32;
+        self.apply_with_byte_value(uniforms, byte_value);
+    }
+
+    fn apply_with_byte_value(&self, uniforms: &mut VisualUniforms, byte_value: f32) {
+        if self.active == 0 { return; }
+        let blend = |id: u16, base: f32| -> f32 {
+            if !self.affects(id) { return base; }
+            let [a, b] = self.entries[usize::from(id - 1)];
+            let resolved = leviathan_core::morph::resolve(base, a, b, self.amount);
+            match VISUAL_PARAMETERS.iter().find(|p| p.id == id) {
+                Some(desc) if resolved.is_finite() => resolved.clamp(desc.min, desc.max),
+                _ => base,
+            }
+        };
+        uniforms.z_norm = blend(1, uniforms.z_norm);
+        if self.affects(2) {
+            uniforms.roll_rad = blend(2, uniforms.roll_rad / core::f32::consts::PI) * core::f32::consts::PI;
+        }
+        uniforms.feedback_norm = blend(3, uniforms.feedback_norm);
+        for i in 0..4 {
+            uniforms.gate_energy[i] = blend(4 + i as u16, uniforms.gate_energy[i]);
+        }
+        for i in 0..2 {
+            uniforms.pitch_norm[i] = blend(8 + i as u16, uniforms.pitch_norm[i]);
+        }
+        if self.affects(10) {
+            uniforms.byte_mask = blend(10, byte_value).round().clamp(0.0, 255.0) as u32;
+        }
+    }
+}
+
 /// Apply Performance Morph A/B blend across all 10 visual parameters after score overlays.
 pub fn apply_morph(uniforms: &mut VisualUniforms, bank: &MorphBank, m: f32) {
-    if !bank.has_active_targets() {
-        return;
-    }
-    let blend = |id: u16, base: f32| -> f32 {
-        let target = ControlTarget::Visual { parameter: id };
-        let (a, b) = bank.entries(target);
-        if a.is_none() && b.is_none() {
-            return base;
-        }
-        let resolved = leviathan_core::morph::resolve(base, a, b, m);
-        match VISUAL_PARAMETERS.iter().find(|p| p.id == id) {
-            Some(desc) if resolved.is_finite() => resolved.clamp(desc.min, desc.max),
-            _ => base,
-        }
-    };
-    uniforms.z_norm = blend(1, uniforms.z_norm);
-    uniforms.roll_rad = blend(2, uniforms.roll_rad / core::f32::consts::PI) * core::f32::consts::PI;
-    uniforms.feedback_norm = blend(3, uniforms.feedback_norm);
-    for i in 0..4 {
-        uniforms.gate_energy[i] = blend(4 + i as u16, uniforms.gate_energy[i]);
-    }
-    for i in 0..2 {
-        uniforms.pitch_norm[i] = blend(8 + i as u16, uniforms.pitch_norm[i]);
-    }
-    let mask_f = blend(10, uniforms.byte_mask as f32);
-    uniforms.byte_mask = mask_f.round().clamp(0.0, 255.0) as u32;
+    VisualMorphState::capture(bank, m).apply(uniforms);
 }
 
 /// Re-evaluate against a shader-bus word when that is the actual visual base.
@@ -121,6 +178,75 @@ pub fn has_byte_overlay(controls: &ControlFrame) -> bool {
 mod tests {
     use super::*;
     use leviathan_core::control::ControlValue;
+
+    #[test]
+    fn byte_pattern_quantizes_once_after_fractional_score_and_morph() {
+        use leviathan_core::morph_compiled::CompiledMorph;
+        let mut bank = MorphBank { active_a: 0, active_b: 1, ..Default::default() };
+        bank.snapshots[1].entries[0] = MorphEntry {
+            target: ControlTarget::Visual { parameter: 10 }, value: 0.0, depth: 1.0,
+        };
+        let mut cv = CvFrame { roll_v: 1.375, ..Default::default() };
+        cv.bytebus_v[0] = 10.0;
+        cv.controls.values[0] = control_value(10, 0.0, 0.6);
+        for (amount, byte) in [(0.0, 1), (0.25, 0), (0.5, 0), (0.75, 0), (1.0, 0)] {
+            let state = VisualMorphState::capture(&CompiledMorph::new(&bank), amount);
+            for word in [None, Some(0), Some(1), Some(255)] {
+                let actual = state.uniforms_from_cv(&cv, 19, 32, 18, word);
+                let mut expected = VisualUniforms::from_cv(&cv, 19, 32, 18);
+                expected.byte_mask = byte;
+                assert_eq!(actual.as_bytes(), expected.as_bytes(), "amount={amount}, word={word:?}");
+            }
+        }
+        // A fractional Return/ramp uses the original CV or live probe word as
+        // its base, never the score's already-rounded uniform.
+        cv.controls.values[0] = control_value(10, 0.5, 0.1);
+        let state = VisualMorphState::capture(&bank, 0.5);
+        for (word, expected) in [(None, 0), (Some(0), 0), (Some(1), 0), (Some(255), 64)] {
+            assert_eq!(state.uniforms_from_cv(&cv, 0, 1, 1, word).byte_mask, expected);
+        }
+    }
+
+    #[test]
+    fn unassigned_byte_morph_keeps_existing_score_quantization_exact() {
+        let mut bank = MorphBank { active_a: 0, active_b: 1, ..Default::default() };
+        bank.snapshots[1].entries[0] = MorphEntry {
+            target: ControlTarget::Visual { parameter: 1 }, value: 0.7, depth: 1.0,
+        };
+        for assigned_zoom in [false, true] {
+            let state = if assigned_zoom { VisualMorphState::capture(&bank, 1.0) }
+                else { VisualMorphState::default() };
+            for offset in [0.49, 0.6, 127.6, 254.9] {
+                let mut cv = CvFrame { roll_v: 1.375, ..Default::default() };
+                cv.controls.values[0] = control_value(10, 0.0, offset);
+                for word in [None, Some(0), Some(31), Some(255)] {
+                    let mut expected = VisualUniforms::from_cv(&cv, 19, 32, 18);
+                    if let Some(word) = word { expected.byte_mask = byte_mask(&cv.controls, u32::from(word)); }
+                    if assigned_zoom { expected.z_norm = 0.7; }
+                    let actual = state.uniforms_from_cv(&cv, 19, 32, 18, word);
+                    assert_eq!(actual.as_bytes(), expected.as_bytes());
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn assigning_one_visual_target_does_not_round_unassigned_rotation() {
+        use leviathan_core::morph_compiled::CompiledMorph;
+        let mut bank = MorphBank { active_a: 0, active_b: 1, ..Default::default() };
+        bank.snapshots[1].entries[0] = MorphEntry {
+            target: ControlTarget::Visual { parameter: 1 }, value: 0.7, depth: 1.0,
+        };
+        let state = VisualMorphState::capture(&CompiledMorph::new(&bank), 1.0);
+        for bits in (0x3c00_0000..0x4040_0000).step_by(127_001) {
+            let mut uniforms = VisualUniforms::from_cv(&CvFrame::default(), 0, 640, 360);
+            uniforms.roll_rad = f32::from_bits(bits);
+            let mut expected = uniforms;
+            expected.z_norm = 0.7;
+            state.apply(&mut uniforms);
+            assert_eq!(uniforms.as_bytes(), expected.as_bytes());
+        }
+    }
 
     #[test]
     fn visual_locks_keep_abi_and_unlocked_cv_sources() {
@@ -168,6 +294,34 @@ mod tests {
         apply_morph(&mut u, &bank, 0.5);
         assert!((u.z_norm - 0.5).abs() < 1e-6);
         assert!((u.feedback_norm - 0.5).abs() < 1e-6);
+    }
+
+    #[test]
+    fn visual_tick_capture_matches_compiled_lookup_and_survives_bank_replacement() {
+        use leviathan_core::morph_compiled::CompiledMorph;
+        let mut bank = MorphBank { active_a: 0, active_b: 1, ..Default::default() };
+        for (index, descriptor) in VISUAL_PARAMETERS.iter().enumerate() {
+            for side in 0..2 {
+                bank.snapshots[side].entries[index] = MorphEntry {
+                    target: ControlTarget::Visual { parameter: descriptor.id },
+                    value: descriptor.min + (descriptor.max - descriptor.min) * if side == 0 { 0.2 } else { 0.8 },
+                    depth: if side == 0 { 0.3 } else { 0.7 },
+                };
+            }
+        }
+        let mut compiled = CompiledMorph::new(&bank);
+        for amount in [0.0, 0.2, 0.5, 1.0] {
+            let direct = VisualMorphState::capture(&bank, amount);
+            let retained = VisualMorphState::capture(&compiled, amount);
+            assert_eq!(retained, direct);
+            let mut original = VisualUniforms::from_cv(&CvFrame::default(), 19, 32, 18);
+            let mut replayed = original;
+            direct.apply(&mut original);
+            compiled.rebuild(&MorphBank::default());
+            retained.apply(&mut replayed);
+            assert_eq!(original.as_bytes(), replayed.as_bytes());
+            compiled.rebuild(&bank);
+        }
     }
 
     fn control_value(id: u16, base_mix: f32, offset: f32) -> ControlValue {

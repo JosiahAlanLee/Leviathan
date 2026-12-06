@@ -1,7 +1,7 @@
 use std::fs;
 use std::path::Path;
 
-use leviathan_core::control::{ControlOp, ControlSource, ControlTarget, MAX_CONTROL_LANES};
+use leviathan_core::control::{ControlOp, ControlSource, ControlTarget, RunMode, MAX_CONTROL_LANES};
 use leviathan_core::morph::{MAX_MORPH_SNAPSHOTS, MAX_SNAPSHOT_TARGETS};
 use leviathan_core::{
     FillCondition, PlaybackRate, MAX_CHAIN_ENTRIES, NUM_LANES, ROWS_PER_PATTERN, SOUND_PARAMS,
@@ -111,6 +111,10 @@ pub fn build_catalog(section: Option<&str>) -> Result<Value, String> {
         })
         .collect();
 
+    controls.push(json!({
+        "id_hex": "0x000", "id": 0, "key": "visual.reset", "name": "Reset feedback",
+        "group": "visual", "scalar": false, "operations": [ControlOp::Reset],
+    }));
     for vp in VISUAL_PARAMETERS {
         controls.push(json!({
             "id_hex": format!("0x{:03X}", vp.id),
@@ -177,6 +181,7 @@ pub fn build_catalog(section: Option<&str>) -> Result<Value, String> {
         "byte_lookup": ["identity", "invert", "square", "fold"],
         "sampler_window": ["off", "trim", "slices4", "slices8", "slices16"],
         "optical_mode": ["slit", "contour_xy", "hybrid"],
+        "run_mode": [RunMode::Free, RunMode::Composition],
         "echo_sync": ["free", "transport", "byte_bus"],
         "esp_mode": ["off", "rate336", "rate224", "rate128"],
         "control_op": [
@@ -223,6 +228,7 @@ pub fn build_catalog(section: Option<&str>) -> Result<Value, String> {
 
     let quirks = json!([
         "ControlLane.enabled defaults to false; set enabled: true for control automation to fire.",
+        "instruments.visual_mode selects free/composition. Composition or a visual Reset requires project version 4; visual targets reject Trigger.",
         "Voice macro IDs are 0x001..=0x008 (LanePatch.params[0..8]); 0x000 is reserved for Trigger/Reset actions.",
         "PlaybackRate ('OneX') and FillCondition ('Always') are PascalCase; delay_mode/insert_kind/optical_mode/control_op are snake_case.",
         "Legacy P2 lock mask bit-2 on machines 0..=6 sweeps tonal/filter character; check p2_lock_coverage in --inspect.",
@@ -799,6 +805,9 @@ mod tests {
         assert_eq!(machines[23]["slug"], "sid");
         assert!(full["controls"].as_array().unwrap().iter().any(|c| c["id"] == 0x840));
         assert!(full["controls"].as_array().unwrap().iter().any(|c| c["group"] == "visual"));
+        assert!(full["controls"].as_array().unwrap().iter().any(|c|
+            c["key"] == "visual.reset" && c["id"] == 0 && c["operations"][0] == "reset"));
+        assert_eq!(full["enums"]["run_mode"], json!(["free", "composition"]));
 
         let sec = build_catalog(Some("morph")).unwrap();
         assert_eq!(sec["morph"]["snapshots"], MAX_MORPH_SNAPSHOTS);

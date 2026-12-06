@@ -32,6 +32,45 @@ impl LeviathanApp {
         editing_history::mark_interaction(ui, editing_history::Scope::Pattern);
         self.cursor.clamp_to_pattern(self.patterns[selected].length);
         tracker_focus::register(ui);
+        if let Some(selection) = &mut self.control_editor.selection {
+            let last = self.patterns[selected].length.saturating_sub(1);
+            selection.row = selection.row.min(last);
+            selection.anchor = selection.anchor.min(last);
+        }
+        let mut base_cv = self.latest_cv;
+        let base_row = self.control_editor.selection.map_or(self.cursor.row, |selection| selection.row);
+        let automation = self.patterns[selected].automation[base_row];
+        base_cv.z_v = automation.z * 10.0;
+        base_cv.roll_v = automation.roll * 5.0;
+        base_cv.feedback_v = automation.feedback * 10.0;
+        let mut control_catalog = control_ui::TargetCatalog::new(
+            &self.patch_studio_ui.graph, &self.instruments, &self.lane_patches, &base_cv);
+        let visual_base = leviathan_gpu::VisualUniforms::from_cv(&base_cv, 0, 1, 1);
+        control_catalog.add_performance_targets(&morph_ui::LiveMorphSnapshot {
+            lane_patches: &self.lane_patches,
+            lane_channels: self.lane_mix.dsp_channels(),
+            lane_inserts: &self.instruments.lane_inserts,
+            master_send: self.master_send,
+            bender_params: self.bender_params,
+            optical: self.instruments.optical_reader,
+            visual_z: visual_base.z_norm,
+            visual_roll: visual_base.roll_rad,
+            visual_feedback: visual_base.feedback_norm,
+        }, self.instruments.performance_morph.live_morph);
+        if self.control_editor.selection.is_some_and(|selection|
+            matches!(self.patterns[selected].controls.lanes[selection.lane].target,
+                leviathan_core::control::ControlTarget::Visual { .. })) {
+            self.draw_visual_run_mode(ui);
+        }
+        if self.control_editor.inspector(ui, &mut self.patterns[selected],
+            &mut self.histories[selected], &control_catalog) {
+            self.push_full_pattern(selected);
+        }
+        if self.control_editor.toolbar(ui, &mut self.patterns[selected], &mut self.histories[selected]) {
+            self.push_full_pattern(selected);
+        }
+        let control_moved = std::mem::take(&mut self.control_editor.moved);
+        let controls_selected = self.control_editor.selection.is_some();
         let cur_lane = self.cursor.lane;
         let cur_row = self.cursor.row;
         let cur_col = self.cursor.column;
@@ -57,14 +96,16 @@ impl LeviathanApp {
                 .ceil()
                 .max(80.0)
         };
-        let total_width = row_width + (lane_width + column_gap) * NUM_LANES as f32;
+        let control_width = if portrait { 116.0 } else { 136.0 };
+        let total_width = row_width + (lane_width + column_gap) * NUM_LANES as f32
+            + (control_width + column_gap) * leviathan_core::control::MAX_CONTROL_LANES as f32;
         let row_height = if portrait {
             30.0
         } else {
             ui.spacing().interact_size.y
         };
         let header_height = if portrait {
-            28.0
+            42.0
         } else {
             ui.text_style_height(&egui::TextStyle::Monospace) + 30.0
         };
@@ -99,6 +140,7 @@ impl LeviathanApp {
                                             .clicked()
                                         {
                                             tracker_focus::acquire(ui.ctx());
+                                            self.control_editor.clear_selection();
                                             self.cursor.select(
                                                 lane,
                                                 cur_row,
@@ -109,6 +151,12 @@ impl LeviathanApp {
                                     } else {
                                         self.lane_mix.header(ui, &name, lane);
                                     }
+                                });
+                            }
+                            for lane in 0..leviathan_core::control::MAX_CONTROL_LANES {
+                                column(ui, control_width, header_height, |ui| {
+                                    self.control_editor.header(ui, lane, &self.patterns[selected].controls.lanes[lane],
+                                        &control_catalog, cur_row, control_width, header_height);
                                 });
                             }
                         },
@@ -136,11 +184,10 @@ impl LeviathanApp {
                                 egui::pos2(cur_lane_x - 2.0, grid_origin.y),
                                 egui::vec2(lane_width + 4.0, grid_full.height()),
                             );
-                            ui.painter().rect_filled(
-                                active_col_rect,
-                                0.0,
-                                egui::Color32::from_rgba_unmultiplied(76, 208, 232, 10),
-                            );
+                            if !controls_selected {
+                                ui.painter().rect_filled(active_col_rect, 0.0,
+                                    egui::Color32::from_rgba_unmultiplied(76, 208, 232, 10));
+                            }
                             for lane in 0..NUM_LANES {
                                 let sep_x = grid_origin.x
                                     + row_width
@@ -239,7 +286,7 @@ impl LeviathanApp {
                                                     format!("---{mark}")
                                                 };
                                                 if portrait {
-                                                    let here = cur_lane == lane && cur_row == row;
+                                                    let here = !controls_selected && cur_lane == lane && cur_row == row;
                                                     let tone = if row >= pat_len || !cell.active {
                                                         egui::Color32::from_rgb(125, 130, 140)
                                                     } else {
@@ -260,6 +307,7 @@ impl LeviathanApp {
                                                     }).inner.on_disabled_hover_text("Increase Rows to edit this inactive row");
                                                     if response.clicked() {
                                                         tracker_focus::acquire(ui.ctx());
+                                                        self.control_editor.clear_selection();
                                                         self.cursor.select(
                                                             lane,
                                                             row,
@@ -295,10 +343,10 @@ impl LeviathanApp {
                                                     "--".to_string()
                                                 };
 
-                                                let is_note_cur = cur_lane == lane
+                                                let is_note_cur = !controls_selected && cur_lane == lane
                                                     && cur_row == row
                                                     && cur_col == SubColumn::Note;
-                                                let is_vel_cur = cur_lane == lane
+                                                let is_vel_cur = !controls_selected && cur_lane == lane
                                                     && cur_row == row
                                                     && cur_col == SubColumn::Velocity;
                                                 let in_block = sel_rect.is_multi_cell()
@@ -355,6 +403,7 @@ impl LeviathanApp {
                                                     ).on_disabled_hover_text("Increase Rows to edit this inactive row");
                                                     if r_note.clicked() {
                                                         tracker_focus::acquire(ui.ctx());
+                                                        self.control_editor.clear_selection();
                                                         self.cursor.select(
                                                             lane,
                                                             row,
@@ -413,6 +462,7 @@ impl LeviathanApp {
                                                     }
                                                     if r_vel.clicked() {
                                                         tracker_focus::acquire(ui.ctx());
+                                                        self.control_editor.clear_selection();
                                                         self.cursor.select(
                                                             lane,
                                                             row,
@@ -425,6 +475,27 @@ impl LeviathanApp {
                                                         horizontal_cursor_target = Some(lane_rect);
                                                     }
                                                 });
+                                            });
+                                        }
+                                        for lane in 0..leviathan_core::control::MAX_CONTROL_LANES {
+                                            column(ui, control_width, row_height, |ui| {
+                                                let rect = ui.max_rect();
+                                                let control = self.patterns[selected].controls.lanes[lane];
+                                                let (response, edit) = ui.add_enabled_ui(row < pat_len, |ui| {
+                                                    self.control_editor.cell(ui, lane, row, &control, &control_catalog, control_width, row_height)
+                                                }).inner;
+                                                if response.clicked() { self.cursor.row = row; }
+                                                if let Some(cell) = edit {
+                                                    if self.histories[selected].edit(&mut self.patterns[selected], |pattern| {
+                                                        let previous = pattern.controls.lanes[lane].cells[row];
+                                                        pattern.controls.lanes[lane].cells[row] = cell;
+                                                        previous != cell
+                                                    }) { self.push_full_pattern(selected); }
+                                                }
+                                                if control_moved && self.control_editor.selection.is_some_and(|selection| selection.lane == lane && selection.row == row) {
+                                                    response.scroll_to_me(None);
+                                                    horizontal_cursor_target = Some(rect);
+                                                }
                                             });
                                         }
                                     },
@@ -609,6 +680,27 @@ mod tests {
             (note_after.top() - note_before.top()).abs() < 0.1,
             "Horizontal input must not move the vertical scroller"
         );
+    }
+
+    #[test]
+    fn control_columns_share_note_rows_and_keep_header_alignment_while_scrolling() {
+        use leviathan_core::control::{ControlCell, ControlOp, ControlTarget};
+        let ctx = egui::Context::default();
+        let mut app = app(&ctx);
+        app.patterns[0].controls.lanes[0].enabled = true;
+        app.patterns[0].controls.lanes[0].target = ControlTarget::Visual { parameter: 1 };
+        app.patterns[0].controls.lanes[0].cells[0] = ControlCell { op: ControlOp::Set, value: 0.73, beats: 1.0 };
+        let _ = frame(&ctx, &mut app, 900.0, vec![]);
+        let initial = frame(&ctx, &mut app, 900.0, vec![]);
+        let header_before = bounds(&initial, "Zoom");
+        let control_before = bounds(&initial, "= 0.73");
+        let note = bounds(&initial, "C-2 ");
+        assert!((note.center().y - control_before.center().y).abs() < 1.0, "Audio and control events must align on the same row");
+        let output = scroll(&ctx, &mut app, 900.0, egui::vec2(-150.0, 0.0));
+        let header_after = bounds(&output, "Zoom");
+        let control_after = bounds(&output, "= 0.73");
+        assert!(header_after.left() < header_before.left() - 50.0);
+        assert!((header_before.left() - header_after.left() - (control_before.left() - control_after.left())).abs() < 0.1);
     }
 
     #[test]
