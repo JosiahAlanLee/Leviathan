@@ -5,6 +5,8 @@
 //! settings remain the base; a ControlFrame is an ephemeral affine overlay. Enum,
 //! topology, sample import and buffer-rebuilding controls deliberately have no ID.
 use leviathan_core::control::{ControlAction, ControlFrame, ControlTarget, ControlValue};
+use leviathan_core::morph_compiled::{MorphInput, MorphLookup};
+#[cfg(test)]
 use leviathan_core::morph::MorphBank;
 use crate::{aquifer_swarm::AquiferSwarmParams, dual_av_osc::DualAvOscParams,
     murzin_ans::AnsParams, bessel_membrane::MembraneParams, beater_impulse::BeaterParams,
@@ -214,11 +216,12 @@ pub fn resolve_scalar(
     base: f32,
     target: ControlTarget,
     frame: &ControlFrame,
-    bank: Option<&MorphBank>,
+    bank: Option<&dyn MorphLookup>,
     m: f32,
 ) -> f32 {
     let overlay = frame.apply(target, base);
     let (a, b) = bank.map_or((None, None), |bank| bank.entries(target));
+    if a.is_none() && b.is_none() && overlay == base { return base; }
     let resolved = leviathan_core::morph::resolve(overlay, a, b, m);
     if !resolved.is_finite() {
         return base;
@@ -235,7 +238,7 @@ pub fn resolve_stepped_scalar(
     base: f32,
     target: ControlTarget,
     frame: &ControlFrame,
-    bank: Option<&MorphBank>,
+    bank: Option<&dyn MorphLookup>,
     m: f32,
 ) -> bool {
     resolve_scalar(base, target, frame, bank, m) >= 0.5
@@ -247,7 +250,7 @@ pub fn resolve_lane_patch(
     base: LanePatch,
     lane: usize,
     frame: &ControlFrame,
-    bank: Option<&MorphBank>,
+    bank: Option<&dyn MorphLookup>,
     m: f32,
 ) -> LanePatch {
     let mut patch = base;
@@ -268,7 +271,7 @@ pub fn resolve_lane_channel(
     base: LaneChannel,
     lane: usize,
     frame: &ControlFrame,
-    bank: Option<&MorphBank>,
+    bank: Option<&dyn MorphLookup>,
     m: f32,
 ) -> LaneChannel {
     let lane = lane as u8;
@@ -287,7 +290,7 @@ pub fn resolve_lane_insert(
     base: LaneInsert,
     lane: usize,
     frame: &ControlFrame,
-    bank: Option<&MorphBank>,
+    bank: Option<&dyn MorphLookup>,
     m: f32,
 ) -> LaneInsert {
     let lane = lane as u8;
@@ -323,7 +326,7 @@ pub fn resolve_morph_value(live_morph: f32, frame: &ControlFrame) -> f32 {
 pub fn resolve_master_send(
     base_send: f32,
     frame: &ControlFrame,
-    bank: Option<&MorphBank>,
+    bank: Option<&dyn MorphLookup>,
     m: f32,
 ) -> f32 {
     resolve_scalar(
@@ -340,7 +343,7 @@ pub fn resolve_master_send(
 pub fn resolve_bender_params(
     base: crate::BenderParams,
     frame: &ControlFrame,
-    bank: Option<&MorphBank>,
+    bank: Option<&dyn MorphLookup>,
     m: f32,
 ) -> crate::BenderParams {
     crate::BenderParams {
@@ -380,7 +383,7 @@ pub fn resolve_bender_params(
 pub fn resolve_optical_params(
     base: crate::optical_reader::OpticalParams,
     frame: &ControlFrame,
-    bank: Option<&MorphBank>,
+    bank: Option<&dyn MorphLookup>,
     m: f32,
 ) -> crate::optical_reader::OpticalParams {
     crate::optical_reader::OpticalParams {
@@ -430,6 +433,21 @@ pub fn resolve_optical_params(
         ),
     }
     .sanitized()
+}
+
+/// Apply each assigned morph target once, after its score overlay. Lookups and
+/// membership are compiled on bank/pair changes in native playback and export.
+fn visit_morph(morph: MorphInput<'_>, domain: ControlTarget, mut apply: impl FnMut(ControlTarget, &dyn MorphLookup, f32)) {
+    if let Some((bank, m)) = morph.filter(|(bank, _)| bank.affects(domain)) {
+        bank.visit_targets(&mut |target| apply(target, bank, m));
+    }
+}
+
+fn morph_scalar(base: f32, target: ControlTarget, bank: &dyn MorphLookup, m: f32) -> f32 {
+    let (a, b) = bank.entries(target);
+    let value = leviathan_core::morph::resolve(base, a, b, m);
+    if !value.is_finite() { return base; }
+    parameter_descriptor(target.parameter()).map_or(value, |d| value.clamp(d.min, d.max))
 }
 
 fn aquifer_field(params: &mut AquiferSwarmParams, id: u16) -> Option<&mut f32> {
@@ -611,9 +629,13 @@ pub(crate) struct PatchOverlay {
     pub reset: bool,
 }
 
+#[cfg(test)]
 pub(crate) fn patch_overlay(base: PatchModule, node_id: u16, controls: &ControlFrame) -> PatchOverlay {
+    patch_overlay_with_morph(base, node_id, controls, None)
+}
+
+pub(crate) fn patch_overlay_with_morph(base: PatchModule, node_id: u16, controls: &ControlFrame, morph: MorphInput<'_>) -> PatchOverlay {
     let mut overlay = PatchOverlay { module: base, gain: 1.0, trigger: false, reset: false };
-    if controls.is_empty() { return overlay; }
     for value in &controls.values {
         if value.is_identity() { continue; }
         let ControlTarget::Patch { node, parameter } = value.target else { continue; };
@@ -631,12 +653,25 @@ pub(crate) fn patch_overlay(base: PatchModule, node_id: u16, controls: &ControlF
             *field = effective(patch_parameter_base(&base, parameter).unwrap_or(*field), value, descriptor);
         }
     }
+    visit_morph(morph, ControlTarget::Patch { node: node_id, parameter: 0 }, |target, bank, m| {
+        let ControlTarget::Patch { node, parameter } = target else { return; };
+        if node != node_id { return; }
+        if patch_family(&base).is_some_and(|family| parameter == family + 0xFF) {
+            overlay.gain = morph_scalar(overlay.gain, target, bank, m);
+        } else if let Some(field) = patch_field(&mut overlay.module, parameter) {
+            *field = morph_scalar(*field, target, bank, m);
+        }
+    });
     overlay
 }
 
+#[cfg(test)]
 pub(crate) fn jungle_overlay(base: JungleLane, lane: usize, controls: &ControlFrame) -> JungleLane {
+    jungle_overlay_with_morph(base, lane, controls, None)
+}
+
+pub(crate) fn jungle_overlay_with_morph(base: JungleLane, lane: usize, controls: &ControlFrame, morph: MorphInput<'_>) -> JungleLane {
     let mut settings = base;
-    if controls.is_empty() { return settings; }
     for value in &controls.values {
         if value.is_identity() { continue; }
         let ControlTarget::Voice { lane: target_lane, parameter } = value.target else { continue; };
@@ -646,11 +681,23 @@ pub(crate) fn jungle_overlay(base: JungleLane, lane: usize, controls: &ControlFr
             *field = effective(jungle_parameter_base(&base, parameter).unwrap_or(*field), value, descriptor);
         }
     }
+    visit_morph(morph, ControlTarget::Voice { lane: lane as u8, parameter: 0 }, |target, bank, m| {
+        let ControlTarget::Voice { lane: target_lane, parameter } = target else { return; };
+        if usize::from(target_lane) != lane { return; }
+        if let Some(field) = jungle_field(&mut settings, parameter) {
+            *field = morph_scalar(*field, target, bank, m);
+        }
+    });
     settings
 }
 
 /// Apply after legacy macro interpretation, so named fields have explicit precedence.
+#[cfg(test)]
 pub(crate) fn membrane_overlay(params: &mut MembraneParams, base: &MembraneParams, lane: usize, controls: &ControlFrame) {
+    membrane_overlay_with_morph(params, base, lane, controls, None);
+}
+
+pub(crate) fn membrane_overlay_with_morph(params: &mut MembraneParams, base: &MembraneParams, lane: usize, controls: &ControlFrame, morph: MorphInput<'_>) {
     for value in &controls.values {
         if value.base_mix == 1.0 && value.offset == 0.0 { continue; }
         let ControlTarget::Voice { lane: target_lane, parameter } = value.target else { continue; };
@@ -661,9 +708,16 @@ pub(crate) fn membrane_overlay(params: &mut MembraneParams, base: &MembraneParam
             *field = effective(base_value, value, descriptor);
         }
     }
+    visit_morph(morph, ControlTarget::Voice { lane: lane as u8, parameter: 0 }, |target, bank, m| {
+        let ControlTarget::Voice { lane: target_lane, parameter } = target else { return; };
+        if usize::from(target_lane) != lane || parameter == 0x50B { return; }
+        if let Some(field) = membrane_field(params, parameter) {
+            *field = morph_scalar(*field, target, bank, m);
+        }
+    });
 }
 
-pub(crate) fn beater_overlay(params: &mut BeaterParams, base: &BeaterParams, lane: usize, controls: &ControlFrame) {
+pub(crate) fn beater_overlay_with_morph(params: &mut BeaterParams, base: &BeaterParams, lane: usize, controls: &ControlFrame, morph: MorphInput<'_>) {
     for value in &controls.values {
         if value.base_mix == 1.0 && value.offset == 0.0 { continue; }
         let ControlTarget::Voice { lane: target_lane, parameter } = value.target else { continue; };
@@ -674,15 +728,25 @@ pub(crate) fn beater_overlay(params: &mut BeaterParams, base: &BeaterParams, lan
             *field = effective(base_value, value, descriptor);
         }
     }
+    visit_morph(morph, ControlTarget::Voice { lane: lane as u8, parameter: 0 }, |target, bank, m| {
+        let ControlTarget::Voice { lane: target_lane, parameter } = target else { return; };
+        if usize::from(target_lane) != lane { return; }
+        if let Some(field) = beater_field(params, parameter) {
+            *field = morph_scalar(*field, target, bank, m);
+        }
+    });
 }
 
-pub(crate) fn voice_gain(lane: usize, family: u16, controls: &ControlFrame) -> f32 {
+pub(crate) fn voice_gain(lane: usize, family: u16, controls: &ControlFrame, morph: MorphInput<'_>) -> f32 {
     let mut gain = 1.0;
     for value in &controls.values {
         if value.is_identity() { continue; }
         if value.target == (ControlTarget::Voice { lane: lane as u8, parameter: family + 0xFF }) {
             if let Some(descriptor) = parameter_descriptor(family + 0xFF) { gain = effective(1.0, value, descriptor); }
         }
+    }
+    if let Some((bank, m)) = morph {
+        gain = morph_scalar(gain, ControlTarget::Voice { lane: lane as u8, parameter: family + 0xFF }, bank, m);
     }
     gain
 }
@@ -737,7 +801,7 @@ pub fn opz_parameter_base(patch: &crate::ym2414::OpzChannelPatch, id: u16) -> Op
     opz_field(&mut copy, id).copied().map(f32::from)
 }
 
-pub(crate) fn opm_overlay(base: crate::ym2151::OpmChannelPatch, lane: usize, controls: &ControlFrame) -> crate::ym2151::OpmChannelPatch {
+pub(crate) fn opm_overlay_with_morph(base: crate::ym2151::OpmChannelPatch, lane: usize, controls: &ControlFrame, morph: MorphInput<'_>) -> crate::ym2151::OpmChannelPatch {
     let mut patch = base;
     for value in &controls.values {
         if value.is_identity() { continue; }
@@ -747,10 +811,20 @@ pub(crate) fn opm_overlay(base: crate::ym2151::OpmChannelPatch, lane: usize, con
             *field = (effective(opm_parameter_base(&base, parameter).unwrap_or(f32::from(*field)), value, descriptor) + 0.5) as u8;
         }
     }
+    visit_morph(morph, ControlTarget::Voice { lane: lane as u8, parameter: 0 }, |target, bank, m| {
+        let ControlTarget::Voice { lane: target_lane, parameter } = target else { return; };
+        if usize::from(target_lane) != lane { return; }
+        if let Some(field) = opm_field(&mut patch, parameter) {
+            // Keep fractional score ramps through morph; quantize the
+            // final register value once, after both overlays.
+            let base_value = opm_parameter_base(&base, parameter).unwrap_or(f32::from(*field));
+            *field = (resolve_scalar(base_value, target, controls, Some(bank), m) + 0.5) as u8;
+        }
+    });
     patch
 }
 
-pub(crate) fn opz_overlay(base: crate::ym2414::OpzChannelPatch, lane: usize, controls: &ControlFrame) -> crate::ym2414::OpzChannelPatch {
+pub(crate) fn opz_overlay_with_morph(base: crate::ym2414::OpzChannelPatch, lane: usize, controls: &ControlFrame, morph: MorphInput<'_>) -> crate::ym2414::OpzChannelPatch {
     let mut patch = base;
     for value in &controls.values {
         if value.is_identity() { continue; }
@@ -760,12 +834,43 @@ pub(crate) fn opz_overlay(base: crate::ym2414::OpzChannelPatch, lane: usize, con
             *field = (effective(opz_parameter_base(&base, parameter).unwrap_or(f32::from(*field)), value, descriptor) + 0.5) as u8;
         }
     }
+    visit_morph(morph, ControlTarget::Voice { lane: lane as u8, parameter: 0 }, |target, bank, m| {
+        let ControlTarget::Voice { lane: target_lane, parameter } = target else { return; };
+        if usize::from(target_lane) != lane { return; }
+        if let Some(field) = opz_field(&mut patch, parameter) {
+            // Keep fractional score ramps through morph; quantize the
+            // final register value once, after both overlays.
+            let base_value = opz_parameter_base(&base, parameter).unwrap_or(f32::from(*field));
+            *field = (resolve_scalar(base_value, target, controls, Some(bank), m) + 0.5) as u8;
+        }
+    });
     patch
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn native_fm_quantizes_once_after_fractional_score_and_morph() {
+        use leviathan_core::morph::MorphEntry;
+        use leviathan_core::morph_compiled::CompiledMorph;
+        let target = ControlTarget::Voice { lane: 0, parameter: 0x700 };
+        let mut frame = ControlFrame::default();
+        frame.values[0] = ControlValue { target, base_mix: 0.0, offset: 0.6, ..Default::default() };
+        let mut bank = MorphBank { active_a: 0, active_b: 1, ..Default::default() };
+        bank.snapshots[1].entries[0] = MorphEntry { target, value: 0.0, depth: 1.0 };
+        let plan = CompiledMorph::new(&bank);
+        let opm = crate::ym2151::OpmChannelPatch::default();
+        let opz = crate::ym2414::OpzChannelPatch::default();
+        for m in [0.0, 0.25, 0.5, 0.75, 1.0] {
+            let a = opm_overlay_with_morph(opm, 0, &frame, Some((&plan, m)));
+            let b = opz_overlay_with_morph(opz, 0, &frame, Some((&plan, m)));
+            let expected = (resolve_scalar(0.0, target, &frame, Some(&plan), m) + 0.5) as u8;
+            assert_eq!(a.ops[0].tl, expected);
+            assert_eq!(b.ops[0].tl, expected);
+        }
+    }
 
     #[test]
     fn stable_registry_is_unique_ordered_and_has_valid_ranges() {

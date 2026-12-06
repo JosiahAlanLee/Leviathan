@@ -69,6 +69,8 @@ use core::f32::consts::{FRAC_1_PI, FRAC_1_SQRT_2, FRAC_2_PI, PI, TAU};
 use fm::FourOpFmVoice;
 use leviathan_core::rack_routing::{LaneInput, RackRouting};
 use leviathan_core::{CvFrame, SoundLock, NUM_LANES};
+use leviathan_core::morph_compiled::MorphInput;
+#[cfg(test)]
 use leviathan_core::morph::MorphBank;
 use master::{MasterBus, MAX_SEND};
 use sampler::{SampleBank, VarClockSamplerVoice};
@@ -611,6 +613,7 @@ impl PercBackend {
         rng: &mut u32,
         lane: usize,
         controls: &leviathan_core::control::ControlFrame,
+        morph: MorphInput<'_>,
     ) -> f32 {
         let defaults = MachineKind::ElectroPerc.spec().default_params();
         match mode {
@@ -636,11 +639,11 @@ impl PercBackend {
                 p.beater_hardness = (p.beater_hardness + (params[5] - defaults[5]) * d).clamp(0.0, 1.0);
                 p.shell_mix = (p.shell_mix + (params[6] - defaults[6]) * d).clamp(0.0, 1.0);
                 p.tension_glide = (p.tension_glide + (params[7] - defaults[7]) * d).clamp(0.0, 1.0);
-                if !controls.is_empty() {
-                    control::membrane_overlay(&mut p, &base, lane, controls);
+                if !controls.is_empty() || morph.is_some() {
+                    control::membrane_overlay_with_morph(&mut p, &base, lane, controls, morph);
                 }
                 let sample = v.step(hz, sample_rate, trigger, &p, rng);
-                if controls.is_empty() { sample } else { sample * control::voice_gain(lane, 0x500, controls) }
+                if controls.is_empty() && morph.is_none() { sample } else { sample * control::voice_gain(lane, 0x500, controls, morph) }
             }
             PercLaneMode::BeaterImpulse { params: base, macro_depth } => {
                 if !matches!(self, Self::Beater(_)) {
@@ -660,11 +663,11 @@ impl PercBackend {
                 p.alg_index = (p.alg_index + (params[5] - defaults[5]) * d).clamp(0.0, 1.0);
                 p.feedback = (p.feedback + (params[6] - defaults[6]) * d).clamp(0.0, 1.0);
                 p.pitch_sweep = (p.pitch_sweep + (params[7] - defaults[7]) * d).clamp(0.0, 1.0);
-                if !controls.is_empty() {
-                    control::beater_overlay(&mut p, &base, lane, controls);
+                if !controls.is_empty() || morph.is_some() {
+                    control::beater_overlay_with_morph(&mut p, &base, lane, controls, morph);
                 }
                 let sample = v.step(hz, sample_rate, trigger, bus_word, &p);
-                if controls.is_empty() { sample } else { sample * control::voice_gain(lane, 0x600, controls) }
+                if controls.is_empty() && morph.is_none() { sample } else { sample * control::voice_gain(lane, 0x600, controls, morph) }
             }
         }
     }
@@ -827,6 +830,7 @@ impl VoiceState {
         calibrated: bool,
         release_on_gate_off: bool,
         ot2_frame: Option<u8>,
+        morph: MorphInput<'_>,
     ) -> f32 {
         let (control_trigger, control_reset) = if cv.controls.is_empty() {
             (false, false)
@@ -860,14 +864,14 @@ impl VoiceState {
             self.note_lock = *raw_lock;
         }
         if self.jungle.grain.is_some() && self.active_machine == Some(MachineKind::VarSampler) {
-            let settings = control::jungle_overlay(self.jungle, lane, &cv.controls);
+            let settings = control::jungle_overlay_with_morph(self.jungle, lane, &cv.controls, morph);
             let lock = patch.resolve_lock(&self.note_lock);
             let trigger = attack.then(|| if velocity.is_finite() { (velocity / 10.0).clamp(0.0,1.0) } else { 0.0 });
             let pitch_ratio = jungle_sampler::pitch_ratio(v_oct_to_hz(self.note_pitch));
             let memory = extended_sampler.unwrap_or(sample_bank);
             let raw = self.note_lock;
             let sample = self.cz_chip_voice.jungle().step(memory,sample_rate,pitch_ratio,&raw,&lock,sampler_window,gate,trigger,settings);
-            return if cv.controls.is_empty() { sample } else { sample * control::voice_gain(lane, 0x400, &cv.controls) };
+            return if cv.controls.is_empty() && morph.is_none() { sample } else { sample * control::voice_gain(lane, 0x400, &cv.controls, morph) };
         }
         if !self.legacy_fm && self.active_machine == Some(MachineKind::FourOpFm) {
             // Native OPM owns its amplitude envelope, DAC and reconstruction.
@@ -876,13 +880,13 @@ impl VoiceState {
             let trigger = attack.then(|| if velocity.is_finite() { (velocity / 10.0).clamp(0.0,1.0) } else { 0.0 });
             let hz=v_oct_to_hz(self.note_pitch);
             let sample = if self.opz_fm {
-                let patch = control::opz_overlay(self.opz_patch, lane, &cv.controls);
+                let patch = control::opz_overlay_with_morph(self.opz_patch, lane, &cv.controls, morph);
                 self.cz_chip_voice.step_opz(hz,sample_rate,gate,trigger,patch)
             } else {
-                let patch = control::opm_overlay(self.cz_chip_voice.opm_patch(), lane, &cv.controls);
+                let patch = control::opm_overlay_with_morph(self.cz_chip_voice.opm_patch(), lane, &cv.controls, morph);
                 self.cz_chip_voice.step_opm(hz,sample_rate,gate,trigger,patch)
             };
-            return if cv.controls.is_empty() { sample } else { sample * control::voice_gain(lane, 0x700, &cv.controls) };
+            return if cv.controls.is_empty() && morph.is_none() { sample } else { sample * control::voice_gain(lane, 0x700, &cv.controls, morph) };
         }
         if let Some(active) = self.active_machine.filter(|machine| machine.is_expansion()) {
             let hz = voice::pitch_hz(self.note_pitch);
@@ -917,7 +921,7 @@ impl VoiceState {
                 MachineKind::VastFunSynth => self.vast.step(hz, sample_rate, trigger, &params),
                 MachineKind::VastTriple => self.vast_k26.step(hz, sample_rate, gate, trigger, &params),
                 MachineKind::ElectroPerc => {
-                    self.perc.step(self.perc_mode, hz, sample_rate, trigger, bus_word, &params, &mut self.rng, lane, &cv.controls)
+                    self.perc.step(self.perc_mode, hz, sample_rate, trigger, bus_word, &params, &mut self.rng, lane, &cv.controls, morph)
                 }
                 MachineKind::WestCoastLpg => self.west.step(hz, sample_rate, gate, trigger, &params),
                 MachineKind::OtisTranswave => {
@@ -1131,9 +1135,9 @@ impl VoiceState {
             v2
         };
         if machine == MachineKind::VarSampler && self.jungle.active() && self.active_machine == Some(MachineKind::VarSampler) {
-            let settings = control::jungle_overlay(self.jungle, lane, &cv.controls);
+            let settings = control::jungle_overlay_with_morph(self.jungle, lane, &cv.controls, morph);
             let sample = self.cz_chip_voice.jungle().effects(output,sample_rate,jungle_sampler::pitch_ratio(base_hz),settings);
-            return if cv.controls.is_empty() { sample } else { sample * control::voice_gain(lane, 0x400, &cv.controls) };
+            return if cv.controls.is_empty() && morph.is_none() { sample } else { sample * control::voice_gain(lane, 0x400, &cv.controls, morph) };
         }
         output
     }
@@ -1156,6 +1160,7 @@ impl VoiceState {
         kit_voice: &mut otis_kit::Voice,
         kit_slots: &[otis_kit::Slot; otis_kit::SLOTS],
         kit_lane: otis_kit::Lane,
+        morph: MorphInput<'_>,
     ) -> [f32; 2] {
         let input = routing.inputs[lane];
         let gate = cv.gate_v[lane] > 2.5;
@@ -1204,6 +1209,7 @@ impl VoiceState {
                 calibrated,
                 release_on_gate_off,
                 ot2_frame,
+                morph,
             ); 2];
         }
         let sampled = matches!(
@@ -1234,6 +1240,7 @@ impl VoiceState {
                 calibrated,
                 release_on_gate_off,
                 ot2_frame,
+                morph,
             ); 2];
         }
 
@@ -1964,7 +1971,7 @@ impl SynthRack {
         samples: &CaptureSamples<'_>,
         tap: Option<CaptureTap>,
         echo_storage: &mut [[f32; 2]],
-        morph: Option<(&MorphBank, f32)>,
+        morph: MorphInput<'_>,
     ) -> ((f32, f32), [f32; 2]) {
         let (master, _, sample) =
             self.render_mix(cv, None, None, bbus::tracker_word(cv), samples, tap, echo_storage, morph);
@@ -1979,7 +1986,7 @@ impl SynthRack {
         cv: &CvFrame,
         samples: &CaptureSamples<'_>,
         tap: Option<CaptureTap>,
-        morph: Option<(&MorphBank, f32)>,
+        morph: MorphInput<'_>,
     ) -> ((f32, f32), [f32; 2]) {
         let (master, _, sample) =
             self.render_mix(cv, None, None, bbus::tracker_word(cv), samples, tap, &mut [], morph);
@@ -2003,7 +2010,7 @@ impl SynthRack {
         tap: Option<CaptureTap>,
         echo_storage: &mut [[f32; 2]],
         word: Option<u8>,
-        morph: Option<(&MorphBank, f32)>,
+        morph: MorphInput<'_>,
     ) -> ((f32, f32), [f32; 2]) {
         let bus = if cv.run_v > 2.5 { word.or_else(|| bbus::tracker_word(cv)) } else { None };
         let (master, _, sample) =
@@ -2041,7 +2048,7 @@ impl SynthRack {
         stems: &mut [[f32; 2]; NUM_LANES],
         delays: &mut [StereoDelay; NUM_LANES],
         echo_storage: &mut [[f32; 2]],
-        morph: Option<(&MorphBank, f32)>,
+        morph: MorphInput<'_>,
     ) -> ((f32, f32), [f32; 2]) {
         let (master, wet, _) = self.render_mix(
             cv, Some(stems), Some(delays), bbus::tracker_word(cv), samples, None, echo_storage, morph,
@@ -2059,7 +2066,7 @@ impl SynthRack {
         samples: &CaptureSamples<'_>,
         tap: Option<CaptureTap>,
         echo_storage: &mut [[f32; 2]],
-        morph: Option<(&MorphBank, f32)>,
+        morph: MorphInput<'_>,
     ) -> ((f32, f32), [f32; 2], [f32; 2]) {
         let _bus_step = self.counter.step(cv.bytebus_v[8] > 5.0, cv.reset_v > 5.0);
         let byte_routing = self.routing.bytebus.enabled
@@ -2079,8 +2086,9 @@ impl SynthRack {
         let mut dry_mix = [0.0_f32; 2];
         let mut delay_mix = [0.0_f32; 2];
         let mut fx_mix = [0.0_f32; 2];
-        let master_send = if active_morph.is_some() || has_controls {
-            let (bank, m) = match active_morph {
+        let master_morph = active_morph.filter(|(bank, _)| bank.affects(leviathan_core::control::ControlTarget::Master { parameter: 0 }));
+        let master_send = if master_morph.is_some() || has_controls {
+            let (bank, m) = match master_morph {
                 Some((bank, m)) => (Some(bank), m),
                 None => (None, 0.0),
             };
@@ -2186,8 +2194,9 @@ impl SynthRack {
                     value.action = leviathan_core::control::ControlAction::None;
                 }
             }
-            let morph_patch = if active_morph.is_some() || !cv_for_lanes.controls.is_empty() {
-                let (bank, m) = match active_morph {
+            let lane_morph = active_morph.filter(|(bank, _)| bank.affects(leviathan_core::control::ControlTarget::Voice { lane: lane as u8, parameter: 0 }));
+            let morph_patch = if lane_morph.is_some() || !cv_for_lanes.controls.is_empty() {
+                let (bank, m) = match lane_morph {
                     Some((bank, m)) => (Some(bank), m),
                     None => (None, 0.0),
                 };
@@ -2202,6 +2211,7 @@ impl SynthRack {
                 None
             };
             let patch_ref = morph_patch.as_ref().unwrap_or(&self.lane_patches[lane]);
+            let native_morph = lane_morph.filter(|(bank, _)| bank.affects_native_voice(lane as u8));
             let mut voice = v.render_capture(
                 cv_for_lanes,
                 lane,
@@ -2218,6 +2228,7 @@ impl SynthRack {
                 &mut self.kit_voices[lane],
                 &self.kit_slots,
                 self.kit_lanes[lane],
+                native_morph,
             );
             if v.active_machine == Some(MachineKind::OtisKit) {
                 kit_sum[0] += voice[0];
@@ -2229,7 +2240,7 @@ impl SynthRack {
                 let value = tail.voices[lane].render(
                     &tail_cv, lane, &self.lane_patches[lane], self.sample_rate, &self.sample_bank,
                     samples.extended_sampler, samples.sampler_window, lane_bus, self.voice_calibration,
-                    self.note_release_lanes & bit != 0, None,
+                    self.note_release_lanes & bit != 0, None, native_morph,
                 );
                 voice = voice.map(|sample| sample + value);
             }
@@ -2257,8 +2268,9 @@ impl SynthRack {
                 }
             }
 
-            let insert = if active_morph.is_some() || !cv_for_lanes.controls.is_empty() {
-                let (bank, m) = match active_morph {
+            let insert_morph = active_morph.filter(|(bank, _)| bank.affects(leviathan_core::control::ControlTarget::LaneInsert { lane: lane as u8, parameter: 0 }));
+            let insert = if insert_morph.is_some() || !cv_for_lanes.controls.is_empty() {
+                let (bank, m) = match insert_morph {
                     Some((bank, m)) => (Some(bank), m),
                     None => (None, 0.0),
                 };
@@ -2275,8 +2287,9 @@ impl SynthRack {
                 lane_target(self.audible_mask, lane),
                 self.lane_slew,
             );
-            let channel = if active_morph.is_some() || !cv_for_lanes.controls.is_empty() {
-                let (bank, m) = match active_morph {
+            let channel_morph = active_morph.filter(|(bank, _)| bank.affects(leviathan_core::control::ControlTarget::Mixer { lane: lane as u8, parameter: 0 }));
+            let channel = if channel_morph.is_some() || !cv_for_lanes.controls.is_empty() {
+                let (bank, m) = match channel_morph {
                     Some((bank, m)) => (Some(bank), m),
                     None => (None, 0.0),
                 };
@@ -2304,7 +2317,7 @@ impl SynthRack {
         let mut patch_aux = [0.0; 2];
         if let Some(host) = samples.patch_host {
             let original = lane_pre_fader;
-            let aux = host.process_frame(cv,cv.bpm,self.sample_rate,&mut lane_pre_fader,kit_sum,&self.sample_bank,samples.extended_sampler);
+            let aux = host.process_frame_with_morph(cv,cv.bpm,self.sample_rate,&mut lane_pre_fader,kit_sum,&self.sample_bank,samples.extended_sampler,active_morph);
             patch_aux = aux;
             for lane in self.render_order {
                 if lane_pre_fader[lane] == original[lane] { continue; }
@@ -3522,7 +3535,7 @@ mod tests {
 
 
     fn raw_control_voice(voice: &mut VoiceState, patch: &LanePatch, cv: &CvFrame, bank: &SampleBank) -> f32 {
-        voice.render(cv, 0, patch, 48_000.0, bank, None, sampler::SamplerWindow::Off, None, false, false, None)
+        voice.render(cv, 0, patch, 48_000.0, bank, None, sampler::SamplerWindow::Off, None, false, false, None, None)
     }
 
     #[test]
@@ -3819,6 +3832,94 @@ mod tests {
             assert!(b.0.is_finite() && b.1.is_finite());
         }
         assert!(diff > 0.5, "expected audible morph divergence, got diff={diff}");
+    }
+
+    #[test]
+    fn native_morph_matches_score_controls_without_restarting_voices() {
+        use leviathan_core::control::{ControlTarget, ControlValue};
+        use leviathan_core::morph::MorphEntry;
+        use leviathan_core::morph_compiled::CompiledMorph;
+        for backend in 0..5 {
+            let mut controlled = VoiceState::default();
+            let (machine, parameter, value) = match backend {
+                0 | 1 => {
+                    controlled.opz_fm = backend == 1;
+                    (MachineKind::FourOpFm, 0x703, 95.0)
+                },
+                2 => {
+                    controlled.jungle = jungle_sampler::JungleLane::s950();
+                    (MachineKind::VarSampler, 0x400, 0.8)
+                },
+                3 => {
+                    controlled.perc_mode = PercLaneMode::BesselMembrane {
+                        params: Default::default(), macro_depth: 0.0,
+                    };
+                    (MachineKind::ElectroPerc, 0x500, 0.1)
+                },
+                _ => {
+                    controlled.perc_mode = PercLaneMode::BeaterImpulse {
+                        params: Default::default(), macro_depth: 0.0,
+                    };
+                    (MachineKind::ElectroPerc, 0x604, 0.1)
+                },
+            };
+            let mut morphed = controlled.clone();
+            let patch = LanePatch::for_machine(machine);
+            let memory = SampleBank::new();
+            let target = ControlTarget::Voice { lane: 0, parameter };
+            let mut bank = MorphBank { active_a: 0, active_b: 1, ..Default::default() };
+            bank.snapshots[1].entries[0] = MorphEntry { target, value, depth: 1.0 };
+            let plan = CompiledMorph::new(&bank);
+            let mut cv = CvFrame::default();
+            cv.gate_v[0] = 10.0; cv.velocity_v[0] = 10.0;
+            let mut energy = 0.0;
+            for frame in 0..2048 {
+                let active = (512..1536).contains(&frame);
+                let mut score = cv;
+                if active { score.controls.values[0] = ControlValue {
+                    target, base_mix: 0.0, offset: value, ..Default::default()
+                }; }
+                let expected = raw_control_voice(&mut controlled, &patch, &score, &memory);
+                let actual = morphed.render(&cv, 0, &patch, 48_000.0, &memory, None,
+                    sampler::SamplerWindow::Off, None, false, false, None,
+                    Some((&plan, if active { 1.0 } else { 0.0 })));
+                assert_eq!(actual, expected, "backend {backend} frame {frame}");
+                energy += actual * actual;
+            }
+            assert!(energy > 0.01, "backend {backend}");
+        }
+    }
+
+    #[test]
+    fn compiled_morph_matches_reference_with_ramps_and_unrelated_domains() {
+        use leviathan_core::control::{ControlTarget, ControlValue};
+        use leviathan_core::morph::MorphEntry;
+        use leviathan_core::morph_compiled::CompiledMorph;
+        let mut reference = SynthRack::new(48_000.0);
+        let mut compiled = SynthRack::new(48_000.0);
+        let mut bank = MorphBank { active_a: 0, active_b: 1, ..Default::default() };
+        let entries = [
+            (ControlTarget::Voice { lane: 0, parameter: 1 }, 0.2),
+            (ControlTarget::Mixer { lane: 1, parameter: control::MIXER_LEVEL }, 0.4),
+            (ControlTarget::LaneInsert { lane: 2, parameter: control::INSERT_MIX }, 0.8),
+            (ControlTarget::Master { parameter: control::MASTER_DELAY_SEND }, 0.5),
+            (ControlTarget::Optical { parameter: control::OPTICAL_GAIN }, 0.6),
+        ];
+        for (index, (target, value)) in entries.into_iter().enumerate() {
+            bank.snapshots[0].entries[index] = MorphEntry { target, value: value * 0.5, depth: 0.3 };
+            bank.snapshots[1].entries[index] = MorphEntry { target, value, depth: 0.8 };
+        }
+        let plan = CompiledMorph::new(&bank);
+        let mut cv = CvFrame { run_v: 10.0, bpm: 120.0, gate_v: [10.0; NUM_LANES],
+            velocity_v: [8.0; NUM_LANES], ..Default::default() };
+        for frame in 0..1024 {
+            let m = frame as f32 / 1023.0;
+            cv.controls.values[0] = ControlValue { target: entries[1].0,
+                base_mix: 1.0 - m, offset: m * 0.3, ..Default::default() };
+            let a = reference.render_session_with_morph(&cv, &CaptureSamples::default(), None, Some((&bank, m)));
+            let b = compiled.render_session_with_morph(&cv, &CaptureSamples::default(), None, Some((&plan, m)));
+            assert_eq!(a, b, "frame {frame}");
+        }
     }
 
 }

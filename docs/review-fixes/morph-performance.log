@@ -1,0 +1,16 @@
+   Compiling leviathan-core v0.1.0 (/workspace/scratch/9ee1f67d76c9/fixes/morph/crates/leviathan-core)
+   Compiling leviathan-dsp v0.1.0 (/workspace/scratch/9ee1f67d76c9/fixes/morph/crates/leviathan-dsp)
+    Finished `release` profile [optimized] target(s) in 15.81s
+     Running `/workspace/scratch/9ee1f67d76c9/runtime/target-morph/release/examples/morph_render_bench`
+morph run=1 mode=no-bank frames=96000 cpu_ns_per_frame=2318.254 wall_ns_per_frame=2318.145 cpu_fraction_realtime=0.1113 checksum=43.520507160
+morph run=1 mode=empty-bank frames=96000 cpu_ns_per_frame=2283.012 wall_ns_per_frame=2282.948 cpu_fraction_realtime=0.1096 checksum=43.520507160
+morph run=1 mode=one-neutral-target frames=96000 cpu_ns_per_frame=2366.233 wall_ns_per_frame=2366.410 cpu_fraction_realtime=0.1136 checksum=43.520507160
+morph run=1 mode=32-neutral-targets frames=96000 cpu_ns_per_frame=3694.601 wall_ns_per_frame=3694.528 cpu_fraction_realtime=0.1773 checksum=43.520507160
+morph run=2 mode=32-neutral-targets frames=96000 cpu_ns_per_frame=3702.735 wall_ns_per_frame=3702.657 cpu_fraction_realtime=0.1777 checksum=43.520507160
+morph run=2 mode=one-neutral-target frames=96000 cpu_ns_per_frame=2795.487 wall_ns_per_frame=2997.967 cpu_fraction_realtime=0.1342 checksum=43.520507160
+morph run=2 mode=empty-bank frames=96000 cpu_ns_per_frame=2193.429 wall_ns_per_frame=2193.364 cpu_fraction_realtime=0.1053 checksum=43.520507160
+morph run=2 mode=no-bank frames=96000 cpu_ns_per_frame=2253.429 wall_ns_per_frame=2253.524 cpu_fraction_realtime=0.1082 checksum=43.520507160
+morph run=3 mode=no-bank frames=96000 cpu_ns_per_frame=2177.058 wall_ns_per_frame=2177.484 cpu_fraction_realtime=0.1045 checksum=43.520507160
+morph run=3 mode=empty-bank frames=96000 cpu_ns_per_frame=2171.006 wall_ns_per_frame=2172.698 cpu_fraction_realtime=0.1042 checksum=43.520507160
+morph run=3 mode=one-neutral-target frames=96000 cpu_ns_per_frame=2295.238 wall_ns_per_frame=2369.755 cpu_fraction_realtime=0.1102 checksum=43.520507160
+morph run=3 mode=32-neutral-targets frames=96000 cpu_ns_per_frame=3542.776 wall_ns_per_frame=3542.704 cpu_fraction_realtime=0.1701 checksum=43.520507160

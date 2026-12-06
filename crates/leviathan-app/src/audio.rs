@@ -6,6 +6,7 @@ use std::time::Instant;
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use leviathan_core::morph::{MorphBank, MAX_MORPH_SNAPSHOTS};
+use leviathan_core::morph_compiled::{CompiledMorph, MorphInput, MorphLookup};
 use leviathan_core::rack_routing::{ByteRoute, RackRouting};
 use leviathan_core::{
     AutomationRow, CvFrame, EngineConfig, LaunchTarget, NoteCell, Pattern, PatternChain,
@@ -467,6 +468,7 @@ struct RtAudioWorker {
     optical_reader: OpticalReaderSynth,
     optical_base_params: OpticalParams,
     morph_bank: Box<MorphBank>,
+    compiled_morph: Box<CompiledMorph>,
     live_morph: f32,
     smooth_morph: f32,
     morph_slew: f32,
@@ -576,6 +578,7 @@ impl RtAudioWorker {
             optical_reader: OpticalReaderSynth::new(),
             optical_base_params: OpticalParams::default(),
             morph_bank: Box::new(MorphBank { active_a: 0, active_b: 1, ..Default::default() }),
+            compiled_morph: Box::new(CompiledMorph::default()),
             live_morph: 0.0,
             smooth_morph: 0.0,
             morph_slew: 1.0 - (-1.0_f32 / (0.004 * (sample_rate as f32).max(1_000.0))).exp(),
@@ -679,6 +682,7 @@ impl RtAudioWorker {
                 }
                 AudioCommand::SetMorphBank(bank) => {
                     *self.morph_bank = *bank;
+                    self.compiled_morph.rebuild(&self.morph_bank);
                     self.tel_divider = 255;
                 }
                 AudioCommand::SetMorphValue(value) => {
@@ -691,6 +695,7 @@ impl RtAudioWorker {
                     let max_idx = (MAX_MORPH_SNAPSHOTS - 1) as u8;
                     self.morph_bank.active_a = a.min(max_idx);
                     self.morph_bank.active_b = b.min(max_idx);
+                    self.compiled_morph.rebuild(&self.morph_bank);
                     self.tel_divider = 255;
                 }
                 AudioCommand::SetMorphMidiCc(cc) => {
@@ -804,6 +809,7 @@ impl RtAudioWorker {
                     self.optical_base_params = project.optical_reader;
                     self.optical_reader.set_params(project.optical_reader);
                     *self.morph_bank = *project.morph_bank;
+                    self.compiled_morph.rebuild(&self.morph_bank);
                     self.live_morph = project.live_morph.clamp(0.0, 1.0);
                     self.smooth_morph = self.live_morph;
                     self.last_effective_morph = self.live_morph;
@@ -1206,10 +1212,8 @@ impl RtAudioWorker {
             &render_cv.controls,
         );
         self.last_effective_morph = eff_morph;
-        let morph_arg = self
-            .morph_bank
-            .has_active_targets()
-            .then_some((&*self.morph_bank, eff_morph));
+        let morph_arg: MorphInput<'_> = self.compiled_morph.has_active_targets()
+            .then_some((&*self.compiled_morph, eff_morph));
         let (pair, capture) = self.synth.render_session_with_lan_word_and_morph(
             &render_cv, &samples, tap, &mut self.echo_storage, self.lan_word, morph_arg,
         );
@@ -1217,11 +1221,12 @@ impl RtAudioWorker {
             recorder.push(capture);
         }
         let audition = self.audition.step(self.player.evaluator.config.sample_rate);
-        if morph_arg.is_some() || !render_cv.controls.is_empty() {
+        let optical_morph = morph_arg.filter(|(bank, _)| bank.affects(leviathan_core::control::ControlTarget::Optical { parameter: 0 }));
+        if optical_morph.is_some() || !render_cv.controls.is_empty() {
             let eff_opt = leviathan_dsp::control::resolve_optical_params(
                 self.optical_base_params,
                 &render_cv.controls,
-                morph_arg.map(|(bank, _)| bank),
+                optical_morph.map(|(bank, _)| bank),
                 eff_morph,
             );
             self.optical_reader.set_params(eff_opt);
@@ -4265,6 +4270,102 @@ mod tests {
             let _ = worker.next_stereo();
         }
         assert!((worker.last_effective_morph - 0.25).abs() < 1e-4);
+    }
+
+    #[test]
+    fn patch_morph_reaches_the_native_host_and_compiled_plan_tracks_pair_changes() {
+        use crate::patch_studio_ui::{PatchLayoutMode, PatchSettings};
+        use leviathan_core::control::{ControlTarget, RunMode};
+        use leviathan_core::morph::MorphEntry;
+        use leviathan_dsp::patchbay::{PatchCable, PatchDest, PatchGraph, PatchModule, PatchNodeDef, PatchSource};
+        let mut project = modular_test_project();
+        project.patterns[0] = Pattern::default();
+        let mut graph = PatchGraph::default();
+        graph.node_count = 1;
+        graph.nodes[0] = PatchNodeDef { id: 1, pos: [0.0; 2], bypassed: false,
+            run_mode: RunMode::Free, module: PatchModule::AquiferSwarm { params: Default::default() } };
+        graph.cable_count = 1;
+        graph.cables[0] = PatchCable { source: PatchSource::NodeOut { node_id: 1, port: 0 },
+            dest: PatchDest::MasterAuxReturn };
+        project.instruments.patch_studio = PatchSettings::from_graph(&graph, PatchLayoutMode::Off);
+        let base = render_test_project_live(&project, 4096, 4096);
+        assert!(base.iter().any(|(l, r)| l.abs().max(r.abs()) > 0.01));
+        project.instruments.performance_morph.active_a = 0;
+        project.instruments.performance_morph.active_b = 1;
+        project.instruments.performance_morph.live_morph = 1.0;
+        project.instruments.performance_morph.snapshots[1].entries.push(MorphEntry {
+            target: ControlTarget::Patch { node: 1, parameter: 0x1FF }, value: 0.0, depth: 1.0,
+        });
+        assert!(render_test_project_live(&project, 4096, 4096).iter().all(|&pair| pair == (0.0, 0.0)));
+
+        let (tx, rx) = rtrb::RingBuffer::new(8);
+        let (tel_tx, _tel_rx) = rtrb::RingBuffer::new(16);
+        let mut audio = AudioControl::new(tx);
+        let mut worker = RtAudioWorker::new(Pattern::default(), 48_000.0, rx, tel_tx, None);
+        audio.send(AudioCommand::ReplaceProject(Arc::new(AudioProject::prepare(&project, 1))));
+        worker.drain_commands();
+        assert!(worker.compiled_morph.affects(ControlTarget::Patch { node: 1, parameter: 0 }));
+        audio.send(AudioCommand::SetMorphPair { a: 0, b: 2 });
+        worker.drain_commands();
+        assert!(!worker.compiled_morph.has_active_targets());
+        audio.send(AudioCommand::SetMorphPair { a: 0, b: 1 });
+        worker.drain_commands();
+        assert!(worker.compiled_morph.has_active_targets());
+        audio.send(AudioCommand::SetMorphBank(Arc::new(MorphBank::default())));
+        worker.drain_commands();
+        assert!(!worker.compiled_morph.has_active_targets());
+    }
+
+    #[test]
+    fn native_and_patch_morph_ramps_match_live_and_wav_at_every_rate() {
+        use crate::patch_studio_ui::{PatchLayoutMode, PatchSettings};
+        use leviathan_core::control::{ControlCell, ControlOp, ControlTarget, RunMode};
+        use leviathan_core::morph::MorphEntry;
+        use leviathan_dsp::patchbay::{PatchCable, PatchDest, PatchGraph, PatchModule, PatchNodeDef, PatchSource};
+        let make = || {
+            let mut project = modular_test_project();
+            project.instruments.routing = Default::default();
+            project.lane_patches[0] = LanePatch::for_machine(leviathan_dsp::MachineKind::FourOpFm);
+            let mut graph = PatchGraph::default();
+            graph.node_count = 1;
+            graph.nodes[0] = PatchNodeDef { id: 1, pos: [0.0; 2], bypassed: false,
+                run_mode: RunMode::Free, module: PatchModule::AquiferSwarm { params: Default::default() } };
+            graph.cable_count = 1;
+            graph.cables[0] = PatchCable { source: PatchSource::NodeOut { node_id: 1, port: 0 },
+                dest: PatchDest::MasterAuxReturn };
+            project.instruments.patch_studio = PatchSettings::from_graph(&graph, PatchLayoutMode::Off);
+            project.instruments.performance_morph.active_a = 0;
+            project.instruments.performance_morph.active_b = 1;
+            for (target, value) in [(ControlTarget::Patch { node: 1, parameter: 0x1FF }, 0.0),
+                (ControlTarget::Voice { lane: 0, parameter: 0x703 }, 100.0)] {
+                project.instruments.performance_morph.snapshots[1].entries.push(MorphEntry { target, value, depth: 1.0 });
+            }
+            let lane = &mut project.patterns[0].controls.lanes[0];
+            lane.enabled = true;
+            lane.target = ControlTarget::Performance { parameter: leviathan_dsp::control::PERFORMANCE_MORPH };
+            lane.cells[0] = ControlCell { op: ControlOp::Set, value: 0.0, ..Default::default() };
+            lane.cells[1] = ControlCell { op: ControlOp::Ramp, value: 1.0, beats: 0.0625 };
+            project
+        };
+        let dir = std::env::temp_dir().join(format!("leviathan-native-morph-export-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for rate in crate::export::SAMPLE_RATES {
+            let destination = dir.join(rate.to_string());
+            ExportJob::start(make(), false, ExportRequest { destination: destination.clone(),
+                settings: ExportSettings { sample_rate: rate, encoding: WavEncoding::Float32,
+                    stems: true, tail_seconds: 0.0, ..Default::default() } }).unwrap().finish().unwrap();
+            let bytes = std::fs::read(destination.join("master.wav")).unwrap();
+            let start = bytes.windows(4).position(|w| w == b"data").unwrap() + 8;
+            let frames = rate as usize / 16 - 1;
+            let live = render_test_project_live_at(&make(), f64::from(rate), frames, frames);
+            assert!(live.iter().any(|(l, r)| l.abs().max(r.abs()) > 0.01));
+            for (index, frame) in bytes[start..start + frames * 8].chunks_exact(8).enumerate() {
+                let pair = (f32::from_le_bytes(frame[..4].try_into().unwrap()),
+                    f32::from_le_bytes(frame[4..].try_into().unwrap()));
+                assert_eq!(pair, live[index], "{rate} Hz frame {index}");
+            }
+        }
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

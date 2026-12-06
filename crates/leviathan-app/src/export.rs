@@ -325,7 +325,8 @@ fn render(
             .ok()
             .unwrap()
     });
-    let morph_bank = Box::new(project.instruments.performance_morph.to_bank());
+    use leviathan_core::morph_compiled::{CompiledMorph, MorphInput, MorphLookup};
+    let morph_bank = Box::new(CompiledMorph::new(&project.instruments.performance_morph.to_bank()));
     let morph_active = morph_bank.has_active_targets();
     let base_morph = project.instruments.performance_morph.live_morph.clamp(0.0, 1.0);
     for frame in 0..plan.frames {
@@ -338,9 +339,9 @@ fn render(
         if retrigger {
             rack.retrigger_gates();
         }
-        let morph_arg = morph_active.then(|| {
+        let morph_arg: MorphInput<'_> = morph_active.then(|| {
             let eff_m = leviathan_dsp::control::resolve_morph_value(base_morph, &cv.controls);
-            (&*morph_bank, eff_m)
+            (&*morph_bank as &dyn MorphLookup, eff_m)
         });
         let ((left, right), wet) = if let Some(delays) = &mut stem_delays {
             rack.render_session_with_echo_stems_and_morph(
