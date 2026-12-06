@@ -21,10 +21,11 @@ use leviathan_dsp::droid_graph;
 use leviathan_dsp::genesis_board::BoardModel;
 use leviathan_dsp::genesis_dac::PcmMode;
 use leviathan_dsp::k2000::K2000Preset;
+use leviathan_dsp::patch_delay::{DelayParams, DelayTimeMode, MAX_DELAY_SECONDS, MIN_DELAY_BEATS};
 use leviathan_dsp::patchbay::{
-    LaneReturnMode, OtisCaptureSource, PatchCable, PatchDest, PatchGraph, PatchModule, PatchNodeDef, PatchSource,
+    GraphError, LaneReturnMode, OtisCaptureSource, PatchCable, PatchDest, PatchGraph, PatchModule, PatchNodeDef, PatchSource,
     PatchTelemetry, RuntimeError, SeanceSlotConfig, SignalKind, MAX_PATCH_CABLES, MAX_PATCH_NODES,
-    MAX_PATCH_POSITION, SEANCE_RELEASE_MS,
+    MAX_DELAY_SLOTS, MAX_PATCH_POSITION, SEANCE_RELEASE_MS,
 };
 use leviathan_dsp::seance::{CrossMode, FftSize, MAX_FREEZE_SLOTS};
 use serde::{Deserialize, Serialize};
@@ -40,6 +41,10 @@ use crate::swarm_ui::{
 use crate::perc_ui::{draw_beater_editor, draw_membrane_editor, StoredBeater, StoredMembrane};
 use crate::editing_history::{self, Action as HistoryAction, History, Scope as HistoryScope};
 
+pub(crate) fn delay_capacity_message() -> String {
+    format!("Patch Studio supports up to {MAX_DELAY_SLOTS} Delay modules, including bypassed modules.")
+}
+
 pub(crate) fn describe_runtime_error(graph: &PatchGraph, error: &RuntimeError) -> String {
     let node_name = |id| {
         graph.node_index(id).map_or_else(
@@ -48,6 +53,7 @@ pub(crate) fn describe_runtime_error(graph: &PatchGraph, error: &RuntimeError) -
         )
     };
     match *error {
+        RuntimeError::Graph if graph.compile_error == Some(GraphError::DelayCapacity) => delay_capacity_message(),
         RuntimeError::Graph => "The patch has invalid connections or parameters.".into(),
         RuntimeError::UnsupportedModule(id) => format!("{} is not available in this runtime. Keep it in a disabled draft or remove it to play.", node_name(id)),
         RuntimeError::UnsupportedConnection(id) => format!("{} does not yet support external audio input. Remove its audio input cable to play.", node_name(id)),
@@ -450,6 +456,68 @@ impl From<StoredDroidGraph> for droid_graph::Params {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StoredDelayTimeMode {
+    Beats,
+    Ms,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct StoredDelay {
+    time_mode: StoredDelayTimeMode,
+    beats: f32,
+    ms: f32,
+    feedback: f32,
+    tone: f32,
+    low_cut_hz: f32,
+    mix: f32,
+    ping_pong: bool,
+}
+
+impl Default for StoredDelay {
+    fn default() -> Self {
+        DelayParams::default().into()
+    }
+}
+
+impl From<DelayParams> for StoredDelay {
+    fn from(params: DelayParams) -> Self {
+        Self {
+            time_mode: match params.time_mode {
+                DelayTimeMode::Beats => StoredDelayTimeMode::Beats,
+                DelayTimeMode::Ms => StoredDelayTimeMode::Ms,
+            },
+            beats: params.beats,
+            ms: params.ms,
+            feedback: params.feedback,
+            tone: params.tone,
+            low_cut_hz: params.low_cut_hz,
+            mix: params.mix,
+            ping_pong: params.ping_pong,
+        }
+    }
+}
+
+impl From<StoredDelay> for DelayParams {
+    fn from(params: StoredDelay) -> Self {
+        Self {
+            time_mode: match params.time_mode {
+                StoredDelayTimeMode::Beats => DelayTimeMode::Beats,
+                StoredDelayTimeMode::Ms => DelayTimeMode::Ms,
+            },
+            beats: params.beats,
+            ms: params.ms,
+            feedback: params.feedback,
+            tone: params.tone,
+            low_cut_hz: params.low_cut_hz,
+            mix: params.mix,
+            ping_pong: params.ping_pong,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum StoredModule {
@@ -659,6 +727,10 @@ pub enum StoredModule {
     DroidGraph {
         #[serde(default)]
         params: StoredDroidGraph,
+    },
+    Delay {
+        #[serde(default)]
+        params: StoredDelay,
     },
     PickupLooper {
         feedback: f32,
@@ -1110,6 +1182,7 @@ impl From<PatchModule> for StoredModule {
             PatchModule::DroidGraph { params } => Self::DroidGraph {
                 params: params.into(),
             },
+            PatchModule::Delay { params } => Self::Delay { params: params.into() },
             PatchModule::PickupLooper {
                 feedback,
                 beats,
@@ -1546,6 +1619,7 @@ impl From<StoredModule> for PatchModule {
             StoredModule::DroidGraph { params } => Self::DroidGraph {
                 params: params.into(),
             },
+            StoredModule::Delay { params } => Self::Delay { params: params.into() },
             StoredModule::PickupLooper {
                 feedback,
                 beats,
@@ -2173,7 +2247,11 @@ impl PatchStudioUi {
         };
         self.graph.node_count += 1;
         if !self.graph.compile() {
-            self.status_msg = format!("Module rejected: {:?}", self.graph.compile_error);
+            self.status_msg = if self.graph.compile_error == Some(GraphError::DelayCapacity) {
+                delay_capacity_message()
+            } else {
+                format!("Module rejected: {:?}", self.graph.compile_error)
+            };
             self.graph.node_count -= 1;
             self.graph.compile();
             return false;
@@ -2853,6 +2931,12 @@ impl PatchStudioUi {
                     });
                     ui.close_menu();
                 }
+                if ui.button("Delay").clicked() {
+                    actions.graph_changed |= self.add_module(PatchModule::Delay {
+                        params: DelayParams::default(),
+                    });
+                    ui.close_menu();
+                }
                 if ui.button("Pickup Looper (Synced Overdub)").clicked() {
                     actions.graph_changed |= self.add_module(PatchModule::PickupLooper {
                         feedback: 0.5,
@@ -3048,7 +3132,7 @@ impl PatchStudioUi {
             .max_height(inspector_h)
             .auto_shrink([false, false])
             .show(ui, |ui| {
-                self.draw_bottom_inspector(ui, telemetry, actions);
+                self.draw_bottom_inspector(ui, bpm, telemetry, actions);
             });
     }
 
@@ -4372,6 +4456,7 @@ impl PatchStudioUi {
     fn draw_bottom_inspector(
         &mut self,
         ui: &mut egui::Ui,
+        bpm: f64,
         telemetry: &PatchTelemetry,
         actions: &mut StudioFrameActions,
     ) {
@@ -4390,6 +4475,8 @@ impl PatchStudioUi {
             ui.strong(format!("Inspector · {} #{}", def.module.title(), def.id));
             if !matches!(def.module, PatchModule::Probe { .. }) {
                 changed |= ui.checkbox(&mut def.bypassed, "Bypass").changed();
+            }
+            if !matches!(def.module, PatchModule::Probe { .. } | PatchModule::Delay { .. }) {
                 egui::ComboBox::from_id_salt(("module_run_mode", def.id))
                     .selected_text(match def.run_mode { RunMode::Free => "Free running", RunMode::Composition => "Follow composition" })
                     .show_ui(ui, |ui| {
@@ -4437,6 +4524,9 @@ impl PatchStudioUi {
             }
             PatchModule::AquiferSwarm { .. } => {
                 ui.small("3D Particle-Physics Pulsar Swarm & Underground Stone Cistern with Binaural Hydrophone Probes and all 25 Null Run non-Western tunings.");
+            }
+            PatchModule::Delay { .. } => {
+                ui.small("Send CV scales the signal entering the line from 0 to 10 V. An empty Send CV jack sends the full signal.");
             }
             PatchModule::PickupLooper { .. } => {
                 ui.small("Transport-synced stereo overdub looper (up to 8 s per slot, max 2 per patch). Hold Record gate to layer input (old*(1-fb) + in*fb); pulse Trig to restart from beat 0.");
@@ -5436,6 +5526,9 @@ impl PatchStudioUi {
                     changed = true;
                 }
             }
+            PatchModule::Delay { params } => {
+                changed |= Self::draw_delay_editor(ui, params, bpm);
+            }
             PatchModule::PickupLooper {
                 feedback,
                 beats,
@@ -5476,6 +5569,70 @@ impl PatchStudioUi {
                 self.status_msg = format!("Invalid edit: {:?}", next.compile_error);
             }
         }
+    }
+
+    fn draw_delay_editor(ui: &mut egui::Ui, params: &mut DelayParams, bpm: f64) -> bool {
+        const DIVISIONS: [(&str, f32); 14] = [
+            ("1/32", 0.125),
+            ("1/16T", 1.0 / 6.0),
+            ("1/16", 0.25),
+            ("1/16D", 0.375),
+            ("1/8T", 1.0 / 3.0),
+            ("1/8", 0.5),
+            ("1/8D", 0.75),
+            ("1/4T", 2.0 / 3.0),
+            ("1/4", 1.0),
+            ("1/4D", 1.5),
+            ("1/2T", 4.0 / 3.0),
+            ("1/2", 2.0),
+            ("1/2D", 3.0),
+            ("1 bar", 4.0),
+        ];
+        let mut changed = false;
+        ui.horizontal_wrapped(|ui| {
+            changed |= ui.selectable_value(&mut params.time_mode, DelayTimeMode::Beats, "Beats").changed();
+            changed |= ui.selectable_value(&mut params.time_mode, DelayTimeMode::Ms, "Milliseconds").changed();
+        });
+        match params.time_mode {
+            DelayTimeMode::Beats => {
+                let division = DIVISIONS.iter().find(|(_, beats)| *beats == params.beats);
+                ui.horizontal_wrapped(|ui| {
+                    egui::ComboBox::from_id_salt("delay_division")
+                        .selected_text(division.map_or("Custom", |(label, _)| *label))
+                        .show_ui(ui, |ui| {
+                            for (label, beats) in DIVISIONS {
+                                changed |= ui.selectable_value(&mut params.beats, beats, label).changed();
+                            }
+                        });
+                    changed |= ui.add(egui::DragValue::new(&mut params.beats)
+                        .range(MIN_DELAY_BEATS..=16.0)
+                        .speed(0.005)
+                        .max_decimals(7)
+                        .suffix(" beats"))
+                        .on_hover_text("Custom time in quarter-note beats")
+                        .changed();
+                });
+            }
+            DelayTimeMode::Ms => {
+                changed |= Self::parameter_slider(ui, egui::Slider::new(&mut params.ms, 1.0..=4000.0)
+                    .text("Time (ms)").logarithmic(true)).changed();
+            }
+        }
+        let seconds = params.requested_seconds(bpm);
+        ui.monospace(format!("{:.2} ms", 1000.0 * seconds.min(MAX_DELAY_SECONDS)));
+        if seconds > MAX_DELAY_SECONDS {
+            ui.small("Clamped to 4 seconds.");
+        }
+        for (value, range, label, logarithmic) in [
+            (&mut params.feedback, 0.0..=0.98, "Feedback", false),
+            (&mut params.tone, 0.0..=1.0, "Tone", false),
+            (&mut params.low_cut_hz, 20.0..=2000.0, "Low cut (Hz)", true),
+            (&mut params.mix, 0.0..=1.0, "Mix", false),
+        ] {
+            changed |= Self::parameter_slider(ui, egui::Slider::new(value, range)
+                .text(label).logarithmic(logarithmic)).changed();
+        }
+        changed | ui.checkbox(&mut params.ping_pong, "Ping-pong").changed()
     }
 
     // Reserve a whole control before laying out its nested horizontal slider.
@@ -6224,7 +6381,7 @@ mod tests {
                 },
                 |ctx| {
                     egui::CentralPanel::default().show(ctx, |ui| {
-                        studio.draw_bottom_inspector(ui, &PatchTelemetry::default(), &mut actions)
+                        studio.draw_bottom_inspector(ui, 120.0, &PatchTelemetry::default(), &mut actions)
                     });
                 },
             );
@@ -6320,6 +6477,7 @@ mod tests {
                     egui::CentralPanel::default().show(ctx, |ui| {
                         studio.draw_bottom_inspector(
                             ui,
+                            120.0,
                             &telemetry,
                             &mut StudioFrameActions::default(),
                         );

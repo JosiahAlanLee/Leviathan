@@ -528,7 +528,14 @@ impl Project {
         if !instruments.jungle.is_valid() { return Err("Invalid Jungle settings".into()); }
         if !instruments.splice.is_valid() { return Err("Invalid live splice settings".into()); }
         if !instruments.perc.is_valid() { return Err("Invalid percussion model settings".into()); }
-        if !instruments.patch_studio.is_valid() { return Err("Invalid modular patchbay settings".into()); }
+        if !instruments.patch_studio.is_valid() {
+            if instruments.patch_studio.to_graph().compile_error
+                == Some(leviathan_dsp::patchbay::GraphError::DelayCapacity)
+            {
+                return Err(crate::patch_studio_ui::delay_capacity_message());
+            }
+            return Err("Invalid modular patchbay settings".into());
+        }
         if !instruments.droid_memory.is_valid() { return Err("Invalid Droid memory settings".into()); }
         if !instruments.echo.is_valid() { return Err("Invalid BEND Echo or ESP settings".into()); }
         if !instruments.kit.is_valid() { return Err("Invalid OtisKit controls".into()); }

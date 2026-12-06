@@ -75,11 +75,13 @@ mid-transition.
 
 ## Supported native parameters
 
-The DSP registry contains 91 stable IDs: Aquifer 16, Dual A/V 13, ANS 8, Jungle 8,
-membrane 14, Beater 10, and native OPM/OPZ FM 22. These counts include output-gain
-controls. Availability is checked against the actual target. For example,
-sympathetic membrane excitation is available on the full patch membrane, not the
-compact tracker membrane; Jungle controls do not enable a disabled converter or
+The DSP registry contains 171 stable IDs, including 16 Aquifer, 13 Dual A/V,
+8 ANS, 8 Jungle, 14 membrane, 10 Beater, 22 native OPM/OPZ FM, and 6 Patch Studio
+Delay controls. These counts include output-gain controls where available.
+The Delay IDs `0x890`–`0x895` set beats, milliseconds, feedback, tone, low cut
+in Hz, and mix in that order. Availability is checked against the actual target.
+For example, sympathetic membrane excitation is available on the full patch
+membrane, not the compact tracker membrane; Jungle controls do not enable a disabled converter or
 change the selected grain algorithm. Attack geometry is labelled as taking effect
 on the next strike.
 

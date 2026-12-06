@@ -2591,6 +2591,122 @@ mod tests {
         project
     }
 
+    #[cfg(not(target_os = "android"))]
+    #[test]
+    fn patch_delay_matches_live_wav_stems_probes_and_capture_with_tail() {
+        use crate::patch_studio_ui::{PatchLayoutMode, PatchSettings};
+        use crate::probes::{OfflineProbes, ProbePosition, ProbeRequest, ProbeWindow};
+        use leviathan_dsp::patch_delay::{DelayParams, DelayTimeMode};
+        use leviathan_dsp::patchbay::{PatchCable, PatchDest, PatchGraph, PatchModule, PatchSource, ProbeName};
+        use std::fs;
+        use std::path::Path;
+
+        let mut project = modular_test_project();
+        project.patterns[0].length = 48;
+        project.patterns[0].lanes[3].fill(NoteCell::default());
+        project.instruments.routing.inputs[3] = Default::default();
+        project.lane_patches[0] = LanePatch::for_machine(leviathan_dsp::MachineKind::KickDrum);
+        let mut graph = PatchGraph { node_count: 2, cable_count: 3, aux_gain: 1.0, ..PatchGraph::default() };
+        graph.nodes[0].id = 1;
+        graph.nodes[0].module = PatchModule::Delay { params: DelayParams {
+            time_mode: DelayTimeMode::Ms, ms: 283.37, tone: 0.5, feedback: 0.65,
+            ping_pong: true, ..DelayParams::default()
+        }};
+        graph.nodes[1].id = 2;
+        graph.nodes[1].module = PatchModule::Probe { name: ProbeName::new("Repeats").unwrap() };
+        graph.cables[..3].copy_from_slice(&[
+            PatchCable { source: PatchSource::LaneAudio(0), dest: PatchDest::NodeIn { node_id: 1, port: 0 } },
+            PatchCable { source: PatchSource::NodeOut { node_id: 1, port: 0 }, dest: PatchDest::NodeIn { node_id: 2, port: 0 } },
+            PatchCable { source: PatchSource::NodeOut { node_id: 2, port: 0 }, dest: PatchDest::MasterAuxReturn },
+        ]);
+        assert!(graph.compile());
+        project.instruments.patch_studio = PatchSettings::from_graph(&graph, PatchLayoutMode::Off);
+
+        let project_bytes = crate::project::encode(project).unwrap();
+        let load = || crate::project::decode(&project_bytes).unwrap();
+        let rate = 48_000;
+        let tail_seconds = 0.3;
+        let music_frames = 36_000;
+        let frames = music_frames + 14_400;
+        let dir = std::env::temp_dir().join(format!("leviathan-delay-parity-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let request = |name: &str| ProbeRequest { path: dir.join(name), window: ProbeWindow::Pattern };
+        let settings = ExportSettings { tail_seconds, encoding: WavEncoding::Float32, ..ExportSettings::default() };
+
+        let wav = dir.join("mix.wav");
+        let stems = dir.join("stems");
+        crate::export::render_with_probes(load(), settings, Some(wav.clone()), request("wav.json")).unwrap();
+        crate::export::render_with_probes(load(), ExportSettings { stems: true, ..settings },
+            Some(stems.clone()), request("stems.json")).unwrap();
+        crate::export::render_with_probes(load(), settings, None, request("only.json")).unwrap();
+
+        let project = load();
+        let read_audio = |path: &Path| -> Vec<[f32; 2]> {
+            let bytes = fs::read(path).unwrap();
+            let start = bytes.windows(4).position(|chunk| chunk == b"data").unwrap() + 8;
+            bytes[start..].chunks_exact(8).map(|frame| [
+                f32::from_le_bytes(frame[..4].try_into().unwrap()),
+                f32::from_le_bytes(frame[4..].try_into().unwrap()),
+            ]).collect()
+        };
+        let master = read_audio(&wav);
+        let stem_master = read_audio(&stems.join("master.wav"));
+        let aux = read_audio(&stems.join("aux_return.wav"));
+        assert_eq!(master.len(), frames);
+        assert_eq!(aux.len(), frames);
+        assert_eq!(master, stem_master);
+        assert!(aux[music_frames..].iter().flatten().any(|sample| sample.abs() > 0.001));
+
+        let (tx, rx) = rtrb::RingBuffer::new(8);
+        let (tel_tx, _tel_rx) = rtrb::RingBuffer::new(16);
+        let (mut port, recorder) = Recorder::channel();
+        let mut audio = AudioControl::new(tx);
+        let mut worker = RtAudioWorker::new(Pattern::default(), f64::from(rate), rx, tel_tx, None);
+        worker.recorder = Some(recorder);
+        audio.send(AudioCommand::ReplaceProject(Arc::new(AudioProject::prepare(&project, 1))));
+        audio.send(AudioCommand::SetPlaying { playing: true, request: 1 });
+        assert!(port.request(1, leviathan_dsp::CaptureTap::PatchAux, 1, CaptureTiming::new(rate, 120.0)));
+        audio.send(AudioCommand::ArmCapture);
+        worker.drain_commands();
+        worker.synth.enable_mix_taps(true);
+        let mut live_probes = OfflineProbes::new(request("live.json"), &graph, rate).unwrap();
+        let mut nodes = [(0, [0.0; 2]); leviathan_dsp::patchbay::MAX_PATCH_NODES];
+        for n in 0..frames {
+            if n == music_frames {
+                audio.send(AudioCommand::SetPlaying { playing: false, request: 2 });
+                worker.drain_commands();
+            }
+            let (left, right) = worker.next_stereo();
+            let mix = worker.synth.mix_taps().unwrap();
+            assert_eq!([left, right], master[n], "master frame {n}");
+            assert_eq!(mix.aux_return, aux[n], "AUX frame {n}");
+            let node_count = worker.patch_host.probe_frames(&mut nodes);
+            assert_eq!(node_count, 1);
+            assert_eq!(nodes[0], (2, aux[n]));
+            live_probes.push(ProbePosition {
+                song: worker.player.status(),
+                local_beat: 0.0,
+                pattern_started: n == 0,
+                in_tail: n >= music_frames,
+            }, mix, &nodes[..node_count]).unwrap();
+        }
+        live_probes.finish(project.instruments.mixer_eq).unwrap();
+        let capture = port.poll().expect("captured one beat from AUX");
+        assert!(matches!(capture.outcome, crate::capture::Outcome::Complete(48000)));
+        let expected_capture: Vec<_> = aux[..24000].iter()
+            .map(|frame| frame.map(|sample| (sample * 32768.0) as i16)).collect();
+        assert_eq!(capture.frames, expected_capture);
+
+        let read_probes = |name| -> serde_json::Value {
+            serde_json::from_slice(&fs::read(dir.join(name)).unwrap()).unwrap()
+        };
+        let only = read_probes("only.json");
+        assert_eq!(only, read_probes("wav.json"));
+        assert_eq!(only, read_probes("stems.json"));
+        assert_eq!(only["taps"], read_probes("live.json")["taps"]);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
     #[test]
     fn droid_memory_commands_hold_clear_and_replace_at_callback_boundary() {
         use crate::droid_memory_host::{Mode, Settings, Source};

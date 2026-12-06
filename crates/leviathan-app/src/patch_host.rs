@@ -3,8 +3,9 @@
 use leviathan_core::{CvFrame, NUM_LANES};
 use leviathan_dsp::patchbay::{
     PatchGraph, PatchHost, PatchState, PatchTelemetry, PreVoiceOverrides, RuntimeError,
-    MAX_PICKUP_SLOTS, MAX_SEANCE_SLOTS,
+    MAX_DELAY_SLOTS, MAX_PICKUP_SLOTS, MAX_SEANCE_SLOTS,
 };
+use leviathan_dsp::patch_delay::delay_capacity;
 use leviathan_dsp::pickup_loop_capacity;
 use leviathan_dsp::sampler::{ExtendedMemory, SampleBank};
 use leviathan_dsp::seance::SeanceRow;
@@ -14,6 +15,7 @@ struct Storage {
     state: Box<PatchState>,
     rows: Box<[SeanceRow]>,
     loop_storage: Box<[[f32; 2]]>,
+    delay_storage: Box<[[f32; 2]]>,
 }
 pub(crate) struct PatchHostBox {
     storage: RefCell<Storage>,
@@ -33,10 +35,13 @@ impl PatchHostBox {
                     .into_boxed_slice();
                 let loop_storage = vec![[0.0; 2]; MAX_PICKUP_SLOTS * pickup_loop_capacity(rate)]
                     .into_boxed_slice();
+                let delay_storage = vec![[0.0; 2]; MAX_DELAY_SLOTS * delay_capacity(rate)]
+                    .into_boxed_slice();
                 Storage {
                     state,
                     rows,
                     loop_storage,
+                    delay_storage,
                 }
             })
             .expect("patch runtime setup thread")
@@ -52,6 +57,7 @@ impl PatchHostBox {
             state,
             rows,
             loop_storage,
+            ..
         } = &mut *storage;
         match state.set_graph(graph, rows) {
             Ok(()) => {
@@ -76,6 +82,7 @@ impl PatchHostBox {
             state,
             rows,
             loop_storage,
+            ..
         } = &mut *storage;
         let error = state.telemetry.runtime_error;
         state.reset_transport(rows);
@@ -130,8 +137,11 @@ impl PatchHost for PatchHostBox {
             state,
             rows,
             loop_storage,
+            delay_storage,
         } = &mut *storage;
-        state.step_frame_with_memory(cv, bpm, rate, lanes, kit, bank, extended, rows, loop_storage, morph, memory)
+        state.step_frame_with_storage_and_memory(
+            cv, bpm, rate, lanes, kit, bank, extended, rows, loop_storage, delay_storage, morph, memory,
+        )
     }
 }
 

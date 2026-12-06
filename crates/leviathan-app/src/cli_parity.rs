@@ -99,6 +99,7 @@ pub fn build_catalog(section: Option<&str>) -> Result<Value, String> {
                 0x860..=0x862 => "drive",
                 0x870..=0x872 => "echo_drive",
                 0x880..=0x885 => "patch_seance",
+                0x890..=0x895 => "patch_delay",
                 0x900..=0x9FF => "patch_pickup_looper",
                 _ => "other",
             };
@@ -381,6 +382,27 @@ fn collect_warnings_for_lanes(project: &Project, lane_count: usize) -> Vec<Diagn
             code: "custom_shader_present",
             message: "Project embeds a custom WGSL shader".into(),
         });
+    }
+
+    use leviathan_dsp::patch_delay::MAX_DELAY_SECONDS;
+    use leviathan_dsp::patchbay::PatchModule;
+    let patch = &project.instruments.patch_studio;
+    if patch.enabled {
+        for (index, node) in patch.nodes.iter().enumerate() {
+            if let PatchModule::Delay { params } = PatchModule::from(node.module.clone()) {
+                let seconds = params.requested_seconds(project.bpm);
+                if seconds > MAX_DELAY_SECONDS && !node.bypassed {
+                    warnings.push(Diagnostic {
+                        path: format!("instruments.patch_studio.nodes[{index}].module.params.beats"),
+                        code: "delay_time_clamped",
+                        message: format!(
+                            "Delay #{} requests {:.3} s at {:.3} BPM. Its time is clamped to {:.0} s.",
+                            node.id, seconds, project.bpm, MAX_DELAY_SECONDS,
+                        ),
+                    });
+                }
+            }
+        }
     }
 
     for lane in 0..lane_count {
@@ -897,6 +919,11 @@ mod tests {
         assert!(full["controls"].as_array().unwrap().iter().any(|c| c["group"] == "visual"));
         assert!(full["controls"].as_array().unwrap().iter().any(|c|
             c["key"] == "visual.reset" && c["id"] == 0 && c["operations"][0] == "reset"));
+        let delay_ids: Vec<_> = full["controls"].as_array().unwrap().iter()
+            .filter(|control| control["group"] == "patch_delay")
+            .map(|control| control["id"].as_u64().unwrap())
+            .collect();
+        assert_eq!(delay_ids, (0x890..=0x895).collect::<Vec<_>>());
         assert_eq!(full["enums"]["run_mode"], json!(["free", "composition"]));
 
         let sec = build_catalog(Some("morph")).unwrap();
@@ -908,6 +935,52 @@ mod tests {
             ControlTarget::Performance { parameter: PERFORMANCE_MORPH }
         );
         assert!(build_catalog(Some("bogus")).is_err());
+    }
+
+    #[test]
+    fn delay_project_round_trip_defaults_and_clamp_diagnostics() {
+        use leviathan_dsp::patch_delay::{DelayParams, DelayTimeMode};
+        use leviathan_dsp::patchbay::PatchModule;
+
+        let demo = include_bytes!("../../../examples/delay-triplets-demo.leviathan.json");
+        let project = project::decode(demo).unwrap();
+        let original = project.instruments.patch_studio.clone();
+        let reopened = project::decode(&project::encode(project).unwrap()).unwrap();
+        assert_eq!(reopened.instruments.patch_studio, original);
+
+        let mut json: Value = serde_json::from_slice(demo).unwrap();
+        let nodes = &mut json["instruments"]["patch_studio"]["nodes"];
+        nodes[0]["module"] = json!({"type": "delay"});
+        nodes[1]["module"] = json!({"type": "delay", "params": {"time_mode": "ms", "ms": 1.5}});
+        let omitted = project::decode(&serde_json::to_vec(&json).unwrap()).unwrap();
+        let graph = omitted.instruments.patch_studio.to_graph();
+        assert_eq!(graph.nodes[0].module, PatchModule::Delay { params: DelayParams::default() });
+        assert_eq!(graph.nodes[1].module, PatchModule::Delay { params: DelayParams {
+            time_mode: DelayTimeMode::Ms, ms: 1.5, ..DelayParams::default()
+        }});
+
+        let path = std::env::temp_dir().join(format!("leviathan-delay-validation-{}.json", std::process::id()));
+        json["instruments"]["patch_studio"]["nodes"][0]["module"]["params"] = json!({"beats": 16});
+        let bytes = serde_json::to_vec(&json).unwrap();
+        std::fs::write(&path, &bytes).unwrap();
+        let report = validate_project_file(&path).unwrap();
+        assert!(report.ok);
+        assert!(report.warnings.iter().any(|w| w.code == "delay_time_clamped" && w.message.contains("clamped to 4 s")));
+        let summary = inspect_project(&project::decode(&bytes).unwrap());
+        assert!(summary["warnings"].as_array().unwrap().iter().any(|w| w["code"] == "delay_time_clamped"));
+
+        let patch = &mut json["instruments"]["patch_studio"];
+        patch["next_node_id"] = json!(6);
+        let nodes = patch["nodes"].as_array_mut().unwrap();
+        for node in nodes.iter_mut() {
+            node["module"] = json!({"type": "delay"});
+        }
+        nodes.push(json!({"id": 5, "pos": [0, 0], "module": {"type": "delay"}}));
+        std::fs::write(&path, serde_json::to_vec(&json).unwrap()).unwrap();
+        let report = validate_project_file(&path).unwrap();
+        assert!(!report.ok);
+        assert!(report.errors.iter().any(|e| e.message.contains("up to 4 Delay modules")));
+        std::fs::remove_file(path).unwrap();
     }
 
     #[test]

@@ -20,6 +20,7 @@ use crate::k2000::multichannel::MultiChannelPool;
 use crate::k2000::{encode_portamento_rate, K2000Controllers, K2000Program, ProgramCommon};
 use crate::k2600_kb3::{Kb3Controls, Kb3Program, Kb3Tonewheels};
 use crate::loop_buffer::LoopBuffer;
+use crate::patch_delay::DelayState;
 use crate::sampler::{ExtendedMemory, SampleBank};
 use crate::seance::{
     exp2_f32, floor_f32, flush_denorm, ExpanderSpec, SeanceCoreParams, SeanceRow, MAX_ROW_EXPANDERS,
@@ -453,6 +454,7 @@ pub struct PatchState {
     kb3_owner: [Option<u16>; MAX_KB3_SLOTS],
     swarm_owner: [Option<u16>; MAX_SWARM_SLOTS],
     pickup_owner: [Option<u16>; MAX_PICKUP_SLOTS],
+    delay_owner: [Option<u16>; MAX_DELAY_SLOTS],
     k2000_pool: [K2000SlotState; MAX_K2000_SLOTS],
     crt_pool: [CrtSpeaker; MAX_CRT_SLOTS],
     membrane_pool: [MembraneVoice; MAX_MEMBRANE_SLOTS],
@@ -460,6 +462,8 @@ pub struct PatchState {
     kb3_pool: [Kb3SlotState; MAX_KB3_SLOTS],
     swarm_pool: [AquiferSwarmVoice; MAX_SWARM_SLOTS],
     pickup_pool: [PickupSlotState; MAX_PICKUP_SLOTS],
+    delay_pool: [DelayState; MAX_DELAY_SLOTS],
+    delay_epoch: u64,
 }
 
 fn reconcile_owners<const N: usize>(
@@ -547,6 +551,7 @@ impl PatchState {
             kb3_owner: [None; MAX_KB3_SLOTS],
             swarm_owner: [None; MAX_SWARM_SLOTS],
             pickup_owner: [None; MAX_PICKUP_SLOTS],
+            delay_owner: [None; MAX_DELAY_SLOTS],
             k2000_pool: core::array::from_fn(|_| K2000SlotState::new(rate)),
             crt_pool: core::array::from_fn(|_| CrtSpeaker::default()),
             membrane_pool: core::array::from_fn(|_| MembraneVoice::default()),
@@ -554,6 +559,8 @@ impl PatchState {
             kb3_pool: core::array::from_fn(|_| Kb3SlotState::new(rate)),
             swarm_pool: core::array::from_fn(|_| AquiferSwarmVoice::default()),
             pickup_pool: core::array::from_fn(|_| PickupSlotState::default()),
+            delay_pool: core::array::from_fn(|_| DelayState::default()),
+            delay_epoch: 0,
         }
     }
     pub fn graph(&self) -> &PatchGraph {
@@ -584,6 +591,7 @@ impl PatchState {
             self.kb3_owner = [None; MAX_KB3_SLOTS];
             self.swarm_owner = [None; MAX_SWARM_SLOTS];
             self.pickup_owner = [None; MAX_PICKUP_SLOTS];
+            self.delay_owner = [None; MAX_DELAY_SLOTS];
             self.reset_transport(rows);
             return Ok(());
         }
@@ -748,6 +756,19 @@ impl PatchState {
                 self.pickup_pool[i].mark_reset();
             }
         }
+        let delay_resets = reconcile_owners(&mut self.delay_owner, &next, |module| {
+            matches!(module, PatchModule::Delay { .. })
+        });
+        for (slot, reset) in delay_resets.into_iter().enumerate() {
+            let bypass_changed = self.delay_owner[slot].is_some_and(|id| {
+                old.node_index(id).is_some_and(|index| {
+                    old.nodes[index].bypassed != next.nodes[next.node_index(id).unwrap()].bypassed
+                })
+            });
+            if reset || bypass_changed {
+                self.delay_pool[slot] = DelayState::default();
+            }
+        }
         // Retain outputs for stable delayed wires; discard previous rail overrides
         // when a graph changes its actual routing or processor configuration.
         let same = old.enabled == next.enabled
@@ -817,6 +838,7 @@ impl PatchState {
         for sw in &mut self.swarm_pool {
             sw.reset();
         }
+        self.delay_pool = core::array::from_fn(|_| DelayState::default());
         for pk in &mut self.pickup_pool {
             pk.mark_reset();
         }
@@ -857,6 +879,9 @@ impl PatchState {
         if let Some(slot) = self.kb3_owner.iter().position(|&owner| owner == Some(id)) { self.kb3_pool[slot].reset(self.rate); }
         if let Some(slot) = self.swarm_owner.iter().position(|&owner| owner == Some(id)) { self.swarm_pool[slot].reset(); }
         if let Some(slot) = self.pickup_owner.iter().position(|&owner| owner == Some(id)) { self.pickup_pool[slot].mark_reset(); }
+        if let Some(slot) = self.delay_owner.iter().position(|&owner| owner == Some(id)) {
+            self.delay_pool[slot] = DelayState::default();
+        }
     }
 
     #[inline]
@@ -1048,6 +1073,8 @@ impl PatchState {
             sample_bank, extended_sampler, rows, loop_storage, morph, None)
     }
 
+    /// Without Delay storage: Delay nodes pass nothing. Hosts that own Delay
+    /// lines call `step_frame_with_storage_and_memory`.
     #[allow(clippy::too_many_arguments)]
     pub fn step_frame_with_memory(
         &mut self,
@@ -1060,6 +1087,47 @@ impl PatchState {
         extended_sampler: Option<&dyn ExtendedMemory>,
         rows: &mut [SeanceRow],
         loop_storage: &mut [[f32; 2]],
+        morph: leviathan_core::morph_compiled::MorphInput<'_>,
+        memory: Option<&dyn crate::droid_memory_bank::Host>,
+    ) -> [f32; 2] {
+        self.step_frame_with_storage_and_memory(cv, bpm, sample_rate, lane_audio, kit_audio,
+            sample_bank, extended_sampler, rows, loop_storage, &mut [], morph, memory)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn step_frame_with_storage_and_morph(
+        &mut self,
+        cv: &CvFrame,
+        bpm: f64,
+        sample_rate: f32,
+        lane_audio: &mut [[f32; 2]; NUM_LANES],
+        kit_audio: [f32; 2],
+        sample_bank: &SampleBank,
+        extended_sampler: Option<&dyn ExtendedMemory>,
+        rows: &mut [SeanceRow],
+        loop_storage: &mut [[f32; 2]],
+        delay_storage: &mut [[f32; 2]],
+        morph: leviathan_core::morph_compiled::MorphInput<'_>,
+    ) -> [f32; 2] {
+        self.step_frame_with_storage_and_memory(cv, bpm, sample_rate, lane_audio, kit_audio,
+            sample_bank, extended_sampler, rows, loop_storage, delay_storage, morph, None)
+    }
+
+    /// One frame with every caller-owned store: looper slots, Delay lines and
+    /// the Droid memory bank.
+    #[allow(clippy::too_many_arguments)]
+    pub fn step_frame_with_storage_and_memory(
+        &mut self,
+        cv: &CvFrame,
+        bpm: f64,
+        sample_rate: f32,
+        lane_audio: &mut [[f32; 2]; NUM_LANES],
+        kit_audio: [f32; 2],
+        sample_bank: &SampleBank,
+        extended_sampler: Option<&dyn ExtendedMemory>,
+        rows: &mut [SeanceRow],
+        loop_storage: &mut [[f32; 2]],
+        delay_storage: &mut [[f32; 2]],
         morph: leviathan_core::morph_compiled::MorphInput<'_>,
         memory: Option<&dyn crate::droid_memory_bank::Host>,
     ) -> [f32; 2] {
@@ -1080,6 +1148,12 @@ impl PatchState {
         let n_nodes = usize::from(self.graph.node_count).min(MAX_PATCH_NODES);
         let n_cables = usize::from(self.graph.cable_count).min(MAX_PATCH_CABLES);
 
+        // Pausing and the offline tail keep the epoch. MIDI Start and other
+        // transport restarts invalidate each line without clearing large slices.
+        if self.delay_epoch != cv.transport_epoch {
+            self.delay_epoch = cv.transport_epoch;
+            self.delay_pool = core::array::from_fn(|_| DelayState::default());
+        }
         let transport_clk_high = cv.run_v > 2.5 && cv.clock_v > 2.5_f32;
 
         if cv.run_v > 2.5 {
@@ -1105,7 +1179,7 @@ impl PatchState {
                 continue;
             }
             let mut def = self.graph.nodes[ni];
-            if matches!(def.module, PatchModule::Probe { .. }) {
+            if matches!(def.module, PatchModule::Probe { .. } | PatchModule::Delay { .. }) {
                 def.run_mode = RunMode::Free;
             }
             let overlay = crate::control::patch_overlay_with_morph(def.module, def.id, &cv.controls, morph);
@@ -2025,6 +2099,15 @@ impl PatchState {
                     }
                 }
                 PatchModule::OtisCapture { .. } => unreachable!("validated runtime"),
+                PatchModule::Delay { params } => {
+                    if let Some(slot) = self.delay_owner.iter().position(|&id| id == Some(def.id)) {
+                        let stride = delay_storage.len() / MAX_DELAY_SLOTS;
+                        let line = &mut delay_storage[slot * stride..(slot + 1) * stride];
+                        out.audio[0] = self.delay_pool[slot].process(
+                            line, in_a.unwrap_or_default(), cv1, params, bpm, sr,
+                        );
+                    }
+                }
                 PatchModule::PickupLooper { feedback, beats, gain } => {
                     let dry = in_a.unwrap_or([0.0, 0.0]);
                     let g = if gain.is_finite() { gain.clamp(0.0, 2.0) } else { 1.0 };
@@ -2383,6 +2466,160 @@ mod runtime_tests {
             .unwrap()
             .join()
             .unwrap();
+    }
+
+    #[test]
+    fn delay_slots_keep_independent_lines_and_accept_velocity_and_gate_sends() {
+        use crate::patch_delay::{DelayParams, DelayTimeMode};
+
+        with_host(|state, rows| {
+            let mut graph = PatchGraph {
+                node_count: 5,
+                cable_count: 7,
+                ..PatchGraph::default()
+            };
+            for slot in 0..MAX_DELAY_SLOTS {
+                let id = slot as u16 + 1;
+                graph.nodes[slot] = PatchNodeDef {
+                    id,
+                    module: PatchModule::Delay {
+                        params: DelayParams {
+                            time_mode: DelayTimeMode::Ms,
+                            ms: f32::from(id),
+                            tone: 1.0,
+                            feedback: 0.5,
+                            ..DelayParams::default()
+                        },
+                    },
+                    ..graph.nodes[slot]
+                };
+                graph.cables[slot] = PatchCable {
+                    source: PatchSource::LaneAudio(slot as u8),
+                    dest: PatchDest::NodeIn { node_id: id, port: 0 },
+                };
+            }
+            graph.nodes[4].id = 5;
+            graph.nodes[4].module = PatchModule::Probe { name: Default::default() };
+            for (index, (source, node_id)) in [
+                (PatchSource::LaneVel(0), 2),
+                (PatchSource::LaneGate(2), 3),
+                (PatchSource::LaneGate(3), 4),
+            ].into_iter().enumerate() {
+                graph.cables[4 + index] = PatchCable {
+                    source,
+                    dest: PatchDest::NodeIn { node_id, port: 1 },
+                };
+            }
+            let mut too_many = graph;
+            too_many.nodes[4].module = graph.nodes[0].module;
+            assert!(!too_many.compile());
+            assert_eq!(too_many.compile_error, Some(GraphError::DelayCapacity));
+            state.set_graph(graph, rows).unwrap();
+
+            let bank = SampleBank::new();
+            let mut storage = [[0.0; 2]; MAX_DELAY_SLOTS * 64];
+            let mut cv = CvFrame { bpm: 120.0, ..CvFrame::default() };
+            cv.velocity_v[0] = 4.0;
+            cv.gate_v[3] = 10.0;
+            for n in 0..80 {
+                if n == 4 {
+                    graph.nodes[4].module = PatchModule::Probe { name: ProbeName::new("Other").unwrap() };
+                    state.set_graph(graph, rows).unwrap();
+                }
+                if n == 33 {
+                    cv.transport_epoch += 1;
+                }
+                let mut lanes = [[0.0; 2]; NUM_LANES];
+                if n == 0 {
+                    lanes[..4].copy_from_slice(&[[0.25, -0.5], [1.0, 0.5], [1.0; 2], [0.75, 0.25]]);
+                }
+                state.step_frame_with_storage_and_morph(
+                    &cv, cv.bpm, 8000.0, &mut lanes, [0.0; 2], &bank, None, rows,
+                    &mut [], &mut storage, None,
+                );
+                for (slot, (period, first)) in [
+                    (8, [0.25, -0.5]), (16, [0.4, 0.2]), (24, [0.0; 2]), (32, [0.75, 0.25]),
+                ].into_iter().enumerate() {
+                    let expected = if n > 0 && n <= 32 && n % period == 0 {
+                        first.map(|x| x * 0.5_f32.powi((n / period - 1) as i32))
+                    } else {
+                        [0.0; 2]
+                    };
+                    assert_eq!(state.cur_out[slot].audio[0], expected, "delay {slot} at {n}");
+                }
+            }
+        });
+    }
+
+    #[test]
+    fn delay_control_columns_set_feedback_tone_mix_and_beats() {
+        use crate::patch_delay::DelayParams;
+        use leviathan_core::control::{ControlCell, ControlOp, ControlTarget};
+        use leviathan_core::{EngineConfig, Pattern, TrackerEvaluator};
+
+        with_host(|state, rows| {
+            let mut graph = PatchGraph {
+                aux_gain: 1.0,
+                node_count: 1,
+                cable_count: 2,
+                ..PatchGraph::default()
+            };
+            graph.nodes[0] = PatchNodeDef {
+                id: 1,
+                module: PatchModule::Delay { params: DelayParams::default() },
+                ..graph.nodes[0]
+            };
+            graph.cables[0] = PatchCable {
+                source: PatchSource::LaneAudio(0),
+                dest: PatchDest::NodeIn { node_id: 1, port: 0 },
+            };
+            graph.cables[1] = PatchCable {
+                source: PatchSource::NodeOut { node_id: 1, port: 0 },
+                dest: PatchDest::MasterAuxReturn,
+            };
+            state.set_graph(graph, rows).unwrap();
+
+            let mut pattern = Pattern::default();
+            for (lane, (parameter, value)) in pattern.controls.lanes.iter_mut().zip([
+                (0x890, 0.125), (0x892, 0.5), (0x893, 0.0), (0x895, 0.5),
+            ]) {
+                lane.enabled = true;
+                lane.target = ControlTarget::Patch { node: 1, parameter };
+                lane.cells[0] = ControlCell { op: ControlOp::Set, value, ..ControlCell::default() };
+            }
+            let mut evaluator = TrackerEvaluator::new(EngineConfig {
+                sample_rate: 8000.0,
+                bpm: 120.0,
+                ..EngineConfig::default()
+            });
+            evaluator.playing = true;
+            let bank = SampleBank::new();
+            let mut storage = [[0.0; 2]; MAX_DELAY_SLOTS * 1024];
+            for n in 0..=1001 {
+                let cv = evaluator.step_sample(&pattern);
+                let mut lanes = [[0.0; 2]; NUM_LANES];
+                if n == 0 {
+                    lanes[0][0] = 1.0;
+                }
+                let out = state.step_frame_with_storage_and_morph(
+                    &cv, cv.bpm, 8000.0, &mut lanes, [0.0; 2], &bank, None, rows,
+                    &mut [], &mut storage, None,
+                );
+                assert_eq!(out[1], 0.0);
+                // Mix 0.5 halves the dry impulse. Beats 0.125 puts the first
+                // repeat at frame 500, where tone 0 (300 Hz) has already
+                // darkened it. Feedback 0.5 sets the second repeat at 1000.
+                match n {
+                    0 => assert_eq!(out[0], 0.5),
+                    1..=499 => assert_eq!(out[0], 0.0),
+                    500 => assert!((0.104..0.106).contains(&out[0]), "{out:?}"),
+                    501 => assert!((0.082..0.084).contains(&out[0]), "{out:?}"),
+                    1000 => assert!((0.0105..0.0115).contains(&out[0]), "{out:?}"),
+                    1001 => assert!((0.0170..0.0178).contains(&out[0]), "{out:?}"),
+                    _ => assert!((0.0..0.07).contains(&out[0]), "{n}: {out:?}"),
+                }
+            }
+        });
     }
 
     fn percussion_graph(module: PatchModule, trigger_port: u8) -> PatchGraph {
