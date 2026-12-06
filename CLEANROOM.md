@@ -160,3 +160,22 @@ other GPL or emulator source, and the combined-waveform bits are approximated
 with blends rather than the chip's analog DAC table. It is a behavioral model,
 not an analog-accurate emulation, and no sample parity with the chip has been
 established.
+
+## Author-requested Leviathan Droid ports
+
+`crates/leviathan-dsp/src/droid.rs` ports engines 0–3 from the author's
+[`Leviathan_Droid/app/src/main/cpp/synth.hpp`](https://github.com/JosiahAlanLee/Leviathan_Droid/blob/455a9a300db925c5640ad34080f2a59b0a8a6970/app/src/main/cpp/synth.hpp)
+at commit `455a9a300db925c5640ad34080f2a59b0a8a6970`, at the author's explicit
+request. It retains Josiah Alan Lee's copyright and this repository's BSD-3-Clause
+license. Droid carries the same author's BSD notice in
+`app/src/main/assets/Leviathan-LICENSE.txt`; it has no separate root license.
+This entry records the authorized source adaptation precisely, rather than
+asserting an independently verified license for every file in the Droid repo.
+
+No external emulator or GPL/AGPL implementation is used. The source observer in
+`tools/generate_droid_reference.py` and its fixture verify oscillator formulas,
+phase updates and envelopes against the pinned C++ source. Local no-std sine
+and exponential evaluation use mathematical polynomials. The host gain,
+control initialization, allocation and retrigger differences are documented in
+[Droid synth ports](docs/DROID_PORTS.md); no full-host or high-feedback waveform
+parity is asserted.

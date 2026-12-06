@@ -36,9 +36,13 @@ pub fn draw_macro_styled(
         crate::ui_style::ACCENT_CYAN
     };
     let name = machine.params[slot].name;
-    let tip = format!(
+    let mut tip = format!(
         "Parameter P{slot} ({name}) · normalized value 0–1. Drag the bar or click the value for precise entry."
     );
+    if let Some(meaning) = droid_macro_help(machine.kind, slot, *value) {
+        tip.push_str("\n");
+        tip.push_str(&meaning);
+    }
     let mut changed = false;
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 6.0;
@@ -69,6 +73,31 @@ pub fn draw_macro_styled(
         changed |= dv_resp.changed();
     });
     changed
+}
+
+fn droid_macro_help(machine: MachineKind, slot: usize, value: f32) -> Option<String> {
+    use MachineKind::{DroidFm, DroidFoldedPhase, DroidInharmonic, DroidPhaseFeedback};
+    if !matches!(machine, DroidFoldedPhase | DroidFm | DroidInharmonic | DroidPhaseFeedback) {
+        return None;
+    }
+    let p = value.clamp(0.0, 1.0);
+    Some(match (machine, slot) {
+        (DroidFoldedPhase, 0) => format!("Phase-warp knee: {:.1}% of the cycle.", 100.0 * (0.12 + 0.76 * p)),
+        (DroidFoldedPhase, 1) => format!("Sine-fold angle: {:.2} radians.", 1.57 + 5.0 * p),
+        (DroidFm, 0) => format!("Phase-modulation index: {:.2} radians.", 0.1 + 7.0 * p),
+        (DroidFm, 1) => format!("Modulator frequency: {:.2} times the note frequency.", 1.0 + 5.0 * p),
+        (DroidInharmonic, 0) => format!("Second partial: {:.3} times the note frequency.", 2.01 + 1.5 * p),
+        (DroidInharmonic, 1) => format!("Third partial: {:.3} times the note frequency.", 3.79 + 2.0 * p),
+        (DroidPhaseFeedback, 0) => format!("One-sample phase feedback: {:.2} radians.", 3.0 * p),
+        (DroidPhaseFeedback, 1) => format!("Modulator frequency: {:.2} times the note frequency; depth: {:.2} radians.", 0.5 + 3.0 * p, 1.5 * p),
+        (_, 2) => format!("Attack time constant: {:.1} ms. Default: 4 ms.", 1.0 + 300.0 * p * p),
+        (_, 3) => format!("Release time constant: {:.1} ms. Default: 85 ms.", 5.0 + 2000.0 * p * p),
+        (_, 4) => format!("Pitch bend: {:+.2} semitones. Center (0.5) leaves pitch unchanged.", 4.0 * p - 2.0),
+        (_, 5) => format!("Phase offset: {:+.1} degrees. Center (0.5) adds no offset.", 180.0 * p - 90.0),
+        (_, 6) => format!("Amplitude multiplier: {:.2}. Center (0.5) is unity.", 0.5 + p),
+        (_, 7) => format!("Voice level: {:.0}%, before the lane mixer.", 100.0 * p),
+        _ => return None,
+    })
 }
 
 fn scan_label(mode: TwinLoopMode) -> &'static str {
