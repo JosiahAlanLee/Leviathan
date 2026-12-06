@@ -169,8 +169,8 @@ impl Clock {
     }
 }
 
-pub(super) struct Echo {
-    pub(super) drive_settings: crate::drive::Params,
+pub struct Echo {
+    pub drive_settings: crate::drive::Params,
     drive: crate::drive::Drive,
     pos: usize,
     filled: usize,
@@ -189,7 +189,7 @@ pub(super) struct Echo {
 }
 
 impl Echo {
-    pub(super) fn new(rate: f32) -> Self {
+    pub fn new(rate: f32) -> Self {
         let pole = |hz| {
             let alpha = core::f32::consts::TAU * hz / rate;
             alpha / (1.0 + alpha)
@@ -223,7 +223,7 @@ impl Echo {
         self.shifter = FrequencyShifter::default();
     }
 
-    pub(super) fn process(
+    pub fn process(
         &mut self,
         input: [f32; 2],
         storage: &mut [[f32; 2]],
