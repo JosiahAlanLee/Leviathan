@@ -14,7 +14,7 @@ The [UI specification](docs/UI_SPEC.md) records the desktop workflow pass and th
 
 The original branch-stack verification passed all four Linux gates with zero warnings (1,125 tests passed, three ignored); that historical result is recorded in the linked native report. PRs #153/#154 were merged into feature branches and were absent from main at `a9535d8`.
 
-- **Main integration** — implemented on `fix/land-score-composition` for review: restores #153/#154 with their provenance, keeps aligned and floating controls in the shared pattern history, extends the catalog to current control domains, and captures visual morph/audio-analysis/optical inputs per composition tick. Existing shortcuts and the two documented visual-stream commands remain unchanged. [Integration behavior and current regression results](docs/COMPOSITION_INTEGRATION_REVIEW.md).
+- **Main integration** — implemented in [`ed3e6b3`](https://github.com/JosiahAlanLee/Leviathan/commit/ed3e6b3d3a3ae9ec26b3ec73d7afe8432fa6dc9e) on `fix/land-score-composition`: restores #153/#154 with their provenance, keeps aligned and floating controls in the shared pattern history, extends the catalog to current control domains, and captures visual morph/audio-analysis/optical inputs per composition tick. Existing shortcuts and the two documented visual-stream commands remain unchanged. [Integration behavior and current regression results](docs/COMPOSITION_INTEGRATION_REVIEW.md).
 
 ## Native Workflow Review Remedies
 
