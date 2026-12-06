@@ -873,6 +873,137 @@ mod tests {
     use super::*;
     use crate::cz_env::{CzEnvSpec, CzPreset};
 
+    #[test]
+    fn tracker_macro_tone_with_zero_depth_returns_authored() {
+        let mut authored = CzTonePatch::default();
+        authored.mode = 3;
+        let out = tracker_macro_tone(&authored, &[0.5_f32; 8], 0.0);
+        assert_eq!(out.mode, authored.mode);
+        assert_eq!(out.mute_other, authored.mute_other);
+    }
+
+    #[test]
+    fn tracker_macro_tone_negative_depth_returns_authored() {
+        let authored = CzTonePatch::default();
+        let out = tracker_macro_tone(&authored, &[0.5_f32; 8], -1.0);
+        assert_eq!(out.mode, authored.mode);
+    }
+
+    #[test]
+    fn tracker_macro_tone_is_deterministic() {
+        let authored = CzTonePatch::default();
+        let params = [0.2_f32, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9];
+        let a = tracker_macro_tone(&authored, &params, 0.8);
+        let b = tracker_macro_tone(&authored, &params, 0.8);
+        assert_eq!(a.mode, b.mode);
+        assert_eq!(a.mute_other, b.mute_other);
+        assert_eq!(a.mod_mode, b.mod_mode);
+    }
+
+    #[test]
+    fn sanitized_perf_regs_clamps_out_of_range_values() {
+        let mut regs = Cz5000PerfRegs::default();
+        regs.split_note = 200;
+        regs.chip_a_octave = 9;
+        regs.chip_b_octave = -9;
+        regs.tone_a_level = 5.0;
+        regs.tone_b_level = -1.0;
+        regs.tone_b_detune_cents = -1000.0;
+        regs.chip_pan_spread = 2.0;
+        regs.vel_to_dcw = -1.0;
+        regs.vel_to_dca = 2.0;
+        regs.bytebus_dcw_depth = 3.0;
+        regs.track_loop_lens[0] = 0;
+        regs.track_loop_lens[1] = 99;
+        regs.track_transpose[0] = 100;
+        regs.track_transpose[1] = -100;
+        let s = regs.sanitized();
+        assert!(s.split_note >= 24 && s.split_note <= 96);
+        assert!(s.chip_a_octave >= -2 && s.chip_a_octave <= 2);
+        assert!(s.chip_b_octave >= -2 && s.chip_b_octave <= 2);
+        assert!(s.tone_a_level >= 0.0 && s.tone_a_level <= 1.0);
+        assert!(s.tone_b_level >= 0.0 && s.tone_b_level <= 1.0);
+        assert!(s.tone_b_detune_cents >= -50.0 && s.tone_b_detune_cents <= 50.0);
+        assert!(s.chip_pan_spread >= 0.0 && s.chip_pan_spread <= 1.0);
+        assert!(s.vel_to_dcw >= 0.0 && s.vel_to_dcw <= 1.0);
+        assert!(s.vel_to_dca >= 0.0 && s.vel_to_dca <= 1.0);
+        assert!(s.bytebus_dcw_depth >= 0.0 && s.bytebus_dcw_depth <= 1.0);
+        assert!(s.track_loop_lens[0] >= 1 && s.track_loop_lens[0] <= 16);
+        assert!(s.track_loop_lens[1] >= 1 && s.track_loop_lens[1] <= 16);
+        assert!(s.track_transpose[0] >= -24 && s.track_transpose[0] <= 24);
+        assert!(s.track_transpose[1] >= -24 && s.track_transpose[1] <= 24);
+    }
+
+    #[test]
+    fn sanitized_perf_regs_replaces_non_finite_with_defaults() {
+        let mut regs = Cz5000PerfRegs::default();
+        regs.tone_a_level = f32::NAN;
+        regs.tone_b_detune_cents = f32::INFINITY;
+        regs.chip_pan_spread = f32::NEG_INFINITY;
+        let s = regs.sanitized();
+        assert!(s.tone_a_level.is_finite());
+        assert!(s.tone_b_detune_cents.is_finite());
+        assert!(s.chip_pan_spread.is_finite());
+        assert_eq!(s.tone_a_level, 1.0);
+        assert_eq!(s.tone_b_detune_cents, 0.0);
+    }
+
+    #[test]
+    fn valid_tone_accepts_default_and_rejects_bad_mode() {
+        let default = CzTonePatch::default();
+        assert!(valid_tone(&default));
+        let mut bad = CzTonePatch::default();
+        bad.mode = 4;
+        assert!(!valid_tone(&bad));
+    }
+
+    #[test]
+    fn is_valid_true_for_already_sanitized_regs() {
+        let regs = Cz5000PerfRegs {
+            split_note: 60,
+            chip_a_octave: 1,
+            chip_b_octave: -1,
+            tone_a_level: 0.5,
+            tone_b_level: 0.75,
+            tone_b_detune_cents: 12.0,
+            chip_pan_spread: 0.25,
+            vel_to_dcw: 0.5,
+            vel_to_dca: 0.5,
+            bytebus_dcw_depth: 0.5,
+            ..Default::default()
+        };
+        assert!(regs.is_valid());
+    }
+
+    #[test]
+    fn chip_half_active_false_after_reset() {
+        let mut half = Cz5000ChipHalf::default();
+        half.reset();
+        assert!(!half.active());
+    }
+
+    #[test]
+    fn note_on_with_invalid_velocity_or_note_is_safe() {
+        let mut synth = Cz5000Synth::default();
+        let tone = CzTonePatch::default();
+        let perf = Cz5000PerfRegs::default();
+        synth.note_on(60.0, 0.0, &tone, &tone, &perf);
+        synth.note_on(60.0, -1.0, &tone, &tone, &perf);
+        synth.note_on(60.0, f32::NAN, &tone, &tone, &perf);
+        synth.note_on(f32::NAN, 0.5, &tone, &tone, &perf);
+        synth.note_on(f32::INFINITY, 0.5, &tone, &tone, &perf);
+    }
+
+    #[test]
+    fn reset_restores_fresh_state_and_note_on_still_works() {
+        let mut synth = Cz5000Synth::default();
+        let tone = CzTonePatch::default();
+        let perf = Cz5000PerfRegs::default();
+        synth.note_on(60.0, 0.8, &tone, &tone, &perf);
+        synth.reset();
+        synth.note_on(60.0, 0.8, &tone, &tone, &perf);
+    }
+
     fn sustained_tone() -> CzTonePatch {
         let mut tone = CzTonePatch::default();
         tone.mode = 3;
