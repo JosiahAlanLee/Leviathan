@@ -7,6 +7,7 @@ mod pattern_serde;
 pub mod rack_routing;
 pub mod control;
 pub mod morph;
+pub mod modulation;
 pub mod morph_compiled;
 mod song;
 mod sound_link;

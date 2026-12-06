@@ -67,6 +67,7 @@ pub enum AudioCommand {
     SetLaneAudibleMask(u8),
     SetLaneChannels([LaneChannel; NUM_LANES]),
     SetLaneInsert { lane: usize, insert: LaneInsert },
+    SetLaneSweeps([Option<LaneSweep>; NUM_LANES]),
     SetMixerEq(leviathan_dsp::eq::MixerEq),
     SetMixerDrive(leviathan_dsp::drive::MixerDrive),
     SetLanePatch { lane: usize, patch: LanePatch },
@@ -754,6 +755,7 @@ impl RtAudioWorker {
                 AudioCommand::SetLaneChannels(channels) => self.synth.set_lane_channels(channels),
                 AudioCommand::SetMixerEq(eq) => self.synth.set_mixer_eq(eq),
                 AudioCommand::SetMixerDrive(drive) => self.synth.set_mixer_drive(drive),
+                AudioCommand::SetLaneSweeps(sweeps) => self.synth.set_lane_sweeps(sweeps),
                 AudioCommand::SetLaneInsert { lane, insert } => {
                     self.synth.set_lane_insert(lane, insert);
                 }

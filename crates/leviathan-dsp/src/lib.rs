@@ -1587,8 +1587,13 @@ impl SynthRack {
     }
 
     pub fn set_lane_sweeps(&mut self, sweeps: [Option<LaneSweep>; NUM_LANES]) {
-        self.sweeps = sweeps.map(|sweep| sweep.filter(|sweep| sweep.is_valid()));
-        self.sweep_state = Default::default();
+        for (lane, sweep) in sweeps.into_iter().enumerate() {
+            let sweep = sweep.filter(|sweep| sweep.is_valid());
+            if sweep != self.sweeps[lane] {
+                self.sweeps[lane] = sweep;
+                self.sweep_state[lane] = sweep::SweepState::default();
+            }
+        }
     }
 
     pub fn set_routing(&mut self, routing: RackRouting) -> bool {

@@ -1252,6 +1252,9 @@ impl LeviathanApp {
             let insert = self.instruments.lane_inserts[lane];
             self.send_audio(AudioCommand::SetLaneInsert { lane, insert });
         }
+        if mixer_ui::draw_lane_sweep(ui, lane, &mut self.instruments.lane_sweeps[lane]) {
+            self.send_audio(AudioCommand::SetLaneSweeps(self.instruments.lane_sweeps));
+        }
         ui.separator();
         ui.horizontal(|ui| {
             ui.label("Master delay send");

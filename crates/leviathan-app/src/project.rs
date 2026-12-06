@@ -747,7 +747,11 @@ fn sampler_window_off(mode: &SamplerWindow) -> bool { *mode == SamplerWindow::Of
 #[derive(Clone, Copy, Serialize, Deserialize)]
 #[serde(remote = "LaneSweep")]
 struct LaneSweepDef {
-    bars: u8,
+    bars: f32,
+    #[serde(default)]
+    phase: f32,
+    #[serde(default)]
+    shape: leviathan_core::modulation::ModulationShape,
     cutoff_hz: Option<[f32; 2]>,
     level: Option<[f32; 2]>,
 }
