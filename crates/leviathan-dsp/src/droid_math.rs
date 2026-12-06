@@ -175,4 +175,158 @@ mod tests {
         }
         assert_eq!(tanh(-0.0).to_bits(), (-0.0_f32).to_bits());
     }
+
+    #[test]
+    fn sin_radians_handles_range_reduction_boundaries() {
+        use core::f32::consts::{FRAC_PI_2, PI, TAU};
+        assert!(sin_radians(0.0).abs() <= 1.0e-7);
+        assert!(sin_radians(TAU).abs() <= 1.0e-6);
+        assert!(sin_radians(PI).abs() <= 1.0e-6);
+        assert!((sin_radians(FRAC_PI_2) - 1.0).abs() <= 1.0e-6);
+        assert!((sin_radians(-FRAC_PI_2) + 1.0).abs() <= 1.0e-6);
+        assert!((sin_radians(3.0 * FRAC_PI_2) + 1.0).abs() <= 1.0e-6);
+    }
+
+    #[test]
+    fn sin_radians_stays_bounded_across_droid_domain() {
+        for n in -32_768..=32_768 {
+            let x = n as f32 / 256.0;
+            let y = sin_radians(x);
+            assert!(y.is_finite());
+            assert!(y.abs() <= 1.0 + 1.0e-6, "sin({x}) = {y}");
+        }
+    }
+
+    #[test]
+    fn sin_radians_out_of_domain_returns_zero() {
+        assert_eq!(sin_radians(1_000_000.1), 0.0);
+        assert_eq!(sin_radians(-1_000_000.1), 0.0);
+        assert_eq!(sin_radians(f32::INFINITY), 0.0);
+        assert_eq!(sin_radians(f32::NEG_INFINITY), 0.0);
+        assert_eq!(sin_radians(f32::NAN), 0.0);
+        assert_eq!(sin_radians(f32::MAX), 0.0);
+        assert_eq!(sin_radians(-f32::MAX), 0.0);
+        // Documented domain edge (|x| <= 1_000_000) still computes.
+        assert!(sin_radians(1_000_000.0).is_finite());
+    }
+
+    #[test]
+    fn exp_basics_and_saturation() {
+        assert_eq!(exp(0.0), 1.0);
+        assert_eq!(exp(-0.0), 1.0);
+        assert_eq!(exp(88.722_84_f32), f32::MAX);
+        assert_eq!(exp(f32::MAX), f32::MAX);
+        assert_eq!(exp(f32::INFINITY), f32::MAX);
+        assert_eq!(exp(100.0), f32::MAX);
+        assert_eq!(exp(-104.0_f32), 0.0);
+        assert_eq!(exp(-200.0), 0.0);
+        assert_eq!(exp(f32::NEG_INFINITY), 0.0);
+        assert_eq!(exp(f32::NAN), 1.0);
+    }
+
+    #[test]
+    fn exp_is_finite_and_non_negative_in_range() {
+        for n in -10_400..=8_872 {
+            let x = n as f32 / 100.0;
+            let y = exp(x);
+            assert!(y.is_finite(), "exp({x}) = {y}");
+            assert!(y >= 0.0, "exp({x}) = {y}");
+        }
+    }
+
+    #[test]
+    fn exp2_basics_and_saturation() {
+        assert_eq!(exp2(0.0), 1.0);
+        assert_eq!(exp2(1.0), 2.0);
+        assert_eq!(exp2(10.0), 1024.0);
+        assert_eq!(exp2(-1.0), 0.5);
+        assert!((exp2(0.5) - 2.0_f32.sqrt()).abs() <= 1.0e-6);
+        assert_eq!(exp2(128.0), f32::MAX);
+        assert_eq!(exp2(f32::MAX), f32::MAX);
+        assert_eq!(exp2(f32::INFINITY), f32::MAX);
+        assert_eq!(exp2(-150.0), 0.0);
+        assert_eq!(exp2(-200.0), 0.0);
+        assert_eq!(exp2(f32::NEG_INFINITY), 0.0);
+        assert_eq!(exp2(f32::NAN), 1.0);
+    }
+
+    #[test]
+    fn exp2_is_finite_and_non_negative_in_range() {
+        for n in -14_999..=127 {
+            let x = n as f32 / 100.0;
+            let y = exp2(x);
+            assert!(y.is_finite(), "exp2({x}) = {y}");
+            assert!(y >= 0.0, "exp2({x}) = {y}");
+        }
+    }
+
+    #[test]
+    fn exp_and_exp2_agree_where_both_defined() {
+        use core::f32::consts::LOG2_E;
+        for n in -5_000..=5_000 {
+            let x = n as f32 / 100.0;
+            let via_exp = exp(x);
+            let via_exp2 = exp2(x * LOG2_E);
+            let rel = (via_exp - via_exp2).abs() / via_exp.max(1.0e-30);
+            assert!(rel <= 1.0e-5, "exp vs exp2 at {x}: {via_exp} vs {via_exp2}");
+        }
+    }
+
+    #[test]
+    fn tanh_basics_and_saturation() {
+        assert_eq!(tanh(0.0), 0.0);
+        assert_eq!(tanh(-0.0).to_bits(), (-0.0_f32).to_bits());
+        assert_eq!(tanh(10.0), 1.0);
+        assert_eq!(tanh(-10.0), -1.0);
+        assert_eq!(tanh(f32::MAX), 1.0);
+        assert_eq!(tanh(-f32::MAX), -1.0);
+        assert_eq!(tanh(f32::INFINITY), 1.0);
+        assert_eq!(tanh(f32::NEG_INFINITY), -1.0);
+        assert_eq!(tanh(f32::NAN), 0.0);
+        assert!((tanh(1.0) - 1.0_f32.tanh()).abs() <= 2.0e-7);
+    }
+
+    #[test]
+    fn tanh_small_input_series_path() {
+        // Magnitude < 0.0001 takes the series path; exercise both sides of the cutoff.
+        for x in [-0.000099_f32, -0.00005, -0.0001, 0.0, 0.0001, 0.00005, 0.000099] {
+            let y = tanh(x);
+            assert!(y.is_finite(), "tanh({x}) = {y}");
+            assert!((y - x).abs() <= 1.0e-10, "tanh({x}) = {y}");
+        }
+    }
+
+    #[test]
+    fn tanh_is_odd_and_bounded() {
+        for n in -10_000..=10_000 {
+            let x = n as f32 / 100.0;
+            let y = tanh(x);
+            assert!(y.is_finite(), "tanh({x}) = {y}");
+            assert!(y.abs() <= 1.0, "tanh({x}) = {y}");
+            assert_eq!(tanh(-x).to_bits(), (-y).to_bits(), "oddness at {x}");
+        }
+    }
+
+    #[test]
+    fn math_functions_are_deterministic() {
+        let inputs = [
+            0.0_f32,
+            1.0,
+            -1.0,
+            3.141_592_7,
+            -2.718_281_8,
+            1.0e-6,
+            -1.0e-6,
+            0.5,
+            -20.0,
+            90.0,
+            -120.0,
+        ];
+        for &x in &inputs {
+            assert_eq!(sin_radians(x).to_bits(), sin_radians(x).to_bits());
+            assert_eq!(exp(x).to_bits(), exp(x).to_bits());
+            assert_eq!(exp2(x).to_bits(), exp2(x).to_bits());
+            assert_eq!(tanh(x).to_bits(), tanh(x).to_bits());
+        }
+    }
 }
