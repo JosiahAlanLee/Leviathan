@@ -47,7 +47,8 @@ jobs:
       - name: Compare native DSP and render complete generated scores
         env:
           LEVIATHAN_HEAVY_ARTIFACT_DIR: ${{ runner.temp }}/leviathan-heavy-parity
-        run: cargo test -p leviathan-app --lib heavy:: -- --nocapture --test-threads=1
+        run: |
+          cargo test -p leviathan-app --lib heavy:: -- --nocapture --test-threads=1
 
       - name: Preserve failed comparison inputs and outputs
         if: failure()
