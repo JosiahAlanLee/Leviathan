@@ -1338,7 +1338,8 @@ mod tests {
 
         // This golden deliberately exercises the historical FM4 implementation.
         fixture.instruments.opm.legacy_lanes = ((1u16 << NUM_LANES)-1) as u8;
-        // FNV-1a of stereo PCM rendered at 48 kHz by Wave 7 commit 1641232.
+        // FNV-1a of stereo PCM at 48 kHz. Dry stems retain the Wave 7
+        // reference (1641232). BEND and master include the louder Space return.
         let reference = [
             ("0-kick.wav", 0xb1a9_2c2f_f309_9701),
             ("1-fm4.wav", 0xb81c_f7e0_daa9_c9ec),
@@ -1346,8 +1347,8 @@ mod tests {
             ("3-air.wav", 0x35ca_2c08_1a1d_bdc5),
             ("4-smpl.wav", 0xdc5c_7d59_8211_96a9),
             ("5-acid.wav", 0xeb18_d9aa_8050_1a65),
-            ("bend.wav", 0x690a_c3d4_b150_5acf),
-            ("master.wav", 0x09f8_7680_2ce8_24e6),
+            ("bend.wav", 0x10dd_92e2_96df_0aa5),
+            ("master.wav", 0x2b3f_218a_29e8_c7f9),
         ];
         let temp = StagingDirectory::new(&std::env::temp_dir().join("leviathan-wave7")).unwrap();
         let stems = temp.path.join("stems");
