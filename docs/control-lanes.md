@@ -1,0 +1,78 @@
+# Control lanes
+
+The tracker has eight control columns, C1–C8, after its six audio lanes. They use the same rows, playhead, vertical scrolling and horizontal header alignment as the notes. A control cell can run on an otherwise silent row.
+
+## Bind a column
+
+Scroll horizontally to the control columns and click a header or cell. The control inspector appears above the grid. Choose a named target from the menu:
+
+- **Visual:** zoom, roll, feedback, scene accents, field parameters or the byte pattern. A separate feedback-reset target accepts Reset events.
+- **Patch module:** the module's name and persistent number followed by a parameter, or its Trigger / reset action target.
+- **Audio lane:** a configured native synth or sampler parameter, or a Trigger / reset action target. The catalog reflects the current instrument and configuration. For example, the S950 clock appears when that converter is configured.
+- **Performance, mixer, lane FX, master and optical:** the morph fader, eight voice macros per lane, mixer levels/pans/sends, lane insert parameters, master delay/BEND and the six optical reader parameters.
+
+The inspector shows the parameter's units and saved base. Visual bases come from the selected legacy automation row and current CV rather than a separate set of knobs. Parameters latched by a physical model at an attack are marked **Value takes effect at the next trigger**.
+
+Only one enabled control column may bind the same target. A duplicate binding remains disabled until the other column is disabled or rebound. This prevents two columns from silently competing for one parameter.
+
+## Enter events
+
+Double-click an empty bound cell to enter a Set event at its base value. For an action-only target, double-click enters Trigger, or Reset when Trigger is unavailable. The inspector offers these operations:
+
+| Cell | Behavior |
+| --- | --- |
+| Empty | Holds the previous row-control value. In note-lock mode, the next accepted note with an empty lock restores the base. |
+| Set / hold | Sets a parameter in its named units and holds it. |
+| Ramp | Moves toward the value over the specified number of quarter-note beats. |
+| Return to base | Removes that scalar overlay and restores the authored parameter. |
+| Trigger | Sends one trigger event to the target instrument. |
+| Reset | Sends one reset event to the target instrument, or clears visual feedback. |
+
+Ramp duration is independent of the pattern row rate. An eight-beat ramp lasts eight quarter notes whether the pattern runs at ½×, 1× or 2×.
+
+Visual targets have Reset but no generic Trigger operation. Trigger and Reset can appear on a scalar-bound instrument column without changing its parameter binding. Use the separate action target when an independent event column is more convenient.
+
+## Independent rows or note locks
+
+**Independent rows** evaluate each control row without requiring an audio note. Use this for camera movement, changes in the swarm, source-speed ramps, fades and events that occur during rests.
+
+**Note locks · lane N** follows accepted notes from the chosen audio lane. Probability, FILL, nudges and retriggers determine when those controls take effect. A later accepted note with an empty lock returns the parameter to its base. A skipped note does not clear an existing lock.
+
+## Edit and undo
+
+Click to select one control cell. Shift-click or Shift+Up/Down extends a row range within that control column. Arrow keys move the control cursor. Escape or **Back to notes** returns to the audio tracker; clicking an audio cell also returns to note editing.
+
+The control toolbar provides Copy controls, Cut controls, Paste controls and Clear controls. Ctrl/Cmd+C, X, V and Delete use the selected controls while the grid owns keyboard input. Text and numeric fields retain normal text-editing shortcuts.
+
+The control clipboard retains its named binding and publishes versioned control data to the system clipboard. It can paste into the same target or an unbound control column, including across app sessions. It will not apply one parameter's values to a different parameter by accident. A pasted duplicate binding is disabled if its source target is already enabled elsewhere. Imported clipboard data is bounded and receives the same parameter validation as saved patterns; unrelated text does not paste stale controls.
+
+Pattern Undo and Redo include bindings, sources, events and values. The generic note-copy and transpose buttons are disabled while a control column is selected; the control-specific buttons remain available below them.
+
+The floating **Controls** window remains available. Both surfaces edit the same
+C1–C8 data and use the pattern's existing Undo and Redo history. A gesture in
+the floating window is committed before an aligned-grid edit, so undo restores
+those actions in order. Visual feedback Reset is available in both editors.
+
+## Free running and composition modes
+
+Each patch module's inspector has **Free running** and **Follow composition** modes. The card header shows FREE or SEQ. Existing projects load modules as Free running.
+
+The Visual clock selector is available in the Scene deck and when a visual control column is selected. Composition mode uses the audio transport's fixed visual clock. Pausing holds its simulation, and restarting establishes a new simulation epoch and clears its feedback history. Free running mode retains the independent visual workflow.
+
+Free simulation continues to advance while the transport is paused; visible motion still depends on the shader's inputs. For example, Aquifer's orbital motion follows musical beat, so a paused beat and unchanged audio input can produce a stationary image even as Free render passes continue.
+
+See [Visual composition clock](visual-composition.md) for timing, queue recovery, live-probe behavior and replay limits.
+
+Changing a saved parameter changes the base; control events are temporary overlays. They do not rewrite that base or rebuild the patch graph on every row.
+
+## Missing targets
+
+Removing a patch module retains its control columns and cells. Their headers and inspector show a missing-target warning. Undoing the removal restores the original module identity and its bindings. Explicitly choosing another target is the other way to repair a binding.
+
+Module numbers are not recycled after deletion, undo, save/reload or starter-patch replacement. A new module cannot silently inherit controls intended for the removed module. Starter patches allocate new module identities and update their own cables; controls for replaced modules remain visibly orphaned.
+
+## Scope
+
+The catalog contains the bounded parameters supported by the current native control registry. Settings that replace samples, rebuild storage, change topology or choose an entire engine remain editor operations. FM register controls use native integer units; the runtime rounds fractional ramp values to the nearest register value.
+
+The existing row automation and six audio lanes continue to work independently of C1–C8. Projects using controls or composition modes require a version of Leviathan that understands the new project features; older software must not silently discard them.

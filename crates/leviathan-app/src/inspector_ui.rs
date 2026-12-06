@@ -6,6 +6,50 @@ use leviathan_dsp::{LanePatch, MachineKind, MACHINE_SPECS};
 
 use crate::param_ui;
 
+/// A control cell is meaningful without an audio note. Its target and source
+/// are chosen on the lane; values always remain in the named parameter's units.
+pub fn draw_control_cell(
+    ui: &mut egui::Ui,
+    lane: usize,
+    cell: &mut leviathan_core::control::ControlCell,
+    choice: Option<&crate::control_ui::TargetChoice>,
+) {
+    use leviathan_core::control::ControlOp;
+    let previous = cell.op;
+    egui::ComboBox::from_id_salt(("control_cell_operation", lane))
+        .selected_text(match cell.op {
+            ControlOp::Empty => "Empty / hold", ControlOp::Set => "Set / hold",
+            ControlOp::Ramp => "Ramp", ControlOp::Return => "Return to base",
+            ControlOp::Trigger => "Trigger", ControlOp::Reset => "Reset",
+        }).show_ui(ui, |ui| {
+            ui.selectable_value(&mut cell.op, ControlOp::Empty, "Empty / hold");
+            ui.add_enabled_ui(choice.is_some(), |ui| {
+                ui.add_enabled_ui(choice.is_some_and(|choice| choice.scalar), |ui| {
+                    ui.selectable_value(&mut cell.op, ControlOp::Set, "Set / hold");
+                    ui.selectable_value(&mut cell.op, ControlOp::Ramp, "Ramp");
+                    ui.selectable_value(&mut cell.op, ControlOp::Return, "Return to base");
+                });
+                if choice.is_some_and(|choice| choice.can_trigger) {
+                    ui.selectable_value(&mut cell.op, ControlOp::Trigger, "Trigger");
+                }
+                ui.selectable_value(&mut cell.op, ControlOp::Reset, "Reset");
+            });
+        });
+    if previous == ControlOp::Empty && matches!(cell.op, ControlOp::Set | ControlOp::Ramp) {
+        if let Some(choice) = choice { cell.value = choice.base.clamp(choice.min, choice.max); }
+    }
+    if let Some(choice) = choice {
+        if matches!(cell.op, ControlOp::Set | ControlOp::Ramp) {
+            ui.add(egui::DragValue::new(&mut cell.value)
+                .speed(((choice.max - choice.min) / 500.0).max(0.001))
+                .range(choice.min..=choice.max).suffix(format!(" {}", choice.unit)));
+        }
+    }
+    if cell.op == ControlOp::Ramp {
+        ui.add(egui::DragValue::new(&mut cell.beats).speed(0.125).range(0.001..=256.0).suffix(" beats"));
+    }
+}
+
 const ALL_FILLS: [(FillCondition, &str, &str); 3] = [
     (
         FillCondition::Always,

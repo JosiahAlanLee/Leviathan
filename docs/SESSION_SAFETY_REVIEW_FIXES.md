@@ -37,10 +37,11 @@ in-bounds sample trims is retained when opening older files.
 
 ## Control Lanes history
 
-Control Lanes edits use the selected pattern's existing `EditHistory`. Target
-assignment, enable/source changes, cell operations and presets are undoable in
-the same chronological history as notes. Clicking the window or making an edit
-selects pattern undo scope, including when Song or Patch previously owned undo.
+The aligned Control inspector and floating Control Lanes window use the selected
+pattern's existing `EditHistory`. Target assignment, enable/source changes, cell
+operations and presets are undoable in the same chronological history as notes.
+Clicking either editor or making an edit selects pattern undo scope, including
+when Song or Patch previously owned undo.
 
 A continuous drag or focused numeric edit is one action. Release, focus loss,
 a new pointer gesture, closing the window, selecting another pattern, or a
@@ -49,10 +50,17 @@ gesture to its original value creates no history entry and preserves any redo
 branch. Clearing an already empty control lane does not publish an unchanged
 pattern.
 
-The narrow history API is `observe_control_edit(before, current)` followed by
-`finish_control_edit()` at a gesture boundary. Ordinary history recording,
-undo and redo finish any pending control action first. The wrapper uses the
-same egui gesture and text-focus rules as Patch Studio history.
+Both surfaces submit `observe_control_edit(owner, before, current)` to a pending
+transaction. The app surrounds all editor drawing with one
+`begin_control_frame` / `end_control_frame` lifecycle. Only the editor owning
+that transaction can keep it open; a closed floating window cannot finish an
+aligned edit. Switching editors completes the previous transaction, as do
+ordinary history recording, undo and redo. The wrapper uses the same egui
+gesture and text-focus rules as Patch Studio history.
+
+This also corrects the aligned inspector restored from #153: numeric keyboard
+entry no longer creates one undo step per digit, and a drag returning to its
+starting value no longer creates an empty action or clears the redo branch.
 
 Existing Ctrl/Cmd+Z, Ctrl+Y and Ctrl/Cmd+Shift+Z shortcuts apply. Restoring a
 pattern uses the existing indexed `AudioCommand::SetPattern`; there are no new
@@ -89,3 +97,18 @@ branches were compiling. Counts overlap where the filters select the same test.
 The full combined workspace gates and native desktop verification are tracked
 with the integrated review repairs. These focused results do not claim native
 macOS or Windows interaction coverage.
+
+### Aligned inspector integration regressions
+
+After restoring the aligned controls, `cargo test -p leviathan-app --lib control_`
+passed all 25 selected tests with zero warnings. New real egui regressions type
+`2`, `3`, and `4` on separate frames into a ramp duration, blur the field, and
+verify that one undo restores its original duration. A pointer drag changes the
+duration and returns to its origin while preserving an existing note redo.
+These interaction checks run with both one- and two-pass layout limits.
+
+A separate UI regression switches from an aligned numeric edit to the floating
+window's curve preset and verifies two independently reversible transactions.
+A history regression also verifies an ownership change before an input-boundary
+flush. Existing floating edits, control clipboard behavior, note
+history, command publication, and live/export control tests remain green.

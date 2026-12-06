@@ -6,7 +6,9 @@ use std::time::Instant;
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use leviathan_core::morph::{MorphBank, MAX_MORPH_SNAPSHOTS};
+use leviathan_core::morph_compiled::{CompiledMorph, MorphInput, MorphLookup};
 use leviathan_core::rack_routing::{ByteRoute, RackRouting};
+use leviathan_core::control::RunMode;
 use leviathan_core::{
     AutomationRow, CvFrame, EngineConfig, LaunchTarget, NoteCell, Pattern, PatternChain,
     SongPlayer, SongStatus, SoundLock, NUM_LANES, ROWS_PER_PATTERN,
@@ -29,7 +31,13 @@ use crate::project::{
 };
 use crate::shader_bus;
 
+#[cfg(test)]
+#[path = "control_audio_tests.rs"]
+mod control_audio_tests;
+
 pub enum AudioCommand {
+    SetVisualMode(RunMode),
+    InstallVisualStream(crate::visual_timeline::VisualProducer),
     SetPlaying {
         playing: bool,
         request: u64,
@@ -150,6 +158,7 @@ impl AudioCommand {
 }
 
 pub struct AudioProject {
+    visual_mode: RunMode,
     generation: u64,
     bpm: f64,
     master_send: f32,
@@ -194,6 +203,7 @@ impl AudioProject {
     pub fn prepare(project: &Project, generation: u64) -> Self {
         Self {
             generation,
+            visual_mode: project.instruments.visual_mode,
             bpm: project.bpm,
             master_send: project.master_send,
             delay_mode: project.delay_mode,
@@ -287,6 +297,7 @@ pub struct AudioControl {
     tx: rtrb::Producer<AudioCommand>,
     pending: VecDeque<AudioCommand>,
     retained: Vec<RetainedSnapshot>,
+    visual: Option<crate::visual_timeline::VisualConsumer>,
 }
 
 impl AudioControl {
@@ -295,8 +306,20 @@ impl AudioControl {
             tx,
             pending: VecDeque::new(),
             retained: Vec::new(),
+            visual: None,
         }
     }
+
+    /// Allocate the presentation stream on the UI thread once per audio device.
+    pub fn enable_visual_stream(&mut self) {
+        if self.visual.is_none() {
+            let (producer, consumer) = crate::visual_timeline::channel();
+            self.visual = Some(consumer);
+            self.send(AudioCommand::InstallVisualStream(producer));
+        }
+    }
+
+    pub fn visual_stream(&mut self) -> Option<&mut crate::visual_timeline::VisualConsumer> { self.visual.as_mut() }
 
     pub fn send(&mut self, command: AudioCommand) {
         let take = match &command {
@@ -409,6 +432,9 @@ pub struct AudioTelemetry {
     pub shader: shader_bus::Status,
     pub patch: leviathan_dsp::patchbay::PatchTelemetry,
     pub effective_morph: f32,
+    /// Resolved audio-side settings, including score controls and the smoothed morph.
+    /// The visual scanner consumes these same settings on its next frame.
+    pub optical: OpticalParams,
     pub analysis: AudioAnalysis,
 }
 
@@ -429,6 +455,10 @@ struct StepPreview {
 }
 
 struct RtAudioWorker {
+    visual_mode: RunMode,
+    visual_stream: Option<crate::visual_timeline::VisualProducer>,
+    visual_epoch: u64,
+    last_transport_epoch: Option<u64>,
     patterns: Box<[Pattern]>,
     pattern_count: usize,
     player: SongPlayer,
@@ -467,6 +497,7 @@ struct RtAudioWorker {
     optical_reader: OpticalReaderSynth,
     optical_base_params: OpticalParams,
     morph_bank: Box<MorphBank>,
+    compiled_morph: Box<CompiledMorph>,
     live_morph: f32,
     smooth_morph: f32,
     morph_slew: f32,
@@ -535,6 +566,10 @@ impl RtAudioWorker {
         patterns[0] = initial_pattern;
         Self {
             patterns,
+            visual_mode: RunMode::Free,
+            visual_stream: None,
+            visual_epoch: 0,
+            last_transport_epoch: None,
             pattern_count: 1,
             player: SongPlayer::new(EngineConfig {
                 sample_rate,
@@ -576,6 +611,7 @@ impl RtAudioWorker {
             optical_reader: OpticalReaderSynth::new(),
             optical_base_params: OpticalParams::default(),
             morph_bank: Box::new(MorphBank { active_a: 0, active_b: 1, ..Default::default() }),
+            compiled_morph: Box::new(CompiledMorph::default()),
             live_morph: 0.0,
             smooth_morph: 0.0,
             morph_slew: 1.0 - (-1.0_f32 / (0.004 * (sample_rate as f32).max(1_000.0))).exp(),
@@ -616,6 +652,16 @@ impl RtAudioWorker {
             };
             command.apply_transport(&mut self.player, &self.patterns[..self.pattern_count]);
             match command {
+                AudioCommand::InstallVisualStream(producer) => self.visual_stream = Some(producer),
+                AudioCommand::SetVisualMode(mode) => {
+                    if self.visual_mode != mode {
+                        self.visual_mode = mode;
+                        self.visual_epoch = self.visual_epoch.wrapping_add(1);
+                        if mode == RunMode::Composition {
+                            self.scope_tap = AudioScopeTap::new(self.player.evaluator.config.sample_rate as f32);
+                        }
+                    }
+                }
                 AudioCommand::SetMasterSend(send) => self.synth.set_master_send(send),
                 AudioCommand::SetDelayMode(mode) => self.synth.set_delay_mode(mode),
                 AudioCommand::SetBenderParams(params) => self.synth.set_bender_params(params),
@@ -679,6 +725,7 @@ impl RtAudioWorker {
                 }
                 AudioCommand::SetMorphBank(bank) => {
                     *self.morph_bank = *bank;
+                    self.compiled_morph.rebuild(&self.morph_bank);
                     self.tel_divider = 255;
                 }
                 AudioCommand::SetMorphValue(value) => {
@@ -691,6 +738,7 @@ impl RtAudioWorker {
                     let max_idx = (MAX_MORPH_SNAPSHOTS - 1) as u8;
                     self.morph_bank.active_a = a.min(max_idx);
                     self.morph_bank.active_b = b.min(max_idx);
+                    self.compiled_morph.rebuild(&self.morph_bank);
                     self.tel_divider = 255;
                 }
                 AudioCommand::SetMorphMidiCc(cc) => {
@@ -770,6 +818,9 @@ impl RtAudioWorker {
                     }
                 }
                 AudioCommand::ReplaceProject(project) => {
+                    self.visual_mode = project.visual_mode;
+                    self.visual_epoch = self.visual_epoch.wrapping_add(1);
+                    self.last_transport_epoch = None;
                     self.audition.start(None);
                     for (dest, source) in self.patterns.iter_mut().zip(&project.patterns) {
                         dest.clone_from(source);
@@ -804,6 +855,7 @@ impl RtAudioWorker {
                     self.optical_base_params = project.optical_reader;
                     self.optical_reader.set_params(project.optical_reader);
                     *self.morph_bank = *project.morph_bank;
+                    self.compiled_morph.rebuild(&self.morph_bank);
                     self.live_morph = project.live_morph.clamp(0.0, 1.0);
                     self.smooth_morph = self.live_morph;
                     self.last_effective_morph = self.live_morph;
@@ -1150,6 +1202,13 @@ impl RtAudioWorker {
         let (cv, retrigger) = self
             .player
             .step_sample(&self.patterns[..self.pattern_count]);
+        if self.last_transport_epoch != Some(cv.transport_epoch) {
+            self.last_transport_epoch = Some(cv.transport_epoch);
+            self.visual_epoch = self.visual_epoch.wrapping_add(1);
+            if self.visual_mode == RunMode::Composition {
+                self.scope_tap = AudioScopeTap::new(self.player.evaluator.config.sample_rate as f32);
+            }
+        }
         if cv.run_v > 2.5 {
             let high = cv.bytebus_v[8] > 5.0;
             if high && !self.bus_clock_high {
@@ -1206,22 +1265,18 @@ impl RtAudioWorker {
             &render_cv.controls,
         );
         self.last_effective_morph = eff_morph;
-        let morph_arg = self
-            .morph_bank
-            .has_active_targets()
-            .then_some((&*self.morph_bank, eff_morph));
+        let morph_arg: MorphInput<'_> = self.compiled_morph.has_active_targets()
+            .then_some((&*self.compiled_morph, eff_morph));
         let (pair, capture) = self.synth.render_session_with_lan_word_and_morph(
             &render_cv, &samples, tap, &mut self.echo_storage, self.lan_word, morph_arg,
         );
-        if let Some(recorder) = self.recorder.as_mut().filter(|_| tap.is_some()) {
-            recorder.push(capture);
-        }
         let audition = self.audition.step(self.player.evaluator.config.sample_rate);
-        if morph_arg.is_some() || !render_cv.controls.is_empty() {
+        let optical_morph = morph_arg.filter(|(bank, _)| bank.affects(leviathan_core::control::ControlTarget::Optical { parameter: 0 }));
+        if optical_morph.is_some() || !render_cv.controls.is_empty() {
             let eff_opt = leviathan_dsp::control::resolve_optical_params(
                 self.optical_base_params,
                 &render_cv.controls,
-                morph_arg.map(|(bank, _)| bank),
+                optical_morph.map(|(bank, _)| bank),
                 eff_morph,
             );
             self.optical_reader.set_params(eff_opt);
@@ -1231,6 +1286,19 @@ impl RtAudioWorker {
         let optical = self
             .optical_reader
             .next_sample(self.player.evaluator.config.sample_rate as f32);
+        if let Some(recorder) = self.recorder.as_mut().filter(|_| tap.is_some()) {
+            // Optical is part of the audible master. Monitor audition remains
+            // excluded, and lane/BEND/modular taps retain their original scope.
+            let capture = if tap == Some(leviathan_dsp::CaptureTap::Master)
+                && optical != (0.0, 0.0)
+            {
+                [(pair.0 + optical.0).clamp(-1.0, 1.0),
+                 (pair.1 + optical.1).clamp(-1.0, 1.0)]
+            } else {
+                capture
+            };
+            recorder.push(capture);
+        }
         let pair = if audition == [0.0; 2] && optical == (0.0, 0.0) {
             pair
         } else {
@@ -1250,6 +1318,17 @@ impl RtAudioWorker {
                 );
                 self.analysis_cursor = 0;
             }
+        }
+        if let Some(stream) = &mut self.visual_stream {
+            stream.observe(self.visual_mode, self.visual_epoch, cv.sample_position,
+                self.player.evaluator.config.sample_rate as u32, cv, || crate::visual_timeline::VisualInputs {
+                    scope: self.scope_tap.snapshot(),
+                    morph: leviathan_gpu::visual_control::VisualMorphState::capture(&*self.compiled_morph, eff_morph),
+                    audio: leviathan_gpu::AudioUniforms::from_analysis(
+                        self.latest_analysis.level, self.latest_analysis.low, self.latest_analysis.mid,
+                        self.latest_analysis.high, self.latest_analysis.onset, self.audio_reactive),
+                    optical: crate::project::OpticalReaderSettings::from(self.optical_reader.params()).scan_config(),
+                });
         }
         self.tel_divider = self.tel_divider.wrapping_add(1);
         let telemetry_due = shader_edge
@@ -1292,6 +1371,7 @@ impl RtAudioWorker {
                 shader: self.shader.status(),
                 patch: self.patch_host.telemetry(),
                 effective_morph: self.last_effective_morph,
+                optical: self.optical_reader.params(),
                 analysis: self.latest_analysis,
             };
             // Carry the interval's peaks forward if the UI hasn't drained its ring yet.
@@ -4157,6 +4237,113 @@ mod tests {
     }
 
     #[test]
+    fn optical_master_capture_matches_output_and_excludes_monitor_audition() {
+        use leviathan_dsp::CaptureTap;
+        use leviathan_dsp::optical_reader::OPTICAL_TABLE_LEN;
+
+        let run = |tap, monitor| {
+            let (tx, rx) = rtrb::RingBuffer::new(16);
+            let (tel_tx, _tel_rx) = rtrb::RingBuffer::new(8);
+            let (mut port, recorder) = Recorder::channel();
+            let mut audio = AudioControl::new(tx);
+            let mut worker = RtAudioWorker::new(Pattern::default(), 48_000.0, rx, tel_tx, None);
+            worker.recorder = Some(recorder);
+            audio.send(AudioCommand::SetBpm(120.0));
+            audio.send(AudioCommand::SetOpticalReader(OpticalParams {
+                enabled: true, gain: 0.55, scan_hz: 110.0, ..Default::default()
+            }));
+            let mut frame = OpticalWaveFrame::default();
+            for i in 0..OPTICAL_TABLE_LEN {
+                let phase = i as f32 / OPTICAL_TABLE_LEN as f32 * core::f32::consts::TAU;
+                frame.left[i] = phase.sin();
+                frame.right[i] = phase.cos() * 0.6;
+            }
+            audio.send_optical_frame(frame);
+            if monitor {
+                let take = Take::new(48_000, vec![[7000, -12000]; 24_001]).unwrap();
+                audio.send(AudioCommand::Audition(Arc::new(audition::Request {
+                    sample: audition::Sample::Take(take), range: 0..24_001, reverse: false,
+                })));
+            }
+            assert!(port.request(0, tap, 1, CaptureTiming::new(48_000, 120.0)));
+            audio.send(AudioCommand::ArmCapture);
+            audio.send(AudioCommand::SetPlaying { playing: true, request: 1 });
+            worker.drain_commands();
+            let mut output = Vec::with_capacity(24_000);
+            for _ in 0..24_000 {
+                let (left, right) = worker.next_stereo();
+                output.push([left, right]);
+            }
+            worker.next_stereo();
+            let capture = port.poll().expect("one beat finishes at the worker boundary");
+            assert!(matches!(capture.outcome, crate::capture::Outcome::Complete(48_000)));
+            assert_eq!(capture.frames.len(), output.len());
+            (capture.frames, output)
+        };
+        let (captured, audible) = run(CaptureTap::Master, false);
+        assert!(captured.iter().any(|frame| frame[0].unsigned_abs() > 4000));
+        assert!(captured.iter().any(|frame| frame[0] != frame[1]), "stereo is preserved");
+        for (actual, expected) in captured.iter().zip(&audible) {
+            assert_eq!(*actual, expected.map(|sample| (sample * 32768.0) as i16));
+        }
+        let (with_monitor, monitored) = run(CaptureTap::Master, true);
+        assert_eq!(captured, with_monitor, "monitor audition must not enter the take");
+        assert_ne!(audible, monitored, "the monitor really was audible");
+        for tap in [CaptureTap::Lane(0), CaptureTap::Bend, CaptureTap::PatchAux] {
+            let (other_tap, output) = run(tap, false);
+            assert_eq!(audible, output, "capture source must not change playback");
+            assert!(other_tap.iter().all(|frame| *frame == [0; 2]));
+        }
+    }
+
+    #[test]
+    fn optical_scanner_telemetry_carries_score_and_morph_values() {
+        use leviathan_core::control::{ControlCell, ControlOp, ControlTarget};
+        use leviathan_core::morph::MorphEntry;
+        use leviathan_dsp::control::{OPTICAL_SLIT_X, OPTICAL_SLIT_SPREAD, OPTICAL_THRESHOLD};
+
+        let (tx, rx) = rtrb::RingBuffer::new(16);
+        let (tel_tx, mut tel_rx) = rtrb::RingBuffer::new(16);
+        let mut audio = AudioControl::new(tx);
+        let mut pattern = Pattern::default();
+        let parameters = [OPTICAL_SLIT_X, OPTICAL_SLIT_SPREAD, OPTICAL_THRESHOLD];
+        for (lane, (&parameter, value)) in pattern.controls.lanes.iter_mut()
+            .zip(parameters.iter().zip([0.2, 0.12, 0.3]))
+        {
+            lane.enabled = true;
+            lane.target = ControlTarget::Optical { parameter };
+            lane.cells[0] = ControlCell { op: ControlOp::Set, value, ..Default::default() };
+        }
+        let mut worker = RtAudioWorker::new(pattern, 48_000.0, rx, tel_tx, None);
+        let base = OpticalParams { enabled: true, ..Default::default() };
+        audio.send(AudioCommand::SetOpticalReader(base));
+        audio.send(AudioCommand::PlayFromRow { pattern: 0, row: 0, request: 1 });
+        worker.drain_commands();
+        for _ in 0..256 { worker.next_stereo(); }
+        let mut telemetry = AudioTelemetry::default();
+        while let Ok(frame) = tel_rx.pop() { telemetry = frame; }
+        assert_eq!((telemetry.optical.slit_x, telemetry.optical.slit_spread, telemetry.optical.threshold),
+            (0.2, 0.12, 0.3));
+
+        let mut bank = MorphBank { active_a: 0, active_b: 1, ..Default::default() };
+        for (entry, (&parameter, value)) in bank.snapshots[0].entries.iter_mut()
+            .zip(parameters.iter().zip([0.75, 0.25, 0.85]))
+        {
+            *entry = MorphEntry { target: ControlTarget::Optical { parameter }, value, depth: 1.0 };
+        }
+        audio.send(AudioCommand::SetMorphBank(Arc::new(bank)));
+        worker.drain_commands();
+        for _ in 0..256 { worker.next_stereo(); }
+        while let Ok(frame) = tel_rx.pop() { telemetry = frame; }
+        for (actual, expected) in [telemetry.optical.slit_x, telemetry.optical.slit_spread, telemetry.optical.threshold]
+            .into_iter().zip([0.75, 0.25, 0.85])
+        {
+            assert!((actual - expected).abs() < 1e-6, "{actual} != {expected}");
+        }
+        assert_eq!(worker.optical_base_params, base, "automation must preserve saved settings");
+    }
+
+    #[test]
     fn optical_reader_closes_visual_to_audio_loop_into_scope_tap() {
         use leviathan_dsp::optical_reader::{OpticalMode, OpticalParams, OpticalWaveFrame, OPTICAL_TABLE_LEN};
 
@@ -4265,6 +4452,102 @@ mod tests {
             let _ = worker.next_stereo();
         }
         assert!((worker.last_effective_morph - 0.25).abs() < 1e-4);
+    }
+
+    #[test]
+    fn patch_morph_reaches_the_native_host_and_compiled_plan_tracks_pair_changes() {
+        use crate::patch_studio_ui::{PatchLayoutMode, PatchSettings};
+        use leviathan_core::control::{ControlTarget, RunMode};
+        use leviathan_core::morph::MorphEntry;
+        use leviathan_dsp::patchbay::{PatchCable, PatchDest, PatchGraph, PatchModule, PatchNodeDef, PatchSource};
+        let mut project = modular_test_project();
+        project.patterns[0] = Pattern::default();
+        let mut graph = PatchGraph::default();
+        graph.node_count = 1;
+        graph.nodes[0] = PatchNodeDef { id: 1, pos: [0.0; 2], bypassed: false,
+            run_mode: RunMode::Free, module: PatchModule::AquiferSwarm { params: Default::default() } };
+        graph.cable_count = 1;
+        graph.cables[0] = PatchCable { source: PatchSource::NodeOut { node_id: 1, port: 0 },
+            dest: PatchDest::MasterAuxReturn };
+        project.instruments.patch_studio = PatchSettings::from_graph(&graph, PatchLayoutMode::Off);
+        let base = render_test_project_live(&project, 4096, 4096);
+        assert!(base.iter().any(|(l, r)| l.abs().max(r.abs()) > 0.01));
+        project.instruments.performance_morph.active_a = 0;
+        project.instruments.performance_morph.active_b = 1;
+        project.instruments.performance_morph.live_morph = 1.0;
+        project.instruments.performance_morph.snapshots[1].entries.push(MorphEntry {
+            target: ControlTarget::Patch { node: 1, parameter: 0x1FF }, value: 0.0, depth: 1.0,
+        });
+        assert!(render_test_project_live(&project, 4096, 4096).iter().all(|&pair| pair == (0.0, 0.0)));
+
+        let (tx, rx) = rtrb::RingBuffer::new(8);
+        let (tel_tx, _tel_rx) = rtrb::RingBuffer::new(16);
+        let mut audio = AudioControl::new(tx);
+        let mut worker = RtAudioWorker::new(Pattern::default(), 48_000.0, rx, tel_tx, None);
+        audio.send(AudioCommand::ReplaceProject(Arc::new(AudioProject::prepare(&project, 1))));
+        worker.drain_commands();
+        assert!(worker.compiled_morph.affects(ControlTarget::Patch { node: 1, parameter: 0 }));
+        audio.send(AudioCommand::SetMorphPair { a: 0, b: 2 });
+        worker.drain_commands();
+        assert!(!worker.compiled_morph.has_active_targets());
+        audio.send(AudioCommand::SetMorphPair { a: 0, b: 1 });
+        worker.drain_commands();
+        assert!(worker.compiled_morph.has_active_targets());
+        audio.send(AudioCommand::SetMorphBank(Arc::new(MorphBank::default())));
+        worker.drain_commands();
+        assert!(!worker.compiled_morph.has_active_targets());
+    }
+
+    #[test]
+    fn native_and_patch_morph_ramps_match_live_and_wav_at_every_rate() {
+        use crate::patch_studio_ui::{PatchLayoutMode, PatchSettings};
+        use leviathan_core::control::{ControlCell, ControlOp, ControlTarget, RunMode};
+        use leviathan_core::morph::MorphEntry;
+        use leviathan_dsp::patchbay::{PatchCable, PatchDest, PatchGraph, PatchModule, PatchNodeDef, PatchSource};
+        let make = || {
+            let mut project = modular_test_project();
+            project.instruments.routing = Default::default();
+            project.lane_patches[0] = LanePatch::for_machine(leviathan_dsp::MachineKind::FourOpFm);
+            let mut graph = PatchGraph::default();
+            graph.node_count = 1;
+            graph.nodes[0] = PatchNodeDef { id: 1, pos: [0.0; 2], bypassed: false,
+                run_mode: RunMode::Free, module: PatchModule::AquiferSwarm { params: Default::default() } };
+            graph.cable_count = 1;
+            graph.cables[0] = PatchCable { source: PatchSource::NodeOut { node_id: 1, port: 0 },
+                dest: PatchDest::MasterAuxReturn };
+            project.instruments.patch_studio = PatchSettings::from_graph(&graph, PatchLayoutMode::Off);
+            project.instruments.performance_morph.active_a = 0;
+            project.instruments.performance_morph.active_b = 1;
+            for (target, value) in [(ControlTarget::Patch { node: 1, parameter: 0x1FF }, 0.0),
+                (ControlTarget::Voice { lane: 0, parameter: 0x703 }, 100.0)] {
+                project.instruments.performance_morph.snapshots[1].entries.push(MorphEntry { target, value, depth: 1.0 });
+            }
+            let lane = &mut project.patterns[0].controls.lanes[0];
+            lane.enabled = true;
+            lane.target = ControlTarget::Performance { parameter: leviathan_dsp::control::PERFORMANCE_MORPH };
+            lane.cells[0] = ControlCell { op: ControlOp::Set, value: 0.0, ..Default::default() };
+            lane.cells[1] = ControlCell { op: ControlOp::Ramp, value: 1.0, beats: 0.0625 };
+            project
+        };
+        let dir = std::env::temp_dir().join(format!("leviathan-native-morph-export-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for rate in crate::export::SAMPLE_RATES {
+            let destination = dir.join(rate.to_string());
+            ExportJob::start(make(), false, ExportRequest { destination: destination.clone(),
+                settings: ExportSettings { sample_rate: rate, encoding: WavEncoding::Float32,
+                    stems: true, tail_seconds: 0.0, ..Default::default() } }).unwrap().finish().unwrap();
+            let bytes = std::fs::read(destination.join("master.wav")).unwrap();
+            let start = bytes.windows(4).position(|w| w == b"data").unwrap() + 8;
+            let frames = rate as usize / 16 - 1;
+            let live = render_test_project_live_at(&make(), f64::from(rate), frames, frames);
+            assert!(live.iter().any(|(l, r)| l.abs().max(r.abs()) > 0.01));
+            for (index, frame) in bytes[start..start + frames * 8].chunks_exact(8).enumerate() {
+                let pair = (f32::from_le_bytes(frame[..4].try_into().unwrap()),
+                    f32::from_le_bytes(frame[4..].try_into().unwrap()));
+                assert_eq!(pair, live[index], "{rate} Hz frame {index}");
+            }
+        }
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

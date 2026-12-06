@@ -9,6 +9,98 @@ use serde::{Deserialize, Serialize};
 
 pub const MAX_UNDO_STEPS: usize = 64;
 
+/// A control clipboard carries its named binding. Pasting values from one
+/// parameter into another must never accidentally change a different synth.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ControlClipboard {
+    pub target: leviathan_core::control::ControlTarget,
+    pub source: leviathan_core::control::ControlSource,
+    pub cells: Vec<leviathan_core::control::ControlCell>,
+}
+
+const CONTROL_CLIPBOARD_FORMAT: &str = "leviathan-control-rows";
+const MAX_CONTROL_CLIPBOARD_BYTES: usize = 64 * 1024;
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ControlClipboardDocument {
+    format: String,
+    version: u8,
+    controls: ControlClipboard,
+}
+
+impl ControlClipboard {
+    pub fn capture(pattern: &Pattern, lane: usize, first: usize, last: usize) -> Option<Self> {
+        let control = pattern.controls.lanes.get(lane)?;
+        let end = last.min(pattern.length.saturating_sub(1)).min(ROWS_PER_PATTERN - 1);
+        if first > end || first >= pattern.length { return None; }
+        Some(Self { target: control.target, source: control.source,
+            cells: control.cells[first..=end].to_vec() })
+    }
+
+    fn is_valid(&self) -> bool {
+        use leviathan_core::control::{ControlLane, ControlSource, ControlTarget};
+        if self.cells.is_empty() || self.cells.len() > ROWS_PER_PATTERN
+            || !self.target.is_valid()
+            || matches!(self.source, ControlSource::Notes(lane) if usize::from(lane) >= NUM_LANES)
+            || self.cells.iter().any(|cell| !cell.is_valid()) { return false; }
+        let mut pattern = Pattern::default();
+        let lane = &mut pattern.controls.lanes[0];
+        *lane = ControlLane { target: self.target, source: self.source,
+            enabled: self.target != ControlTarget::None, ..Default::default() };
+        lane.cells[..self.cells.len()].copy_from_slice(&self.cells);
+        crate::project::validate_pattern(&pattern).is_ok()
+    }
+
+    /// Use real clipboard data so native Ctrl+V also works when the OS clipboard
+    /// was empty before copying. Instrument bindings remain part of the payload.
+    pub fn to_text(&self) -> Option<String> {
+        if !self.is_valid() { return None; }
+        serde_json::to_string(&ControlClipboardDocument {
+            format: CONTROL_CLIPBOARD_FORMAT.into(), version: 1, controls: self.clone(),
+        }).ok().filter(|text| text.len() <= MAX_CONTROL_CLIPBOARD_BYTES)
+    }
+
+    pub fn from_text(text: &str) -> Option<Self> {
+        if text.len() > MAX_CONTROL_CLIPBOARD_BYTES { return None; }
+        let document: ControlClipboardDocument = serde_json::from_str(text).ok()?;
+        (document.format == CONTROL_CLIPBOARD_FORMAT && document.version == 1
+            && document.controls.is_valid()).then_some(document.controls)
+    }
+
+    pub fn paste(&self, pattern: &mut Pattern, lane: usize, row: usize) -> bool {
+        use leviathan_core::control::ControlTarget;
+        if lane >= pattern.controls.lanes.len() || row >= pattern.length || self.cells.is_empty()
+            || self.cells.iter().any(|cell| !cell.is_valid()) { return false; }
+        let old = pattern.controls.lanes[lane];
+        if old.target != ControlTarget::None && old.target != self.target { return false; }
+        let occupied = pattern.controls.lanes.iter().enumerate()
+            .any(|(index, other)| index != lane && other.enabled && other.target == self.target);
+        let target = &mut pattern.controls.lanes[lane];
+        if target.target == ControlTarget::None {
+            target.target = self.target;
+            target.source = self.source;
+            target.enabled = !occupied && self.target != ControlTarget::None;
+        }
+        let count = self.cells.len().min(pattern.length.min(ROWS_PER_PATTERN) - row);
+        target.cells[row..row + count].copy_from_slice(&self.cells[..count]);
+        *target != old
+    }
+}
+
+pub fn clear_control_rows(pattern: &mut Pattern, lane: usize, first: usize, last: usize) -> bool {
+    let length = pattern.length.min(ROWS_PER_PATTERN);
+    let Some(control) = pattern.controls.lanes.get_mut(lane) else { return false; };
+    if first >= length || first > last { return false; }
+    let mut changed = false;
+    for cell in &mut control.cells[first..=last.min(length - 1)] {
+        changed |= *cell != leviathan_core::control::ControlCell::default();
+        *cell = leviathan_core::control::ControlCell::default();
+    }
+    changed
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct BlockRect {
     pub min_lane: usize,
@@ -448,12 +540,21 @@ struct EditSnapshot {
     bpm: Option<f64>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ControlEditOwner {
+    Aligned,
+    Floating,
+}
+
 #[derive(Default)]
 pub struct EditHistory {
     undo_stack: VecDeque<EditSnapshot>,
     redo_stack: VecDeque<EditSnapshot>,
     control_gesture: Option<EditSnapshot>,
     control_gesture_changed: bool,
+    control_owner: Option<ControlEditOwner>,
+    control_owner_visible: bool,
+    control_text_focus: Option<eframe::egui::Id>,
 }
 
 impl EditHistory {
@@ -486,15 +587,59 @@ impl EditHistory {
         true
     }
 
+    /// One lifecycle surrounds both control editors. A hidden or unrelated
+    /// editor must not finish the other editor's drag or focused numeric edit.
+    pub fn begin_control_frame(&mut self, ctx: &eframe::egui::Context) {
+        let focused = Self::control_text_focus(ctx);
+        if (self.control_text_focus.is_some() && self.control_text_focus != focused)
+            || ctx.input(|input| input.pointer.any_pressed() || !input.focused)
+        {
+            self.finish_control_edit();
+        }
+        self.control_owner_visible = false;
+    }
+
+    pub fn show_control_editor(&mut self, owner: ControlEditOwner) {
+        if self.control_owner == Some(owner) {
+            self.control_owner_visible = true;
+        }
+    }
+
+    pub fn end_control_frame(&mut self, ctx: &eframe::egui::Context) {
+        let focused = Self::control_text_focus(ctx);
+        if !self.control_owner_visible
+            || !ctx.input(|input| input.focused)
+            || !crate::editing_history::gesture_active(ctx)
+            || (self.control_text_focus.is_some() && self.control_text_focus != focused)
+        {
+            self.finish_control_edit();
+        }
+        self.control_text_focus = focused;
+    }
+
+    fn control_text_focus(ctx: &eframe::egui::Context) -> Option<eframe::egui::Id> {
+        if crate::tracker_focus::owns_keyboard(ctx) { None }
+        else { ctx.memory(|memory| memory.focused()) }
+    }
+
     /// Control gestures share the ordinary pattern history. Keep the original
     /// snapshot until release/focus loss, so a drag back to its origin is a
     /// no-op and does not discard a valid redo branch.
-    pub fn observe_control_edit(&mut self, before: Pattern, current: &Pattern) {
-        if before.controls != current.controls && self.control_gesture.is_none() {
-            self.control_gesture = Some(EditSnapshot { pattern: Box::new(before), bpm: None });
+    pub fn observe_control_edit(&mut self, owner: ControlEditOwner, before: Pattern, current: &Pattern) {
+        if before.controls != current.controls {
+            if self.control_owner != Some(owner) {
+                self.finish_control_edit();
+            }
+            if self.control_gesture.is_none() {
+                self.control_gesture = Some(EditSnapshot { pattern: Box::new(before), bpm: None });
+                self.control_owner = Some(owner);
+            }
+            self.control_owner_visible = true;
         }
-        if let Some(snapshot) = &self.control_gesture {
-            self.control_gesture_changed = snapshot.pattern.controls != current.controls;
+        if self.control_owner == Some(owner) {
+            if let Some(snapshot) = &self.control_gesture {
+                self.control_gesture_changed = snapshot.pattern.controls != current.controls;
+            }
         }
     }
 
@@ -509,6 +654,9 @@ impl EditHistory {
             }
         }
         self.control_gesture_changed = false;
+        self.control_owner = None;
+        self.control_owner_visible = false;
+        self.control_text_focus = None;
     }
 
     fn push_snapshot(stack: &mut VecDeque<EditSnapshot>, pattern: Pattern, bpm: Option<f64>) {
@@ -562,6 +710,75 @@ impl EditHistory {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn control_clipboard_preserves_named_target_and_does_not_touch_notes() {
+        use leviathan_core::control::{ControlCell, ControlOp, ControlTarget};
+        let mut pattern = Pattern::default();
+        let target = ControlTarget::Patch { node: 17, parameter: 0x105 };
+        pattern.controls.lanes[0].target = target;
+        pattern.controls.lanes[0].enabled = true;
+        pattern.controls.lanes[0].cells[2] = ControlCell { op: ControlOp::Ramp, value: 0.7, beats: 2.0 };
+        let notes = pattern.lanes;
+        let clipboard = ControlClipboard::capture(&pattern, 0, 2, 3).unwrap();
+        assert!(clipboard.paste(&mut pattern, 0, 8));
+        assert_eq!(pattern.controls.lanes[0].cells[8], clipboard.cells[0]);
+        pattern.controls.lanes[1].target = ControlTarget::Visual { parameter: 1 };
+        assert!(!clipboard.paste(&mut pattern, 1, 8));
+        assert_eq!(pattern.controls.lanes[1].target, ControlTarget::Visual { parameter: 1 });
+        assert!(clipboard.paste(&mut pattern, 2, 8));
+        assert_eq!(pattern.controls.lanes[2].target, target);
+        assert!(!pattern.controls.lanes[2].enabled, "A copied binding must not conflict with its enabled source");
+        assert_eq!(pattern.lanes, notes);
+        assert!(pattern.controls.is_valid());
+    }
+
+    #[test]
+    fn control_clipboard_text_is_typed_bounded_and_project_validated() {
+        use leviathan_core::control::{ControlCell, ControlOp, ControlSource, ControlTarget};
+        let clipboard = ControlClipboard { target: ControlTarget::Visual { parameter: 1 },
+            source: ControlSource::Rows,
+            cells: vec![ControlCell { op: ControlOp::Ramp, value: 0.72, beats: 6.0 }] };
+        let text = clipboard.to_text().unwrap();
+        assert_eq!(ControlClipboard::from_text(&text), Some(clipboard.clone()));
+        assert!(ControlClipboard::from_text("a project filename").is_none());
+        assert!(ControlClipboard::from_text(&" ".repeat(MAX_CONTROL_CLIPBOARD_BYTES + 1)).is_none());
+        assert!(ControlClipboard::from_text(&text.replace("\"version\":1", "\"version\":2")).is_none());
+        for invalid in [
+            ControlClipboard { source: ControlSource::Notes(NUM_LANES as u8), ..clipboard.clone() },
+            ControlClipboard { target: ControlTarget::Visual { parameter: 255 }, ..clipboard.clone() },
+            ControlClipboard { cells: vec![ControlCell { op: ControlOp::Set, value: 2.0, beats: 1.0 }], ..clipboard.clone() },
+            ControlClipboard { cells: vec![ControlCell { op: ControlOp::Trigger, ..Default::default() }], ..clipboard.clone() },
+            ControlClipboard { cells: vec![ControlCell::default(); ROWS_PER_PATTERN + 1], ..clipboard.clone() },
+        ] {
+            assert!(invalid.to_text().is_none());
+            let raw = serde_json::to_string(&ControlClipboardDocument {
+                format: CONTROL_CLIPBOARD_FORMAT.into(), version: 1, controls: invalid,
+            }).unwrap();
+            assert!(ControlClipboard::from_text(&raw).is_none());
+        }
+    }
+
+    #[test]
+    fn control_delete_and_undo_restore_exact_events_and_bindings() {
+        use leviathan_core::control::{ControlCell, ControlOp, ControlSource, ControlTarget};
+        let mut pattern = Pattern::default();
+        pattern.length = 16;
+        pattern.controls.lanes[3].target = ControlTarget::Voice { lane: 1, parameter: 0 };
+        pattern.controls.lanes[3].source = ControlSource::Notes(1);
+        pattern.controls.lanes[3].enabled = true;
+        pattern.controls.lanes[3].cells[8] = ControlCell { op: ControlOp::Trigger, ..Default::default() };
+        pattern.controls.lanes[3].cells[20] = ControlCell { op: ControlOp::Reset, ..Default::default() };
+        let before = pattern.controls;
+        let mut history = EditHistory::default();
+        assert!(history.edit(&mut pattern, |pattern| clear_control_rows(pattern, 3, 0, 63)));
+        assert_eq!(pattern.controls.lanes[3].cells[20], before.lanes[3].cells[20], "Inactive rows remain stored");
+        assert_eq!(pattern.controls.lanes[3].target, before.lanes[3].target);
+        assert!(history.undo(&mut pattern, &mut 120.0));
+        assert_eq!(pattern.controls, before);
+        assert!(history.redo(&mut pattern, &mut 120.0));
+        assert_eq!(pattern.controls.lanes[3].cells[8].op, ControlOp::Empty);
+    }
 
     #[test]
     fn copy_paste_and_bulk_edits_preserve_inactive_rows() {
@@ -698,7 +915,7 @@ mod tests {
             lane.target = ControlTarget::Visual { parameter: 3 };
             lane.cells[0].op = ControlOp::Set;
             lane.cells[0].value = value;
-            history.observe_control_edit(before, &pattern);
+            history.observe_control_edit(ControlEditOwner::Floating, before, &pattern);
         }
         assert_eq!(history.undo_len(), 2, "one control gesture after the earlier note");
         // A normal note edit commits an unfinished control gesture first.
@@ -728,13 +945,39 @@ mod tests {
         for value in [0.8, 0.4, 0.0] {
             let before = pattern.clone();
             pattern.controls.lanes[0].cells[0].value = value;
-            history.observe_control_edit(before, &pattern);
+            history.observe_control_edit(ControlEditOwner::Aligned, before, &pattern);
         }
         history.finish_control_edit();
         assert_eq!(history.undo_len(), 0);
         assert_eq!(history.redo_len(), 1);
         assert!(history.redo(&mut pattern, &mut bpm));
         assert!(pattern.lanes[0][0].active);
+    }
+
+    #[test]
+    fn control_edit_owners_keep_unfinished_transactions_separate() {
+        let mut pattern = Pattern::default();
+        let mut history = EditHistory::default();
+        let mut bpm = 120.0;
+        for (owner, value) in [
+            (ControlEditOwner::Aligned, 0.25),
+            (ControlEditOwner::Aligned, 0.5),
+            (ControlEditOwner::Floating, 0.75),
+            (ControlEditOwner::Floating, 1.0),
+        ] {
+            let before = pattern.clone();
+            pattern.controls.lanes[0].cells[0].value = value;
+            history.observe_control_edit(owner, before, &pattern);
+        }
+        assert_eq!(history.undo_len(), 2);
+        assert!(history.undo(&mut pattern, &mut bpm));
+        assert_eq!(pattern.controls.lanes[0].cells[0].value, 0.5);
+        assert!(history.undo(&mut pattern, &mut bpm));
+        assert_eq!(pattern.controls.lanes[0].cells[0].value, 0.0);
+        assert!(history.redo(&mut pattern, &mut bpm));
+        assert_eq!(pattern.controls.lanes[0].cells[0].value, 0.5);
+        assert!(history.redo(&mut pattern, &mut bpm));
+        assert_eq!(pattern.controls.lanes[0].cells[0].value, 1.0);
     }
 
     #[test]

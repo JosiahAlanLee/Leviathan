@@ -14,6 +14,7 @@ use crate::wav::{StereoWav, WavEncoding, WavWriter};
 
 pub const SAMPLE_RATES: [u32; 3] = [44_100, 48_000, 96_000];
 pub const MAX_END_FADE_SECONDS: f64 = 60.0;
+pub const LIVE_OPTICAL_EXPORT_MESSAGE: &str = "Live optical audio cannot be reproduced by offline export. In Samples (F5), record Master mix and Keep capture; then disable Optical Visual → Audio and play that capture through a SMPL lane using Capture sample. Mute the original lanes when replaying the complete master to avoid doubling them.";
 const BENDER_STEM_NAME: &str = "bend.wav";
 const SHADER_CV_NAME: &str = "shader-bytebus.wav";
 
@@ -203,6 +204,9 @@ pub struct ExportJob {
 
 impl ExportJob {
     pub fn start(project: Project, fill: bool, request: ExportRequest) -> io::Result<Self> {
+        if project.instruments.optical_reader.enabled {
+            return Err(invalid(LIVE_OPTICAL_EXPORT_MESSAGE));
+        }
         let plan = RenderPlan::new(&project, request.settings)?;
         let written = Arc::new(AtomicU32::new(0));
         let progress = Arc::clone(&written);
@@ -325,7 +329,8 @@ fn render(
             .ok()
             .unwrap()
     });
-    let morph_bank = Box::new(project.instruments.performance_morph.to_bank());
+    use leviathan_core::morph_compiled::{CompiledMorph, MorphInput, MorphLookup};
+    let morph_bank = Box::new(CompiledMorph::new(&project.instruments.performance_morph.to_bank()));
     let morph_active = morph_bank.has_active_targets();
     let base_morph = project.instruments.performance_morph.live_morph.clamp(0.0, 1.0);
     for frame in 0..plan.frames {
@@ -338,9 +343,9 @@ fn render(
         if retrigger {
             rack.retrigger_gates();
         }
-        let morph_arg = morph_active.then(|| {
+        let morph_arg: MorphInput<'_> = morph_active.then(|| {
             let eff_m = leviathan_dsp::control::resolve_morph_value(base_morph, &cv.controls);
-            (&*morph_bank, eff_m)
+            (&*morph_bank as &dyn MorphLookup, eff_m)
         });
         let ((left, right), wet) = if let Some(delays) = &mut stem_delays {
             rack.render_session_with_echo_stems_and_morph(
@@ -624,6 +629,25 @@ mod tests {
             cursor += 8 + length + (length & 1);
         }
         panic!("WAV data chunk missing");
+    }
+
+    #[test]
+    #[cfg(not(target_os = "android"))]
+    fn optical_export_is_rejected_before_files_are_written_but_duration_remains_available() {
+        let temp = StagingDirectory::new(&std::env::temp_dir().join("leviathan-optical-export")).unwrap();
+        for stems in [false, true] {
+            let mut snapshot = project();
+            snapshot.instruments.optical_reader.enabled = true;
+            let settings = ExportSettings { stems, ..Default::default() };
+            assert!(estimate_duration_seconds(&snapshot, settings).unwrap() > 0.0);
+            let destination = temp.path.join(if stems { "stems" } else { "master.wav" });
+            let Err(error) = ExportJob::start(snapshot, false, ExportRequest { settings, destination: destination.clone() })
+                else { panic!("live optical export must not silently drop audio"); };
+            assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
+            assert_eq!(error.to_string(), LIVE_OPTICAL_EXPORT_MESSAGE);
+            assert!(!destination.exists());
+        }
+        assert_eq!(fs::read_dir(&temp.path).unwrap().count(), 0, "no staging artifacts");
     }
 
     #[test]

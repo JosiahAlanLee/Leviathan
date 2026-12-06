@@ -231,6 +231,9 @@ fn require_new_folder(path: &Path) -> io::Result<()> {
 }
 
 fn validate_request(project: &Project, request: &HeavyRequest) -> io::Result<(String, String, LaunchTarget, [usize; NUM_LANES])> {
+    if project.instruments.optical_reader.enabled {
+        return Err(invalid(crate::export::LIVE_OPTICAL_EXPORT_MESSAGE));
+    }
     if project.patterns.iter().any(|pattern| pattern.controls.lanes.iter().any(|lane| lane.enabled)) {
         return Err(invalid("Named control and visual lanes require native playback/export; Heavy does not implement this score data"));
     }
@@ -5561,6 +5564,20 @@ mod tests {
         let report = export_heavy_bundle(&project, false, &request).unwrap();
         assert_eq!(report.lanes[0].base_machine, MachineKind::ElectroPerc.slug());
         assert!(request.destination.join("nr_score.pd").is_file());
+    }
+
+    #[test]
+    fn heavy_rejects_live_optical_before_creating_a_bundle() {
+        let stage = StagingDirectory::new(&std::env::temp_dir().join("leviathan-heavy-optical")).unwrap();
+        let mut project = sample_project();
+        project.instruments.optical_reader.enabled = true;
+        let destination = stage.path.join("optical");
+        let error = export_heavy_bundle(&project, false, &HeavyRequest {
+            settings: HeavySettings::default(), destination: destination.clone(),
+        }).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
+        assert_eq!(error.to_string(), crate::export::LIVE_OPTICAL_EXPORT_MESSAGE);
+        assert!(!destination.exists());
     }
 
     #[test]

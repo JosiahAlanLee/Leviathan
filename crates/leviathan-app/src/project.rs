@@ -31,12 +31,14 @@ use crate::wav::{sample_peaks, DecodedWav};
 
 pub const PATTERN_BANK_CAPACITY: usize = 64;
 pub const MAX_SNAPSHOT_NAME_CHARS: usize = 32;
-const PROJECT_VERSION: u32 = 3;
+const PROJECT_VERSION: u32 = 4;
+const CONTROL_PROJECT_VERSION: u32 = 3;
 const MAX_PROJECT_BYTES: u64 = 8 * 1024 * 1024;
 const EXTENDED_PCM_BYTES: u64 = (EXTENDED_BANKS * ((EXTENDED_FRAMES * 2).div_ceil(3) * 4 + 256)) as u64;
 const LEGACY_PATTERN_CAPACITY: usize = 16;
 const ADDITIONAL_PATTERN_BYTES: u64 = 128 * 1024;
 
+fn visual_mode_free(mode: &RunMode) -> bool { *mode == RunMode::Free }
 
 const fn project_bytes(patterns: usize, extended: bool) -> u64 {
     MAX_PROJECT_BYTES + patterns.saturating_sub(LEGACY_PATTERN_CAPACITY) as u64 * ADDITIONAL_PATTERN_BYTES
@@ -66,6 +68,7 @@ pub struct Project {
 
 #[derive(Clone, Default)]
 pub struct InstrumentSettings {
+    pub visual_mode: RunMode,
     pub routing: RackRouting,
     pub take: Option<Arc<Take>>,
     pub kit: Kit,
@@ -281,6 +284,26 @@ impl Default for OpticalReaderSettings {
             slit_x: d.slit_x,
             slit_spread: d.slit_spread,
             threshold: d.threshold,
+        }
+    }
+}
+
+impl From<OpticalParams> for OpticalReaderSettings {
+    fn from(params: OpticalParams) -> Self {
+        let params = params.sanitized();
+        Self {
+            enabled: params.enabled,
+            mode: match params.mode {
+                OpticalMode::Slit => OpticalReaderMode::Slit,
+                OpticalMode::ContourXY => OpticalReaderMode::ContourXy,
+                OpticalMode::Hybrid => OpticalReaderMode::Hybrid,
+            },
+            gain: params.gain,
+            scan_hz: params.scan_hz,
+            tone_hz: params.tone_hz,
+            slit_x: params.slit_x,
+            slit_spread: params.slit_spread,
+            threshold: params.threshold,
         }
     }
 }
@@ -619,6 +642,8 @@ impl ChainEntryFile {
 #[derive(Default, Serialize, Deserialize)]
 #[serde(default)]
 struct InstrumentFile {
+    #[serde(skip_serializing_if = "visual_mode_free")]
+    visual_mode: RunMode,
     routing: RackRouting,
     take: Option<CaptureFile>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -669,7 +694,8 @@ struct InstrumentFile {
 
 impl InstrumentFile {
     fn is_default(&self) -> bool {
-        self.routing == RackRouting::default()
+        self.visual_mode == RunMode::Free
+            && self.routing == RackRouting::default()
             && self.take.is_none()
             && self.kit.is_none()
             && self.echo == echo::Params::default()
@@ -1216,6 +1242,7 @@ impl ProjectFile {
             custom_shader: self.custom_shader,
             voice_calibration: self.voice_calibration,
             instruments: InstrumentSettings {
+                visual_mode: self.instruments.visual_mode,
                 routing,
                 take,
                 kit,
@@ -1281,9 +1308,6 @@ pub(crate) fn validate_pattern(pattern: &Pattern) -> Result<(), &'static str> {
             }
             if cell.op == ControlOp::Trigger && matches!(lane.target, ControlTarget::Visual { .. }) {
                 return Err("Visual controls support Reset, not Trigger");
-            }
-            if cell.op == ControlOp::Reset && matches!(lane.target, ControlTarget::Visual { .. }) {
-                return Err("Visual Reset requires the visual composition runtime");
             }
         }
     }
@@ -1354,8 +1378,14 @@ pub fn encode(project: Project) -> Result<Vec<u8>, String> {
     let graph = project.instruments.patch_studio.to_graph();
     let needs_control_version = project.patterns.iter().any(|pattern| !pattern.controls.is_empty())
         || graph.nodes[..usize::from(graph.node_count)].iter().any(|node| node.run_mode != RunMode::Free);
+    let needs_visual_version = project.instruments.visual_mode != RunMode::Free
+        || project.patterns.iter().any(|pattern| pattern.controls.lanes.iter().any(|lane| {
+            matches!(lane.target, ControlTarget::Visual { .. })
+                && lane.cells.iter().any(|cell| cell.op == ControlOp::Reset)
+        }));
     let project = ProjectFile {
-        version: if needs_control_version { PROJECT_VERSION } else { 2 },
+        version: if needs_visual_version { PROJECT_VERSION }
+            else if needs_control_version { CONTROL_PROJECT_VERSION } else { 2 },
         bpm: project.bpm,
         master_send: project.master_send,
         delay_mode: project.delay_mode,
@@ -1381,6 +1411,7 @@ pub fn encode(project: Project) -> Result<Vec<u8>, String> {
         custom_shader: project.custom_shader,
         voice_calibration: project.voice_calibration,
         instruments: InstrumentFile {
+            visual_mode: project.instruments.visual_mode,
             routing: project.instruments.routing,
             take: project.instruments.take.as_deref().map(|take| CaptureFile::Compact {
                 rate: take.rate,
@@ -1555,7 +1586,9 @@ mod tests {
         let legacy = encode(control_project()).unwrap();
         assert_eq!(serde_json::from_slice::<serde_json::Value>(&legacy).unwrap()["version"], 2);
         let mut project = decode(&legacy).unwrap();
+        assert_eq!(project.instruments.visual_mode, RunMode::Free);
         assert!(project.patterns[0].controls.is_empty());
+        project.instruments.visual_mode = RunMode::Composition;
         let lane = &mut project.patterns[0].controls.lanes[0];
         lane.enabled = true;
         lane.target = ControlTarget::Patch { node: 42, parameter: 0x109 };
@@ -1564,10 +1597,14 @@ mod tests {
         lane.cells[6].op = ControlOp::Return;
         let expected = project.patterns[0].controls;
         let bytes = encode(project).unwrap();
-        assert_eq!(serde_json::from_slice::<serde_json::Value>(&bytes).unwrap()["version"], 3);
+        assert_eq!(serde_json::from_slice::<serde_json::Value>(&bytes).unwrap()["version"], 4);
         let loaded = decode(&bytes).unwrap();
+        assert_eq!(loaded.instruments.visual_mode, RunMode::Composition);
         assert_eq!(loaded.patterns[0].controls, expected);
         assert!(loaded.instruments.patch_studio.nodes.is_empty());
+        let mut without_visual_clock = loaded;
+        without_visual_clock.instruments.visual_mode = RunMode::Free;
+        assert_eq!(serde_json::from_slice::<serde_json::Value>(&encode(without_visual_clock).unwrap()).unwrap()["version"], 3);
     }
 
     #[test]
@@ -1587,7 +1624,21 @@ mod tests {
         lane.cells[0].op = ControlOp::Trigger;
         assert!(validate_pattern(&project.patterns[0]).unwrap_err().contains("Trigger"));
         project.patterns[0].controls.lanes[0].cells[0].op = ControlOp::Reset;
-        assert!(validate_pattern(&project.patterns[0]).unwrap_err().contains("visual composition runtime"));
+        assert!(validate_pattern(&project.patterns[0]).is_ok());
+    }
+
+    #[test]
+    fn visual_reset_requires_version_four_even_with_a_free_visual_clock() {
+        let mut project = control_project();
+        let lane = &mut project.patterns[0].controls.lanes[0];
+        lane.enabled = true;
+        lane.target = ControlTarget::Visual { parameter: 0 };
+        lane.cells[0].op = ControlOp::Reset;
+        let bytes = encode(project).unwrap();
+        assert_eq!(serde_json::from_slice::<serde_json::Value>(&bytes).unwrap()["version"], 4);
+        let loaded = decode(&bytes).unwrap();
+        assert_eq!(loaded.instruments.visual_mode, RunMode::Free);
+        assert_eq!(loaded.patterns[0].controls.lanes[0].cells[0].op, ControlOp::Reset);
     }
 
     #[test]

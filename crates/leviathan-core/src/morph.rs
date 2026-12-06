@@ -83,7 +83,7 @@ pub fn effective(base: f32, entry: Option<MorphEntry>) -> f32 {
         None => base,
         Some(entry) => {
             let entry = entry.sanitized();
-            if entry.inert() { base } else { base + (entry.value - base) * entry.depth }
+            if entry.inert() { base } else if entry.depth == 1.0 { entry.value } else { base + (entry.value - base) * entry.depth }
         }
     }
 }
@@ -95,6 +95,9 @@ pub fn resolve(base: f32, a: Option<MorphEntry>, b: Option<MorphEntry>, m: f32) 
     let m = if m.is_finite() { m.clamp(0.0, 1.0) } else { 0.0 };
     let eff_a = effective(base, a);
     let eff_b = effective(base, b);
+    // An unassigned/neutral target must remain bit-exact at every fader value.
+    if eff_a == eff_b || m == 0.0 { return eff_a; }
+    if m == 1.0 { return eff_b; }
     eff_a * (1.0 - m) + eff_b * m
 }
 
@@ -115,6 +118,19 @@ mod tests {
     #[test]
     fn depth_zero_is_an_exact_no_op() {
         assert_eq!(resolve(0.5, Some(entry(1.0, 0.0)), Some(entry(0.0, 0.0)), 0.7), 0.5);
+    }
+
+    #[test]
+    fn unassigned_neutral_and_full_depth_endpoints_are_bit_exact() {
+        for base in [0.1, 0.3, -0.17, 123.456] {
+            for m in [0.0, 0.13, 0.5, 0.93, 1.0] {
+                assert_eq!(resolve(base, None, None, m), base);
+                assert_eq!(resolve(base, Some(entry(base, 0.7)), Some(entry(base, 1.0)), m), base);
+            }
+            assert_eq!(effective(base, Some(entry(0.1, 1.0))), 0.1);
+            assert_eq!(resolve(base, Some(entry(0.1, 1.0)), Some(entry(0.7, 1.0)), 0.0), 0.1);
+            assert_eq!(resolve(base, Some(entry(0.1, 1.0)), Some(entry(0.7, 1.0)), 1.0), 0.7);
+        }
     }
 
     #[test]

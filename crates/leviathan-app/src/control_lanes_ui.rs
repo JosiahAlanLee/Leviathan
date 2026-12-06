@@ -14,7 +14,7 @@ use leviathan_gpu::visual_control::VISUAL_PARAMETERS;
 
 use crate::morph_ui::{describe_target, target_bounds};
 use crate::editing_history::{self, Scope};
-use crate::tracker_edit::EditHistory;
+use crate::tracker_edit::{ControlEditOwner, EditHistory};
 use crate::ui_style;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -119,6 +119,7 @@ impl ControlGroup {
                 (OPTICAL_THRESHOLD, "Threshold"),
             ],
             Self::Visual => &[
+                (0, "Reset feedback"),
                 (1, "Zoom (z_norm)"),
                 (2, "Roll (×π rad)"),
                 (3, "Feedback"),
@@ -150,7 +151,6 @@ impl ControlGroup {
 pub struct ControlLanesUiState {
     pub open: bool,
     pub selected_lane: usize,
-    text_focus: Option<egui::Id>,
 }
 
 impl Default for ControlLanesUiState {
@@ -158,7 +158,6 @@ impl Default for ControlLanesUiState {
         Self {
             open: false,
             selected_lane: 0,
-            text_focus: None,
         }
     }
 }
@@ -191,15 +190,7 @@ impl ControlLanesUiState {
         lane_patches: &[LanePatch; NUM_LANES],
     ) -> bool {
         if !self.open {
-            history.finish_control_edit();
-            self.text_focus = None;
             return false;
-        }
-        let focused = ctx.memory(|memory| memory.focused());
-        if (self.text_focus.is_some() && self.text_focus != focused)
-            || ctx.input(|input| input.pointer.any_pressed() || !input.focused)
-        {
-            history.finish_control_edit();
         }
         let before = pattern.clone();
         let mut open = self.open;
@@ -211,6 +202,7 @@ impl ControlLanesUiState {
             .default_width(580.0)
             .default_height(480.0)
             .show(ctx, |ui| {
+                history.show_control_editor(ControlEditOwner::Floating);
                 editing_history::mark_interaction(ui, Scope::Pattern);
                 changed = self.draw_contents(ui, pattern, lane_patches);
             });
@@ -218,15 +210,7 @@ impl ControlLanesUiState {
         // Compare actual data: assigning the same target or clearing empty
         // cells must neither create history nor publish an unchanged pattern.
         changed &= before.controls != pattern.controls;
-        history.observe_control_edit(before, pattern);
-        if !self.open || !editing_history::gesture_active(ctx) {
-            history.finish_control_edit();
-        }
-        self.text_focus = if crate::tracker_focus::owns_keyboard(ctx) {
-            None
-        } else {
-            ctx.memory(|memory| memory.focused())
-        };
+        history.observe_control_edit(ControlEditOwner::Floating, before, pattern);
         if changed {
             editing_history::set_scope(ctx, Scope::Pattern);
         }
@@ -505,8 +489,10 @@ impl ControlLanesUiState {
                             .width(72.0)
                             .selected_text(op_label(cell.op))
                             .show_ui(ui, |ui| {
-                                let ops: &[ControlOp] = if is_visual {
-                                    &[ControlOp::Empty, ControlOp::Set, ControlOp::Ramp, ControlOp::Return]
+                                let ops: &[ControlOp] = if is_visual && !is_scalar {
+                                    &[ControlOp::Empty, ControlOp::Reset]
+                                } else if is_visual {
+                                    &[ControlOp::Empty, ControlOp::Set, ControlOp::Ramp, ControlOp::Return, ControlOp::Reset]
                                 } else if is_scalar {
                                     &[
                                         ControlOp::Empty,
@@ -626,7 +612,9 @@ fn sanitize_cells_for_target(
                     cell.beats = 1.0;
                 }
             }
-        } else if visual && matches!(cell.op, ControlOp::Trigger | ControlOp::Reset) {
+        } else if visual && cell.op == ControlOp::Trigger {
+            cell.op = ControlOp::Empty;
+        } else if !scalar && cell.op == ControlOp::Return {
             cell.op = ControlOp::Empty;
         }
     }
@@ -674,6 +662,22 @@ pub fn apply_ramp_preset(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn floating_editor_keeps_visual_reset_and_removes_only_incompatible_operations() {
+        let mut pattern = Pattern::default();
+        let lane = &mut pattern.controls.lanes[0];
+        lane.enabled = true;
+        lane.target = ControlTarget::Visual { parameter: 0 };
+        for (cell, op) in lane.cells.iter_mut().zip([
+            ControlOp::Reset, ControlOp::Set, ControlOp::Ramp, ControlOp::Return, ControlOp::Trigger,
+        ]) { cell.op = op; }
+        sanitize_cells_for_target(&mut lane.cells, lane.target);
+        assert_eq!(lane.cells[0].op, ControlOp::Reset);
+        assert!(lane.cells[1..5].iter().all(|cell| cell.op == ControlOp::Empty));
+        assert!(crate::project::validate_pattern(&pattern).is_ok());
+        assert!(ControlGroup::Visual.parameters().iter().any(|&(id, _)| id == 0));
+    }
 
     #[test]
     fn ramp_presets_produce_valid_patterns_for_morph_and_visual_targets() {

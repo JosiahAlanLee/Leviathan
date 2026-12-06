@@ -8,6 +8,7 @@ mod audio_widgets;
 mod audition;
 mod capture;
 mod capture_review;
+mod control_ui;
 mod chain_edit;
 mod cz_ui;
 mod opm_ui;
@@ -61,6 +62,7 @@ mod tracker_focus;
 mod tracker_grid;
 mod tracker_keys;
 mod visual_sampler;
+mod visual_timeline;
 mod wav;
 mod workflow_ui;
 mod ui_style;
@@ -239,6 +241,7 @@ struct LeviathanApp {
     project_generation: u64,
     voice_calibration: bool,
     inspector_drag_recorded: bool,
+    control_editor: control_ui::ControlEditor,
     deck: Deck,
     edit_lane_patch: bool,
     preview_edits: bool,
@@ -290,6 +293,7 @@ struct LeviathanApp {
     morph_ui: morph_ui::MorphUiState,
     control_lanes_ui: control_lanes_ui::ControlLanesUiState,
     effective_morph: f32,
+    effective_optical: project::OpticalReaderSettings,
     latest_analysis: leviathan_dsp::AudioAnalysis,
     latest_patch_tel: leviathan_dsp::patchbay::PatchTelemetry,
     capture_port: CapturePort,
@@ -403,6 +407,7 @@ impl LeviathanApp {
             // New sessions use calibrated voicing; saved projects keep theirs.
             voice_calibration: true,
             inspector_drag_recorded: false,
+            control_editor: Default::default(),
             deck: Deck::default(),
             edit_lane_patch: false,
             preview_edits: true,
@@ -466,6 +471,7 @@ impl LeviathanApp {
             morph_ui: morph_ui::MorphUiState::default(),
             control_lanes_ui: control_lanes_ui::ControlLanesUiState::default(),
             effective_morph: 0.0,
+            effective_optical: Default::default(),
             latest_analysis: leviathan_dsp::AudioAnalysis::default(),
             latest_patch_tel: Default::default(),
             capture_port,
@@ -497,6 +503,7 @@ impl LeviathanApp {
         };
         // The audio engine starts from the rack's legacy defaults: give it
         // the session's calibrated voicing and factory patches.
+        if app._audio_stream.is_some() { app.audio.enable_visual_stream(); }
         app.send_audio(AudioCommand::SetVoiceCalibration(app.voice_calibration));
         for (lane, patch) in app.lane_patches.into_iter().enumerate() {
             app.send_audio(AudioCommand::SetLanePatch { lane, patch });
@@ -517,6 +524,7 @@ impl LeviathanApp {
             Ok((stream, label)) => {
                 self._audio_stream = Some(stream);
                 self.audio = AudioControl::new(cmd_tx);
+                self.audio.enable_visual_stream();
                 self.tel_rx = tel_rx;
                 self.capture_port = capture_port;
                 self.rack_panel.timing = None;
@@ -1559,6 +1567,26 @@ impl LeviathanApp {
         self.send_audio(AudioCommand::SetKit(Arc::new(self.instruments.kit.clone())));
     }
 
+    fn draw_visual_run_mode(&mut self, ui: &mut egui::Ui) {
+        use leviathan_core::control::RunMode;
+        let previous = self.instruments.visual_mode;
+        ui.horizontal_wrapped(|ui| {
+            ui.label("Visual clock");
+            ui.selectable_value(&mut self.instruments.visual_mode, RunMode::Free, "Free running");
+            ui.selectable_value(&mut self.instruments.visual_mode, RunMode::Composition, "Composition");
+        });
+        if previous != self.instruments.visual_mode {
+            self.send_audio(AudioCommand::SetVisualMode(self.instruments.visual_mode));
+        }
+        if self.instruments.visual_mode == RunMode::Composition {
+            ui.small("Follows audio transport at 60 simulation steps per second. Pause holds the field; Restart clears its history.");
+            if self._audio_stream.is_none() { ui.colored_label(ui_style::ACCENT_AMBER, "Start audio to use the composition clock."); }
+        }
+        if let Some(status) = self.viewport.timeline_status() {
+            ui.colored_label(ui_style::ACCENT_AMBER, status);
+        }
+    }
+
     fn draw_scene_deck(
         &mut self,
         ui: &mut egui::Ui,
@@ -1609,12 +1637,11 @@ impl LeviathanApp {
             }
             field.on_hover_text("The numbered probes show the bits of the last latched return.");
         }
-        if self.instruments.optical_reader.enabled {
-            let opt = self.instruments.optical_reader;
+        if let Some(opt) = self.viewport.optical_scan_config() {
             let painter = ui.painter_at(field_rect);
             if matches!(
                 opt.mode,
-                project::OpticalReaderMode::Slit | project::OpticalReaderMode::Hybrid
+                leviathan_gpu::optical::OpticalScanMode::Slit | leviathan_gpu::optical::OpticalScanMode::Hybrid
             ) {
                 let slit_stroke = egui::Stroke::new(
                     1.25_f32,
@@ -1635,7 +1662,7 @@ impl LeviathanApp {
             }
             if matches!(
                 opt.mode,
-                project::OpticalReaderMode::ContourXy | project::OpticalReaderMode::Hybrid
+                leviathan_gpu::optical::OpticalScanMode::ContourXY | leviathan_gpu::optical::OpticalScanMode::Hybrid
             ) {
                 if let Some(scan) = self.viewport.latest_optical_scan() {
                     let count = usize::from(scan.overlay_len);
@@ -2084,6 +2111,7 @@ impl LeviathanApp {
         self.latest_shader = shader_bus::Status::default();
         self.latest_patch_tel = Default::default();
         self.effective_morph = self.instruments.performance_morph.live_morph;
+        self.effective_optical = self.instruments.optical_reader;
         self.latest_analysis = leviathan_dsp::AudioAnalysis::default();
         self.shader_recording = None;
         self.master_meters = MasterMeters::default();
@@ -2109,6 +2137,7 @@ impl LeviathanApp {
         }
         self.inspector_drag_recorded = false;
         self.cursor = TrackerCursor::default();
+        self.control_editor = Default::default();
         self.latest_cv = CvFrame::default();
         self.latest_scope = leviathan_gpu::AudioScopeSnapshot::default();
         self.offline_clock = None;
@@ -2145,6 +2174,7 @@ impl eframe::App for LeviathanApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.tracker_focus.deliver_navigation(ctx);
         self.chain_history.begin_frame(ctx);
+        self.histories[self.selected_pattern].begin_control_frame(ctx);
         #[cfg(target_os = "android")]
         if let Some(system_bars) = &mut self.system_bars {
             system_bars.update(ctx).reserve(ctx);
@@ -2200,6 +2230,7 @@ impl eframe::App for LeviathanApp {
                 self.latest_shader = telemetry.shader;
                 self.latest_patch_tel = telemetry.patch;
                 self.effective_morph = telemetry.effective_morph;
+                self.effective_optical = telemetry.optical.into();
                 self.latest_analysis = telemetry.analysis;
                 self.echo_timing = telemetry.echo_timing;
                 self.kit_sounding = telemetry.kit_sounding;
@@ -2437,7 +2468,7 @@ impl eframe::App for LeviathanApp {
                 }
                 editing_history::Scope::Pattern => {}
             }
-            match self.cursor.handle_input(
+            if !self.handle_control_keys(ctx, selected) { match self.cursor.handle_input(
                 ctx,
                 &mut self.patterns[selected],
                 &mut self.histories[selected],
@@ -2468,7 +2499,7 @@ impl eframe::App for LeviathanApp {
                 }
                 PatternSync::Undo => self.step_history(selected, false),
                 PatternSync::Redo => self.step_history(selected, true),
-            }
+            } }
         }
 
         self.cursor.moved_this_frame |= pattern_changed;
@@ -2528,6 +2559,16 @@ impl eframe::App for LeviathanApp {
             &self.instruments.performance_morph.to_bank(),
             eff_morph,
         );
+        if self.offline_player.is_some() {
+            // Without an audio device the editor still previews the same score
+            // and morph resolution. Live playback uses the worker's telemetry.
+            self.effective_optical = leviathan_dsp::control::resolve_optical_params(
+                self.instruments.optical_reader.to_dsp_params(),
+                &visual_cv.controls,
+                Some(&self.instruments.performance_morph.to_bank()),
+                eff_morph,
+            ).into();
+        }
         self.viewport.set_audio_uniforms(
             leviathan_gpu::AudioUniforms::from_analysis(
                 self.latest_analysis.level,
@@ -2538,12 +2579,18 @@ impl eframe::App for LeviathanApp {
                 self.instruments.audio_reactive,
             ),
         );
-        self.viewport
-            .set_optical_scan(self.instruments.optical_reader.scan_config());
+        if self.instruments.visual_mode == leviathan_core::control::RunMode::Free || self.offline_player.is_some() {
+            self.viewport.set_optical_scan(self.effective_optical.scan_config());
+        }
         let preview = if cfg!(target_os = "android") && option_env!("LEVIATHAN_ANDROID_BACKEND") == Some("glow") {
             None
         } else {
-            Some(self.viewport.render_frame(ctx, now, &visual_cv, &self.latest_scope, probe))
+            Some(if let Some(stream) = self.audio.visual_stream() {
+                self.viewport.render_with_timeline(ctx, now, &visual_cv, &self.latest_scope, probe,
+                    self.instruments.visual_mode, stream)
+            } else {
+                self.viewport.render_frame(ctx, now, &visual_cv, &self.latest_scope, probe)
+            })
         };
         if let Some(reply) = self.viewport.take_probe_result() {
             self.send_audio(AudioCommand::ShaderReply(reply));
@@ -2567,6 +2614,9 @@ impl eframe::App for LeviathanApp {
                 ui.horizontal_wrapped(|ui| {
                     self.menu_bar_ids[1] = Some(ui.id());
                     self.deck.draw_tabs(ui);
+                    if let Some(status) = self.viewport.timeline_status() {
+                        ui.colored_label(ui_style::ACCENT_AMBER, status);
+                    }
                     ui.separator();
                     if self.patch_studio_ui.draw_toolbar_controls(ui) {
                         self.deck = Deck::Grid;
@@ -2644,11 +2694,15 @@ impl eframe::App for LeviathanApp {
                 self.apply_arrangement_action(ctx, action);
             }
         }
+        // Open can replace the entire bank, and arrangement actions can change
+        // its selection. Render the remaining editors from that updated state.
+        let selected = self.selected_pattern;
         if let Some(request) = self.export_ui.show_dialog(
             ctx,
             self.selected_pattern,
             !self.chain.as_slice().is_empty(),
             &self.instruments.shader_bus,
+            self.instruments.optical_reader.enabled,
         ) {
             let snapshot = self.project_snapshot();
             #[cfg(not(target_os = "android"))]
@@ -2870,6 +2924,7 @@ impl eframe::App for LeviathanApp {
                             bank_actions.extend(self.draw_samples_deck(ui, hovering_wav))
                         }
                         Deck::Scene => {
+                            self.draw_visual_run_mode(ui);
                             if let Some(preview) = preview {
                                 self.draw_scene_deck(ui, preview, hovering_wgsl);
                             } else {
@@ -2968,6 +3023,7 @@ impl eframe::App for LeviathanApp {
             }
             let pattern_length = self.patterns[selected].length;
             let has_chain = !self.chain.as_slice().is_empty();
+            let audio_selection = self.control_editor.selection.is_none();
             let (generate, midi_file) = ui
                 .horizontal_wrapped(|ui| {
                     self.menu_bar_ids[2] = Some(ui.id());
@@ -2994,12 +3050,14 @@ impl eframe::App for LeviathanApp {
                         self.step_history(selected, true);
                     }
                     ui.separator();
-                    if ui.button("Copy").on_hover_text("Ctrl+C").clicked() {
+                    if ui.add_enabled(audio_selection, egui::Button::new("Copy")).on_hover_text("Copy audio notes · Ctrl+C")
+                        .on_disabled_hover_text("Use Copy controls below, or select an audio lane.").clicked() {
                         if let Some(text) = self.cursor.copy_selection(&self.patterns[selected]) {
                             ui.ctx().copy_text(text);
                         }
                     }
-                    if ui.button("Cut").on_hover_text("Ctrl+X").clicked() {
+                    if ui.add_enabled(audio_selection, egui::Button::new("Cut")).on_hover_text("Cut audio notes · Ctrl+X")
+                        .on_disabled_hover_text("Use Cut controls below, or select an audio lane.").clicked() {
                         if let Some(text) = self.cursor.cut_selection(
                             &mut self.patterns[selected],
                             &mut self.histories[selected],
@@ -3009,7 +3067,7 @@ impl eframe::App for LeviathanApp {
                         }
                     }
                     if ui
-                        .add_enabled(self.cursor.clipboard.is_some(), egui::Button::new("Paste"))
+                        .add_enabled(audio_selection && self.cursor.clipboard.is_some(), egui::Button::new("Paste"))
                         .on_hover_text("Ctrl+V")
                         .clicked()
                         && self.cursor.paste_selection(
@@ -3026,7 +3084,8 @@ impl eframe::App for LeviathanApp {
                         ("+1", 1, "Ctrl+Up (+1 semitone)"),
                         ("+12", 12, "Ctrl+Shift+Up (+1 octave)"),
                     ] {
-                        if ui.button(label).on_hover_text(tip).clicked() {
+                        if ui.add_enabled(audio_selection, egui::Button::new(label)).on_hover_text(tip)
+                            .on_disabled_hover_text("Select an audio lane to transpose notes.").clicked() {
                             self.cursor.transpose_selection(
                                 &mut self.patterns[selected],
                                 &mut self.histories[selected],
@@ -3039,8 +3098,8 @@ impl eframe::App for LeviathanApp {
                     let (gen_act, midi_act) = ui
                         .add_enabled_ui(!modal_open, |ui| {
                             (
-                                self.gen_ui
-                                    .pattern_tools(ui, &mut self.cursor, pattern_length),
+                                ui.add_enabled_ui(audio_selection, |ui| self.gen_ui
+                                    .pattern_tools(ui, &mut self.cursor, pattern_length)).inner,
                                 self.gen_ui.midi_files(ui, has_chain),
                             )
                         })
@@ -3051,7 +3110,7 @@ impl eframe::App for LeviathanApp {
                     if !touch_layout {
                         ui.checkbox(&mut self.preview_edits, "Preview edits")
                             .on_hover_text("Audition each entered note while paused. Playback, deletes, velocity edits and pasted blocks do not audition.");
-                        if ui.add_enabled(!modal_open && self.can_audition_step(), egui::Button::new("Audition step"))
+                        if ui.add_enabled(!modal_open && audio_selection && self.can_audition_step(), egui::Button::new("Audition step"))
                             .on_hover_text("Hear the selected active note while paused without changing it or moving the cursor.")
                             .clicked()
                         {
@@ -3124,6 +3183,7 @@ impl eframe::App for LeviathanApp {
             self.send_audio(AudioCommand::SetLaneChannels(self.lane_mix.dsp_channels()));
         }
         self.sync_midi_target();
+        self.histories[self.selected_pattern].end_control_frame(ctx);
         if !ctx.input(|i| i.pointer.any_down()) {
             self.chain_history.finish();
         }
@@ -3643,6 +3703,95 @@ mod tests {
     }
 
     #[test]
+    fn optical_scanner_and_guides_follow_audio_telemetry_without_changing_saved_knobs() {
+        let ctx = egui::Context::default();
+        let mut app = offline_app(&ctx);
+        app.offline_player = None;
+        app.deck = Deck::Scene;
+        app.instruments.optical_reader = project::OpticalReaderSettings {
+            enabled: true, mode: project::OpticalReaderMode::Hybrid,
+            slit_x: 0.2, slit_spread: 0.04, threshold: 0.2,
+            ..Default::default()
+        };
+        let base = app.instruments.optical_reader;
+        let effective = project::OpticalReaderSettings {
+            slit_x: 0.73, slit_spread: 0.2, threshold: 0.8, ..base
+        };
+        let (mut tel_tx, tel_rx) = rtrb::RingBuffer::new(8);
+        app.tel_rx = tel_rx;
+        let mut reference = FeedbackViewport::new_software();
+        reference.set_optical_scan(effective.scan_config());
+        let mut base_view = FeedbackViewport::new_software();
+        base_view.set_optical_scan(base.scan_config());
+        let reference_ctx = egui::Context::default();
+        let scope = leviathan_gpu::AudioScopeSnapshot::default();
+        let mut differs_from_base = false;
+        let mut guides_checked = false;
+        for step in 0..4 {
+            let now = step as f64 / 60.0;
+            let cv = CvFrame {
+                gate_v: [10.0, 10.0, 0.0, 10.0, 0.0, 0.0],
+                feedback_v: 7.5, z_v: 6.0, beat: now, ..Default::default()
+            };
+            assert!(tel_tx.push(audio::AudioTelemetry {
+                generation: app.project_generation, cv, optical: effective.to_dsp_params(),
+                ..Default::default()
+            }).is_ok());
+            let output = ctx.run(egui::RawInput {
+                time: Some(now),
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 840.0))),
+                ..Default::default()
+            }, |ctx| eframe::App::update(&mut app, ctx, &mut eframe::Frame::_new_kittest()));
+            reference.render_frame(&reference_ctx, now, &cv, &scope, None);
+            base_view.render_frame(&reference_ctx, now, &cv, &scope, None);
+            let actual = app.viewport.latest_optical_scan().expect("real scanner ran");
+            let expected = reference.latest_optical_scan().unwrap();
+            let unchanged = base_view.latest_optical_scan().unwrap();
+            assert_eq!(actual.left, expected.left);
+            assert_eq!(actual.right, expected.right);
+            assert_eq!(actual.contour_points, expected.contour_points);
+            differs_from_base |= actual.left != unchanged.left || actual.right != unchanged.right;
+            assert_eq!(app.instruments.optical_reader, base, "saved knob values remain authored values");
+            let color = egui::Color32::from_rgba_unmultiplied(240, 178, 72, 185);
+            let guides: Vec<_> = output.shapes.iter().filter_map(|shape| match &shape.shape {
+                egui::Shape::LineSegment { points, stroke } if stroke.color == color => Some(*points),
+                _ => None,
+            }).collect();
+            if guides.len() == 2 {
+                let field_width = (guides[0][1].y - guides[0][0].y) * 16.0 / 9.0;
+                assert!(((guides[1][0].x - guides[0][0].x).abs() - field_width * 0.4).abs() < 1.0);
+                guides_checked = true;
+            }
+        }
+        assert!(differs_from_base, "the telemetry must change the extracted optical waveform");
+        assert!(guides_checked, "both scanner guides use the effective separation");
+    }
+
+    #[test]
+    #[cfg(not(target_os = "android"))]
+    fn optical_cli_warns_on_validate_and_rejects_both_exports_without_output() {
+        let ctx = egui::Context::default();
+        let mut app = offline_app(&ctx);
+        app.instruments.optical_reader.enabled = true;
+        let root = std::env::temp_dir().join(format!("leviathan-optical-cli-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let project_path = root.join("live-optical.leviathan.json");
+        project::save(&project_path, app.project_snapshot()).unwrap();
+        let report = cli_parity::validate_project_file(&project_path).unwrap();
+        assert!(report.ok, "live optical remains valid for native playback");
+        assert!(report.warnings.iter().any(|warning| warning.code == "live_optical_export_unavailable"
+            && warning.message.contains("Keep capture")));
+        for (flag, output) in [("--render-wav", "must-not-create.wav"), ("--export-heavy", "must-not-create-heavy")] {
+            let destination = root.join(output);
+            let error = try_run_cli([flag.into(), project_path.to_string_lossy().into_owned(),
+                destination.to_string_lossy().into_owned()]).unwrap_err();
+            assert!(error.contains(export::LIVE_OPTICAL_EXPORT_MESSAGE), "{error}");
+            assert!(!destination.exists());
+        }
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn capture_review_publishes_only_after_keep_and_discard_preserves_the_existing_take() {
         let ctx = egui::Context::default();
         let mut app = offline_app(&ctx);
@@ -3716,6 +3865,117 @@ mod tests {
             assert!(app.project_ui.dialog_open());
             assert_eq!(app.patch_studio_ui.graph, loaded, "text entry keeps native undo");
         }
+    }
+
+    #[test]
+    fn aligned_control_numeric_edit_coalesces_across_frames_until_blur() {
+        for passes in [1, 2] {
+            let ctx = egui::Context::default();
+            ctx.options_mut(|options| options.max_passes = std::num::NonZeroUsize::new(passes).unwrap());
+            let mut app = aligned_control_test_app(&ctx);
+            let initial = app.patterns[0].clone();
+            let position = aligned_control_beats_position(&ctx, &mut app);
+            control_pointer(&ctx, &mut app, position, true);
+            control_pointer(&ctx, &mut app, position, false);
+            assert!(!tracker_focus::owns_keyboard(&ctx), "numeric entry owns keyboard input");
+            for (text, expected) in [("2", 2.0), ("3", 23.0), ("4", 234.0)] {
+                frame(&ctx, &mut app, vec![Event::Text(text.into())]);
+                assert_eq!(app.patterns[0].controls.lanes[0].cells[0].beats, expected);
+                assert_eq!(app.histories[0].undo_len(), 1, "typed digits belong to one gesture");
+                assert!(!app.control_lanes_ui.open, "closed floating editor cannot end this gesture");
+            }
+            frame(&ctx, &mut app, tap(Key::Enter, Modifiers::NONE));
+            assert!(tracker_focus::owns_keyboard(&ctx));
+            assert_eq!(app.histories[0].undo_len(), 1);
+            frame(&ctx, &mut app, tap(Key::Z, Modifiers::COMMAND));
+            assert_eq!(app.patterns[0].controls, initial.controls);
+            assert_eq!(app.patterns[0].lanes, initial.lanes);
+            frame(&ctx, &mut app, tap(Key::Y, Modifiers::CTRL));
+            assert_eq!(app.patterns[0].controls.lanes[0].cells[0].beats, 234.0);
+        }
+    }
+
+    #[test]
+    fn aligned_control_drag_returning_to_origin_preserves_redo() {
+        for passes in [1, 2] {
+            let ctx = egui::Context::default();
+            ctx.options_mut(|options| options.max_passes = std::num::NonZeroUsize::new(passes).unwrap());
+            let mut app = aligned_control_test_app(&ctx);
+            app.histories[0].record_before_edit(&app.patterns[0]);
+            app.patterns[0].lanes[0][0].active = true;
+            app.step_history(0, false);
+            let controls = app.patterns[0].controls;
+            let position = aligned_control_beats_position(&ctx, &mut app);
+            control_pointer(&ctx, &mut app, position, true);
+            frame(&ctx, &mut app, vec![Event::PointerMoved(position + egui::vec2(16.0, 0.0))]);
+            assert_ne!(app.patterns[0].controls, controls, "the drag must really edit the ramp");
+            frame(&ctx, &mut app, Vec::new());
+            frame(&ctx, &mut app, vec![Event::PointerMoved(position)]);
+            control_pointer(&ctx, &mut app, position, false);
+            assert_eq!(app.patterns[0].controls, controls);
+            assert_eq!(app.histories[0].undo_len(), 0, "no-op drag adds no undo entry");
+            assert_eq!(app.histories[0].redo_len(), 1, "no-op drag retains the note redo");
+            frame(&ctx, &mut app, tap(Key::Y, Modifiers::CTRL));
+            assert!(app.patterns[0].lanes[0][0].active);
+            assert_eq!(app.patterns[0].controls, controls);
+        }
+    }
+
+    #[test]
+    fn switching_control_editors_keeps_separate_undo_transactions() {
+        let ctx = egui::Context::default();
+        let mut app = aligned_control_test_app(&ctx);
+        let initial = app.patterns[0].controls;
+        let position = aligned_control_beats_position(&ctx, &mut app);
+        control_pointer(&ctx, &mut app, position, true);
+        control_pointer(&ctx, &mut app, position, false);
+        frame(&ctx, &mut app, vec![Event::Text("2".into())]);
+        frame(&ctx, &mut app, vec![Event::Text("3".into())]);
+        let aligned = app.patterns[0].controls;
+        assert_eq!(aligned.lanes[0].cells[0].beats, 23.0);
+        assert_eq!(app.histories[0].undo_len(), 1);
+        click_text(&ctx, &mut app, "Controls (1)");
+        click_text(&ctx, &mut app, "Triangle");
+        let floating = app.patterns[0].controls;
+        assert_ne!(floating, aligned);
+        assert_eq!(app.histories[0].undo_len(), 2);
+        frame(&ctx, &mut app, tap(Key::Z, Modifiers::COMMAND));
+        assert_eq!(app.patterns[0].controls, aligned);
+        frame(&ctx, &mut app, tap(Key::Z, Modifiers::COMMAND));
+        assert_eq!(app.patterns[0].controls, initial);
+        frame(&ctx, &mut app, tap(Key::Y, Modifiers::CTRL));
+        assert_eq!(app.patterns[0].controls, aligned);
+        frame(&ctx, &mut app, tap(Key::Y, Modifiers::CTRL));
+        assert_eq!(app.patterns[0].controls, floating);
+    }
+
+    fn aligned_control_test_app(ctx: &egui::Context) -> LeviathanApp {
+        use leviathan_core::control::{ControlCell, ControlOp, ControlTarget};
+        let mut app = offline_app(ctx);
+        app.patterns[0] = Pattern::default();
+        app.deck = Deck::Grid;
+        let lane = &mut app.patterns[0].controls.lanes[0];
+        lane.enabled = true;
+        lane.target = ControlTarget::Visual { parameter: 1 };
+        lane.cells[0] = ControlCell { op: ControlOp::Ramp, value: 0.25, beats: 1.0 };
+        app.control_editor.select(0, 0, false);
+        for _ in 0..3 { frame(ctx, &mut app, Vec::new()); }
+        app
+    }
+
+    fn aligned_control_beats_position(ctx: &egui::Context, app: &mut LeviathanApp) -> egui::Pos2 {
+        frame(ctx, app, Vec::new()).shapes.iter().find_map(|shape| match &shape.shape {
+            egui::Shape::Text(text) if text.galley.text().ends_with(" beats") =>
+                Some(text.visual_bounding_rect().center()),
+            _ => None,
+        }).expect("the aligned ramp's numeric duration is visible")
+    }
+
+    fn control_pointer(ctx: &egui::Context, app: &mut LeviathanApp, position: egui::Pos2, pressed: bool) {
+        frame(ctx, app, vec![Event::PointerMoved(position), Event::PointerButton {
+            pos: position, button: egui::PointerButton::Primary,
+            pressed, modifiers: Modifiers::NONE,
+        }]);
     }
 
     #[test]
@@ -5051,6 +5311,62 @@ mod tests {
                 (expected.length, expected.rate)
             );
             assert_eq!(actual.lanes, expected.lanes);
+        }
+    }
+
+    #[test]
+    fn opening_a_smaller_project_refreshes_the_tracker_selection_in_the_same_frame() {
+        for passes in [1, 2] {
+            for bank_len in [1, 2] {
+                let path = std::env::temp_dir().join(format!(
+                    "leviathan-open-smaller-{}-{passes}-{bank_len}.leviathan.json",
+                    std::process::id()
+                ));
+                let ctx = egui::Context::default();
+                ctx.options_mut(|options| options.max_passes = std::num::NonZeroUsize::new(passes).unwrap());
+                let mut app = offline_app(&ctx);
+                app.deck = Deck::Grid;
+                let mut replacement = app.project_snapshot();
+                replacement.patterns = vec![Pattern::default(); bank_len];
+                replacement.selected_pattern = 0;
+                replacement.chain = PatternChain::default();
+                replacement.patterns[0].lanes[0][0].active = true;
+                replacement.patterns[0].lanes[0][0].midi = 73;
+                if bank_len > 1 {
+                    replacement.patterns[1].lanes[0][0].active = true;
+                    replacement.patterns[1].lanes[0][0].midi = 85;
+                }
+                let expected = replacement.patterns[0].lanes;
+                project::save(&path, replacement).unwrap();
+
+                let mut previous = app.project_snapshot();
+                previous.patterns = vec![Pattern::default(); bank_len + 1];
+                previous.selected_pattern = bank_len;
+                previous.chain = PatternChain::default();
+                app.install_project(previous);
+                for _ in 0..3 { frame(&ctx, &mut app, Vec::new()); }
+                assert_eq!(app.selected_pattern, bank_len);
+                let generation = app.project_generation;
+
+                frame(&ctx, &mut app, tap(Key::O, Modifiers::COMMAND));
+                assert!(app.project_ui.dialog_open());
+                frame(&ctx, &mut app, vec![Event::Text(path.to_string_lossy().into_owned())]);
+                // Open is applied after the workspace bar has already read the
+                // old selection, but before the tracker draws in this update.
+                let output = frame(&ctx, &mut app, tap(Key::Enter, Modifiers::NONE));
+                std::fs::remove_file(path).unwrap();
+                assert!(!app.project_ui.dialog_open());
+                assert_eq!(app.project_generation, generation + 1);
+                assert_eq!((app.patterns.len(), app.histories.len()), (bank_len, bank_len));
+                assert_eq!(app.selected_pattern, 0);
+                assert_eq!(app.patterns[0].lanes, expected);
+                let label = format!("{} ", midi_label(73));
+                assert!(output.shapes.iter().any(|shape| {
+                    matches!(&shape.shape, egui::Shape::Text(text) if text.galley.text() == label)
+                }), "the confirm frame must draw the new selection, not clamp the old index");
+                assert_eq!(app.histories[0].undo_len(), 0);
+                frame(&ctx, &mut app, Vec::new());
+            }
         }
     }
 
