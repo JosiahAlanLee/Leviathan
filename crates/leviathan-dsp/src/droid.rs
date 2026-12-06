@@ -614,4 +614,96 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn non_finite_params_fall_back_to_defaults() {
+        let mut nan_params = DEFAULT_PARAMS;
+        nan_params[0] = f32::NAN;
+        nan_params[5] = f32::INFINITY;
+        let mut a = Voice::default();
+        let mut b = Voice::default();
+        for i in 0..256 {
+            let gate = i < 128;
+            let trigger = (i == 0).then_some(1.0);
+            let out_nan = a.step(Mode::Fm, 220.0, 48_000.0, gate, trigger, &nan_params);
+            let out_def = b.step(Mode::Fm, 220.0, 48_000.0, gate, trigger, &DEFAULT_PARAMS);
+            assert_eq!(out_nan, out_def);
+        }
+    }
+
+    #[test]
+    fn out_of_range_sample_rate_falls_back_to_default() {
+        let mut a = Voice::default();
+        let mut b = Voice::default();
+        for i in 0..128 {
+            let trigger = (i == 0).then_some(1.0);
+            let out_bad = a.step(Mode::FoldedPhase, 330.0, 0.0, true, trigger, &DEFAULT_PARAMS);
+            let out_def = b.step(Mode::FoldedPhase, 330.0, 48_000.0, true, trigger, &DEFAULT_PARAMS);
+            assert_eq!(out_bad, out_def);
+        }
+    }
+
+    #[test]
+    fn step_is_deterministic_for_identical_sequences() {
+        let mut a = Voice::default();
+        let mut b = Voice::default();
+        for i in 0..512 {
+            let trigger = (i % 37 == 0).then_some(1.0);
+            let gate = i % 5 != 4;
+            let out_a = a.step(Mode::Inharmonic, 440.0, 48_000.0, gate, trigger, &DEFAULT_PARAMS);
+            let out_b = b.step(Mode::Inharmonic, 440.0, 48_000.0, gate, trigger, &DEFAULT_PARAMS);
+            assert_eq!(out_a, out_b);
+        }
+    }
+
+    #[test]
+    fn outputs_stay_finite_across_modes_and_rates() {
+        for mode in MODES {
+            for sr in [8_000.0, 48_000.0, 96_000.0, 768_000.0] {
+                let mut voice = Voice::default();
+                for i in 0..256 {
+                    let trigger = (i == 0).then_some(1.0);
+                    let out = voice.step(mode, 220.0, sr, true, trigger, &DEFAULT_PARAMS);
+                    assert!(out.is_finite(), "{mode:?}, sr {sr}, sample {i}: {out}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn zero_velocity_trigger_stays_silent() {
+        let mut voice = Voice::default();
+        for _ in 0..128 {
+            assert_eq!(
+                voice.step(Mode::Fm, 220.0, 48_000.0, true, Some(0.0), &DEFAULT_PARAMS),
+                0.0
+            );
+        }
+    }
+
+    #[test]
+    fn changing_mode_resets_voice_state() {
+        let mut voice = Voice::default();
+        for _ in 0..256 {
+            voice.step(Mode::Fm, 220.0, 48_000.0, true, Some(1.0), &DEFAULT_PARAMS);
+        }
+        let mut fresh = Voice::default();
+        let out_fresh = fresh.step(Mode::PhaseFeedback, 220.0, 48_000.0, true, Some(1.0), &DEFAULT_PARAMS);
+        let out_reset = voice.step(Mode::PhaseFeedback, 220.0, 48_000.0, true, Some(1.0), &DEFAULT_PARAMS);
+        assert_eq!(out_reset, out_fresh);
+    }
+
+    #[test]
+    fn fresh_note_preserves_lane_controls() {
+        let mut params = DEFAULT_PARAMS;
+        params[0] = 0.9;
+        params[1] = 0.1;
+        let mut voice = Voice::default();
+        for _ in 0..32 {
+            voice.step(Mode::Fm, 220.0, 48_000.0, true, Some(1.0), &params);
+        }
+        let fresh = voice.fresh_note();
+        assert_eq!(fresh.xy(), voice.xy());
+        assert_eq!(fresh.mode, voice.mode);
+    }
 }
