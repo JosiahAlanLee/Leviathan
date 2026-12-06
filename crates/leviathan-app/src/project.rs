@@ -1382,7 +1382,18 @@ fn decode_file(bytes: &[u8]) -> Result<ProjectFile, String> {
     if bytes.len() as u64 > project_bytes(PATTERN_BANK_CAPACITY, true) {
         return Err("Project exceeds the maximum size limit".into());
     }
-    let file: ProjectFile = serde_json::from_slice(bytes).map_err(|error| error.to_string())?;
+    // Deserializing the fixed-size score and patch data needs stack space
+    // independent of the host thread that opens the project.
+    let file: ProjectFile = std::thread::scope(|scope| {
+        std::thread::Builder::new()
+            .name("leviathan-project-decode".into())
+            .stack_size(4 * 1024 * 1024)
+            .spawn_scoped(scope, || serde_json::from_slice(bytes))
+            .map_err(|error| error.to_string())?
+            .join()
+            .map_err(|_| "Project decoder stopped unexpectedly".to_string())?
+            .map_err(|error| error.to_string())
+    })?;
     if bytes.len() as u64 > project_bytes(file.patterns.len(), file.instruments.extended_sampler.is_some()) {
         return Err("Project exceeds its size limit".into());
     }
