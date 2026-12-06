@@ -153,6 +153,119 @@ mod tests {
     use crate::morph::resolve;
 
     #[test]
+    fn empty_bank_produces_empty_plan() {
+        let bank = MorphBank::default();
+        let plan = CompiledMorph::new(&bank);
+        let target = ControlTarget::Patch { node: 1, parameter: 0 };
+        assert_eq!(plan.entries(target), (None, None));
+        assert_eq!(plan.entries(ControlTarget::None), (None, None));
+        let mut visited = 0usize;
+        plan.visit_targets(&mut |_| visited += 1);
+        assert_eq!(visited, 0);
+        assert!(!plan.affects_native_voice(0));
+    }
+
+    #[test]
+    fn out_of_range_snapshot_indices_yield_empty_plan() {
+        let mut bank = MorphBank { active_a: 7, active_b: 9, ..Default::default() };
+        bank.snapshots[0].entries[0] = MorphEntry {
+            target: ControlTarget::Patch { node: 1, parameter: 1 }, value: 0.5, depth: 1.0,
+        };
+        let plan = CompiledMorph::new(&bank);
+        assert_eq!(plan.entries(ControlTarget::Patch { node: 1, parameter: 1 }), (None, None));
+        let mut visited = 0usize;
+        plan.visit_targets(&mut |_| visited += 1);
+        assert_eq!(visited, 0);
+    }
+
+    #[test]
+    fn inert_entries_are_skipped() {
+        let mut bank = MorphBank { active_a: 0, active_b: 1, ..Default::default() };
+        bank.snapshots[0].entries[0] = MorphEntry { target: ControlTarget::None, value: 0.5, depth: 1.0 };
+        bank.snapshots[0].entries[1] = MorphEntry { target: ControlTarget::Patch { node: 1, parameter: 1 }, value: 0.5, depth: 0.0 };
+        bank.snapshots[1].entries[0] = MorphEntry { target: ControlTarget::Patch { node: 2, parameter: 1 }, value: 0.5, depth: -1.0 };
+        let plan = CompiledMorph::new(&bank);
+        let mut visited = 0usize;
+        plan.visit_targets(&mut |_| visited += 1);
+        assert_eq!(visited, 0);
+        assert_eq!(plan.entries(ControlTarget::Patch { node: 1, parameter: 1 }), (None, None));
+    }
+
+    #[test]
+    fn voice_lane_masks_track_parameter_and_lane_bounds() {
+        let mut bank = MorphBank { active_a: 0, active_b: 1, ..Default::default() };
+        bank.snapshots[0].entries[0] = MorphEntry {
+            target: ControlTarget::Voice { lane: 3, parameter: 5 }, value: 0.5, depth: 1.0,
+        };
+        bank.snapshots[0].entries[1] = MorphEntry {
+            target: ControlTarget::Voice { lane: 4, parameter: 9 }, value: 0.5, depth: 1.0,
+        };
+        bank.snapshots[0].entries[2] = MorphEntry {
+            target: ControlTarget::Voice { lane: 8, parameter: 9 }, value: 0.5, depth: 1.0,
+        };
+        let plan = CompiledMorph::new(&bank);
+        // lane 8 is out of the native mask range entirely (lane >= 8 never native).
+        assert!(!plan.affects_native_voice(8));
+        assert_eq!(plan.entries(ControlTarget::Voice { lane: 3, parameter: 5 }), (Some(MorphEntry {
+            target: ControlTarget::Voice { lane: 3, parameter: 5 }, value: 0.5, depth: 1.0,
+        }), None));
+        assert_eq!(plan.entries(ControlTarget::Voice { lane: 3, parameter: 6 }), (None, None));
+        assert!(!plan.affects_native_voice(7));
+    }
+
+    #[test]
+    fn rebuild_clears_stale_masks_from_previous_bank() {
+        let mut bank = MorphBank { active_a: 0, active_b: 1, ..Default::default() };
+        bank.snapshots[0].entries[0] = MorphEntry {
+            target: ControlTarget::Mixer { lane: 2, parameter: 0x800 }, value: 0.5, depth: 1.0,
+        };
+        let mut plan = CompiledMorph::new(&bank);
+        let mut visited = 0usize;
+        plan.visit_targets(&mut |_| visited += 1);
+        assert_eq!(visited, 1);
+        bank.snapshots[0].entries[0] = MorphEntry::default();
+        plan.rebuild(&bank);
+        let mut visited_after = 0usize;
+        plan.visit_targets(&mut |_| visited_after += 1);
+        assert_eq!(visited_after, 0);
+        assert_eq!(plan.entries(ControlTarget::Mixer { lane: 2, parameter: 0x800 }), (None, None));
+    }
+
+    #[test]
+    fn compiled_entries_are_deterministic_and_match_bank_entries() {
+        let mut bank = MorphBank { active_a: 0, active_b: 1, ..Default::default() };
+        bank.snapshots[0].entries[0] = MorphEntry {
+            target: ControlTarget::Patch { node: 1, parameter: 0x100 }, value: 0.25, depth: 0.5,
+        };
+        bank.snapshots[1].entries[0] = MorphEntry {
+            target: ControlTarget::Patch { node: 1, parameter: 0x100 }, value: 0.75, depth: 0.5,
+        };
+        let plan = CompiledMorph::new(&bank);
+        let target = ControlTarget::Patch { node: 1, parameter: 0x100 };
+        let (a, b) = plan.entries(target);
+        let (ra, rb) = bank.entries(target);
+        assert_eq!(a, ra);
+        assert_eq!(b, rb);
+        let plan2 = CompiledMorph::new(&bank);
+        assert_eq!(plan.entries(target), plan2.entries(target));
+        assert_eq!(a.map(|e| e.value), Some(0.25));
+        assert_eq!(b.map(|e| e.value), Some(0.75));
+    }
+
+    #[test]
+    fn absent_target_returns_none_after_inert_targets_present() {
+        let mut bank = MorphBank { active_a: 0, active_b: 1, ..Default::default() };
+        bank.snapshots[0].entries[0] = MorphEntry {
+            target: ControlTarget::Mixer { lane: 1, parameter: 0x800 }, value: 0.5, depth: 1.0,
+        };
+        let plan = CompiledMorph::new(&bank);
+        assert_eq!(plan.entries(ControlTarget::Mixer { lane: 1, parameter: 0x801 }), (None, None));
+        assert_eq!(plan.entries(ControlTarget::Mixer { lane: 2, parameter: 0x800 }), (None, None));
+        let mut visited = 0usize;
+        plan.visit_targets(&mut |_| visited += 1);
+        assert_eq!(visited, 1);
+    }
+    #[test]
     fn compiled_lookup_matches_reference_for_full_disjoint_and_overlapping_pairs() {
         let mut bank = MorphBank { active_a: 0, active_b: 1, ..Default::default() };
         for side in 0..2 {

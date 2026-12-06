@@ -26,6 +26,7 @@ use crate::audition;
 use crate::capture::{Recorder, Stage, Take, TakeBank, Timing as CaptureTiming};
 use crate::kit::{Kit, KitBank, KitSample};
 use crate::midi::{MidiEvent, MidiKey, MidiReceiver, MidiTarget, MIDI_QUEUE_CAPACITY};
+use crate::midi_output_sequence::MidiOutputSequence;
 use crate::project::{
     BbusSettings, ExtendedSampler, NoteGateSettings, OtisSettings, OversampleSettings, Project, PATTERN_BANK_CAPACITY,
 };
@@ -40,6 +41,7 @@ pub enum AudioCommand {
     InstallVisualStream(crate::visual_timeline::VisualProducer),
     InstallProbeStream(crate::live_probes::Producer),
     SetProbeSelection(crate::live_probes::Selection),
+    InstallMidiOutput(crate::midi_output::Producer),
     SetPlaying {
         playing: bool,
         request: u64,
@@ -492,6 +494,8 @@ struct RtAudioWorker {
     probe_stream: Option<crate::live_probes::Producer>,
     probe_selection: crate::live_probes::Selection,
     probe_epoch: u64,
+    midi_output: Option<MidiOutputSequence>,
+    midi_output_audible_mask: u8,
     visual_epoch: u64,
     last_transport_epoch: Option<u64>,
     patterns: Box<[Pattern]>,
@@ -606,6 +610,8 @@ impl RtAudioWorker {
             probe_stream: None,
             probe_selection: Default::default(),
             probe_epoch: 0,
+            midi_output: None,
+            midi_output_audible_mask: leviathan_dsp::ALL_LANES_AUDIBLE,
             visual_epoch: 0,
             last_transport_epoch: None,
             pattern_count: 1,
@@ -673,9 +679,21 @@ impl RtAudioWorker {
     /// Drain commands and MIDI before a block of `frames`, called at `now`.
     /// Stamped MIDI events are placed at their offset from the previous
     /// block's start: a constant one-block latency instead of jitter.
+    #[cfg(test)]
     fn begin_block(&mut self, frames: usize, now: Instant) {
+        self.begin_block_timed(frames, now, Some(now));
+    }
+
+    fn begin_block_timed(&mut self, frames: usize, now: Instant, playback_at: Option<Instant>) {
+        if let Some(output) = &mut self.midi_output {
+            output.begin_block(now, playback_at, self.player.evaluator.config.sample_rate, self.player.evaluator.playing);
+        }
         self.drain_commands_inner(Some((frames, now)));
         self.last_block_at = Some(now);
+        // A producer installed by this command batch did not exist at entry.
+        if let Some(output) = self.midi_output.as_mut().filter(|output| !output.initialized()) {
+            output.begin_block(now, playback_at, self.player.evaluator.config.sample_rate, self.player.evaluator.playing);
+        }
     }
 
     #[cfg(test)]
@@ -698,6 +716,10 @@ impl RtAudioWorker {
                     }
                     self.probe_selection = selection;
                     self.synth.enable_mix_taps(selection.is_enabled());
+                }
+                AudioCommand::InstallMidiOutput(producer) => {
+                    if let Some(output) = &mut self.midi_output { output.disarm(); }
+                    self.midi_output = Some(MidiOutputSequence::new(producer));
                 }
                 AudioCommand::SetVisualMode(mode) => {
                     if self.visual_mode != mode {
@@ -722,7 +744,10 @@ impl RtAudioWorker {
                 AudioCommand::SetKitControls { params, lanes } => {
                     self.synth.set_kit_controls(params, lanes);
                 }
-                AudioCommand::SetLaneAudibleMask(mask) => self.synth.set_lane_audible_mask(mask),
+                AudioCommand::SetLaneAudibleMask(mask) => {
+                    self.midi_output_audible_mask = mask;
+                    self.synth.set_lane_audible_mask(mask);
+                }
                 AudioCommand::SetLaneChannels(channels) => self.synth.set_lane_channels(channels),
                 AudioCommand::SetMixerEq(eq) => self.synth.set_mixer_eq(eq),
                 AudioCommand::SetLaneInsert { lane, insert } => {
@@ -817,6 +842,7 @@ impl RtAudioWorker {
                 }
                 AudioCommand::Reset => {
                     self.probe_epoch = self.probe_epoch.wrapping_add(1);
+                    if let Some(output) = &mut self.midi_output { output.discontinuity(); }
                     self.cancel_capture();
                     self.last_playing_beat = None;
                     self.synth.reset_transport_clocks();
@@ -867,6 +893,7 @@ impl RtAudioWorker {
                 }
                 AudioCommand::ReplaceProject(project) => {
                     self.probe_epoch = self.probe_epoch.wrapping_add(1);
+                    if let Some(output) = &mut self.midi_output { output.disarm(); }
                     self.visual_mode = project.visual_mode;
                     self.visual_epoch = self.visual_epoch.wrapping_add(1);
                     self.last_transport_epoch = None;
@@ -879,6 +906,7 @@ impl RtAudioWorker {
                     self.extended_sampler.clone_from(&project.extended_sampler);
                     self.sampler_window = project.sampler_window;
                     self.synth.set_lane_audible_mask(project.audible_mask);
+                    self.midi_output_audible_mask = project.audible_mask;
                     self.synth.set_lane_channels(project.lane_channels);
                     self.synth.set_lane_patches(project.lane_patches);
                     self.synth.set_voice_calibration(project.voice_calibration);
@@ -974,6 +1002,7 @@ impl RtAudioWorker {
                 AudioCommand::PlayFromRow {
                     pattern, request, ..
                 } if pattern < self.pattern_count => {
+                    if let Some(output) = &mut self.midi_output { output.discontinuity(); }
                     self.play_request = request;
                     self.cancel_capture();
                     self.last_playing_beat = None;
@@ -1059,6 +1088,18 @@ impl RtAudioWorker {
     }
 
     fn handle_midi(&mut self, event: MidiEvent) {
+        if matches!(event, MidiEvent::Clock | MidiEvent::Start | MidiEvent::Continue | MidiEvent::Stop)
+            && self.midi_output.as_ref().is_some_and(MidiOutputSequence::clock_master)
+        {
+            // Clock output makes Leviathan the master. Check the shared arm
+            // state here too: it can change between block entry and an input
+            // event. An earlier armed input Start must not fire after disarm.
+            self.clock.armed = None;
+            self.clock.ticks = None;
+            self.clock.active_until = 0;
+            self.clock.bpm = None;
+            return;
+        }
         {
             match Some(event) {
                 Some(MidiEvent::NoteOn { key, velocity }) => {
@@ -1252,6 +1293,9 @@ impl RtAudioWorker {
         let (cv, retrigger) = self
             .player
             .step_sample(&self.patterns[..self.pattern_count]);
+        if let Some(output) = &mut self.midi_output {
+            output.observe(&cv, retrigger, self.midi_output_audible_mask, &self.player.evaluator.config);
+        }
         if self.last_transport_epoch != Some(cv.transport_epoch) {
             self.last_transport_epoch = Some(cv.transport_epoch);
             self.visual_epoch = self.visual_epoch.wrapping_add(1);
@@ -1451,6 +1495,7 @@ impl RtAudioWorker {
         self.next_output().0
     }
 
+    #[cfg(test)]
     fn render_output<T: Copy>(
         &mut self,
         data: &mut [T],
@@ -1459,10 +1504,23 @@ impl RtAudioWorker {
         convert: fn(f32) -> T,
         silence: T,
     ) {
-        debug_assert!(channels > 0 && (!shader_cv || channels >= SHADER_CV_OUTPUT_CHANNELS));
         let started = Instant::now();
+        self.render_output_timed(data, channels, shader_cv, convert, silence, started, Some(started));
+    }
+
+    fn render_output_timed<T: Copy>(
+        &mut self,
+        data: &mut [T],
+        channels: usize,
+        shader_cv: bool,
+        convert: fn(f32) -> T,
+        silence: T,
+        started: Instant,
+        playback_at: Option<Instant>,
+    ) {
+        debug_assert!(channels > 0 && (!shader_cv || channels >= SHADER_CV_OUTPUT_CHANNELS));
         let frames_in_block = data.len() / channels;
-        self.begin_block(frames_in_block, started);
+        self.begin_block_timed(frames_in_block, started, playback_at);
         let used_channels = if shader_cv {
             SHADER_CV_OUTPUT_CHANNELS
         } else {
@@ -1571,7 +1629,11 @@ fn build_stream<T: cpal::SizedSample + Send + 'static>(
     device
         .build_output_stream(
             config,
-            move |data: &mut [T], _| {
+            move |data: &mut [T], info| {
+                let started = Instant::now();
+                let timestamp = info.timestamp();
+                let playback_at = timestamp.playback.duration_since(&timestamp.callback)
+                    .and_then(|latency| started.checked_add(latency));
                 if worker.is_none() {
                     worker = slot.try_lock().ok().and_then(|mut held| held.take());
                 }
@@ -1579,7 +1641,7 @@ fn build_stream<T: cpal::SizedSample + Send + 'static>(
                     data.fill(silence);
                     return;
                 };
-                worker.render_output(data, channels, shader_cv, convert, silence);
+                worker.render_output_timed(data, channels, shader_cv, convert, silence, started, playback_at);
             },
             |err| eprintln!("leviathan audio stream error: {err}"),
             None,
@@ -1747,6 +1809,229 @@ mod tests {
     use crate::midi::MidiControls;
     use crate::wav::{sample_peaks, DecodedWav, WavEncoding};
     use leviathan_core::PlaybackRate;
+
+    fn midi_output_worker(pattern: Pattern) -> (crate::midi_output::Controller, AudioControl, RtAudioWorker) {
+        midi_output_worker_at_rate(pattern, 48_000.0)
+    }
+
+    fn midi_output_worker_at_rate(pattern: Pattern, sample_rate: f64) -> (crate::midi_output::Controller, AudioControl, RtAudioWorker) {
+        let (controller, producer) = crate::midi_output::Controller::new();
+        let (tx, rx) = rtrb::RingBuffer::new(16);
+        let (tel_tx, _tel_rx) = rtrb::RingBuffer::new(16);
+        let mut audio = AudioControl::new(tx);
+        let mut worker = RtAudioWorker::new(pattern, sample_rate, rx, tel_tx, None);
+        audio.send(AudioCommand::InstallMidiOutput(producer));
+        worker.begin_block(0, Instant::now());
+        (controller, audio, worker)
+    }
+
+    fn midi_output_config(clock: bool) -> crate::midi_output::Config {
+        crate::midi_output::Config {
+            clock, channels: [Some(0), None, None, None, None, None, None, None], offset_ms: 0,
+        }
+    }
+
+    fn midi_output_pattern() -> Pattern {
+        let mut pattern = Pattern { length: 2, ..Pattern::default() };
+        pattern.lanes[0][0] = NoteCell {
+            active: true, midi: 60, velocity: 100, gate_fraction: 1.0, ..NoteCell::default()
+        };
+        pattern.lanes[0][1] = NoteCell { midi: 64, ..pattern.lanes[0][0] };
+        pattern
+    }
+
+    #[test]
+    fn midi_output_deadlines_follow_playback_prediction_and_offsets_across_blocks() {
+        use std::time::Duration;
+        for rate in [44_100.0, 48_000.0, 96_000.0] {
+            let (mut output, mut audio, mut worker) = midi_output_worker_at_rate(midi_output_pattern(), rate);
+            output.test_connect();
+            output.arm(midi_output_config(true)).unwrap();
+            audio.send(AudioCommand::SetBpm(120.0));
+            audio.send(AudioCommand::SetPlaying { playing: true, request: 1 });
+            let started = Instant::now();
+            let playback_at = started + Duration::from_millis(12);
+            let mut total = 0;
+            for frames in [1, 127, 511, 64, 1024, 288] {
+                let offset = Duration::from_secs_f64(total as f64 / rate);
+                let mut data = vec![0.0; frames * 2];
+                worker.render_output_timed(&mut data, 2, false, |value| value, 0.0,
+                    started + offset, Some(playback_at + offset));
+                total += frames;
+            }
+            let packets = output.drain_for_test();
+            let clocks: Vec<_> = packets.iter().filter(|packet| packet.bytes == [0xf8]).map(|packet| packet.at).collect();
+            let expected: Vec<_> = (0..).map(|tick| (tick as f64 * rate / 48.0 - 1e-9).ceil().max(0.0) as usize)
+                .take_while(|&sample| sample < total)
+                .map(|sample| playback_at + Duration::from_secs_f64(sample as f64 / rate)).collect();
+            assert_eq!(clocks.len(), expected.len(), "rate={rate}");
+            for (actual, expected) in clocks.iter().zip(&expected) {
+                let error = actual.saturating_duration_since(*expected).max(expected.saturating_duration_since(*actual));
+                assert!(error <= Duration::from_nanos(1), "rate={rate}, error={error:?}");
+            }
+            let attack = packets.iter().find(|packet| packet.bytes == [0x90, 60, 100]).unwrap();
+            assert_eq!(attack.at, playback_at);
+            assert_eq!(packets.iter().filter(|packet| packet.bytes == [0xfa]).count(), 1);
+            assert!(output.status().armed);
+        }
+    }
+
+    #[test]
+    fn midi_output_rejects_running_arm_but_accepts_arm_before_queued_play() {
+        let (mut output, mut audio, mut worker) = midi_output_worker(midi_output_pattern());
+        output.test_connect();
+        worker.player.evaluator.playing = true;
+        output.arm(midi_output_config(false)).unwrap();
+        worker.begin_block(1, Instant::now());
+        worker.next_stereo();
+        let status = output.status();
+        assert!(!status.armed);
+        assert_eq!(status.fault, Some(crate::midi_output::Fault::TransportRunning));
+        assert!(output.drain_for_test().is_empty());
+
+        worker.player.evaluator.playing = false;
+        output.arm(midi_output_config(false)).unwrap();
+        audio.send(AudioCommand::SetPlaying { playing: true, request: 1 });
+        worker.begin_block(1, Instant::now());
+        worker.next_stereo();
+        assert!(output.status().armed);
+        assert_eq!(output.status().fault, None);
+        assert_eq!(output.drain_for_test().iter().map(|packet| packet.bytes.clone()).collect::<Vec<_>>(), [vec![0x90, 60, 100]]);
+    }
+
+    #[test]
+    fn midi_output_clock_master_ignores_input_transport_even_when_armed_mid_block() {
+        let (mut output, _audio, mut worker) = midi_output_worker(midi_output_pattern());
+        output.test_connect();
+        worker.begin_block(1, Instant::now());
+        // UI Enable can race an input event after the block-entry snapshot.
+        output.arm(midi_output_config(true)).unwrap();
+        worker.clock.armed = Some(MidiEvent::Start);
+        worker.handle_midi(MidiEvent::Start);
+        worker.handle_midi(MidiEvent::Continue);
+        assert!(!worker.player.evaluator.playing);
+        assert_eq!(worker.clock.armed, None);
+        let bpm = worker.player.evaluator.config.bpm;
+        for _ in 0..8 {
+            worker.sample_clock += 1000;
+            worker.handle_midi(MidiEvent::Clock);
+        }
+        assert_eq!(worker.player.evaluator.config.bpm, bpm);
+        worker.player.evaluator.playing = true;
+        worker.handle_midi(MidiEvent::Stop);
+        assert!(worker.player.evaluator.playing);
+
+        // A notes-only route permits input transport, so the next callback
+        // must reject an arm if that Start raced the UI's paused telemetry.
+        output.disarm();
+        worker.player.evaluator.playing = false;
+        worker.begin_block(1, Instant::now());
+        output.arm(midi_output_config(false)).unwrap();
+        worker.handle_midi(MidiEvent::Start);
+        assert!(worker.player.evaluator.playing);
+        worker.begin_block(1, Instant::now());
+        assert_eq!(output.status().fault, Some(crate::midi_output::Fault::TransportRunning));
+        assert!(!output.status().armed);
+    }
+
+    #[test]
+    fn midi_output_reset_seek_and_project_load_retire_old_generations() {
+        let (mut output, mut audio, mut worker) = midi_output_worker(midi_output_pattern());
+        output.test_connect();
+        output.arm(midi_output_config(true)).unwrap();
+        audio.send(AudioCommand::SetBpm(120.0));
+        audio.send(AudioCommand::SetPlaying { playing: true, request: 1 });
+        worker.begin_block(1, Instant::now());
+        worker.next_stereo();
+        let first = output.drain_for_test();
+        let first_generation = first[0].generation;
+
+        audio.send(AudioCommand::Reset);
+        worker.begin_block(1, Instant::now());
+        worker.next_stereo();
+        let reset = output.drain_for_test();
+        assert!(reset.iter().all(|packet| packet.generation != first_generation));
+        assert_eq!(reset.iter().map(|packet| packet.bytes.clone()).collect::<Vec<_>>(),
+            [vec![0xfa], vec![0xf8], vec![0x90, 60, 100]]);
+        assert!(output.status().armed);
+
+        audio.send(AudioCommand::PlayFromRow { pattern: 0, row: 1, request: 2 });
+        worker.begin_block(1, Instant::now());
+        worker.next_stereo();
+        let seek = output.drain_for_test();
+        assert!(seek.iter().all(|packet| packet.generation != reset[0].generation));
+        assert_eq!(seek.iter().map(|packet| packet.bytes.clone()).collect::<Vec<_>>(),
+            [vec![0xf2, 1, 0], vec![0xfb], vec![0xf8], vec![0x90, 64, 100]]);
+
+        let project = modular_test_project();
+        audio.send(AudioCommand::ReplaceProject(Arc::new(AudioProject::prepare(&project, 23))));
+        worker.begin_block(1, Instant::now());
+        worker.next_stereo();
+        assert!(!output.status().armed);
+        assert!(!worker.player.evaluator.playing);
+        assert!(output.drain_for_test().is_empty());
+    }
+
+    #[test]
+    fn midi_output_mute_commands_release_and_restore_held_score_notes() {
+        let (mut output, mut audio, mut worker) = midi_output_worker(midi_output_pattern());
+        output.test_connect();
+        output.arm(midi_output_config(false)).unwrap();
+        audio.send(AudioCommand::SetPlaying { playing: true, request: 1 });
+        worker.begin_block(1, Instant::now());
+        worker.next_stereo();
+        assert_eq!(output.drain_for_test()[0].bytes, [0x90, 60, 100]);
+        for (mask, expected) in [(0x3e, [0x80, 60, 0]), (0x3f, [0x90, 60, 100])] {
+            audio.send(AudioCommand::SetLaneAudibleMask(mask));
+            worker.begin_block(1, Instant::now());
+            worker.next_stereo();
+            assert_eq!(output.drain_for_test()[0].bytes, expected);
+        }
+    }
+
+    #[test]
+    fn midi_output_uses_score_before_midi_audition_and_does_not_echo_it() {
+        let (mut output, mut audio, mut worker) = midi_output_worker(midi_output_pattern());
+        output.test_connect();
+        output.arm(midi_output_config(false)).unwrap();
+        worker.begin_block(32, Instant::now());
+        worker.handle_midi(MidiEvent::NoteOn { key: MidiKey { channel: 4, note: 72 }, velocity: 110 });
+        let energy: f32 = (0..32).map(|_| {
+            let (left, right) = worker.next_stereo(); left.abs() + right.abs()
+        }).sum();
+        assert!(energy > 0.0);
+        assert!(output.drain_for_test().is_empty());
+        audio.send(AudioCommand::SetPlaying { playing: true, request: 1 });
+        worker.begin_block(1, Instant::now());
+        worker.next_stereo();
+        assert_eq!(output.drain_for_test()[0].bytes, [0x90, 60, 100]);
+        assert_eq!(worker.midi_preview[0].unwrap().key.unwrap().note, 72);
+    }
+
+    #[test]
+    fn midi_output_enabled_and_disabled_preserve_exact_audio_pcm() {
+        for armed in [false, true] {
+            let pattern = midi_output_pattern();
+            let (mut output, mut audio, mut worker) = midi_output_worker(pattern.clone());
+            let (_tx, rx) = rtrb::RingBuffer::new(1);
+            let (tel_tx, _tel_rx) = rtrb::RingBuffer::new(1);
+            let mut baseline = RtAudioWorker::new(pattern, 48_000.0, rx, tel_tx, None);
+            baseline.player.evaluator.playing = true;
+            if armed {
+                output.test_connect();
+                output.arm(midi_output_config(true)).unwrap();
+            }
+            audio.send(AudioCommand::SetPlaying { playing: true, request: 1 });
+            let mut expected = [0.0; 1024];
+            let mut actual = [0.0; 1024];
+            for _ in 0..4 {
+                baseline.render_output(&mut expected, 2, false, |value| value, 0.0);
+                worker.render_output(&mut actual, 2, false, |value| value, 0.0);
+                assert_eq!(actual, expected, "armed={armed}");
+            }
+            assert_eq!(!output.drain_for_test().is_empty(), armed);
+        }
+    }
 
     #[test]
     fn shader_cv_rate_override_parses_hz() {
