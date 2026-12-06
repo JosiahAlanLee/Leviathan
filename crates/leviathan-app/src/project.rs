@@ -30,6 +30,7 @@ use crate::shader_bus;
 use crate::wav::{sample_peaks, DecodedWav};
 
 pub const PATTERN_BANK_CAPACITY: usize = 64;
+pub const MAX_SNAPSHOT_NAME_CHARS: usize = 32;
 const PROJECT_VERSION: u32 = 3;
 const MAX_PROJECT_BYTES: u64 = 8 * 1024 * 1024;
 const EXTENDED_PCM_BYTES: u64 = (EXTENDED_BANKS * ((EXTENDED_FRAMES * 2).div_ceil(3) * 4 + 256)) as u64;
@@ -382,7 +383,9 @@ impl PerformanceMorphSettings {
             return false;
         }
         for snapshot in &self.snapshots {
-            if snapshot.name.len() > 32 || snapshot.entries.len() > MAX_SNAPSHOT_TARGETS {
+            if snapshot.name.chars().count() > MAX_SNAPSHOT_NAME_CHARS
+                || snapshot.entries.len() > MAX_SNAPSHOT_TARGETS
+            {
                 return false;
             }
             for (idx, entry) in snapshot.entries.iter().enumerate() {
@@ -455,6 +458,107 @@ pub(crate) fn scalar_target_bounds(target: ControlTarget) -> Result<Option<(f32,
 }
 
 impl Project {
+    /// The same semantic gate is used after loading and before serializing a
+    /// save. Inspect borrowed settings/PCM metadata without encoding and then
+    /// decoding a second copy of the project's sample memory.
+    fn validate(&self) -> Result<(), String> {
+        if !(40.0..=240.0).contains(&self.bpm) {
+            return Err("BPM must be between 40 and 240".into());
+        }
+        if !(0.0..=1.0).contains(&self.master_send) {
+            return Err("Master delay send must be between 0 and 1".into());
+        }
+        if !self.bender_params.is_valid() {
+            return Err("BEND shift, feedback and decay must be between 0 and 1".into());
+        }
+        if !self.lane_mix.is_valid() {
+            return Err("Invalid lane mute or solo mask or mixer settings".into());
+        }
+        if !(1..=PATTERN_BANK_CAPACITY).contains(&self.patterns.len())
+            || self.selected_pattern >= self.patterns.len()
+        {
+            return Err("Invalid pattern bank or selection".into());
+        }
+        for (id, pattern) in self.patterns.iter().enumerate() {
+            validate_pattern(pattern).map_err(|error| format!("Pattern {id:02X}: {error}"))?;
+        }
+        if self.chain.as_slice().iter().enumerate().any(|(index, &id)| {
+            usize::from(id) >= self.patterns.len()
+                || !self.chain.entry_overrides(index).is_some_and(|entry| entry.is_valid())
+        }) {
+            return Err("Invalid pattern chain or chain entry overrides".into());
+        }
+        if self.lane_patches.iter().any(|patch| !patch.is_valid()) {
+            return Err("Lane patch parameters must be between 0 and 1".into());
+        }
+        let instruments = &self.instruments;
+        if instruments.routing.render_order().is_none() {
+            return Err("Invalid or cyclic instrument routing".into());
+        }
+        if !instruments.cz.is_valid() { return Err("Invalid CZ tone settings".into()); }
+        if !instruments.opm.is_valid() { return Err("Invalid OPM settings".into()); }
+        if !instruments.jungle.is_valid() { return Err("Invalid Jungle settings".into()); }
+        if !instruments.splice.is_valid() { return Err("Invalid live splice settings".into()); }
+        if !instruments.perc.is_valid() { return Err("Invalid percussion model settings".into()); }
+        if !instruments.patch_studio.is_valid() { return Err("Invalid modular patchbay settings".into()); }
+        if !instruments.echo.is_valid() { return Err("Invalid BEND Echo or ESP settings".into()); }
+        if !instruments.kit.is_valid() { return Err("Invalid OtisKit controls".into()); }
+        for sample in instruments.kit.samples.iter().flatten() {
+            if sample.name.is_empty() || sample.name.len() > 256
+                || !(1_000..=768_000).contains(&sample.rate)
+                || !(2..=MAX_KIT_FRAMES).contains(&sample.pcm.len())
+            {
+                return Err("OtisKit sample name, rate or frame budget is invalid".into());
+            }
+        }
+        if instruments.take.as_ref().is_some_and(|take| {
+            take.rate == 0 || take.frames.is_empty() || take.frames.len() > MAX_CAPTURE_FRAMES
+        }) {
+            return Err("Invalid capture sample".into());
+        }
+        validate_spillover(instruments.release_spillover)?;
+        if instruments.lane_sweeps.iter().flatten().any(|sweep| !sweep.is_valid()) {
+            return Err("Invalid lane sweep period, cutoff or level".into());
+        }
+        if instruments.lane_inserts.iter().any(|insert| !insert.is_valid()) {
+            return Err("Invalid lane FX insert settings".into());
+        }
+        if !instruments.performance_morph.is_valid() {
+            return Err("Invalid performance morph settings".into());
+        }
+        if !instruments.shader_bus.is_valid(self.patterns.len()) {
+            return Err("Invalid ByteBus shader route or take".into());
+        }
+        if !instruments.optical_reader.is_valid() {
+            return Err("Invalid optical visual-to-audio reader settings".into());
+        }
+        validate_sample_trims(&self.sample_regions)?;
+        for (bank, sample) in self.samples.iter().enumerate() {
+            if let Some(sample) = sample {
+                validate_sample_data(sample.samples.len(), sample.original_frames,
+                    sample.original_sr, sample.c4_rate_hz, MAX_WAVE_LEN)
+                    .map_err(|error| format!("Bank B{bank}: {error}"))?;
+            }
+        }
+        if let Some(sampler) = &instruments.extended_sampler {
+            validate_sample_trims(&sampler.regions)?;
+            for (bank, sample) in sampler.banks.iter().enumerate() {
+                if let Some(sample) = sample {
+                    validate_sample_data(sample.samples.len(), sample.original_frames,
+                        sample.original_sr, sample.c4_rate_hz, EXTENDED_FRAMES)
+                        .map_err(|error| format!("Extended bank B{bank}: {error}"))?;
+                }
+            }
+        }
+        if let Some(shader) = &self.custom_shader {
+            if shader.name.trim().is_empty() || shader.name.len() > 256 {
+                return Err("Invalid custom shader name".into());
+            }
+            leviathan_gpu::validate_wgsl_contract(&shader.wgsl)?;
+        }
+        Ok(())
+    }
+
     pub fn sample_bank(&self) -> SampleBank {
         let mut bank = SampleBank::new();
         for (index, sample) in self.samples.iter().enumerate() {
@@ -990,14 +1094,7 @@ impl SampleFile {
             (None, Some(frames), Some(data)) => pcm::decode::<1>(&data, frames, limit)?.into_flattened(),
             _ => return Err("Provide pcm or frame_count and pcm_s16le".into()),
         };
-        if !(2..=limit).contains(&pcm.len())
-            || self.original_frames < pcm.len()
-            || self.original_sr == 0
-            || !self.c4_rate_hz.is_finite()
-            || self.c4_rate_hz <= 0.0
-        {
-            return Err("Invalid sample bank data".to_string());
-        }
+        validate_sample_data(pcm.len(), self.original_frames, self.original_sr, self.c4_rate_hz, limit)?;
         let peaks = sample_peaks(&pcm);
         Ok(DecodedWav {
             name: self.name,
@@ -1008,6 +1105,17 @@ impl SampleFile {
             peaks,
         })
     }
+}
+
+fn validate_sample_data(frames: usize, original_frames: usize, original_sr: u32,
+    c4_rate_hz: f32, limit: usize) -> Result<(), String>
+{
+    if !(2..=limit).contains(&frames) || original_frames < frames || original_sr == 0
+        || !c4_rate_hz.is_finite() || c4_rate_hz <= 0.0
+    {
+        return Err("Invalid sample bank data".into());
+    }
+    Ok(())
 }
 
 #[derive(Serialize, Deserialize)]
@@ -1054,45 +1162,13 @@ impl ProjectFile {
         if !(1..=PROJECT_VERSION).contains(&self.version) {
             return Err(format!("Unsupported project version {}", self.version));
         }
-        if !(40.0..=240.0).contains(&self.bpm) {
-            return Err("BPM must be between 40 and 240".to_string());
-        }
-        if !(0.0..=1.0).contains(&self.master_send) {
-            return Err("Master delay send must be between 0 and 1".to_string());
-        }
-        if !self.bender_params.is_valid() {
-            return Err("BEND shift, feedback and decay must be between 0 and 1".to_string());
-        }
-        if !self.lane_mix.is_valid() {
-            return Err("Invalid lane mute or solo mask or mixer settings".to_string());
-        }
         let mut routing = self.instruments.routing;
         normalize_legacy_trim(&mut routing.region);
-        if routing.render_order().is_none() {
-            return Err("Invalid or cyclic instrument routing".to_string());
-        }
-        if !self.instruments.cz.is_valid() { return Err("Invalid CZ tone settings".into()); }
-        if !self.instruments.opm.is_valid() { return Err("Invalid OPM settings".into()); }
-        if !self.instruments.jungle.is_valid() { return Err("Invalid Jungle settings".into()); }
-        if !self.instruments.splice.is_valid() { return Err("Invalid live splice settings".into()); }
-        if !self.instruments.perc.is_valid() { return Err("Invalid percussion model settings".into()); }
-        if !self.instruments.patch_studio.is_valid() { return Err("Invalid modular patchbay settings".into()); }
         let echo = self.instruments.echo;
-        if !echo.is_valid() { return Err("Invalid BEND Echo or ESP settings".into()); }
         let kit = self.instruments.kit.map(KitFile::decode).transpose()?.unwrap_or_default();
         let take = self.instruments.take.map(CaptureFile::decode).transpose()?;
-        validate_spillover(self.instruments.release_spillover)?;
         let lane_sweeps = self.instruments.lane_sweeps.map(|slot| slot.map(|stored| stored.0));
-        if lane_sweeps.iter().flatten().any(|sweep| !sweep.is_valid()) {
-            return Err("Invalid lane sweep period, cutoff or level".into());
-        }
         let lane_inserts = self.instruments.lane_inserts.map(|stored| stored.0);
-        if lane_inserts.iter().any(|insert| !insert.is_valid()) {
-            return Err("Invalid lane FX insert settings".into());
-        }
-        if !self.instruments.performance_morph.is_valid() {
-            return Err("Invalid performance morph settings".into());
-        }
         let mut lane_patches = default_lane_patches();
         if let Some(stored) = &self.lane_patches {
             for (patch, stored) in lane_patches.iter_mut().zip(stored) {
@@ -1104,17 +1180,8 @@ impl ProjectFile {
         {
             return Err("Invalid pattern bank or selection".to_string());
         }
-        if !self.instruments.shader_bus.is_valid(self.patterns.len()) {
-            return Err("Invalid ByteBus shader route or take".into());
-        }
-        if !self.instruments.optical_reader.is_valid() {
-            return Err("Invalid optical visual-to-audio reader settings".into());
-        }
         if self.chain.len() > MAX_CHAIN_ENTRIES {
             return Err("Invalid pattern chain".to_string());
-        }
-        for (id, pattern) in self.patterns.iter().enumerate() {
-            validate_pattern(pattern).map_err(|error| format!("Pattern {id:02X}: {error}"))?;
         }
         let mut chain = PatternChain::default();
         for entry in self.chain {
@@ -1128,20 +1195,13 @@ impl ProjectFile {
         for region in &mut sample_regions {
             normalize_legacy_trim(region);
         }
-        validate_sample_trims(&sample_regions)?;
         for (bank, sample) in self.sample_banks.into_iter().enumerate() {
             samples[bank] = sample
                 .map(|sample| sample.decode(MAX_WAVE_LEN))
                 .transpose()
                 .map_err(|error| format!("Bank B{bank}: {error}"))?;
         }
-        if let Some(ref shader) = self.custom_shader {
-            if shader.name.trim().is_empty() || shader.name.len() > 256 {
-                return Err("Invalid custom shader name".to_string());
-            }
-            leviathan_gpu::validate_wgsl_contract(&shader.wgsl)?;
-        }
-        Ok(Project {
+        let project = Project {
             bpm: self.bpm,
             master_send: self.master_send,
             delay_mode: self.delay_mode,
@@ -1181,7 +1241,9 @@ impl ProjectFile {
                 release_spillover: self.instruments.release_spillover,
                 heavy_calibration: self.instruments.heavy_calibration,
             },
-        })
+        };
+        project.validate()?;
+        Ok(project)
     }
 }
 
@@ -1288,33 +1350,7 @@ pub fn save(path: &Path, project: Project) -> Result<(), String> {
 }
 
 pub fn encode(project: Project) -> Result<Vec<u8>, String> {
-    for pattern in &project.patterns { validate_pattern(pattern)?; }
-    validate_sample_trims(&project.sample_regions)?;
-    if let Some(sampler) = &project.instruments.extended_sampler {
-        validate_sample_trims(&sampler.regions)?;
-    }
-    if project.instruments.routing.render_order().is_none() {
-        return Err("Invalid or cyclic instrument routing".to_string());
-    }
-    if !project.instruments.kit.is_valid() || !project.instruments.echo.is_valid() {
-        return Err("Invalid OtisKit or BEND Echo settings".into());
-    }
-    if project.instruments.lane_sweeps.iter().flatten().any(|sweep| !sweep.is_valid()) {
-        return Err("Invalid lane sweep period, cutoff or level".into());
-    }
-    validate_spillover(project.instruments.release_spillover)?;
-    if !project.instruments.cz.is_valid() { return Err("Invalid CZ tone settings".into()); }
-    if !project.instruments.opm.is_valid() { return Err("Invalid OPM settings".into()); }
-    if !project.instruments.jungle.is_valid() { return Err("Invalid Jungle settings".into()); }
-    if !project.instruments.splice.is_valid() { return Err("Invalid live splice settings".into()); }
-    if !project.instruments.perc.is_valid() { return Err("Invalid percussion model settings".into()); }
-    if !project
-        .instruments
-        .shader_bus
-        .is_valid(project.patterns.len())
-    {
-        return Err("Invalid ByteBus shader route or take".into());
-    }
+    project.validate()?;
     let graph = project.instruments.patch_studio.to_graph();
     let needs_control_version = project.patterns.iter().any(|pattern| !pattern.controls.is_empty())
         || graph.nodes[..usize::from(graph.node_count)].iter().any(|node| node.run_mode != RunMode::Free);
@@ -1421,6 +1457,96 @@ mod tests {
             selected_pattern: 0, chain: Default::default(), samples: Default::default(),
             sample_regions: Default::default(), custom_shader: None, voice_calibration: false,
             instruments: Default::default() }
+    }
+
+    #[test]
+    fn unicode_snapshot_names_save_and_reopen_at_the_ui_character_limit() {
+        let path = std::env::temp_dir().join(format!(
+            "leviathan-unicode-snapshot-{}.json", std::process::id()
+        ));
+        for name in ["é".repeat(17), "é".repeat(MAX_SNAPSHOT_NAME_CHARS),
+            "🎛".repeat(MAX_SNAPSHOT_NAME_CHARS)]
+        {
+            let mut project = control_project();
+            project.patterns[0].lanes[2][7].active = true;
+            project.patterns[0].lanes[2][7].midi = 73;
+            project.instruments.performance_morph.snapshots[1].name = name.clone();
+            save(&path, project).unwrap();
+            let restored = load(&path).unwrap();
+            assert_eq!(restored.instruments.performance_morph.snapshots[1].name, name);
+            assert_eq!(restored.patterns[0].lanes[2][7].midi, 73);
+            assert!(restored.patterns[0].lanes[2][7].active);
+        }
+        let previous = fs::read(&path).unwrap();
+        let mut too_long = control_project();
+        too_long.instruments.performance_morph.snapshots[1].name =
+            "é".repeat(MAX_SNAPSHOT_NAME_CHARS + 1);
+        assert!(save(&path, too_long).unwrap_err().contains("morph"));
+        assert_eq!(fs::read(&path).unwrap(), previous);
+        assert!(load(&path).is_ok());
+        fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn invalid_session_saves_preserve_the_previous_loadable_file() {
+        let path = std::env::temp_dir().join(format!(
+            "leviathan-safe-save-{}.json", std::process::id()
+        ));
+        save(&path, control_project()).unwrap();
+        let previous = fs::read(&path).unwrap();
+        // These states used to bypass encode's partial validation. Check the
+        // externally important contract: failed Save leaves the good file intact.
+        let cases: &[(&str, fn(&mut Project))] = &[
+            ("tempo", |p| p.bpm = f64::NAN),
+            ("master send", |p| p.master_send = 1.1),
+            ("BEND", |p| p.bender_params.feedback = f32::INFINITY),
+            ("mixer", |p| p.lane_mix.channels[0].0.pan = 2.0),
+            ("base patch", |p| p.lane_patches[0].params[0] = f32::NAN),
+            ("selection", |p| p.selected_pattern = 1),
+            ("empty bank", |p| p.patterns.clear()),
+            ("chain reference", |p| { assert!(p.chain.push(1)); }),
+            ("patch settings", |p| p.instruments.patch_studio.aux_gain = f32::NAN),
+            ("lane insert", |p| p.instruments.lane_inserts[0].mix = 1.1),
+            ("morph", |p| p.instruments.performance_morph.live_morph = f32::NAN),
+            ("optical", |p| p.instruments.optical_reader.scan_hz = 1.0),
+            ("sample metadata", |p| {
+                p.samples[0] = Some(DecodedWav {
+                    name: "test.wav".into(), samples: Arc::from([0i16, 1]),
+                    c4_rate_hz: 48_000.0, original_frames: 2, original_sr: 0,
+                    peaks: [0.0; 64],
+                });
+            }),
+            ("extended sample metadata", |p| {
+                let mut sampler = ExtendedSampler::default();
+                sampler.banks[0] = Some(DecodedWav {
+                    name: "test.wav".into(), samples: Arc::from([0i16, 1]),
+                    c4_rate_hz: f32::NAN, original_frames: 2, original_sr: 48_000,
+                    peaks: [0.0; 64],
+                });
+                p.instruments.extended_sampler = Some(Arc::new(sampler));
+            }),
+            ("capture metadata", |p| {
+                let mut take = Take::new(48_000, vec![[0, 0]; 2]).unwrap();
+                Arc::get_mut(&mut take).unwrap().rate = 0;
+                p.instruments.take = Some(take);
+            }),
+            ("kit metadata", |p| {
+                let mut sample = KitSample::new("test.wav".into(), 48_000, vec![0; 2]).unwrap();
+                Arc::get_mut(&mut sample).unwrap().name.clear();
+                p.instruments.kit.samples[0] = Some(sample);
+            }),
+            ("shader contract", |p| {
+                p.custom_shader = Some(CustomShader { name: "bad.wgsl".into(), wgsl: "invalid".into() });
+            }),
+        ];
+        for &(label, corrupt) in cases {
+            let mut project = control_project();
+            corrupt(&mut project);
+            assert!(save(&path, project).is_err(), "invalid {label} saved");
+            assert_eq!(fs::read(&path).unwrap(), previous, "{label} replaced the valid save");
+            assert!(load(&path).is_ok(), "previous save must still open after {label}");
+        }
+        fs::remove_file(path).unwrap();
     }
 
     #[test]

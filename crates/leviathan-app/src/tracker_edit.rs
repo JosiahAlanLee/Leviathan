@@ -452,6 +452,8 @@ struct EditSnapshot {
 pub struct EditHistory {
     undo_stack: VecDeque<EditSnapshot>,
     redo_stack: VecDeque<EditSnapshot>,
+    control_gesture: Option<EditSnapshot>,
+    control_gesture_changed: bool,
 }
 
 impl EditHistory {
@@ -460,6 +462,7 @@ impl EditHistory {
     }
 
     pub fn record_before_import(&mut self, current: &Pattern, bpm: Option<f64>) {
+        self.finish_control_edit();
         Self::push_snapshot(&mut self.undo_stack, current.clone(), bpm);
         self.redo_stack.clear();
     }
@@ -473,6 +476,7 @@ impl EditHistory {
         if !apply(&mut edited) {
             return false;
         }
+        self.finish_control_edit();
         Self::push_snapshot(
             &mut self.undo_stack,
             std::mem::replace(current, edited),
@@ -480,6 +484,31 @@ impl EditHistory {
         );
         self.redo_stack.clear();
         true
+    }
+
+    /// Control gestures share the ordinary pattern history. Keep the original
+    /// snapshot until release/focus loss, so a drag back to its origin is a
+    /// no-op and does not discard a valid redo branch.
+    pub fn observe_control_edit(&mut self, before: Pattern, current: &Pattern) {
+        if before.controls != current.controls && self.control_gesture.is_none() {
+            self.control_gesture = Some(EditSnapshot { pattern: Box::new(before), bpm: None });
+        }
+        if let Some(snapshot) = &self.control_gesture {
+            self.control_gesture_changed = snapshot.pattern.controls != current.controls;
+        }
+    }
+
+    pub fn finish_control_edit(&mut self) {
+        if let Some(snapshot) = self.control_gesture.take() {
+            if self.control_gesture_changed {
+                if self.undo_stack.len() >= MAX_UNDO_STEPS {
+                    self.undo_stack.pop_front();
+                }
+                self.undo_stack.push_back(snapshot);
+                self.redo_stack.clear();
+            }
+        }
+        self.control_gesture_changed = false;
     }
 
     fn push_snapshot(stack: &mut VecDeque<EditSnapshot>, pattern: Pattern, bpm: Option<f64>) {
@@ -511,19 +540,21 @@ impl EditHistory {
     }
 
     pub fn undo(&mut self, current: &mut Pattern, bpm: &mut f64) -> bool {
+        self.finish_control_edit();
         Self::restore(&mut self.undo_stack, &mut self.redo_stack, current, bpm)
     }
 
     pub fn redo(&mut self, current: &mut Pattern, bpm: &mut f64) -> bool {
+        self.finish_control_edit();
         Self::restore(&mut self.redo_stack, &mut self.undo_stack, current, bpm)
     }
 
     pub fn undo_len(&self) -> usize {
-        self.undo_stack.len()
+        self.undo_stack.len() + usize::from(self.control_gesture_changed)
     }
 
     pub fn redo_len(&self) -> usize {
-        self.redo_stack.len()
+        if self.control_gesture_changed { 0 } else { self.redo_stack.len() }
     }
 
 }
@@ -650,6 +681,60 @@ mod tests {
         assert!(hist.redo(&mut pat, &mut bpm));
         assert!(pat.lanes[0][0].active);
         assert_eq!(pat.lanes[0][0].midi, 48);
+    }
+
+    #[test]
+    fn control_gestures_coalesce_and_keep_note_edits_in_order() {
+        use leviathan_core::control::{ControlOp, ControlTarget};
+        let mut pattern = Pattern::default();
+        let mut history = EditHistory::default();
+        let mut bpm = 120.0;
+        history.record_before_edit(&pattern);
+        pattern.lanes[0][0].active = true;
+        for value in [0.2, 0.4, 0.7] {
+            let before = pattern.clone();
+            let lane = &mut pattern.controls.lanes[0];
+            lane.enabled = true;
+            lane.target = ControlTarget::Visual { parameter: 3 };
+            lane.cells[0].op = ControlOp::Set;
+            lane.cells[0].value = value;
+            history.observe_control_edit(before, &pattern);
+        }
+        assert_eq!(history.undo_len(), 2, "one control gesture after the earlier note");
+        // A normal note edit commits an unfinished control gesture first.
+        history.record_before_edit(&pattern);
+        pattern.lanes[0][1].active = true;
+        assert_eq!(history.undo_len(), 3);
+        assert!(history.undo(&mut pattern, &mut bpm));
+        assert!(!pattern.lanes[0][1].active);
+        assert_eq!(pattern.controls.lanes[0].cells[0].value, 0.7);
+        assert!(history.undo(&mut pattern, &mut bpm));
+        assert!(pattern.controls.is_empty());
+        assert!(pattern.lanes[0][0].active, "control undo preserves the preceding note");
+        assert!(history.redo(&mut pattern, &mut bpm));
+        assert_eq!(pattern.controls.lanes[0].cells[0].value, 0.7);
+        assert!(history.redo(&mut pattern, &mut bpm));
+        assert!(pattern.lanes[0][1].active);
+    }
+
+    #[test]
+    fn control_gesture_returning_to_origin_preserves_redo() {
+        let mut pattern = Pattern::default();
+        let mut history = EditHistory::default();
+        let mut bpm = 120.0;
+        history.record_before_edit(&pattern);
+        pattern.lanes[0][0].active = true;
+        history.undo(&mut pattern, &mut bpm);
+        for value in [0.8, 0.4, 0.0] {
+            let before = pattern.clone();
+            pattern.controls.lanes[0].cells[0].value = value;
+            history.observe_control_edit(before, &pattern);
+        }
+        history.finish_control_edit();
+        assert_eq!(history.undo_len(), 0);
+        assert_eq!(history.redo_len(), 1);
+        assert!(history.redo(&mut pattern, &mut bpm));
+        assert!(pattern.lanes[0][0].active);
     }
 
     #[test]
