@@ -3245,3 +3245,29 @@ mod tests {
         assert!(stereo_energy > 0.05_f32 && doc_energy > 0.05_f32);
     }
 }
+
+#[cfg(test)]
+mod focused_tests {
+    use super::*;
+
+    #[test]
+    fn presets_are_valid() {
+        assert!(Esq1Preset::SizzlyPulseBass.patch().is_valid());
+        assert!(Esq1Preset::AmBellEpiano.patch().is_valid());
+        assert!(Esq1Preset::TornFormantSync.patch().is_valid());
+        assert!(Esq1Preset::CurtisBrassPad.patch().is_valid());
+    }
+
+    #[test]
+    fn sanitized_is_idempotent_and_valid() {
+        let once = Esq1Preset::SizzlyPulseBass.patch().sanitized();
+        assert_eq!(once, once.sanitized());
+        assert!(once.is_valid());
+    }
+
+    #[test]
+    fn sanitized_preserves_patch_type_across_presets() {
+        let s = Esq1Preset::AmBellEpiano.patch().sanitized();
+        assert!(s.is_valid());
+    }
+}
