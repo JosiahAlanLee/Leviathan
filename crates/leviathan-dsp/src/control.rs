@@ -86,7 +86,7 @@ pub const PARAMETERS: &[ParameterDescriptor] = &[
     ParameterDescriptor { id: 0x304, key: "ans.cell_slew", name: "Photocell inertia", unit: "", min: 0.0, max: 1.0, default: 0.58, update: ParameterUpdate::Continuous },
     ParameterDescriptor { id: 0x305, key: "ans.lamp_drive", name: "Lamp drive", unit: "", min: 0.0, max: 1.0, default: 0.65, update: ParameterUpdate::Continuous },
     ParameterDescriptor { id: 0x306, key: "ans.field_mask_mix", name: "Field mask mix", unit: "", min: 0.0, max: 1.0, default: 0.45, update: ParameterUpdate::Continuous },
-    ParameterDescriptor { id: 0x3FF, key: "ans.output_gain", name: "Output gain", unit: "x", min: 0.0, max: 2.0, default: 1.0, update: ParameterUpdate::Continuous },
+    ParameterDescriptor { id: ANS_OUTPUT_GAIN, key: "ans.output_gain", name: "Output gain", unit: "x", min: 0.0, max: 2.0, default: 1.0, update: ParameterUpdate::Continuous },
     ParameterDescriptor { id: 0x400, key: "jungle.anchor_rate", name: "Source speed", unit: "ratio", min: 0.0, max: 2.0, default: 0.3, update: ParameterUpdate::Continuous },
     ParameterDescriptor { id: 0x401, key: "jungle.pitch_ratio", name: "Grain pitch", unit: "ratio", min: 0.125, max: 8.0, default: 1.0, update: ParameterUpdate::Continuous },
     ParameterDescriptor { id: 0x402, key: "jungle.cycle_ms", name: "Grain cycle", unit: "ms", min: 2.5, max: 60.0, default: 10.5, update: ParameterUpdate::Continuous },
@@ -204,6 +204,7 @@ pub const INSERT_MIX: u16 = 0x810;
 pub const INSERT_RATE: u16 = 0x811;
 pub const INSERT_DEPTH: u16 = 0x812;
 pub const INSERT_TONE: u16 = 0x813;
+const ANS_OUTPUT_GAIN: u16 = 0x3FF;
 pub const MASTER_DELAY_SEND: u16 = 0x820;
 pub const MASTER_BEND_SHIFT: u16 = 0x821;
 pub const MASTER_BEND_FEEDBACK: u16 = 0x822;
@@ -527,6 +528,7 @@ fn ans_field(params: &mut AnsParams, id: u16) -> Option<&mut f32> {
         0x304 => Some(&mut params.cell_slew),
         0x305 => Some(&mut params.lamp_drive),
         0x306 => Some(&mut params.field_mask_mix),
+        ANS_OUTPUT_GAIN => Some(&mut params.output_gain),
         _ => None,
     }
 }
@@ -625,7 +627,7 @@ fn patch_field(module: &mut PatchModule, id: u16) -> Option<&mut f32> {
 }
 
 pub fn patch_parameter_base(module: &PatchModule, id: u16) -> Option<f32> {
-    if patch_family(module).is_some_and(|family| id == family + 0xFF) { return Some(1.0); }
+    if id != ANS_OUTPUT_GAIN && patch_family(module).is_some_and(|family| id == family + 0xFF) { return Some(1.0); }
     if let PatchModule::Seance { slots, .. } = module {
         if id == SEANCE_FREEZE {
             return Some(if slots.iter().any(|slot| matches!(slot, crate::patchbay::SeanceSlotConfig::Freeze { active: true, .. })) {
@@ -726,7 +728,7 @@ pub(crate) fn patch_overlay_with_morph(base: PatchModule, node_id: u16, controls
             ControlAction::None => {},
         }
         let Some(descriptor) = parameter_descriptor(parameter) else { continue; };
-        if patch_family(&base).is_some_and(|family| parameter == family + 0xFF) {
+        if parameter != ANS_OUTPUT_GAIN && patch_family(&base).is_some_and(|family| parameter == family + 0xFF) {
             overlay.gain = effective(1.0, value, descriptor);
         } else if let Some(authored) = patch_parameter_base(&base, parameter) {
             set_patch_value(&mut overlay, parameter, effective(authored, value, descriptor));
@@ -735,7 +737,7 @@ pub(crate) fn patch_overlay_with_morph(base: PatchModule, node_id: u16, controls
     visit_morph(morph, ControlTarget::Patch { node: node_id, parameter: 0 }, |target, bank, m| {
         let ControlTarget::Patch { node, parameter } = target else { return; };
         if node != node_id { return; }
-        if patch_family(&base).is_some_and(|family| parameter == family + 0xFF) {
+        if parameter != ANS_OUTPUT_GAIN && patch_family(&base).is_some_and(|family| parameter == family + 0xFF) {
             overlay.gain = morph_scalar(overlay.gain, target, bank, m);
         } else if let Some(value) = patch_parameter_base(&overlay.module, parameter) {
             let value = if parameter == SEANCE_FREEZE {

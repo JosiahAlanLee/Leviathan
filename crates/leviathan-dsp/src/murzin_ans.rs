@@ -212,6 +212,7 @@ impl AnsPreset {
             stereo_slit,
             cell_slew,
             lamp_drive,
+            output_gain: 1.0,
             field_mask_mix,
             mirror_y,
             stroke_count: count,
@@ -234,6 +235,8 @@ pub struct AnsParams {
     pub cell_slew: f32,
     /// Optical lamp gain & warm tube saturation in `0.0 ..= 1.0`.
     pub lamp_drive: f32,
+    /// Linear gain of all three audio outputs, after lamp saturation.
+    pub output_gain: f32,
     /// External `Field Bus` (`ByteBus` / GPU optical probe) zone illumination mix in `0.0 ..= 1.0`.
     pub field_mask_mix: f32,
     /// Vertical Rorschach mirror symmetry across the glass plate.
@@ -258,6 +261,7 @@ impl AnsParams {
             && unit(self.stereo_slit)
             && unit(self.cell_slew)
             && unit(self.lamp_drive)
+            && range(self.output_gain, 0.0, 2.0)
             && unit(self.field_mask_mix)
             && usize::from(self.stroke_count) <= MAX_ANS_STROKES
     }
@@ -273,6 +277,7 @@ impl AnsParams {
         self.stereo_slit = clamp_or(self.stereo_slit, 0.0, 1.0, d.stereo_slit);
         self.cell_slew = clamp_or(self.cell_slew, 0.0, 1.0, d.cell_slew);
         self.lamp_drive = clamp_or(self.lamp_drive, 0.0, 1.0, d.lamp_drive);
+        self.output_gain = clamp_or(self.output_gain, 0.0, 2.0, d.output_gain);
         self.field_mask_mix = clamp_or(self.field_mask_mix, 0.0, 1.0, d.field_mask_mix);
         self.stroke_count = self.stroke_count.min(MAX_ANS_STROKES as u8);
         self
@@ -707,17 +712,14 @@ impl MurzinAnsVoice {
             sum_r_hi += ns * self.amp_r[i];
         }
 
-        let gain = (0.28 + 0.56 * p.lamp_drive) * lamp_mod;
-        let out_l = fast_tanh((sum_l_lo + sum_l_hi) * gain);
-        let out_r = fast_tanh((sum_r_lo + sum_r_hi) * gain);
-        let low_mono = fast_tanh(0.5 * (sum_l_lo + sum_r_lo) * gain * 1.35);
-        let high_mono = fast_tanh(0.5 * (sum_l_hi + sum_r_hi) * gain * 1.65);
-
+        let drive = p.lamp_drive;
+        let lamp_gain = drive * (1.12 - 0.28 * drive) * lamp_mod;
+        let output = |signal| fast_tanh(signal * lamp_gain) * p.output_gain;
         AnsOutputs {
-            out_l,
-            out_r,
-            low_mono,
-            high_mono,
+            out_l: output(sum_l_lo + sum_l_hi),
+            out_r: output(sum_r_lo + sum_r_hi),
+            low_mono: output(0.5 * (sum_l_lo + sum_r_lo) * 1.35),
+            high_mono: output(0.5 * (sum_l_hi + sum_r_hi) * 1.65),
             spec_word: self.spec_word,
         }
     }
@@ -726,6 +728,28 @@ impl MurzinAnsVoice {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dark_lamp_and_zero_output_gain_mute_all_audio() {
+        let render = |lamp_drive, output_gain| {
+            let params = AnsParams { lamp_drive, output_gain, ..AnsParams::default() };
+            let mut voice = MurzinAnsVoice::default();
+            let mut peaks = [0.0_f32; 4];
+            for _ in 0..4096 {
+                let out = voice.process(48_000.0, &params, AnsInputs::default());
+                for (peak, sample) in peaks.iter_mut().zip([out.out_l, out.out_r, out.low_mono, out.high_mono]) {
+                    *peak = peak.max(sample.abs());
+                }
+            }
+            peaks
+        };
+        assert_eq!(render(0.0, 1.0), [0.0; 4]);
+        assert_eq!(render(0.9, 0.0), [0.0; 4]);
+        let lit = render(0.9, 1.0);
+        assert!(lit[0] > 0.01);
+        assert_eq!(render(0.9, 0.5), lit.map(|peak| peak * 0.5));
+        assert!(render(0.1, 1.0)[0] < lit[0]);
+    }
 
     #[test]
     fn all_ans_presets_are_valid_and_produce_bounded_stereo_drones() {
