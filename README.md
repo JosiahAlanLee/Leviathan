@@ -20,7 +20,7 @@ Leviathan is at version **0.1.0**. You build it from source.
 
 - Write notes on eight tracker lanes and assemble patterns into a song chain.
 - Play synths or load your own WAVs. Lock an instrument setting to a single step.
-- Mix with stereo meters, EQ, Drive and sends, or wire your own effects in Patch Studio.
+- Mix with stereo meters, EQ, Drive and sends, or wire effects such as the standalone stereo chorus in Patch Studio.
 - Use control columns to automate sound and visuals, including live WGSL shaders.
 - Save the session as one project file and export a WAV or individual stems.
 
@@ -72,6 +72,16 @@ Leviathan is at version **0.1.0**. You build it from source.
       <br><b>Drive</b> · saturation and blend on a lane
     </td>
   </tr>
+  <tr>
+    <td align="center" valign="top">
+      <img src="docs/media/landing/cz5000-voice.png" width="320" alt="CZ-5000 lane editor with Enable and Tone Mix checked, Tone B settings and expanded stereo chorus controls">
+      <br><b>CZ-5000 Voice</b> · layer Tone B and set the lane chorus
+    </td>
+    <td align="center" valign="top">
+      <img src="docs/media/landing/cz5000-patch-studio.png" width="410" alt="Patch Studio graph with the twin uPD933 instrument wired through standalone stereo chorus and a VCA to lane 4's audio return">
+      <br><b>CZ-5000 Patch Studio</b> · route the two-core instrument through chorus to lane 4
+    </td>
+  </tr>
 </table>
 
 <p align="center">
@@ -108,12 +118,17 @@ dependencies and troubleshooting. Android is an [experimental preview](docs/ANDR
 Follow the [15-minute guide](docs/GETTING_STARTED.md) to add a step lock, load
 a sample, patch a Delay and export a mix.
 
+Open the [CZ-5000 demo](examples/cz5000-demo.leviathan.json) for a tracker
+CZ voice with Tone B and a separate two-core Patch Studio instrument feeding
+stereo chorus. The extension is a playable adaptation of the native CZ path,
+with CZ-5000 emulation accuracy still unverified.
+
 ## Guides and reference
 
 | Area | Read |
 | --- | --- |
 | Using it | [First session](docs/GETTING_STARTED.md) · [Keyboard shortcuts](docs/KEYBOARD_SHORTCUTS.md) · [Project and export reference](docs/REFERENCE.md) · [Meters, spectrum and EQ](docs/REFERENCE.md#meters-spectrum-and-eq) · [Probes](docs/PROBES.md) |
-| Instruments | [ESQ-1 hybrid](docs/ESQ1.md) · [OPM FM](docs/FM4_OPM.md) · [OPZ FM](docs/FM4_OPZ.md) · [CZ](docs/CZ_8STAGE.md) · [K2000 VAST](docs/K2000_VAST.md) · [Droid](docs/DROID_PORTS.md) · [Jungle sampler](docs/JUNGLE_SAMPLER.md) |
+| Instruments | [ESQ-1 hybrid](docs/ESQ1.md) · [OPM FM](docs/FM4_OPM.md) · [OPZ FM](docs/FM4_OPZ.md) · [CZ](docs/CZ_8STAGE.md) · [CZ-5000 extension](docs/CZ5000.md) · [K2000 VAST](docs/K2000_VAST.md) · [Droid](docs/DROID_PORTS.md) · [Jungle sampler](docs/JUNGLE_SAMPLER.md) |
 | Patch Studio | [Graph and modules](docs/MODULAR_PATCH_STUDIO.md) · [Pickup looper](docs/PICKUP_LOOPER.md) · [Control lanes](docs/control-lanes.md) · [Named score controls](docs/score-controls.md) · [Performance morph](docs/PERFORMANCE_MORPH.md) |
 | Visuals | [Composition clock](docs/visual-composition.md) · [Audio-reactive shaders](docs/AUDIO_SHADER_ANALYSIS.md) · [Custom WGSL](docs/REFERENCE.md#custom-wgsl-shaders--soundlink-udp) |
 | Integration | [MIDI](docs/MIDI_OUTPUT.md) · [SoundLink UDP](docs/SOUNDLINK_UDP_V1.md) · [ByteBus LAN](docs/BYTEBUS_LAN.md) · [ByteBus Studio](docs/BYTEBUS_STUDIO.md) · [Heavy export](docs/HEAVY_PARITY.md) |
