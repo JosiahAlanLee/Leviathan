@@ -41,6 +41,10 @@ mod otis_twin;
 mod analog_drum;
 mod digital_wave;
 mod droid;
+mod droid_coupled;
+pub mod droid_graph;
+mod droid_math;
+mod droid_spectrum;
 mod fm_perc;
 mod ensemble;
 mod bass;
@@ -94,7 +98,7 @@ pub use spec::{
     DEFAULT_LANE_PATCHES, MACHINE_SPECS,
 };
 
-pub const MACHINE_COUNT: usize = 28;
+pub const MACHINE_COUNT: usize = 32;
 pub const ALL_LANES_AUDIBLE: u8 = leviathan_core::LANE_MASK;
 const NOTE_RELEASE_SECONDS: f32 = 0.004;
 
@@ -198,6 +202,10 @@ pub enum MachineKind {
     DroidFm = 25,
     DroidInharmonic = 26,
     DroidPhaseFeedback = 27,
+    DroidResonator = 28,
+    DroidCoupledPhase = 29,
+    DroidNeural = 30,
+    DroidRecurrent = 31,
 }
 
 impl MachineKind {
@@ -242,6 +250,10 @@ impl MachineKind {
         Self::DroidFm,
         Self::DroidInharmonic,
         Self::DroidPhaseFeedback,
+        Self::DroidResonator,
+        Self::DroidCoupledPhase,
+        Self::DroidNeural,
+        Self::DroidRecurrent,
     ];
 
     pub const fn from_id(id: usize) -> Self {
@@ -280,7 +292,21 @@ impl MachineKind {
                 | Self::DroidFm
                 | Self::DroidInharmonic
                 | Self::DroidPhaseFeedback
+                | Self::DroidResonator
+                | Self::DroidCoupledPhase
+                | Self::DroidNeural
+                | Self::DroidRecurrent
         )
+    }
+
+    const fn droid_source(self) -> Option<droid_graph::Source> {
+        match self {
+            Self::DroidResonator => Some(droid_graph::Source::Resonator),
+            Self::DroidCoupledPhase => Some(droid_graph::Source::CoupledPhase),
+            Self::DroidNeural => Some(droid_graph::Source::Neural),
+            Self::DroidRecurrent => Some(droid_graph::Source::Recurrent),
+            _ => None,
+        }
     }
 
     pub const fn is_step_lock_valid(id: i16) -> bool {
@@ -733,6 +759,7 @@ struct VoiceState {
     bass: bass::Voice,
     sid: sid::Voice,
     droid: droid::Voice,
+    droid_graph: droid_graph::Voice,
     active_machine: Option<MachineKind>,
     note_pitch: f32,
     note_lock: SoundLock,
@@ -786,6 +813,7 @@ impl Default for VoiceState {
             bass: bass::Voice::default(),
             sid: sid::Voice::default(),
             droid: droid::Voice::default(),
+            droid_graph: droid_graph::Voice::default(),
             active_machine: None,
             note_pitch: 0.0,
             note_lock: SoundLock::default(),
@@ -825,6 +853,7 @@ impl VoiceState {
         self.bass = bass::Voice::default();
         self.sid = sid::Voice::default();
         self.droid = droid::Voice::default();
+        self.droid_graph = droid_graph::Voice::default();
         self.active_machine = None;
     }
 
@@ -843,6 +872,7 @@ impl VoiceState {
         release_on_gate_off: bool,
         ot2_frame: Option<u8>,
         morph: MorphInput<'_>,
+        droid_part: Option<&droid_graph::Part>,
     ) -> f32 {
         let (control_trigger, control_reset) = if cv.controls.is_empty() {
             (false, false)
@@ -992,6 +1022,12 @@ impl VoiceState {
                 }
                 MachineKind::DroidPhaseFeedback => {
                     self.droid.step(droid::Mode::PhaseFeedback, hz, sample_rate, gate, trigger, &params)
+                }
+                MachineKind::DroidResonator | MachineKind::DroidCoupledPhase
+                | MachineKind::DroidNeural | MachineKind::DroidRecurrent => {
+                    let Some(part) = droid_part else { return 0.0; };
+                    let params = droid_graph::Params::from_macros(active.droid_source().unwrap(), &params);
+                    self.droid_graph.step(part, hz, sample_rate, gate, trigger, params, 0.0, 0.0)
                 }
                 _ => 0.0,
             };
@@ -1180,6 +1216,7 @@ impl VoiceState {
         kit_slots: &[otis_kit::Slot; otis_kit::SLOTS],
         kit_lane: otis_kit::Lane,
         morph: MorphInput<'_>,
+        droid_part: Option<&droid_graph::Part>,
     ) -> [f32; 2] {
         let input = routing.inputs[lane];
         let gate = cv.gate_v[lane] > 2.5;
@@ -1229,6 +1266,7 @@ impl VoiceState {
                 release_on_gate_off,
                 ot2_frame,
                 morph,
+                droid_part,
             ); 2];
         }
         let sampled = matches!(
@@ -1260,6 +1298,7 @@ impl VoiceState {
                 release_on_gate_off,
                 ot2_frame,
                 morph,
+                droid_part,
             ); 2];
         }
 
@@ -1368,6 +1407,9 @@ impl VoiceState {
 #[derive(Default)]
 pub struct ReleaseTails {
     voices: [VoiceState; NUM_LANES],
+    // Used only when a retired graph voice belongs to a different engine.
+    // Tails of the current graph engine borrow the live lane part instead.
+    droid_parts: [droid_graph::Part; NUM_LANES],
     cv: CvFrame,
     primary_cv: CvFrame,
     // One held control context per retired voice; keep this optional memory
@@ -1395,6 +1437,7 @@ pub struct SynthRack {
     mix_taps: Option<MixTaps>,
     sample_rate: f32,
     voices: [VoiceState; NUM_LANES],
+    droid_parts: [droid_graph::Part; NUM_LANES],
     audible_mask: u8,
     channels: [LaneChannel; NUM_LANES],
     lane_slew: f32,
@@ -1458,6 +1501,7 @@ impl SynthRack {
         Self {
             sample_rate,
             voices: Self::fresh_voices(ALL_LANES_AUDIBLE, DEFAULT_LANE_CHANNELS),
+            droid_parts: Default::default(),
             audible_mask: ALL_LANES_AUDIBLE,
             channels: DEFAULT_LANE_CHANNELS,
             lane_slew: 1.0 / (1.0 + sample_rate * 0.004),
@@ -1511,6 +1555,7 @@ impl SynthRack {
             let clean = patch.sanitized();
             if self.lane_patches[lane].machine != clean.machine {
                 self.voices[lane].reset_synthesis();
+                self.droid_parts[lane] = droid_graph::Part::default();
             }
             self.lane_patches[lane] = clean;
         }
@@ -1556,6 +1601,7 @@ impl SynthRack {
         self.lane_drive = Default::default();
         let configs = self.voices.each_ref().map(|v| (v.cz_chip_voice.tone(),v.cz_chip_voice.opm_patch(),v.jungle,v.opz_patch,v.perc_mode));
         self.voices = Self::fresh_voices(self.audible_mask, self.channels);
+        self.droid_parts = Default::default();
         for (voice,(tone,opm,jungle,opz,perc_mode)) in self.voices.iter_mut().zip(configs) {
             voice.jungle = jungle;
             voice.opz_patch = opz;
@@ -1627,6 +1673,7 @@ impl SynthRack {
         for (lane, voice) in self.voices.iter_mut().enumerate() {
             if self.routing.inputs[lane] != routing.inputs[lane] {
                 voice.reset_synthesis();
+                self.droid_parts[lane] = droid_graph::Part::default();
                 self.kit_voices[lane] = otis_kit::Voice::default();
                 self.spill_epoch = self.spill_epoch.wrapping_add(1);
                 self.splice_epochs[lane] = self.splice_epochs[lane].wrapping_add(1);
@@ -2202,6 +2249,7 @@ impl SynthRack {
                 let (trigger, reset) = control::voice_actions(lane, &patched_cv.controls);
                 if reset {
                     self.voices[lane].reset_synthesis();
+                    self.droid_parts[lane] = droid_graph::Part::default();
                     self.kit_voices[lane] = otis_kit::Voice::default();
                     if let Some(storage) = tails.as_deref_mut() { storage.mask &= !(1 << lane); }
                 }
@@ -2237,6 +2285,7 @@ impl SynthRack {
                     tail.mask &= !bit;
                     if v.active_machine.is_some_and(|machine| machine != MachineKind::OtisKit) {
                         tail.voices[lane].clone_from(v);
+                        tail.droid_parts[lane].clone_from(&self.droid_parts[lane]);
                         tail.cv.pitch_v[lane] = tail.primary_cv.pitch_v[lane];
                         tail.cv.locks[lane] = tail.primary_cv.locks[lane];
                         tail.controls[lane] = tail.primary_controls[lane];
@@ -2250,11 +2299,13 @@ impl SynthRack {
                             MachineKind::DroidFoldedPhase | MachineKind::DroidFm
                                 | MachineKind::DroidInharmonic | MachineKind::DroidPhaseFeedback
                         )).map(|machine| (machine, v.droid.fresh_note()));
+                        let graph_machine = v.active_machine.filter(|machine| machine.droid_source().is_some());
                         v.reset_synthesis();
                         if let Some((machine, voice)) = droid {
                             v.active_machine = Some(machine);
                             v.droid = voice;
                         }
+                        if let Some(machine) = graph_machine { v.active_machine = Some(machine); }
                         v.prev_gate = false;
                     }
                 }
@@ -2289,6 +2340,27 @@ impl SynthRack {
                 None
             };
             let patch_ref = morph_patch.as_ref().unwrap_or(&self.lane_patches[lane]);
+            let machine = if gate {
+                MachineKind::from_patch_and_lock(patch_ref, &cv_for_lanes.locks[lane])
+            } else { v.active_machine.unwrap_or(patch_ref.machine) };
+            // A part has one control/spectrum clock even with an overlapping
+            // release tail. Ordinary note retirement must not reset it.
+            if gate && v.active_machine.is_some() && v.active_machine != Some(machine) {
+                self.droid_parts[lane] = droid_graph::Part::default();
+            }
+            if let Some(source) = machine.droid_source() {
+                let raw_lock = if gate { &cv_for_lanes.locks[lane] } else { &v.note_lock };
+                let values = voice::controls(patch_ref.resolve_lock(raw_lock).values, &machine.spec().params);
+                let parameters = droid_graph::Params::from_macros(source, &values);
+                let tail_sounding = tail.as_deref().is_some_and(|tail| tail.mask & bit != 0
+                    && tail.voices[lane].active_machine == Some(machine)
+                    && tail.voices[lane].droid_graph.active());
+                let sounding = if attack || (gate && v.active_machine != Some(machine)) {
+                    cv_for_lanes.velocity_v[lane].is_finite() && cv_for_lanes.velocity_v[lane] > 0.0
+                } else { v.droid_graph.active() };
+                self.droid_parts[lane].advance(parameters, self.sample_rate, sounding || tail_sounding);
+            }
+            let droid_part = machine.droid_source().map(|_| &self.droid_parts[lane]);
             let native_morph = lane_morph.filter(|(bank, _)| bank.affects_native_voice(lane as u8));
             let mut voice = v.render_capture(
                 cv_for_lanes,
@@ -2307,6 +2379,7 @@ impl SynthRack {
                 &self.kit_slots,
                 self.kit_lanes[lane],
                 native_morph,
+                droid_part,
             );
             if v.active_machine == Some(MachineKind::OtisKit) {
                 kit_sum[0] += voice[0];
@@ -2315,11 +2388,34 @@ impl SynthRack {
             if let Some(tail) = tail.filter(|tail| tail.mask & bit != 0) {
                 let mut tail_cv = tail.cv;
                 tail_cv.controls = tail.controls[lane];
-                let value = tail.voices[lane].render(
-                    &tail_cv, lane, &self.lane_patches[lane], self.sample_rate, &self.sample_bank,
-                    samples.extended_sampler, samples.sampler_window, lane_bus, self.voice_calibration,
-                    self.note_release_lanes & bit != 0, None, native_morph,
-                );
+                let tail_machine = tail.voices[lane].active_machine;
+                let value = if tail_machine.and_then(MachineKind::droid_source).is_some() {
+                    // Retain this note's shaper, filter and envelope settings.
+                    // Its X/Y/Z/W and spectrum remain shared while the lane is
+                    // the same engine; a changed engine gets the saved part.
+                    let retired = &mut tail.voices[lane];
+                    let parameters = retired.droid_graph.parameters();
+                    let part = if tail_machine == Some(machine) {
+                        let shared = droid_part.unwrap();
+                        // Keep a current snapshot for a later engine change
+                        // without a note edge, or an explicit lane assignment.
+                        // Copying never advances its shared control clock.
+                        tail.droid_parts[lane].clone_from(shared);
+                        shared
+                    }
+                    else {
+                        tail.droid_parts[lane].advance(parameters, self.sample_rate, retired.droid_graph.active());
+                        &tail.droid_parts[lane]
+                    };
+                    retired.droid_graph.step(part, voice::pitch_hz(retired.note_pitch), self.sample_rate,
+                        false, None, parameters, 0.0, 0.0)
+                } else {
+                    tail.voices[lane].render(
+                        &tail_cv, lane, &self.lane_patches[lane], self.sample_rate, &self.sample_bank,
+                        samples.extended_sampler, samples.sampler_window, lane_bus, self.voice_calibration,
+                        self.note_release_lanes & bit != 0, None, native_morph, None,
+                    )
+                };
                 voice = voice.map(|sample| sample + value);
             }
             if let Some(sweep) = self.sweeps[lane] {
@@ -3317,6 +3413,10 @@ mod tests {
             (MachineKind::DroidFm, 25, "droid_fm", "DFM2"),
             (MachineKind::DroidInharmonic, 26, "droid_inharm", "DINH"),
             (MachineKind::DroidPhaseFeedback, 27, "droid_feedback", "DPFB"),
+            (MachineKind::DroidResonator, 28, "droid_resonator", "DRES"),
+            (MachineKind::DroidCoupledPhase, 29, "droid_coupled", "DCPH"),
+            (MachineKind::DroidNeural, 30, "droid_neural", "DNEU"),
+            (MachineKind::DroidRecurrent, 31, "droid_recurrent", "DREC"),
         ] {
             assert_eq!((kind.spec().id, kind.slug(), kind.short_name()), (id, slug, badge));
         }
@@ -3651,6 +3751,151 @@ mod tests {
                 rack.render_session(&cv, &inputs, None);
                 for lane in 0..2 { assert_eq!(rack.voices[lane].droid.xy(), [0.8, 0.2]); }
                 assert_eq!(tails.borrow().mask & 1, 0);
+            }
+        }).unwrap().join().unwrap();
+    }
+
+    #[test]
+    fn droid_graph_spillover_shares_one_part_clock_and_preserves_retired_settings() {
+        use leviathan_core::control::{ControlAction, ControlTarget, ControlValue};
+        std::thread::Builder::new().stack_size(4 * 1024 * 1024).spawn(|| {
+            let machines = [MachineKind::DroidResonator, MachineKind::DroidCoupledPhase,
+                MachineKind::DroidNeural, MachineKind::DroidRecurrent];
+            for (index, machine) in machines.into_iter().enumerate() {
+                let tails = core::cell::RefCell::new(ReleaseTails::default());
+                let inputs = CaptureSamples { release_tails: Some(&tails), ..Default::default() };
+                let mut rack = SynthRack::new(48_000.0);
+                let mut patch = LanePatch::for_machine(machine);
+                patch.params[4] = 1.0;
+                for lane in 0..2 { rack.set_lane_patch(lane, patch); }
+                rack.set_release_spillover(1);
+                let mut cv = CvFrame::default();
+                for lane in 0..2 { cv.gate_v[lane] = 10.0; cv.velocity_v[lane] = 10.0; }
+                for frame in 0..2048 {
+                    cv.retrigger_mask = if frame == 513 || frame == 1027 { 3 } else { 0 };
+                    if frame >= 513 {
+                        for lane in 0..2 {
+                            cv.controls.values[lane] = ControlValue {
+                                target: ControlTarget::Voice { lane: lane as u8, parameter: control::VOICE_MACRO_BASE },
+                                base_mix: 0.0, offset: 0.9, ..Default::default()
+                            };
+                        }
+                    }
+                    rack.render_session(&cv, &inputs, None);
+                    assert_eq!(rack.droid_parts[0].clock(), frame + 1);
+                    assert_eq!(rack.droid_parts[0].clock(), rack.droid_parts[1].clock());
+                    assert_eq!(rack.droid_parts[0].controls(), rack.droid_parts[1].controls());
+                    assert_eq!(rack.droid_parts[0].spectrum_sample(0.173, 0.01),
+                        rack.droid_parts[1].spectrum_sample(0.173, 0.01));
+                    if frame == 513 {
+                        assert!(rack.droid_parts[0].controls()[0] < 0.3);
+                        assert_eq!(tails.borrow().mask & 1, 1);
+                    }
+                }
+                // A different machine gets a fresh live part; the retired note
+                // continues its old source, shared clock and last parameters.
+                cv.controls = Default::default();
+                let next = machines[(index + 1) % machines.len()];
+                cv.locks[0].machine = next as i16;
+                cv.locks[0].mask = 1;
+                cv.locks[0].values[0] = 0.65;
+                cv.retrigger_mask = 1;
+                rack.render_session(&cv, &inputs, None);
+                assert_eq!(rack.voices[0].active_machine, Some(next));
+                assert_eq!(rack.droid_parts[0].clock(), 1);
+                assert_eq!(rack.droid_parts[0].controls()[0], 0.65);
+                {
+                    let saved = tails.borrow();
+                    assert_eq!(saved.voices[0].active_machine, Some(machine));
+                    assert_eq!(saved.droid_parts[0].clock(), 2049);
+                    assert_eq!(saved.voices[0].droid_graph.parameters().shaper, droid_graph::Shaper::Saturate);
+                    assert_eq!(saved.voices[0].droid_graph.parameters().xyzw[0], 0.9);
+                }
+                // One lane Reset clears both live and retired graph state.
+                cv.gate_v[0] = 0.0;
+                cv.retrigger_mask = 0;
+                cv.controls.values[0] = ControlValue {
+                    target: ControlTarget::Voice { lane: 0, parameter: 0 },
+                    action: ControlAction::Reset, ..Default::default()
+                };
+                rack.render_session(&cv, &inputs, None);
+                assert!(!rack.voices[0].droid_graph.active());
+                assert_eq!(tails.borrow().mask & 1, 0);
+                assert_eq!(rack.droid_parts[1].clock(), 2050);
+                rack.reset_voices();
+                assert_eq!(rack.droid_parts[0].clock(), 0);
+                assert_eq!(rack.droid_parts[1].clock(), 0);
+            }
+        }).unwrap().join().unwrap();
+    }
+
+    #[test]
+    fn droid_graph_tail_does_not_rewind_when_engine_changes_without_a_gate_edge() {
+        std::thread::Builder::new().stack_size(4 * 1024 * 1024).spawn(|| {
+            let tails = core::cell::RefCell::new(ReleaseTails::default());
+            let inputs = CaptureSamples { release_tails: Some(&tails), ..Default::default() };
+            let mut rack = SynthRack::new(48_000.0);
+            rack.set_lane_patch(0, LanePatch::for_machine(MachineKind::DroidRecurrent));
+            rack.set_release_spillover(1);
+            let mut cv = CvFrame::default();
+            cv.gate_v[0] = 10.0;
+            cv.velocity_v[0] = 10.0;
+            for frame in 0..1024 {
+                cv.retrigger_mask = if frame == 256 { 1 } else { 0 };
+                if frame >= 512 { cv.locks[0].mask = 1; cv.locks[0].values[0] = 0.9; }
+                rack.render_session(&cv, &inputs, None);
+            }
+            let mut expected = rack.droid_parts[0].clone();
+            let retained_params = tails.borrow().voices[0].droid_graph.parameters();
+            expected.advance(retained_params, 48_000.0, true);
+            cv.locks[0].machine = MachineKind::AcidLead as i16;
+            rack.render_session(&cv, &inputs, None);
+            let saved = tails.borrow();
+            assert_eq!(saved.voices[0].active_machine, Some(MachineKind::DroidRecurrent));
+            assert_eq!(saved.droid_parts[0].clock(), 1025);
+            assert_eq!(saved.droid_parts[0].controls(), expected.controls());
+            assert_eq!(saved.droid_parts[0].spectrum_sample(0.173, 0.01), expected.spectrum_sample(0.173, 0.01));
+        }).unwrap().join().unwrap();
+    }
+
+    #[test]
+    fn droid_graph_macro_morph_and_step_locks_match_authored_parameters() {
+        use leviathan_core::control::{ControlTarget, ControlValue};
+        use leviathan_core::morph::{MorphBank, MorphEntry};
+        use leviathan_core::morph_compiled::CompiledMorph;
+        std::thread::Builder::new().stack_size(4 * 1024 * 1024).spawn(|| {
+            for machine in [MachineKind::DroidResonator, MachineKind::DroidCoupledPhase,
+                MachineKind::DroidNeural, MachineKind::DroidRecurrent] {
+                let mut rack = SynthRack::new(48_000.0);
+                let patch = LanePatch::for_machine(machine);
+                rack.set_lane_patch(0, patch);
+                rack.set_lane_patch(1, patch);
+                let mut cv = CvFrame::default();
+                for lane in 0..2 { cv.gate_v[lane] = 10.0; cv.velocity_v[lane] = 8.0; }
+                let target = ControlTarget::Voice { lane: 0, parameter: control::VOICE_MACRO_BASE };
+                let mut bank = MorphBank { active_a: 0, active_b: 1, ..Default::default() };
+                bank.snapshots[1].entries[0] = MorphEntry { target, value: 0.8, depth: 1.0 };
+                let morph = CompiledMorph::new(&bank);
+                for frame in 0..1536 {
+                    let amount = (frame.min(1024) as f32) / 1024.0;
+                    cv.controls.values[0] = ControlValue { target, base_mix: 0.0, offset: 0.4, ..Default::default() };
+                    let mut authored = patch;
+                    authored.params[0] = control::resolve_scalar(patch.params[0], target, &cv.controls, Some(&morph), amount);
+                    rack.set_lane_patch(1, authored);
+                    // A masked note lock owns the destination over both sources.
+                    if frame == 512 || frame == 1024 {
+                        cv.retrigger_mask = 3;
+                        for lane in 0..2 {
+                            cv.locks[lane].mask = if frame == 512 { 1 } else { 0 };
+                            cv.locks[lane].values[0] = 0.2;
+                        }
+                    } else { cv.retrigger_mask = 0; }
+                    rack.render_session_with_morph(&cv, &CaptureSamples::default(), None, Some((&morph, amount)));
+                    assert_eq!(rack.droid_parts[0].controls(), rack.droid_parts[1].controls(), "{machine:?}, {frame}");
+                    assert_eq!(rack.droid_parts[0].spectrum_sample(0.173, 0.01),
+                        rack.droid_parts[1].spectrum_sample(0.173, 0.01));
+                    assert_eq!(rack.voices[0].droid_graph.parameters(), rack.voices[1].droid_graph.parameters());
+                }
             }
         }).unwrap().join().unwrap();
     }
@@ -4003,7 +4248,7 @@ mod tests {
 
 
     fn raw_control_voice(voice: &mut VoiceState, patch: &LanePatch, cv: &CvFrame, bank: &SampleBank) -> f32 {
-        voice.render(cv, 0, patch, 48_000.0, bank, None, sampler::SamplerWindow::Off, None, false, false, None, None)
+        voice.render(cv, 0, patch, 48_000.0, bank, None, sampler::SamplerWindow::Off, None, false, false, None, None, None)
     }
 
     #[test]
@@ -4350,7 +4595,7 @@ mod tests {
                 let expected = raw_control_voice(&mut controlled, &patch, &score, &memory);
                 let actual = morphed.render(&cv, 0, &patch, 48_000.0, &memory, None,
                     sampler::SamplerWindow::Off, None, false, false, None,
-                    Some((&plan, if active { 1.0 } else { 0.0 })));
+                    Some((&plan, if active { 1.0 } else { 0.0 })), None);
                 assert_eq!(actual, expected, "backend {backend} frame {frame}");
                 energy += actual * actual;
             }

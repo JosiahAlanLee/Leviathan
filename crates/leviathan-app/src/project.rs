@@ -2225,12 +2225,16 @@ mod tests {
             MachineKind::DroidFm,
             MachineKind::DroidInharmonic,
             MachineKind::DroidPhaseFeedback,
+            MachineKind::DroidResonator,
+            MachineKind::DroidCoupledPhase,
+            MachineKind::DroidNeural,
+            MachineKind::DroidRecurrent,
         ];
         let mut patches = default_lane_patches();
         let mut pattern = Pattern::default();
         for (lane, engine) in engines.into_iter().enumerate() {
             patches[lane] = LanePatch::for_machine(engine);
-            patches[lane].params[0] = 0.1 + lane as f32 * 0.2;
+            patches[lane].params[0] = 0.1 + lane as f32 * 0.1;
             patches[lane].params[3] = 0.65;
             pattern.lanes[lane][0].lock.machine = engines[(lane + 1) % engines.len()] as i16;
             pattern.lanes[lane][0].lock.mask = (1 << 1) | (1 << 5);

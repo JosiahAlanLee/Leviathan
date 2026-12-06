@@ -3,8 +3,9 @@
 This series brings the author's C++ Droid instruments into the Rust tracker.
 The source reference is
 [`Leviathan_Droid` at `455a9a3`](https://github.com/JosiahAlanLee/Leviathan_Droid/tree/455a9a300db925c5640ad34080f2a59b0a8a6970).
-The first stage adds four compact lane instruments. It does not replace any
-existing Rust instrument or change its rendering.
+Stage 1 adds four classic lane instruments. Stage 2 adds four dynamic sources
+as lane instruments and a reusable Patch Studio graph synth. The existing
+Rust instruments keep their own implementations and rendering.
 
 ## Stage 1: four classic voices
 
@@ -45,7 +46,7 @@ Attack and release are exponential time constants, not times to reach exact
 full scale or silence. With the default release, the internal envelope is
 retired below 0.0001. Macro tooltips show the corresponding physical values.
 
-## Preserved behavior and host differences
+### Stage 1 behavior and host differences
 
 The oscillator equations, f32 phase accumulation, first-sample phase advance,
 continuous modulation ratios, amplitude weights and increment caps come from
@@ -88,7 +89,7 @@ Consequently a full Droid stereo render is not a sample-parity reference for
 the Rust mix. This change adds no pan offsets and changes no existing mix or
 stereo-width settings.
 
-## Reference verification
+### Stage 1 reference verification
 
 `tools/generate_droid_reference.py` compiles the pinned C++ implementation with
 a temporary observer inserted immediately after its existing oscillator
@@ -137,7 +138,7 @@ also records every native header's hash, compiler/flags, envelope checkpoints
 and the unmodified/instrumented comparison. C++ is only needed to regenerate
 reference data; building and running Leviathan remain Rust-only.
 
-### Local validation
+#### Historical stage 1 validation
 
 The stage-1 change passed these repository gates on Linux with Rust 1.100.1,
 with no compiler warnings:
@@ -160,18 +161,304 @@ interaction, physical audio latency and listening comparisons were not tested
 in this environment. Cross-platform builds are delegated to the repository's
 Linux/macOS/Windows CI.
 
+## Stage 2: dynamic sources and the programmable graph
+
+The second stage adds Resonator lattice, Coupled phase, Neural spectrum and
+Recurrent spectrum. Each lane instrument and the **Leviathan Droid Graph Synth**
+node use the same Rust source, shaper, DC blocker, state-variable filter and
+envelope implementation. The implementation is split between
+`droid_coupled.rs`, `droid_spectrum.rs`, `droid_graph.rs` and `droid_math.rs` in
+`crates/leviathan-dsp/src`.
+
+### Tracker instruments and macros
+
+Choose one of these instruments in **Lane Patch**. Their eight macros support
+per-step SoundLocks, named lane controls and morphs. Machine locks, project
+saving, native WAV export and stem names retain the registered IDs and slugs.
+
+| Instrument | Badge / stable ID | Saved slug | P6 | P7 |
+| --- | --- | --- | --- | --- |
+| Droid Resonator Lattice | DRES / 28 | `droid_resonator` | Attack, default 0.1 | Release, default 0.2 |
+| Droid Coupled Phase | DCPH / 29 | `droid_coupled` | Attack, default 0.1 | Release, default 0.2 |
+| Droid Neural Spectrum | DNEU / 30 | `droid_neural` | Neural mix, default 1 | Release, default 0.2 |
+| Droid Recurrent Spectrum | DREC / 31 | `droid_recurrent` | Neural mix, default 1 | Recurrent depth, default `96/127` |
+
+The first six slots are shared by these four instruments. This is a separate
+macro layout from the stage 1 voices above.
+
+| Slot | Control | Meaning | Default |
+| --- | --- | --- | --- |
+| P0 | X | Source control and filter cutoff | `32/127` |
+| P1 | Y | Source control where applicable, and shaper drive | `45/127` |
+| P2 | Z | Source control and auxiliary oscillator ratio | `64/127` |
+| P3 | W | Source control and filter resonance | `64/127` |
+| P4 | Shaper | Bypass, Sine fold, Ring or Saturate | 0, Bypass |
+| P5 | Filter | Bypass, Low pass, Band pass or High pass | 0, Bypass |
+
+Shaper and Filter select the nearest of normalized values `0`, `1/3`, `2/3`
+and `1`. An Attack macro maps to `1 + 300*p*p` milliseconds; Release maps to
+`5 + 2000*p*p` milliseconds. These are exponential time constants. Neural
+Spectrum keeps a 4 ms attack; Recurrent Spectrum keeps a 4 ms attack and 85 ms
+release. All four compact instruments use a voice Level of 0.7, with the lane
+mixer supplying the usual level and pan controls. The graph node exposes
+Attack, Release and Level independently for every source.
+
+Neural mix crossfades the source's `0.65*sin(phase)` fallback into its learned
+harmonic spectrum. Recurrent depth blends the four authored latent controls
+toward the recurrent model's controls before spectral decoding; zero depth
+retains the authored latent values. Neither setting is a wet/dry control for
+the shaper or filter.
+
+### Patch Studio workflow and ports
+
+In Patch Studio, open **+ Synths & Capture → Leviathan Droid Graph**, then choose
+one of the four sources. The node inspector exposes Source, Shaper, Filter,
+X/Y/Z/W, Level, Attack and Release, plus Neural mix for the two spectral sources
+and Recurrent depth for Recurrent. Connect a pitch
+source to **V/Oct**, a held gate to **Gate**, and **Audio** to the desired audio
+destination. A direct tracker LaneGate connection also carries note retriggers
+while its gate remains high.
+
+| Input port | Behavior |
+| --- | --- |
+| V/Oct | Existing host 1 V/oct pitch convention |
+| Gate | Holds the envelope at 2.5 V or higher; falling gate starts release |
+| Velocity | 0–10 V maps to 0–1; an unconnected port supplies full velocity |
+| X CV, Y CV, Z CV, W CV | Add `CV / 10` to the corresponding knob, then clamp to 0–1 before the common control slew |
+| Phase CV | ±5 V shifts the Coupled/Neural/Recurrent read phase by ±0.25 cycles; Resonator remains driven by the raw fundamental phase |
+| Amp CV | ±5 V maps to an amplitude multiplier of 0.5–1.5 |
+| Reset | Clears the note and its control/spectrum state; a held gate starts a fresh note after reset |
+
+**Audio** is normalized mono duplicated to both channels. **Envelope** is the
+voice envelope scaled to 0–10 V. These signals use the existing graph routing
+and mixer. A Composition-mode node follows the existing pause/resume policy;
+its synthesis state is frozen while the composition is paused.
+
+Graph parameters participate in named controls and morphs through the stable
+`0xA00` family. Source, Shaper and Filter round to valid enum entries after
+control/morph resolution. These overlays leave the authored node parameters
+intact; Trigger and Reset use the existing named action mechanism.
+
+| Control ID | Key | Range / interpretation |
+| --- | --- | --- |
+| `0xA00` | `droid_graph.source` | 0 Resonator, 1 Coupled phase, 2 Neural, 3 Recurrent |
+| `0xA01`–`0xA04` | `droid_graph.x`, `.y`, `.z`, `.w` | 0–1 each |
+| `0xA05` | `droid_graph.shaper` | 0 Bypass, 1 Sine fold, 2 Ring, 3 Saturate |
+| `0xA06` | `droid_graph.filter` | 0 Bypass, 1 Low pass, 2 Band pass, 3 High pass |
+| `0xA07` | `droid_graph.neural_mix` | 0–1 |
+| `0xA08` | `droid_graph.depth` | 0–1; default `96/127` |
+| `0xA09` | `droid_graph.attack` | 0.001–0.301 seconds |
+| `0xA0A` | `droid_graph.release` | 0.005–2.005 seconds |
+| `0xA0B` | `droid_graph.level` | 0–1 |
+| `0xAFF` | `droid_graph.output_gain` | Additional named output gain, 0–2 |
+
+Project serialization retains the source, shaper/filter choices, all node
+parameters and stable node identity. Heavy/Pure Data export has no model of
+these instruments or this node; its preflight rejects them before emitting a
+bundle. Native WAV export uses the Rust implementation.
+
+### Preserved source behavior
+
+**Resonator lattice** is Droid's three damped complex resonators, with ratios
+`1`, `1.41421356` and `2.71`. The fundamental wraps excite them with
+`0.35 + 0.65*X`; each resonator has the source's excitation weight. Z sets
+nearest-neighbor coupling through `0.12*Z`. The update reads the previous real
+components as one snapshot and bounds both real and imaginary state to
+−1…1. A phase-modulation jump cannot create an excitation: only the raw
+fundamental wrap does so. This source is unrelated to the ByteBus Lattice
+sequencer.
+
+Its damping remains **per sample**, `0.985 + 0.0148*W`. The decay time in
+seconds therefore becomes shorter at higher sample rates, exactly as in
+Droid. It is not converted into a sample-rate-independent release time. The
+note envelope has its separate, rate-corrected release time constant.
+
+**Coupled phase** starts its secondary oscillator at 0.25 cycles. Z sets its
+base ratio to `0.5 + 2*Z`; X sets the local phase interaction and W scales its
+influence on the read phase. Negative instantaneous increments are retained
+and wrapped in both directions. The resonator/secondary-oscillator state is
+per voice and is reset with a new note.
+
+**Neural spectrum** retains the fixed 352-weight, four-input/16-hidden-unit
+decoder and its sixteen sine/cosine coefficients for eight harmonics. Its
+coefficient normalization preserves the source's nominal 0.85 sum-of-magnitudes
+ceiling, including ordinary f32 rounding. Harmonics fade between 0.40 and 0.48 cycles per sample. **Recurrent
+spectrum** retains the fixed 36-weight, four-state recurrent control model
+before that same decoder. The port uses the pinned factory weights; custom
+weight-file loading is not included.
+
+X/Y/Z/W have the source's 12 ms exponential slew. Filter coefficients update
+every 16 samples, spectrum targets every 32 samples, and recurrent state uses
+a separate 100 Hz elapsed-time clock. The 32-sample spectrum interpolation
+advances before the voice reads it on that sample. The recurrent clock is
+driven by elapsed seconds from the spectrum clock, so callback sizes do not
+change its control rate.
+
+One lane `Part` owns the controls, filter coefficients, spectrum interpolation
+and recurrent state. The rack advances it once per sample before both the
+current voice and an overlapping release tail read it. Each voice separately
+owns phases, resonators, graph-filter state and envelope. A tail also keeps a
+snapshot of the latest shared Part; if the primary switches to another
+machine, the old tail continues from that last snapshot with its saved
+parameters. Ordinary note retirement and same-machine retriggers do not
+restart the shared spectrum clocks. Each graph node owns its own Part and
+voice.
+
+### Shaper, DC removal and filter
+
+The processing order is **source → shaper → DC removal → state-variable
+filter → selected tap → envelope/velocity/level**. The auxiliary sine advances
+before source evaluation, with a ratio of `1 + 3*Z` and a 0.45-cycle increment
+cap. The fundamental keeps the source's 0.20-cycle cap; each lattice resonator
+also caps its ratio-scaled increment at 0.45. These caps can change high-note
+ratios. No new oversampling is added, and nonlinear settings can alias.
+
+| Shaper | Source mapping, with input s and auxiliary sine a |
+| --- | --- |
+| Bypass | `s` |
+| Sine fold | `sin(2*pi*s*(0.25 + 1.75*Y))` |
+| Ring | `s + (s*a - s)*Y` |
+| Saturate | `tanh(s*(1 + 12*Y))` |
+
+The DC blocker uses the source's 12 Hz coefficient. The state-variable filter
+runs continuously even when its output selector is Bypass. Cutoff is
+`30*600^X` Hz, capped at 0.40 times the sample rate, with damping coefficient
+`k = 2 - 1.7*W`. Low-pass, band-pass and high-pass taps retain their `tanh`
+output shaping. **Filter Bypass returns the DC-cleaned signal**; it does not
+skip the DC blocker or discard the filter's state.
+
+### Host differences and gain
+
+A newly assigned lane or node initializes the smoothed controls to its stored
+patch values. Droid continuously slews its part controls while silent. Later
+parameter changes and note replacements retain the shared control history.
+The tracker uses its existing primary/release-tail allocation rather than
+Droid's eight voices per part.
+
+Occupied-voice retriggers use the same bounded convex crossfade as stage 1,
+with a 3 ms exponential time constant. The original C++ adds a decaying old
+sample to the new attack; the bounded blend prevents repeated dense triggers
+from accumulating that residual. A separately retained spillover voice uses
+the existing tail path. The Rust graph additionally flushes DC state below
+`1e-20`; Droid flushes only the state-variable filter's low and band states.
+Inaudibly small control differences and crossfade weights also stop before
+the subnormal range.
+
+The sources return normalized mono audio with envelope, velocity and Level.
+Droid's fixed 0.10 part-mix trim and `0.8*tanh` stereo master are not duplicated
+inside these voices. Leviathan's established lane gain, pan, inserts, sends
+and master handling remain in charge. The graph output copies the same mono
+sample to left and right; this stage does not add a stereo spread or change
+existing pan settings.
+
+This stage does not import the Droid performance-file layout, Alpha/Beta
+route matrix, four-part MIDI allocation, cross-part coupling or custom model
+loading. Patch graph CV and named controls provide the exposed modulation
+paths described above.
+
+### Stage 2 reference verification
+
+All references use the pinned author's C++ source. Three generators include
+the original headers directly; the fourth inserts observers in `synth.hpp`
+without transcribing its DSP equations.
+
+| Fixture | Coverage |
+| --- | --- |
+| `droid_coupled_455a9a3.bin` | 39 resonator/coupled-phase cases: normalized endpoints, initial/reset state, signed phase movement and two-second unexcited tails at 44.1/48/96 kHz |
+| `droid_spectrum_455a9a3.bin` | All 352 decoder and 36 recurrent weights, 89 decoder cases, nine 128-frame spectral traces, and recurrent checkpoints at 8/44.1/48/96/192 kHz |
+| `droid_graph_455a9a3.bin` | All 16 shaper/filter combinations at three rates, 256 consecutive samples each, plus four tiny-state cases; DC steps, high cutoff, resonance, ring input and silence |
+| `droid_dynamic_455a9a3.bin` | 48 complete 2,048-frame voice trajectories: four sources, three rates and four paired shaper/filter variants, with sparse recorded checkpoints |
+
+The dynamic generator first checks **bit-identical f32 stereo output** between
+unmodified and instrumented C++ builds for twelve public-event, 2,048-frame
+traces. Its reference voices start at specified direct X/Y/Z/W controls, then
+change the control target at frame 701, recurrent depth at 1109, gate at 1536
+and neural mix at 1793. Recorded values include source and graph output,
+envelope, phases, resolved controls, filter coefficients, neural mix, graph
+state and actual post-envelope voice output.
+
+Replaying all 48 full voice trajectories through the Rust wrapper produced a
+worst observed normalized output error of **7.45e-7** at the recorded
+checkpoints; every observed envelope was bit-equal. This comparison removes
+only Droid's documented 0.10 part-mix trim. It tests the shared clocks, control
+slew, source/graph order, note release and neural deactivation together. The
+isolated coupled-source tests also compare each recorded update from the C++
+state, with separate longer boundedness and per-sample decay checks.
+
+The local no-std elementary functions keep source arguments and state in f32
+and use wider intermediates for mathematical polynomial evaluation. These
+measurements establish agreement for the observed cases. They do not claim
+bit-identical nonlinear trajectories for every parameter setting, full Droid
+stereo-master parity, or a listening comparison.
+
+To regenerate all four stage 2 fixtures from the clean pinned checkout:
+
+```sh
+python3 tools/droid_coupled_reference.py \
+  --source /path/to/Leviathan_Droid \
+  --output /tmp/leviathan-droid-coupled
+cmp /tmp/leviathan-droid-coupled/droid_coupled_455a9a3.bin \
+  crates/leviathan-dsp/tests/fixtures/droid_coupled_455a9a3.bin
+
+python3 tools/generate_droid_spectrum_reference.py \
+  --source /path/to/Leviathan_Droid \
+  --output /tmp/leviathan-droid-spectrum
+cmp /tmp/leviathan-droid-spectrum/droid_spectrum_455a9a3.bin \
+  crates/leviathan-dsp/tests/fixtures/droid_spectrum_455a9a3.bin
+
+python3 tools/generate_droid_graph_reference.py \
+  --source /path/to/Leviathan_Droid \
+  --output /tmp/leviathan-droid-graph
+cmp /tmp/leviathan-droid-graph/droid_graph_455a9a3.bin \
+  crates/leviathan-dsp/tests/fixtures/droid_graph_455a9a3.bin
+
+python3 tools/generate_droid_dynamic_reference.py \
+  --source /path/to/Leviathan_Droid \
+  --output /tmp/leviathan-droid-dynamic
+cmp /tmp/leviathan-droid-dynamic/droid_dynamic_455a9a3.bin \
+  crates/leviathan-dsp/tests/fixtures/droid_dynamic_455a9a3.bin
+```
+
+Each generator checks the source commit and hashes and emits provenance
+metadata alongside its binary. The fixtures regenerated byte for byte. C++
+is required only for regeneration; building and running the Rust application
+does not require it.
+
+#### Stage 2 local validation
+
+The integrated stage 2 change passed all four repository gates on Linux with
+Rust 1.100.1, using the default development/test profiles and zero compiler
+warnings. The branch includes main through `c390076` (the merged file/CLI
+fixes), including the preceding classic Droid, probe and Drive changes.
+
+```sh
+cargo check -p leviathan-core --no-default-features
+cargo check -p leviathan-dsp --no-default-features
+cargo build --workspace --all-targets
+cargo test --workspace
+```
+
+Workspace result: **1,531 passed, 0 failed, 4 existing ignored tests**. The
+change adds 31 tests and extends existing registry, persistence, export and
+Heavy rejection tests. The four reference fixtures regenerate byte for byte.
+Tracker/graph routing, shared clocks, tail history, resets, masked controls,
+morphs, persistence and exports are covered by the integrated tests.
+
+Native desktop GUI interaction, physical audio latency and
+listening comparisons have not been verified in this environment. The UI
+instructions describe the implemented menu, inspector and port behavior.
+Cross-platform Linux/macOS/Windows and Android verification runs in the
+repository CI; the PR records those results separately.
+
 ## Remaining stages
 
 | Stage | Scope | Main integration requirement |
 | --- | --- | --- |
-| 2 | Resonator lattice, Coupled phase, Neural spectrum, Recurrent spectrum | Reuse each Rust core in tracker and patch graph; preserve source → shaper → filter behavior, shared spectrum state and separate 32-sample/100 Hz clocks |
 | 3 | Granular memory and Spectral imprint | Host-owned rolling capture buffers, explicit capture routing, causal reads, bank clear/version handling and note-pitched playback |
 | 4 | Droid ROM/Twin compatibility and complete programmable-source coverage | Compare Droid's tables, mip levels and Twin controls with existing OTIS/OT2, retaining distinct Droid behavior where necessary |
 
-Neural and recurrent sources are small learned harmonic/control models, with
-352 and 36 fixed weights respectively. Their state belongs to the Droid part,
-not each note, which must be accounted for when supporting chords and tails.
-The resonator source is unrelated to the existing ByteBus Lattice sequencer.
 Granular memory is live capture/playback, while Spectral imprint maps bins from
 a short recording window onto the played note's harmonics; neither is simply
-a rename of REWORK or Séance. Those stages remain unimplemented in this PR.
+a rename of REWORK or Séance. These stages remain unimplemented. Custom model
+import and Droid's cross-part coupling also remain outside the implemented
+ports.

@@ -358,6 +358,10 @@ pub enum PatchModule {
     AquiferSwarm {
         params: AquiferSwarmParams,
     },
+    /// Leviathan Droid graph source, shaper, filter, and held-gate envelope.
+    DroidGraph {
+        params: crate::droid_graph::Params,
+    },
     /// Synced, overdub-capable loop: records the audio on its input for a
     /// fixed number of beats, then plays and layers it. The loop buffer is
     /// caller-owned; the node keeps only the read/write heads.
@@ -559,6 +563,14 @@ impl PatchModule {
                 ..
             } => drawbars.iter().all(|&d| d <= 8) && keyclick <= 127 && range(gain, 0.1, 2.0),
             AquiferSwarm { params } => params.is_valid(),
+            DroidGraph { params } => {
+                params.xyzw.iter().all(|&value| unit(value))
+                    && unit(params.neural_mix)
+                    && unit(params.depth)
+                    && range(params.attack, 0.001, 0.301)
+                    && range(params.release, 0.005, 2.005)
+                    && unit(params.level)
+            }
             PickupLooper { feedback, beats, gain } => {
                 unit(feedback) && range(beats, 1.0, 16.0) && range(gain, 0.0, 2.0)
             }
@@ -601,6 +613,7 @@ impl PatchModule {
             Self::MurzinAns { .. } => "ANS",
             Self::K2600Kb3 { .. } => "KB3",
             Self::AquiferSwarm { .. } => "SWARM",
+            Self::DroidGraph { .. } => "DROID",
             Self::PickupLooper { .. } => "LOOP",
         }
     }
@@ -641,6 +654,7 @@ impl PatchModule {
             Self::MurzinAns { .. } => "Murzin ANS Optical Photosynth",
             Self::K2600Kb3 { .. } => "K2600 KB3 Tonewheel Organ",
             Self::AquiferSwarm { .. } => "3D Aquifer Pulsar Swarm + Probes",
+            Self::DroidGraph { .. } => "Leviathan Droid Graph Synth",
             Self::PickupLooper { .. } => "Pickup Looper",
         }
     }
@@ -844,6 +858,18 @@ impl PatchModule {
                 ("Swarm CV", SignalKind::Cv),
                 ("Field Bus", SignalKind::ByteBus),
             ],
+            Self::DroidGraph { .. } => &[
+                ("V/Oct", SignalKind::Cv),
+                ("Gate", SignalKind::Gate),
+                ("Velocity", SignalKind::Cv),
+                ("X CV", SignalKind::Cv),
+                ("Y CV", SignalKind::Cv),
+                ("Z CV", SignalKind::Cv),
+                ("W CV", SignalKind::Cv),
+                ("Phase CV", SignalKind::Cv),
+                ("Amp CV", SignalKind::Cv),
+                ("Reset", SignalKind::Gate),
+            ],
             Self::PickupLooper { .. } => &[
                 ("In", SignalKind::Audio),
                 ("Record", SignalKind::Gate),
@@ -963,6 +989,10 @@ impl PatchModule {
                 ("Probes Dry", SignalKind::Audio),
                 ("Swarm CV", SignalKind::Cv),
                 ("Octant Byte", SignalKind::ByteBus),
+            ],
+            Self::DroidGraph { .. } => &[
+                ("Audio", SignalKind::Audio),
+                ("Envelope", SignalKind::Cv),
             ],
             Self::PickupLooper { .. } => &[("Loop Out", SignalKind::Audio)],
         }
@@ -2130,6 +2160,27 @@ impl PatchGraph {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn droid_graph_validates_saved_ranges_and_exposes_ten_inputs() {
+        let params = crate::droid_graph::Params::default();
+        let module = PatchModule::DroidGraph { params };
+        assert!(module.valid_parameters());
+        assert_eq!(module.input_ports().len(), 10);
+        assert_eq!(module.input_ports()[1].1, SignalKind::Gate);
+        assert_eq!(module.input_ports()[9].1, SignalKind::Gate);
+        assert_eq!(module.output_ports(), &[("Audio", SignalKind::Audio), ("Envelope", SignalKind::Cv)]);
+        for invalid in [
+            crate::droid_graph::Params { xyzw: [f32::NAN; 4], ..params },
+            crate::droid_graph::Params { neural_mix: 1.1, ..params },
+            crate::droid_graph::Params { depth: -0.1, ..params },
+            crate::droid_graph::Params { attack: 0.0, ..params },
+            crate::droid_graph::Params { release: 3.0, ..params },
+            crate::droid_graph::Params { level: f32::INFINITY, ..params },
+        ] {
+            assert!(!PatchModule::DroidGraph { params: invalid }.valid_parameters());
+        }
+    }
     #[test]
     fn starter_graphs_validate() {
         for mut g in [

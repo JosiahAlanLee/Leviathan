@@ -480,6 +480,38 @@ pub const MACHINE_SPECS: [MachineSpec; MACHINE_COUNT] = [
         name: "Droid Phase Feedback",
         params: droid_params("Feedback", "Modulation"),
     },
+    MachineSpec {
+        kind: MachineKind::DroidResonator,
+        id: 28,
+        slug: "droid_resonator",
+        badge: "DRES",
+        name: "Droid Resonator Lattice",
+        params: droid_graph_params("Attack", 0.1, "Release", 0.2),
+    },
+    MachineSpec {
+        kind: MachineKind::DroidCoupledPhase,
+        id: 29,
+        slug: "droid_coupled",
+        badge: "DCPH",
+        name: "Droid Coupled Phase",
+        params: droid_graph_params("Attack", 0.1, "Release", 0.2),
+    },
+    MachineSpec {
+        kind: MachineKind::DroidNeural,
+        id: 30,
+        slug: "droid_neural",
+        badge: "DNEU",
+        name: "Droid Neural Spectrum",
+        params: droid_graph_params("Mix", 1.0, "Release", 0.2),
+    },
+    MachineSpec {
+        kind: MachineKind::DroidRecurrent,
+        id: 31,
+        slug: "droid_recurrent",
+        badge: "DREC",
+        name: "Droid Recurrent Spectrum",
+        params: droid_graph_params("Mix", 1.0, "Depth", 96.0 / 127.0),
+    },
 ];
 
 const fn droid_params(x_name: &'static str, y_name: &'static str) -> [ParamSpec; SOUND_PARAMS] {
@@ -492,6 +524,24 @@ const fn droid_params(x_name: &'static str, y_name: &'static str) -> [ParamSpec;
         ParamSpec::new("Phase Mod", 0.5),
         ParamSpec::new("Amp Mod", 0.5),
         ParamSpec::new("Level", 0.7),
+    ]
+}
+
+const fn droid_graph_params(
+    p6_name: &'static str,
+    p6_default: f32,
+    p7_name: &'static str,
+    p7_default: f32,
+) -> [ParamSpec; SOUND_PARAMS] {
+    [
+        ParamSpec::new("X", 32.0 / 127.0),
+        ParamSpec::new("Y", 45.0 / 127.0),
+        ParamSpec::new("Z", 64.0 / 127.0),
+        ParamSpec::new("W", 64.0 / 127.0),
+        ParamSpec::new("Shaper", 0.0),
+        ParamSpec::new("Filter", 0.0),
+        ParamSpec::new(p6_name, p6_default),
+        ParamSpec::new(p7_name, p7_default),
     ]
 }
 

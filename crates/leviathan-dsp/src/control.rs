@@ -2,8 +2,9 @@
 //! Stable, typed native parameter addresses and allocation-free runtime overlays.
 //!
 //! IDs are a project-format contract. Never renumber or recycle one. Saved editor
-//! settings remain the base; a ControlFrame is an ephemeral affine overlay. Enum,
-//! topology, sample import and buffer-rebuilding controls deliberately have no ID.
+//! settings remain the base; a ControlFrame is an ephemeral affine overlay.
+//! Registered enum controls quantize after score and morph overlays. Topology,
+//! sample import and buffer-rebuilding controls deliberately have no ID.
 use leviathan_core::control::{ControlAction, ControlFrame, ControlTarget, ControlValue};
 use leviathan_core::morph_compiled::{MorphInput, MorphLookup};
 #[cfg(test)]
@@ -192,6 +193,19 @@ pub const PARAMETERS: &[ParameterDescriptor] = &[
     ParameterDescriptor { id: 0x901, key: "pickup_looper.beats", name: "Loop length", unit: "beats", min: 1.0, max: 16.0, default: 4.0, update: ParameterUpdate::Continuous },
     ParameterDescriptor { id: 0x902, key: "pickup_looper.gain", name: "Loop gain", unit: "x", min: 0.0, max: 2.0, default: 1.0, update: ParameterUpdate::Continuous },
     ParameterDescriptor { id: 0x9FF, key: "pickup_looper.output_gain", name: "Output gain", unit: "x", min: 0.0, max: 2.0, default: 1.0, update: ParameterUpdate::Continuous },
+    ParameterDescriptor { id: 0xA00, key: "droid_graph.source", name: "Droid source", unit: "", min: 0.0, max: 3.0, default: 0.0, update: ParameterUpdate::Continuous },
+    ParameterDescriptor { id: 0xA01, key: "droid_graph.x", name: "Droid X", unit: "", min: 0.0, max: 1.0, default: 32.0 / 127.0, update: ParameterUpdate::Continuous },
+    ParameterDescriptor { id: 0xA02, key: "droid_graph.y", name: "Droid Y", unit: "", min: 0.0, max: 1.0, default: 45.0 / 127.0, update: ParameterUpdate::Continuous },
+    ParameterDescriptor { id: 0xA03, key: "droid_graph.z", name: "Droid Z", unit: "", min: 0.0, max: 1.0, default: 64.0 / 127.0, update: ParameterUpdate::Continuous },
+    ParameterDescriptor { id: 0xA04, key: "droid_graph.w", name: "Droid W", unit: "", min: 0.0, max: 1.0, default: 64.0 / 127.0, update: ParameterUpdate::Continuous },
+    ParameterDescriptor { id: 0xA05, key: "droid_graph.shaper", name: "Droid shaper", unit: "", min: 0.0, max: 3.0, default: 0.0, update: ParameterUpdate::Continuous },
+    ParameterDescriptor { id: 0xA06, key: "droid_graph.filter", name: "Droid filter", unit: "", min: 0.0, max: 3.0, default: 0.0, update: ParameterUpdate::Continuous },
+    ParameterDescriptor { id: 0xA07, key: "droid_graph.neural_mix", name: "Droid neural mix", unit: "", min: 0.0, max: 1.0, default: 1.0, update: ParameterUpdate::Continuous },
+    ParameterDescriptor { id: 0xA08, key: "droid_graph.depth", name: "Recurrent depth", unit: "", min: 0.0, max: 1.0, default: 96.0 / 127.0, update: ParameterUpdate::Continuous },
+    ParameterDescriptor { id: 0xA09, key: "droid_graph.attack", name: "Droid attack", unit: "s", min: 0.001, max: 0.301, default: 0.004, update: ParameterUpdate::Continuous },
+    ParameterDescriptor { id: 0xA0A, key: "droid_graph.release", name: "Droid release", unit: "s", min: 0.005, max: 2.005, default: 0.085, update: ParameterUpdate::Continuous },
+    ParameterDescriptor { id: 0xA0B, key: "droid_graph.level", name: "Droid level", unit: "", min: 0.0, max: 1.0, default: 0.7, update: ParameterUpdate::Continuous },
+    ParameterDescriptor { id: 0xAFF, key: "droid_graph.output_gain", name: "Output gain", unit: "x", min: 0.0, max: 2.0, default: 1.0, update: ParameterUpdate::Continuous },
 ];
 
 /// Compact voice macro IDs (`0x001..=0x008` -> `LanePatch.params[0..8]`).
@@ -575,6 +589,7 @@ fn patch_family(module: &PatchModule) -> Option<u16> {
         PatchModule::BesselMembrane { .. } => Some(0x500),
         PatchModule::BeaterImpulse { .. } => Some(0x600),
         PatchModule::PickupLooper { .. } => Some(0x900),
+        PatchModule::DroidGraph { .. } => Some(0xA00),
         _ => None,
     }
 }
@@ -618,6 +633,15 @@ fn patch_field(module: &mut PatchModule, id: u16) -> Option<&mut f32> {
         PatchModule::BeaterImpulse { base_hz, params } => {
             if id == 0x640 { Some(base_hz) } else { beater_field(params, id) }
         }
+        PatchModule::DroidGraph { params } => match id {
+            0xA01..=0xA04 => Some(&mut params.xyzw[usize::from(id - 0xA01)]),
+            0xA07 => Some(&mut params.neural_mix),
+            0xA08 => Some(&mut params.depth),
+            0xA09 => Some(&mut params.attack),
+            0xA0A => Some(&mut params.release),
+            0xA0B => Some(&mut params.level),
+            _ => None,
+        },
         PatchModule::PickupLooper { feedback, beats, gain } => match id {
             0x900 => Some(feedback),
             0x901 => Some(beats),
@@ -629,6 +653,14 @@ fn patch_field(module: &mut PatchModule, id: u16) -> Option<&mut f32> {
 }
 
 pub fn patch_parameter_base(module: &PatchModule, id: u16) -> Option<f32> {
+    if let PatchModule::DroidGraph { params } = module {
+        match id {
+            0xA00 => return Some(params.source.index() as f32),
+            0xA05 => return Some(params.shaper.index() as f32),
+            0xA06 => return Some(params.filter.index() as f32),
+            _ => {},
+        }
+    }
     if id != ANS_OUTPUT_GAIN && patch_family(module).is_some_and(|family| id == family + 0xFF) { return Some(1.0); }
     if let PatchModule::Seance { slots, .. } = module {
         if id == SEANCE_FREEZE {
@@ -650,7 +682,7 @@ pub fn patch_supports_parameter(module: &PatchModule, id: u16) -> bool {
     patch_parameter_base(module, id).is_some()
 }
 
-/// Trigger excites AV/swarm, restarts the ANS scan, or strikes a physical drum.
+/// Trigger excites AV/swarm, restarts ANS, strikes a drum, or retriggers Droid.
 /// Reset clears a node's owned DSP state. Neither operation changes its base.
 pub fn patch_supports_action(module: &PatchModule, action: ControlAction) -> bool {
     match action {
@@ -750,6 +782,29 @@ pub(crate) fn patch_overlay_with_morph(base: PatchModule, node_id: u16, controls
             set_patch_value(&mut overlay, parameter, morph_scalar(value, target, bank, m));
         }
     });
+    if let (PatchModule::DroidGraph { params: authored }, PatchModule::DroidGraph { params }) =
+        (base, &mut overlay.module)
+    {
+        let (bank, amount) = morph.map_or((None, 0.0), |(bank, amount)| (Some(bank), amount));
+        let resolve_enum = |index, parameter| {
+            let value = resolve_scalar(
+                index as f32,
+                ControlTarget::Patch { node: node_id, parameter },
+                controls, bank, amount,
+            );
+            (value + 0.5) as usize
+        };
+        // Resolve fractional score and morph values together, then quantize once.
+        params.source = crate::droid_graph::Source::from_index(
+            resolve_enum(authored.source.index(), 0xA00),
+        );
+        params.shaper = crate::droid_graph::Shaper::from_index(
+            resolve_enum(authored.shaper.index(), 0xA05),
+        );
+        params.filter = crate::droid_graph::Filter::from_index(
+            resolve_enum(authored.filter.index(), 0xA06),
+        );
+    }
     overlay
 }
 
@@ -938,6 +993,45 @@ pub(crate) fn opz_overlay_with_morph(base: crate::ym2414::OpzChannelPatch, lane:
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn droid_targets_cover_all_fields_and_quantize_after_morph() {
+        use leviathan_core::morph::MorphEntry;
+        use leviathan_core::morph_compiled::CompiledMorph;
+        let base = PatchModule::DroidGraph { params: Default::default() };
+        for parameter in (0xA00..=0xA0B).chain(core::iter::once(0xAFF)) {
+            let descriptor = parameter_descriptor(parameter).unwrap();
+            assert!(patch_supports_parameter(&base, parameter));
+            let mut controls = ControlFrame::default();
+            controls.values[0] = ControlValue {
+                target: ControlTarget::Patch { node: 42, parameter },
+                base_mix: 0.0,
+                offset: descriptor.max + 5.0,
+                ..Default::default()
+            };
+            let overlay = patch_overlay(base, 42, &controls);
+            let value = if parameter == 0xAFF { overlay.gain } else {
+                patch_parameter_base(&overlay.module, parameter).unwrap()
+            };
+            assert_eq!(value, descriptor.max, "parameter {parameter:#x}");
+            assert_eq!(patch_overlay(base, 43, &controls).module, base);
+        }
+        assert!(!patch_supports_parameter(&base, 0x900));
+        for parameter in [0xA00, 0xA05, 0xA06] {
+            let target = ControlTarget::Patch { node: 42, parameter };
+            let mut controls = ControlFrame::default();
+            controls.values[0] = ControlValue { target, base_mix: 0.0, offset: 0.6, ..Default::default() };
+            let mut bank = MorphBank { active_a: 0, active_b: 1, ..Default::default() };
+            bank.snapshots[1].entries[0] = MorphEntry { target, value: 0.0, depth: 1.0 };
+            let plan = CompiledMorph::new(&bank);
+            for amount in [0.0, 0.25, 0.5, 0.75, 1.0] {
+                let overlay = patch_overlay_with_morph(base, 42, &controls, Some((&plan, amount)));
+                let expected = (resolve_scalar(0.0, target, &controls, Some(&plan), amount) + 0.5) as usize;
+                assert_eq!(patch_parameter_base(&overlay.module, parameter), Some(expected as f32));
+            }
+        }
+        assert_eq!(base, PatchModule::DroidGraph { params: Default::default() });
+    }
 
     #[test]
     fn native_fm_quantizes_once_after_fractional_score_and_morph() {

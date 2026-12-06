@@ -163,19 +163,55 @@ established.
 
 ## Author-requested Leviathan Droid ports
 
-`crates/leviathan-dsp/src/droid.rs` ports engines 0–3 from the author's
-[`Leviathan_Droid/app/src/main/cpp/synth.hpp`](https://github.com/JosiahAlanLee/Leviathan_Droid/blob/455a9a300db925c5640ad34080f2a59b0a8a6970/app/src/main/cpp/synth.hpp)
+The Droid modules adapt the author's
+[`Leviathan_Droid/app/src/main/cpp`](https://github.com/JosiahAlanLee/Leviathan_Droid/tree/455a9a300db925c5640ad34080f2a59b0a8a6970/app/src/main/cpp)
 at commit `455a9a300db925c5640ad34080f2a59b0a8a6970`, at the author's explicit
-request. It retains Josiah Alan Lee's copyright and this repository's BSD-3-Clause
-license. Droid carries the same author's BSD notice in
+request. They retain Josiah Alan Lee's copyright and this repository's
+BSD-3-Clause license. Droid carries the same author's BSD notice in
 `app/src/main/assets/Leviathan-LICENSE.txt`; it has no separate root license.
 This entry records the authorized source adaptation precisely, rather than
 asserting an independently verified license for every file in the Droid repo.
 
-No external emulator or GPL/AGPL implementation is used. The source observer in
-`tools/generate_droid_reference.py` and its fixture verify oscillator formulas,
-phase updates and envelopes against the pinned C++ source. Local no-std sine
-and exponential evaluation use mathematical polynomials. The host gain,
-control initialization, allocation and retrigger differences are documented in
-[Droid synth ports](docs/DROID_PORTS.md); no full-host or high-feedback waveform
-parity is asserted.
+| Rust implementation under `crates/leviathan-dsp/src` | Authorized source boundary |
+| --- | --- |
+| `droid.rs` | `synth.hpp` engines 0–3: folded phase, FM, inharmonic and phase feedback, including phase/envelope timing |
+| `droid_coupled.rs` | `coupling.hpp::Lattice`: three complex resonators and the coupled secondary oscillator; this does not port Droid's cross-part coupling matrix |
+| `droid_spectrum.rs` | `neural.hpp`, `neural_weights.hpp` and `recurrent.hpp`: the spectral decoder, spectrum interpolation, harmonic reader, recurrent clock and pinned factory weights |
+| `droid_graph.rs` | `program.hpp::GraphState` and the corresponding `synth.hpp` dynamic-source path: shapers, DC removal, state-variable filter, shared control/spectrum timing and per-voice envelope/order |
+| `droid_math.rs` | Local mathematical polynomial evaluation for sine, exponential, power of two and hyperbolic tangent; no platform libm source is copied |
+
+The 352 spectral-decoder weights and 36 recurrent-control weights are the
+author's literal factory arrays from the pinned headers. The Rust port does
+not load external/custom models. It also does not implement Droid's rolling
+audio memory, spectral imprint, ROM/Twin compatibility or complete performance
+file and route-matrix format. Those sources are not silently mapped to other
+Leviathan engines.
+
+No external emulator or GPL/AGPL implementation is used. The stage 1 source
+observer in `tools/generate_droid_reference.py` verifies oscillator formulas,
+phase updates and envelopes. Stage 2 adds four independent reference tools:
+
+- `tools/droid_coupled_reference.py` calls the actual `Lattice` methods and
+  records state, including signed phase movement and long unexcited tails.
+- `tools/generate_droid_spectrum_reference.py` calls the original decoder,
+  harmonic reader and recurrent state and records the factory arrays.
+- `tools/generate_droid_graph_reference.py` calls the unmodified `GraphState`
+  for every shaper/filter pair and records its state.
+- `tools/generate_droid_dynamic_reference.py` observes the original source,
+  graph and voice stages in `synth.hpp`. Before recording the 48 full voice
+  trajectories, it verifies bit-identical public-event stereo traces between
+  the unmodified and instrumented C++ builds.
+
+These tools check the source commit/hashes before compiling and generate the
+checked-in Rust test fixtures under `crates/leviathan-dsp/tests/fixtures`.
+They observe the original equations rather than transcribing an oracle.
+C++ is needed only to regenerate reference data, not to build or run Leviathan.
+
+The host gain, stored-control initialization, note allocation, bounded
+retrigger crossfade and tiny-state handling differences are documented in
+[Droid synth ports](docs/DROID_PORTS.md), together with the measured comparison
+scope and regeneration commands. The resonator retains its original
+per-sample damping. Full Droid stereo-master parity, universal nonlinear
+waveform parity and listening comparisons are not asserted. Stage 1's
+historical validation is recorded separately from stage 2's integrated
+validation status.

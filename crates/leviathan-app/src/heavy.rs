@@ -232,7 +232,9 @@ fn require_new_folder(path: &Path) -> io::Result<()> {
 
 fn is_droid_machine(machine: MachineKind) -> bool {
     matches!(machine, MachineKind::DroidFoldedPhase | MachineKind::DroidFm
-        | MachineKind::DroidInharmonic | MachineKind::DroidPhaseFeedback)
+        | MachineKind::DroidInharmonic | MachineKind::DroidPhaseFeedback
+        | MachineKind::DroidResonator | MachineKind::DroidCoupledPhase
+        | MachineKind::DroidNeural | MachineKind::DroidRecurrent)
 }
 
 fn validate_request(project: &Project, request: &HeavyRequest) -> io::Result<(String, String, LaunchTarget, [usize; NUM_LANES])> {
@@ -3693,7 +3695,11 @@ fn build_machine_voice(
         MachineKind::DroidFoldedPhase
         | MachineKind::DroidFm
         | MachineKind::DroidInharmonic
-        | MachineKind::DroidPhaseFeedback => {
+        | MachineKind::DroidPhaseFeedback
+        | MachineKind::DroidResonator
+        | MachineKind::DroidCoupledPhase
+        | MachineKind::DroidNeural
+        | MachineKind::DroidRecurrent => {
             unreachable!("Droid voices are rejected by Heavy preflight before generation")
         }
     }
@@ -5700,6 +5706,37 @@ mod tests {
 
         project.instruments.patch_studio.enabled = false;
         assert!(validate_request(&project, &request).is_ok());
+    }
+
+    #[test]
+    fn heavy_rejects_each_droid_graph_source_before_writing() {
+        use crate::patch_studio_ui::{StoredModule, StoredNode};
+        use leviathan_dsp::droid_graph::{Params, Source};
+
+        let stage = StagingDirectory::new(&std::env::temp_dir().join("leviathan-heavy-droid-graph")).unwrap();
+        for source in Source::ALL {
+            let mut project = sample_project();
+            project.instruments.patch_studio.nodes.push(StoredNode {
+                id: 1,
+                pos: [0.0, 0.0],
+                bypassed: false,
+                run_mode: Default::default(),
+                module: StoredModule::DroidGraph {
+                    params: Params { source, ..Params::default() }.into(),
+                },
+            });
+            let parent = stage.path.join(format!("source-{}", source.index()));
+            let request = HeavyRequest {
+                settings: HeavySettings { compile_c: false, ..HeavySettings::default() },
+                destination: parent.join("score"),
+            };
+            let err = export_heavy_bundle(&project, false, &request).unwrap_err();
+            assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
+            assert!(err.to_string().contains("Modular Studio"), "{err}");
+            assert!(!parent.exists(), "validation must precede output writes");
+            project.instruments.patch_studio.enabled = false;
+            assert!(validate_request(&project, &request).is_ok());
+        }
     }
 
     #[test]

@@ -49,7 +49,8 @@ fn trim(machine: MachineKind) -> f32 {
         // About 18 dB of demo-only headroom for the normalized Droid voices.
         // This is an authored balance, not a claimed RMS measurement or a
         // change to the instrument's normal lane level.
-        DroidFoldedPhase | DroidFm | DroidInharmonic | DroidPhaseFeedback => return 0.125,
+        DroidFoldedPhase | DroidFm | DroidInharmonic | DroidPhaseFeedback
+        | DroidResonator | DroidCoupledPhase | DroidNeural | DroidRecurrent => return 0.125,
     };
     10f32.powf((-29.0 - rms_db) / 20.0)
 }
@@ -135,6 +136,10 @@ fn tour(e: usize) -> (Pattern, Scene) {
         DroidFm => (0, 1), // FM index against continuous modulator ratio.
         DroidInharmonic => (0, 1), // Independent upper-partial frequency ratios.
         DroidPhaseFeedback => (0, 1), // Output feedback against oscillator modulation.
+        DroidResonator => (2, 3), // Resonator coupling against damping.
+        DroidCoupledPhase => (0, 2), // Phase interaction against secondary ratio.
+        DroidNeural => (0, 1), // Two inputs to the factory spectral decoder.
+        DroidRecurrent => (2, 7), // Latent control against recurrent depth.
     };
     let drum = matches!(machine, KickDrum | ElectroPerc | NoiseWash | AnalogDrum | FmPercussion);
     let mut p = empty();

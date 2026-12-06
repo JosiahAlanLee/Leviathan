@@ -1,0 +1,55 @@
+{
+  "source_commit": "455a9a300db925c5640ad34080f2a59b0a8a6970",
+  "source_hashes_sha256": {
+    "neural.hpp": "4fbb4b4b9410e7cf988859017a497c6a59cc7fda15e5eb159f9568769326d0a1",
+    "neural_weights.hpp": "6e89d651b02bbc0cb7159b8a8c24c180bea720ec05faad19d0de0e06f8588c47",
+    "recurrent.hpp": "fb2cbe91635515cdd043ac034f914dbd26442106d625c769c83ce6aea6212927",
+    "program.hpp": "e230df37e680065ac71c171d7ab5d5661f577c32c7febfb524df26b5ad2e49dd"
+  },
+  "compiler": "g++ (Debian 14.2.0-19) 14.2.0",
+  "flags": [
+    "-std=c++17",
+    "-O2",
+    "-ffp-contract=off",
+    "-Wall",
+    "-Wextra",
+    "-Werror"
+  ],
+  "fixture_sha256": "334f63e67d9a90ee6dfeecdba03401fd34a568a213903eafc315bfbbcb7321d8",
+  "decoder_cases": 89,
+  "spectral_traces": 9,
+  "spectral_frames_each": 128,
+  "recurrent_sample_rates": [
+    8000,
+    44100,
+    48000,
+    96000,
+    192000
+  ],
+  "recurrent_checkpoints_each": 64,
+  "recurrent_advances_per_checkpoint": 64,
+  "default_latent": [
+    0.25196850299835205,
+    0.35433071851730347,
+    0.5039370059967041,
+    0.5039370059967041
+  ],
+  "default_spectrum": [
+    0.3755561411380768,
+    0.002602985594421625,
+    0.1817018687725067,
+    -0.00011789091513492167,
+    0.14792877435684204,
+    -0.0014820924261584878,
+    0.0634559839963913,
+    -0.0020261183381080627,
+    0.040970683097839355,
+    -0.004533067811280489,
+    0.011342431418597698,
+    -0.00454328628256917,
+    0.00851757638156414,
+    -0.0028811749070882797,
+    0.0022415760904550552,
+    -9.83646823442541e-05
+  ]
+}
