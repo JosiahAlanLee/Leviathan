@@ -4,6 +4,10 @@ Read [AGENTS.md](AGENTS.md) before picking up a ticket for `#![no_std]`, lock-fr
 
 The [UI specification](docs/UI_SPEC.md) records the desktop workflow pass and the decisions to validate for future grid, sample, and performance controls.
 
+## MIDI Output
+
+- **Live MIDI output — implemented** on `feat/midi-output` (implementation SHA: `PENDING_IMPLEMENTATION_SHA`): one explicitly selected output port, optional 24-PPQN clock/transport and six sequencer note routes, session-only settings, paused/audio-device enable checks, held-note cleanup and visible disarm on queue or audio-progress faults. Sender deadlines use predicted audio playback plus a signed timing offset; an advance is capped once per callback while preserving event spacing. The existing MIDI menu gains Output controls and Panic. Adds `AudioCommand::InstallMidiOutput`; no new keyboard shortcuts. All four local Linux gates passed with zero compiler warnings: 1,424 tests passed, 0 failed, 4 existing ignored, including 55 new MIDI regressions. Native Xvfb/PulseAudio smoke covered the menu and nonmodal device-error path; no virtual/physical MIDI loop or hardware timing measurement was available. [Behavior, limits, and verification](docs/MIDI_OUTPUT.md).
+
 ## Composition Control PR Series
 
 - **Named control runtime — implemented** in [`13111c8`](https://github.com/JosiahAlanLee/Leviathan/commit/13111c8874f2ac235b6b9ae7c06f726779bda807): eight bounded score lanes, stable targets, native parameter overlays, persistent node IDs and per-node Free/Composition policy. Reuses existing pattern/project commands; no new keyboard shortcuts. [Runtime semantics](docs/score-controls.md).
