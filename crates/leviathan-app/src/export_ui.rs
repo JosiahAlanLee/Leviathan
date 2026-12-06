@@ -262,6 +262,10 @@ impl ExportUi {
         root: Option<PathBuf>,
     ) {
         self.result = None;
+        if project.instruments.optical_reader.enabled {
+            self.result = Some(Err(crate::export::LIVE_OPTICAL_EXPORT_MESSAGE.into()));
+            return;
+        }
         let stage = root.ok_or_else(|| std::io::Error::other("Private export storage unavailable"))
             .and_then(|root| crate::export::MobileStage::new(&root, request.settings.uses_folder()));
         match stage {
