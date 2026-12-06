@@ -230,6 +230,11 @@ fn require_new_folder(path: &Path) -> io::Result<()> {
     Ok(())
 }
 
+fn is_droid_machine(machine: MachineKind) -> bool {
+    matches!(machine, MachineKind::DroidFoldedPhase | MachineKind::DroidFm
+        | MachineKind::DroidInharmonic | MachineKind::DroidPhaseFeedback)
+}
+
 fn validate_request(project: &Project, request: &HeavyRequest) -> io::Result<(String, String, LaunchTarget, [usize; NUM_LANES])> {
     if project.instruments.optical_reader.enabled {
         return Err(invalid(crate::export::LIVE_OPTICAL_EXPORT_MESSAGE));
@@ -273,6 +278,21 @@ fn validate_request(project: &Project, request: &HeavyRequest) -> io::Result<(St
                     .ok_or_else(|| invalid("Pattern chain contains a missing pattern"))?;
             }
         }
+    }
+    let droid_in_pattern = |pattern: &Pattern| {
+        (0..NUM_LANES).any(|lane| pattern.lanes[lane].iter().take(pattern.length).any(|cell| {
+            cell.active && is_droid_machine(MachineKind::from_patch_and_lock(
+                &project.lane_patches[lane], &cell.lock))
+        }))
+    };
+    let droid = project.lane_patches.iter().any(|patch| is_droid_machine(patch.machine))
+        || match target {
+            LaunchTarget::Pattern(index) => droid_in_pattern(&project.patterns[index]),
+            LaunchTarget::Chain => project.chain.as_slice().iter()
+                .any(|&index| droid_in_pattern(&project.patterns[usize::from(index)])),
+        };
+    if droid {
+        return Err(invalid("Heavy/hvcc does not yet implement the Droid synth voices. Use native WAV/stem export or choose a supported machine for the Heavy target."));
     }
     // The current Pure Data generator implements the old float FM4, not
     // the integer OPM chip. Do not silently substitute it for a native voice.
@@ -3670,6 +3690,12 @@ fn build_machine_voice(
         | MachineKind::Sid => {
             unreachable!("clean-room compact machines 18..23 are remapped above")
         }
+        MachineKind::DroidFoldedPhase
+        | MachineKind::DroidFm
+        | MachineKind::DroidInharmonic
+        | MachineKind::DroidPhaseFeedback => {
+            unreachable!("Droid voices are rejected by Heavy preflight before generation")
+        }
     }
 }
 
@@ -5405,10 +5431,10 @@ mod tests {
     }
 
     #[test]
-    fn all_eighteen_machines_export_valid_pd_graphs() {
+    fn all_supported_machines_export_valid_pd_graphs() {
         let stage = StagingDirectory::new(&std::env::temp_dir().join("leviathan-heavy-24m")).unwrap();
-        let chunks = leviathan_dsp::MACHINE_COUNT / NUM_LANES;
-        for chunk_idx in 0..chunks {
+        let machines: Vec<_> = MachineKind::ALL.into_iter().filter(|&machine| !is_droid_machine(machine)).collect();
+        for (chunk_idx, chunk) in machines.chunks(NUM_LANES).enumerate() {
             let mut project = sample_project();
             project.patterns.truncate(1);
             project.patterns[0] = Pattern {
@@ -5416,8 +5442,7 @@ mod tests {
                 rate: PlaybackRate::OneX,
                 ..Pattern::default()
             };
-            for lane in 0..NUM_LANES {
-                let machine = MachineKind::ALL[chunk_idx * NUM_LANES + lane];
+            for (lane, &machine) in chunk.iter().enumerate() {
                 project.lane_patches[lane] = LanePatch::for_machine(machine);
                 project.patterns[0].lanes[lane][lane] = NoteCell {
                     active: true,
@@ -5448,6 +5473,40 @@ mod tests {
             .unwrap();
             assert_eq!(report.lanes.len(), NUM_LANES);
             assert!(dest.join("nr_score.pd").is_file());
+        }
+    }
+
+    #[test]
+    fn heavy_rejects_droid_lane_and_exported_step_voices_before_writing() {
+        let stage = StagingDirectory::new(&std::env::temp_dir().join("leviathan-heavy-droid")).unwrap();
+        for engine in MachineKind::ALL.into_iter().filter(|&machine| is_droid_machine(machine)) {
+            for step_lock in [false, true] {
+                let mut project = sample_project();
+                if step_lock {
+                    project.patterns[1].lanes[0][0].active = true;
+                    project.patterns[1].lanes[0][0].lock.machine = engine as i16;
+                } else {
+                    project.lane_patches[0] = LanePatch::for_machine(engine);
+                    project.patterns[0].lanes[0].fill(NoteCell::default());
+                }
+                let parent = stage.path.join(format!("{}-{step_lock}", engine.slug()));
+                let request = HeavyRequest {
+                    settings: HeavySettings { source: ExportSource::Chain, ..HeavySettings::default() },
+                    destination: parent.join("score"),
+                };
+                let err = export_heavy_bundle(&project, false, &request).unwrap_err();
+                assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
+                assert!(err.to_string().contains("Droid synth voices"), "{err}");
+                assert!(err.to_string().contains("native WAV/stem"), "{err}");
+                assert!(!parent.exists(), "validation must precede staging/output writes");
+                if step_lock {
+                    let mut selected = request.clone();
+                    selected.settings.source = ExportSource::Pattern;
+                    project.selected_pattern = 0;
+                    assert!(validate_request(&project, &selected).is_ok(),
+                        "Droid step locks in an unexported pattern must not block Heavy");
+                }
+            }
         }
     }
 
@@ -5676,7 +5735,7 @@ mod tests {
     }
 
     #[test]
-    fn hvcc_and_cxx_compile_all_eighteen_machines_and_chain_when_available() {
+    fn hvcc_and_cxx_compile_all_supported_machines_and_chain_when_available() {
         let Some(hvcc_bin) = locate_hvcc(None) else {
             return;
         };
@@ -5702,7 +5761,8 @@ mod tests {
         assert!(chain_dir.join("heavy/c/Heavy_nr_chain_probe.cpp").is_file());
 
         let mut c_dirs = vec![("nr_chain_probe".to_string(), chain_dir.join("heavy/c"))];
-        for chunk_idx in 0..3 {
+        let machines: Vec<_> = MachineKind::ALL.into_iter().filter(|&machine| !is_droid_machine(machine)).collect();
+        for (chunk_idx, chunk) in machines.chunks(NUM_LANES).enumerate() {
             let mut project = sample_project();
             project.patterns.truncate(1);
             project.patterns[0] = Pattern {
@@ -5710,8 +5770,7 @@ mod tests {
                 rate: PlaybackRate::OneX,
                 ..Pattern::default()
             };
-            for lane in 0..NUM_LANES {
-                let machine = MachineKind::ALL[chunk_idx * NUM_LANES + lane];
+            for (lane, &machine) in chunk.iter().enumerate() {
                 project.lane_patches[lane] = LanePatch::for_machine(machine);
                 project.patterns[0].lanes[lane][lane] = NoteCell {
                     active: true,

@@ -448,7 +448,52 @@ pub const MACHINE_SPECS: [MachineSpec; MACHINE_COUNT] = [
             ParamSpec::new("Drive", 0.15),
         ],
     },
+    MachineSpec {
+        kind: MachineKind::DroidFoldedPhase,
+        id: 24,
+        slug: "droid_fold",
+        badge: "DFLD",
+        name: "Droid Folded Phase",
+        params: droid_params("Knee", "Fold"),
+    },
+    MachineSpec {
+        kind: MachineKind::DroidFm,
+        id: 25,
+        slug: "droid_fm",
+        badge: "DFM2",
+        name: "Droid Two-Op FM",
+        params: droid_params("Index", "Ratio"),
+    },
+    MachineSpec {
+        kind: MachineKind::DroidInharmonic,
+        id: 26,
+        slug: "droid_inharm",
+        badge: "DINH",
+        name: "Droid Inharmonic",
+        params: droid_params("Partial 2", "Partial 3"),
+    },
+    MachineSpec {
+        kind: MachineKind::DroidPhaseFeedback,
+        id: 27,
+        slug: "droid_feedback",
+        badge: "DPFB",
+        name: "Droid Phase Feedback",
+        params: droid_params("Feedback", "Modulation"),
+    },
 ];
+
+const fn droid_params(x_name: &'static str, y_name: &'static str) -> [ParamSpec; SOUND_PARAMS] {
+    [
+        ParamSpec::new(x_name, 32.0 / 127.0),
+        ParamSpec::new(y_name, 45.0 / 127.0),
+        ParamSpec::new("Attack", 0.1),
+        ParamSpec::new("Release", 0.2),
+        ParamSpec::new("Pitch Bend", 0.5),
+        ParamSpec::new("Phase Mod", 0.5),
+        ParamSpec::new("Amp Mod", 0.5),
+        ParamSpec::new("Level", 0.7),
+    ]
+}
 
 #[inline]
 pub const fn machine_spec(kind: MachineKind) -> &'static MachineSpec {
