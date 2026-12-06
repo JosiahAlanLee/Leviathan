@@ -75,7 +75,7 @@ mid-transition.
 
 ## Supported native parameters
 
-The DSP registry contains 169 stable IDs, including 16 Aquifer, 13 Dual A/V,
+The DSP registry contains 171 stable IDs, including 16 Aquifer, 13 Dual A/V,
 8 ANS, 8 Jungle, 14 membrane, 10 Beater, 22 native OPM/OPZ FM, and 6 Patch Studio
 Delay controls. These counts include output-gain controls where available.
 The Delay IDs `0x890`–`0x895` set beats, milliseconds, feedback, tone, low cut
