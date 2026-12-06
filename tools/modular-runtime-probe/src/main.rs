@@ -127,12 +127,12 @@ impl Native {
             ]
             .map(LanePatch::for_machine),
         );
-        rack.set_lane_channels(core::array::from_fn(|lane| LaneChannel {
+        rack.set_lane_channels([LaneChannel {
             level: 0.65,
-            pan: 1.2 * lane as f32 / (NUM_LANES - 1) as f32 - 0.6,
+            pan: 0.0,
             delay_send: 0.15,
             fx_send: 0.2,
-        }));
+        }; NUM_LANES]);
         rack.set_tempo(120.0);
         rack.set_master_send(0.12);
         rack.set_echo_params(leviathan_dsp::echo::Params {

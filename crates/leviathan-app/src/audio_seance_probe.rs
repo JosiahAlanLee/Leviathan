@@ -171,7 +171,7 @@ fn project(enabled: bool) -> Project {
     for lane in 0..NUM_LANES {
         project.lane_mix.channels[lane].0 = LaneChannel {
             level: 0.65,
-            pan: [-0.6, -0.35, -0.1, 0.1, 0.35, 0.6, -0.2, 0.2][lane],
+            pan: 0.0,
             delay_send: 0.15,
             fx_send: 0.2,
         };

@@ -138,17 +138,9 @@ impl LaneChannel {
     }
 }
 
-// Match the stereo gains of the original fixed lane spread in old projects.
-pub const DEFAULT_LANE_CHANNELS: [LaneChannel; NUM_LANES] = [
-    LaneChannel::dry(0.824_621_14, -0.668_698_43),
-    LaneChannel::dry(0.751_531_8, -0.421_323_33),
-    LaneChannel::dry(0.712_179_8, -0.144_335_06),
-    LaneChannel::dry(0.712_179_8, 0.144_335_06),
-    LaneChannel::dry(0.751_531_8, 0.421_323_33),
-    LaneChannel::dry(0.824_621_14, 0.668_698_43),
-    LaneChannel::dry(1.0, 0.0),
-    LaneChannel::dry(1.0, 0.0),
-];
+// The RMS of the six starter lanes' previous gains preserves their mean
+// stereo power under constant-power panning.
+pub const DEFAULT_LANE_CHANNELS: [LaneChannel; NUM_LANES] = [LaneChannel::dry(0.7642, 0.0); NUM_LANES];
 
 #[inline]
 fn stereo_pan(pan: f32) -> [f32; 2] {
@@ -2821,7 +2813,7 @@ mod tests {
     }
 
     #[test]
-    fn pan_is_constant_power_and_defaults_reproduce_the_old_spread() {
+    fn pan_is_constant_power() {
         assert_eq!(stereo_pan(0.0), [FRAC_1_SQRT_2; 2]);
         assert_eq!(stereo_pan(-1.0)[1], 0.0);
         assert_eq!(stereo_pan(1.0)[0], 0.0);
@@ -2829,18 +2821,6 @@ mod tests {
             let [l, r] = stereo_pan(i as f32 * 0.01);
             assert!((l * l + r * r - 1.0).abs() < 5e-7);
         }
-        for (lane, channel) in DEFAULT_LANE_CHANNELS[..leviathan_core::LEGACY_NUM_LANES].iter().enumerate() {
-            let actual = stereo_pan(channel.pan).map(|gain| gain * channel.level);
-            let old = 0.2 + 0.6 * lane as f32 / 5.0;
-            assert!((actual[0] - (1.0 - old)).abs() < 2e-7);
-            assert!((actual[1] - old).abs() < 2e-7);
-            assert_eq!(channel.delay_send, 0.0);
-            assert_eq!(channel.fx_send, 0.0);
-        }
-        assert_eq!(
-            DEFAULT_LANE_CHANNELS[leviathan_core::LEGACY_NUM_LANES..],
-            [LaneChannel::dry(1.0, 0.0); 2]
-        );
     }
 
     #[test]
@@ -2856,8 +2836,9 @@ mod tests {
         rack.set_lane_channels(target);
         rack.render_stereo(&CvFrame::default());
         let actual = rack.voices[0].channel;
-        assert!((0.8..DEFAULT_LANE_CHANNELS[0].level).contains(&actual.level));
-        assert!((DEFAULT_LANE_CHANNELS[0].pan..-0.65).contains(&actual.pan));
+        let initial_level = DEFAULT_LANE_CHANNELS[0].level;
+        assert!((initial_level * 0.99..initial_level).contains(&actual.level));
+        assert!(actual.pan > 0.0 && actual.pan < 0.01);
         assert!((0.0..0.01).contains(&actual.delay_send));
         assert!(actual.delay_send > 0.0);
         assert_eq!(actual.fx_send, actual.delay_send);

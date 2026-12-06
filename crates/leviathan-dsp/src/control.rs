@@ -141,7 +141,7 @@ pub const PARAMETERS: &[ParameterDescriptor] = &[
     ParameterDescriptor { id: 0x743, key: "native_fm.op4.rr", name: "Operator 4 release rate", unit: "register", min: 0.0, max: 15.0, default: 8.0, update: ParameterUpdate::Continuous },
     ParameterDescriptor { id: 0x750, key: "native_fm.feedback", name: "FM feedback", unit: "register", min: 0.0, max: 7.0, default: 2.0, update: ParameterUpdate::Continuous },
     ParameterDescriptor { id: 0x7FF, key: "native_fm.output_gain", name: "Output gain", unit: "x", min: 0.0, max: 2.0, default: 1.0, update: ParameterUpdate::Continuous },
-    ParameterDescriptor { id: 0x800, key: "mixer.level", name: "Lane level", unit: "", min: 0.0, max: 1.25, default: 1.0, update: ParameterUpdate::Continuous },
+    ParameterDescriptor { id: 0x800, key: "mixer.level", name: "Lane level", unit: "", min: 0.0, max: 1.25, default: crate::DEFAULT_LANE_CHANNELS[0].level, update: ParameterUpdate::Continuous },
     ParameterDescriptor { id: 0x801, key: "mixer.pan", name: "Lane pan", unit: "", min: -1.0, max: 1.0, default: 0.0, update: ParameterUpdate::Continuous },
     ParameterDescriptor { id: 0x802, key: "mixer.delay_send", name: "Lane delay send", unit: "", min: 0.0, max: 1.0, default: 0.0, update: ParameterUpdate::Continuous },
     ParameterDescriptor { id: 0x803, key: "mixer.fx_send", name: "Lane FX send", unit: "", min: 0.0, max: 1.0, default: 0.0, update: ParameterUpdate::Continuous },

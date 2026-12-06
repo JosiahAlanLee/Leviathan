@@ -3706,6 +3706,44 @@ mod tests {
     }
 
     #[test]
+    fn default_project_centers_mono_audio_on_every_lane() {
+        use leviathan_dsp::{LaneChannel, SynthRack};
+
+        let project = offline_app(&egui::Context::default()).project_snapshot();
+        let channels = project.lane_mix.dsp_channels();
+        assert_eq!(channels, [LaneChannel {
+            level: 0.7642,
+            pan: 0.0,
+            delay_send: 0.0,
+            fx_send: 0.0,
+        }; NUM_LANES]);
+        assert_eq!(project.master_send, 0.0);
+        assert_eq!(project.instruments.echo.echo_mix, 0.0);
+        assert_eq!(project.instruments.echo.spread, 0.0);
+
+        let mut rack = SynthRack::new(48_000.0);
+        rack.set_lane_channels(channels);
+        rack.set_lane_patches([LanePatch::for_machine(MachineKind::KickDrum); NUM_LANES]);
+        rack.reset_master(project.master_send);
+        let cv = CvFrame {
+            gate_v: [10.0; NUM_LANES],
+            velocity_v: [10.0; NUM_LANES],
+            ..CvFrame::default()
+        };
+        let mut stems = [[0.0; 2]; NUM_LANES];
+        let mut audible = [false; NUM_LANES];
+        for _ in 0..256 {
+            let (left, right) = rack.render_stereo_with_stems(&cv, &mut stems);
+            assert_eq!(left, right);
+            for (lane, [left, right]) in stems.into_iter().enumerate() {
+                assert_eq!(left, right, "lane {}", lane + 1);
+                audible[lane] |= left != 0.0;
+            }
+        }
+        assert!(audible.into_iter().all(|on| on));
+    }
+
+    #[test]
     fn optical_scanner_and_guides_follow_audio_telemetry_without_changing_saved_knobs() {
         let ctx = egui::Context::default();
         let mut app = offline_app(&ctx);

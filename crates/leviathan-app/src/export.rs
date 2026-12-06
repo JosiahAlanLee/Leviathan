@@ -1197,6 +1197,20 @@ mod tests {
         fixture.patterns = vec![pattern];
         fixture.chain = PatternChain::default();
         fixture.master_send = 0.0;
+        // Model a saved Wave 7 mix so the PCM guard covers the historical
+        // strips independently of the fallback when a project omits channels.
+        let legacy_mix = [
+            (0.824_621_14, -0.668_698_43),
+            (0.751_531_8, -0.421_323_33),
+            (0.712_179_8, -0.144_335_06),
+            (0.712_179_8, 0.144_335_06),
+            (0.751_531_8, 0.421_323_33),
+            (0.824_621_14, 0.668_698_43),
+        ];
+        for (channel, (level, pan)) in fixture.lane_mix.channels.iter_mut().zip(legacy_mix) {
+            channel.0.level = level;
+            channel.0.pan = pan;
+        }
         fixture.instruments.routing.inputs[4] = LaneInput::Capture;
         fixture.instruments.take = Take::new(
             48_000,

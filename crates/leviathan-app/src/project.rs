@@ -2098,9 +2098,9 @@ mod tests {
     }
 
     #[test]
-    fn older_projects_default_to_straight_timing_and_the_original_mix() {
+    fn older_projects_without_channels_default_to_straight_timing_and_centered_mix() {
         let project = ProjectFile {
-            version: PROJECT_VERSION,
+            version: 2,
             bpm: 120.0,
             master_send: 0.5,
             delay_mode: Default::default(),
@@ -2139,7 +2139,9 @@ mod tests {
         }
         let pattern = json["patterns"][0].as_object_mut().unwrap();
         pattern.remove("swing");
-        for lane in pattern.get_mut("lanes").unwrap().as_array_mut().unwrap() {
+        let lanes = pattern.get_mut("lanes").unwrap().as_array_mut().unwrap();
+        lanes.truncate(LEGACY_NUM_LANES);
+        for lane in lanes {
             for cell in lane.as_array_mut().unwrap() {
                 let cell = cell.as_object_mut().unwrap();
                 cell.remove("micro_offset");
