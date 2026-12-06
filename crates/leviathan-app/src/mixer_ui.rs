@@ -85,7 +85,10 @@ fn pan_control(ui: &mut egui::Ui, value: &mut f32) -> egui::Response {
     )
 }
 
-pub fn draw(ui: &mut egui::Ui, mix: &mut LaneMix, patches: &[LanePatch; NUM_LANES]) {
+pub fn draw(
+    ui: &mut egui::Ui, mix: &mut LaneMix, patches: &[LanePatch; NUM_LANES],
+    meters: &[Option<leviathan_dsp::audio_analysis::ProbeReading>; NUM_LANES],
+) {
     crate::audio_widgets::section_card(ui, "Lane Mixer", crate::ui_style::ACCENT_CYAN, |ui| {
         let avail = ui.available_width();
         let gap = 4.0_f32;
@@ -154,6 +157,7 @@ pub fn draw(ui: &mut egui::Ui, mix: &mut LaneMix, patches: &[LanePatch; NUM_LANE
                                             mix_action = Some(crate::lane_mix::LaneMixAction::Solo(lane));
                                         }
                                     });
+                                    crate::probe_ui::meter(ui, meters[lane].as_ref(), false);
                                     // Pan bar + exact DragValue
                                     crate::audio_widgets::bipolar_pan_bar(
                                         ui,
@@ -313,7 +317,7 @@ mod tests {
         let mut mix = LaneMix::default();
         let before = mix;
         let _ = ctx.run(egui::RawInput::default(), |ctx| {
-            egui::CentralPanel::default().show(ctx, |ui| draw(ui, &mut mix, &leviathan_dsp::default_lane_patches()));
+            egui::CentralPanel::default().show(ctx, |ui| draw(ui, &mut mix, &leviathan_dsp::default_lane_patches(), &[None; NUM_LANES]));
         });
         assert_eq!(mix, before);
     }

@@ -38,6 +38,8 @@ mod control_audio_tests;
 pub enum AudioCommand {
     SetVisualMode(RunMode),
     InstallVisualStream(crate::visual_timeline::VisualProducer),
+    InstallProbeStream(crate::live_probes::Producer),
+    SetProbeSelection(crate::live_probes::Selection),
     SetPlaying {
         playing: bool,
         request: u64,
@@ -63,6 +65,7 @@ pub enum AudioCommand {
     SetLaneAudibleMask(u8),
     SetLaneChannels([LaneChannel; NUM_LANES]),
     SetLaneInsert { lane: usize, insert: LaneInsert },
+    SetMixerEq(leviathan_dsp::eq::MixerEq),
     SetLanePatch { lane: usize, patch: LanePatch },
     SetVoiceCalibration(bool),
     SetNoteGates(NoteGateSettings),
@@ -175,6 +178,7 @@ pub struct AudioProject {
     sampler_window: SamplerWindow,
     lane_sweeps: [Option<LaneSweep>; NUM_LANES],
     lane_inserts: [LaneInsert; NUM_LANES],
+    mixer_eq: leviathan_dsp::eq::MixerEq,
     release_spillover: u8,
     voice_calibration: bool,
     note_gates: NoteGateSettings,
@@ -219,6 +223,7 @@ impl AudioProject {
             sampler_window: project.instruments.sampler_window,
             lane_sweeps: project.instruments.lane_sweeps,
             lane_inserts: project.instruments.lane_inserts,
+            mixer_eq: project.instruments.mixer_eq,
             release_spillover: project.instruments.release_spillover,
             voice_calibration: project.voice_calibration,
             note_gates: project.instruments.note_gates,
@@ -298,6 +303,8 @@ pub struct AudioControl {
     pending: VecDeque<AudioCommand>,
     retained: Vec<RetainedSnapshot>,
     visual: Option<crate::visual_timeline::VisualConsumer>,
+    probes: Option<crate::live_probes::Consumer>,
+    probe_selection: crate::live_probes::Selection,
 }
 
 impl AudioControl {
@@ -307,6 +314,8 @@ impl AudioControl {
             pending: VecDeque::new(),
             retained: Vec::new(),
             visual: None,
+            probes: None,
+            probe_selection: Default::default(),
         }
     }
 
@@ -320,6 +329,29 @@ impl AudioControl {
     }
 
     pub fn visual_stream(&mut self) -> Option<&mut crate::visual_timeline::VisualConsumer> { self.visual.as_mut() }
+
+    pub fn update_probes(&mut self, selection: crate::live_probes::Selection) -> Option<crate::live_probes::Snapshot> {
+        if selection.is_enabled() && self.probes.is_none() {
+            match crate::live_probes::channel() {
+                Ok((producer, consumer)) => {
+                    self.probes = Some(consumer);
+                    self.send(AudioCommand::InstallProbeStream(producer));
+                }
+                Err(error) => {
+                    eprintln!("Live probes unavailable: {error}");
+                    return None;
+                }
+            }
+        }
+        if selection != self.probe_selection {
+            self.probe_selection = selection;
+            self.send(AudioCommand::SetProbeSelection(selection));
+        }
+        let consumer = self.probes.as_mut()?;
+        let mut latest = None;
+        while let Ok(snapshot) = consumer.pop() { latest = Some(snapshot); }
+        latest
+    }
 
     pub fn send(&mut self, command: AudioCommand) {
         let take = match &command {
@@ -457,6 +489,9 @@ struct StepPreview {
 struct RtAudioWorker {
     visual_mode: RunMode,
     visual_stream: Option<crate::visual_timeline::VisualProducer>,
+    probe_stream: Option<crate::live_probes::Producer>,
+    probe_selection: crate::live_probes::Selection,
+    probe_epoch: u64,
     visual_epoch: u64,
     last_transport_epoch: Option<u64>,
     patterns: Box<[Pattern]>,
@@ -568,6 +603,9 @@ impl RtAudioWorker {
             patterns,
             visual_mode: RunMode::Free,
             visual_stream: None,
+            probe_stream: None,
+            probe_selection: Default::default(),
+            probe_epoch: 0,
             visual_epoch: 0,
             last_transport_epoch: None,
             pattern_count: 1,
@@ -653,6 +691,14 @@ impl RtAudioWorker {
             command.apply_transport(&mut self.player, &self.patterns[..self.pattern_count]);
             match command {
                 AudioCommand::InstallVisualStream(producer) => self.visual_stream = Some(producer),
+                AudioCommand::InstallProbeStream(producer) => self.probe_stream = Some(producer),
+                AudioCommand::SetProbeSelection(selection) => {
+                    if self.probe_selection.is_enabled() != selection.is_enabled() {
+                        self.probe_epoch = self.probe_epoch.wrapping_add(1);
+                    }
+                    self.probe_selection = selection;
+                    self.synth.enable_mix_taps(selection.is_enabled());
+                }
                 AudioCommand::SetVisualMode(mode) => {
                     if self.visual_mode != mode {
                         self.visual_mode = mode;
@@ -678,6 +724,7 @@ impl RtAudioWorker {
                 }
                 AudioCommand::SetLaneAudibleMask(mask) => self.synth.set_lane_audible_mask(mask),
                 AudioCommand::SetLaneChannels(channels) => self.synth.set_lane_channels(channels),
+                AudioCommand::SetMixerEq(eq) => self.synth.set_mixer_eq(eq),
                 AudioCommand::SetLaneInsert { lane, insert } => {
                     self.synth.set_lane_insert(lane, insert);
                 }
@@ -769,6 +816,7 @@ impl RtAudioWorker {
                     }
                 }
                 AudioCommand::Reset => {
+                    self.probe_epoch = self.probe_epoch.wrapping_add(1);
                     self.cancel_capture();
                     self.last_playing_beat = None;
                     self.synth.reset_transport_clocks();
@@ -818,6 +866,7 @@ impl RtAudioWorker {
                     }
                 }
                 AudioCommand::ReplaceProject(project) => {
+                    self.probe_epoch = self.probe_epoch.wrapping_add(1);
                     self.visual_mode = project.visual_mode;
                     self.visual_epoch = self.visual_epoch.wrapping_add(1);
                     self.last_transport_epoch = None;
@@ -836,6 +885,7 @@ impl RtAudioWorker {
                     self.synth.set_note_release_lanes(project.note_gates.release_lanes());
                     self.synth.set_lane_sweeps(project.lane_sweeps);
                     self.synth.set_lane_inserts(project.lane_inserts);
+                    self.synth.set_mixer_eq(project.mixer_eq);
                     self.synth.set_release_spillover(project.release_spillover);
                     self.synth.set_bbus_grit_lanes(project.bbus.grit_lanes());
                     self.synth.set_otis_warm_tables(project.otis.warm_tables);
@@ -1286,6 +1336,19 @@ impl RtAudioWorker {
         let optical = self
             .optical_reader
             .next_sample(self.player.evaluator.config.sample_rate as f32);
+        if let (Some(producer), Some(mut mix)) = (&mut self.probe_stream, self.synth.mix_taps()) {
+            if optical != (0.0, 0.0) {
+                mix.master = [(pair.0 + optical.0).clamp(-1.0, 1.0), (pair.1 + optical.1).clamp(-1.0, 1.0)];
+            }
+            let mut nodes = [(0, [0.0; 2]); leviathan_dsp::patchbay::MAX_PATCH_NODES];
+            let node_count = if self.probe_selection.patch || self.probe_selection.all {
+                self.patch_host.probe_frames(&mut nodes)
+            } else { 0 };
+            let _ = producer.push(crate::live_probes::Frame {
+                mix, nodes, node_count, selection: self.probe_selection,
+                rate: self.player.evaluator.config.sample_rate as u32, epoch: self.probe_epoch,
+            });
+        }
         if let Some(recorder) = self.recorder.as_mut().filter(|_| tap.is_some()) {
             // Optical is part of the audible master. Monitor audition remains
             // excluded, and lane/BEND/modular taps retain their original scope.

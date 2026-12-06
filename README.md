@@ -67,13 +67,17 @@ Copy and Cut write a versioned Leviathan tracker block to the system clipboard. 
 - In JSON, `instruments.extended_sampler` holds `banks` and optionally `regions` in bank order. Omit the object for Classic, or set its `enabled` field to `false` to save the extended slots while playing Classic. A bank stores `name`, `c4_rate_hz`, `original_frames`, `original_sr`, `frame_count` and `pcm_s16le` (signed little-endian 16-bit mono frames in base64). Old `pcm` integer arrays still load. Extended projects have extra room for their PCM payload above the regular 8 MiB file limit. See [Extended VarSampler example](examples/carbon/extended-sampler.leviathan.json).
 - **Step playback window** is off by default. Choose **Trim** to use **LpStart** and **LpWindow** as normalized start and end within the bank trim. Both can be locked per step. Choose **4 slices**, **8 slices** or **16 slices** to divide the bank trim evenly. Set **LpStart** to `(slice + 0.5) / slice_count`, numbering slices from zero. Prepare the bank trim to span the loop you want to chop, then sequence hits on the beat. Each window plays once at the pitched sample rate with 2 ms fades at its edges. In JSON set `instruments.sampler_window` to `trim`, `slices4`, `slices8` or `slices16`. See the [slice example](examples/carbon/sampler-slices.leviathan.json).
 - In **Voice / Trig** (F2), **Use note gates** gives KICK, FM4, SUB, AIR, ACID and CHRD a short release at gate-off. Consecutive 100% gate steps get separate attacks. Select **Lane … one-shot** for the full decay on that lane. New projects enable note gates. Existing projects open with their saved behavior and can enable the control in F2.
-- **Export WAV...** bounces the selected pattern or full chain with the same timing and mixer as live playback. Optional aligned stereo stems include each lane's delay contribution and a shared `bend.wav` return when a lane has a BEND send. These taps precede master DC blocking and limiting. Export starts with an empty tank. With Freeze enabled, the first BEND send starts a 25 ms capture ramp and the tank then holds that sound.
+- **Export WAV...** bounces the selected pattern or full chain with the same timing and mixer as live playback. Optional aligned stereo stems include each lane's delay contribution, the shared FX return and the Patch Studio AUX return. These taps precede master EQ, DC blocking and limiting. See [Meters, probes and EQ](docs/PROBES.md) for the stem manifest and the headless and live meter formats. Export starts with an empty tank. With Freeze enabled, the first BEND send starts a 25 ms capture ramp and the tank then holds that sound.
 - **End fade (0 = off)** accepts 0–60 seconds and defaults to off. It fades the final seconds of the WAV, including its tail, without extending the file. A fade longer than the output is capped at the output duration. The same envelope scales both stereo channels of the master, lane stems and BEND return; shader ByteBus CV is not faded. Command-line WAV export uses the same setting with `--end-fade`:
 
 ```bash
 cargo run --release -p leviathan-app -- \
   --render-wav session.leviathan.json master.wav --chain --tail 7 --end-fade 5
 ```
+
+## Meters, Spectrum and EQ
+
+Open **Mixer** (F3) for stereo peak, true peak, VU and peak hold on every strip and return. Select **Master** or the current lane above the spectrum to edit its EQ. Add a **Probe** from the Patch Studio palette to read a stereo cable in place. See [Meters, probes and EQ](docs/PROBES.md) for command-line examples and the JSON schema.
 
 ## Heavy Score Export (UZDoom)
 

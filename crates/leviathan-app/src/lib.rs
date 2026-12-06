@@ -20,6 +20,7 @@ mod ans_ui;
 mod swarm_ui;
 mod patch_host;
 mod dual_av_osc_ui;
+mod eq_file;
 mod export;
 mod export_ui;
 mod editing_history;
@@ -47,6 +48,9 @@ pub use cli_parity::CliOutcome;
 mod param_ui;
 mod pcm;
 mod project;
+mod probes;
+mod live_probes;
+mod probe_ui;
 mod rack_ui;
 mod rework_ui;
 mod sampler_ui;
@@ -295,6 +299,10 @@ struct LeviathanApp {
     effective_morph: f32,
     effective_optical: project::OpticalReaderSettings,
     latest_analysis: leviathan_dsp::AudioAnalysis,
+    probe_snapshot: live_probes::Snapshot,
+    probe_output: Option<std::path::PathBuf>,
+    probe_last_write: Option<std::time::Instant>,
+    probe_master_selected: bool,
     latest_patch_tel: leviathan_dsp::patchbay::PatchTelemetry,
     capture_port: CapturePort,
     capture_review: capture_review::CaptureReview,
@@ -473,6 +481,10 @@ impl LeviathanApp {
             effective_morph: 0.0,
             effective_optical: Default::default(),
             latest_analysis: leviathan_dsp::AudioAnalysis::default(),
+            probe_snapshot: Default::default(),
+            probe_output: std::env::var_os("LEVIATHAN_PROBE_OUT").filter(|path| !path.is_empty()).map(Into::into),
+            probe_last_write: None,
+            probe_master_selected: true,
             latest_patch_tel: Default::default(),
             capture_port,
             capture_review: capture_review::CaptureReview::default(),
@@ -1151,9 +1163,57 @@ impl LeviathanApp {
         }
     }
 
+    fn poll_probes(&mut self, ctx: &egui::Context) {
+        if self.offline_player.is_some() { return; }
+        let selected = if self.probe_master_selected { probes::MASTER } else { self.cursor.lane };
+        let graph = &self.patch_studio_ui.graph;
+        let patch = self.patch_studio_ui.layout != patch_studio_ui::PatchLayoutMode::Off
+            && graph.nodes[..usize::from(graph.node_count)].iter()
+                .any(|node| matches!(node.module, leviathan_dsp::patchbay::PatchModule::Probe { .. }));
+        let selection = live_probes::Selection {
+            mixer: self.deck == Deck::Mixer, spectrum: selected, patch, all: self.probe_output.is_some(),
+        };
+        if let Some(snapshot) = self.audio.update_probes(selection) {
+            self.patch_studio_ui.set_probe_readings(&snapshot.nodes);
+            self.probe_snapshot = snapshot;
+        }
+        if selection.is_enabled() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(80));
+        }
+        if let Some(path) = &self.probe_output {
+            if self.probe_snapshot.rate != 0 && self.probe_last_write.is_none_or(|last| last.elapsed() >= std::time::Duration::from_millis(500)) {
+                self.probe_last_write = Some(std::time::Instant::now());
+                if let Err(error) = live_probes::write_snapshot(path, &self.probe_snapshot, &self.patch_studio_ui.graph, self.instruments.mixer_eq) {
+                    eprintln!("Writing live probes to {}: {error}", path.display());
+                }
+            }
+        }
+    }
+
     fn draw_mixer_deck(&mut self, ui: &mut egui::Ui) {
-        mixer_ui::draw(ui, &mut self.lane_mix, &self.lane_patches);
+        let lane_meters = std::array::from_fn(|lane| self.probe_snapshot.mix[lane]);
+        mixer_ui::draw(ui, &mut self.lane_mix, &self.lane_patches, &lane_meters);
         let lane = self.cursor.lane;
+        ui.horizontal_wrapped(|ui| {
+            for (tap, name) in [(probes::FX, "FX return"), (probes::AUX, "AUX return"), (probes::MASTER, "Master")] {
+                ui.vertical(|ui| {
+                    ui.strong(name);
+                    probe_ui::meter(ui, self.probe_snapshot.mix[tap].as_ref(), tap == probes::MASTER);
+                });
+            }
+        });
+        ui.horizontal(|ui| {
+            ui.selectable_value(&mut self.probe_master_selected, true, "Master");
+            ui.selectable_value(&mut self.probe_master_selected, false, format!("Lane {}", lane + 1));
+        });
+        let (tap, eq) = if self.probe_master_selected {
+            (probes::MASTER, &mut self.instruments.mixer_eq.master)
+        } else {
+            (lane, &mut self.instruments.mixer_eq.lanes[lane])
+        };
+        if probe_ui::spectrum_eq(ui, eq, self.probe_snapshot.mix[tap].as_ref(), if self.probe_snapshot.rate == 0 { 48_000 } else { self.probe_snapshot.rate }) {
+            self.send_audio(AudioCommand::SetMixerEq(self.instruments.mixer_eq));
+        }
         ui.horizontal_wrapped(|ui| {
             ui.label(format!("Lane {} insert", lane + 1));
             self.splice_ui.button(ui, lane, &self.instruments.splice);
@@ -2187,6 +2247,7 @@ impl eframe::App for LeviathanApp {
         #[cfg(target_os = "android")]
         self.poll_android_files(ctx);
         self.audio.flush();
+        self.poll_probes(ctx);
         self.export_ui.poll(ctx);
         self.heavy_ui.poll(ctx);
         #[cfg(target_os = "android")]
@@ -2848,6 +2909,7 @@ impl eframe::App for LeviathanApp {
                 lane_patches: &self.lane_patches,
                 lane_channels: self.lane_mix.dsp_channels(),
                 lane_inserts: &self.instruments.lane_inserts,
+                mixer_eq: self.instruments.mixer_eq,
                 master_send: self.master_send,
                 bender_params: self.bender_params,
                 optical: self.instruments.optical_reader,
@@ -3214,7 +3276,8 @@ Usage:
   leviathan-app --catalog [--compact | --pretty] [--section <machines|params|controls|fx|morph|optical|enums|limits|quirks>]
   leviathan-app --validate <project.leviathan.json> [--json]
   leviathan-app --inspect <project.leviathan.json> [--pretty | --summary]
-  leviathan-app --render-wav <project.leviathan.json> <out.wav|out_dir> [--chain] [--loops <n>] [--tail <sec>] [--end-fade <sec>] [--rate <hz>] [--float32|--pcm16] [--stems] [--stats-json <path>]
+  leviathan-app --render-wav <project.leviathan.json> <out.wav|out_dir> [--chain] [--loops <n>] [--tail <sec>] [--end-fade <sec>] [--rate <hz>] [--float32|--pcm16] [--stems] [--stats-json <path>] [--probe OUT.json] [--probe-window bar|beat|pattern|seconds:N]
+  leviathan-app --probe OUT.json <project.leviathan.json> [--chain] [--loops <n>] [--tail <sec>] [--rate <hz>] [--probe-window bar|beat|pattern|seconds:N]
   leviathan-app --export-heavy <project.leviathan.json | --starter> <out_dir> [options]
 
 Options:
@@ -3222,7 +3285,9 @@ Options:
   --end-fade <sec>      Fade the end of WAV audio, within its existing length (0 = off)
   --rate <hz>           Output WAV sample rate in Hz (default: 48000)
   --float32 / --pcm16   Output WAV encoding (default: pcm16; float32 for MERT/LUFS analysis)
-  --stems               Export per-lane WAVs + master.wav + bend.wav into <out_dir>
+  --stems               Export lane, FX/AUX and master WAVs with a stems.json manifest
+  --probe OUT.json      Measure mix taps and Patch Studio Probe nodes
+  --probe-window        Analysis window (default: bar)
   --stats-json <path>   Write peak/RMS dBFS, DC offset, and clip count JSON after WAV render
   --pattern <index>     Select pattern index (decimal or 0x hex) for pattern export
   --name <score_name>   Score identifier (default: derived from output folder or project)
@@ -3365,12 +3430,17 @@ pub fn try_run_cli<I: IntoIterator<Item = String>>(args: I) -> Result<bool, Stri
             cli_parity::CliOutcome::LaunchGui => return Ok(false),
         }
     }
-    if args[0] == "--render-wav" {
+    if matches!(args[0].as_str(), "--render-wav" | "--probe") {
+        let probe_only = args[0] == "--probe";
         if args.len() < 3 {
-            return Err(format!("--render-wav requires <project.leviathan.json> and <out.wav>\n\n{CLI_USAGE}"));
+            return Err(format!("{} requires a project and an output path\n\n{CLI_USAGE}", args[0]));
         }
-        let proj_path = std::path::Path::new(&args[1]);
-        let out_path = std::path::PathBuf::from(&args[2]);
+        let (proj_path, wav, mut probe_path) = if probe_only {
+            (std::path::Path::new(&args[2]), None, Some(std::path::PathBuf::from(&args[1])))
+        } else {
+            (std::path::Path::new(&args[1]), Some(std::path::PathBuf::from(&args[2])), None)
+        };
+        let mut probe_window = None;
         let mut settings = export::ExportSettings::default();
         let mut stats_json: Option<std::path::PathBuf> = None;
         let mut idx = 3;
@@ -3404,6 +3474,16 @@ pub fn try_run_cli<I: IntoIterator<Item = String>>(args: I) -> Result<bool, Stri
                     settings.sample_rate = val.parse::<u32>().map_err(|_| format!("Invalid --rate {val:?}"))?;
                     idx += 2;
                 }
+                "--probe" if !probe_only && probe_path.is_none() => {
+                    let path = args.get(idx + 1).ok_or("--probe requires a JSON output path")?;
+                    probe_path = Some(std::path::PathBuf::from(path));
+                    idx += 2;
+                }
+                "--probe-window" => {
+                    let value = args.get(idx + 1).ok_or("--probe-window requires a resolution")?;
+                    probe_window = Some(value.parse::<probes::ProbeWindow>()?);
+                    idx += 2;
+                }
                 "--stats-json" => {
                     let val = args.get(idx + 1).ok_or_else(|| "--stats-json requires a file path".to_string())?;
                     stats_json = Some(std::path::PathBuf::from(val));
@@ -3416,17 +3496,42 @@ pub fn try_run_cli<I: IntoIterator<Item = String>>(args: I) -> Result<bool, Stri
                 other => return Err(format!("Unknown --render-wav flag {other:?}\n\n{CLI_USAGE}")),
             }
         }
+        if probe_only && (settings.stems || stats_json.is_some()) {
+            return Err("--stems and --stats-json require --render-wav".into());
+        }
+        if probe_window.is_some() && probe_path.is_none() {
+            return Err("--probe-window requires --probe".into());
+        }
         let proj = project::load(proj_path)?;
-        let job = export::ExportJob::start(
-            proj,
-            false,
-            export::ExportRequest {
-                settings,
-                destination: out_path,
-            },
-        )
-        .map_err(|e| format!("WAV export setup failed: {e}"))?;
-        let written = job.finish().map_err(|e| format!("WAV export failed: {e}"))?;
+        if let Some(path) = probe_path {
+            fn absolute_output(path: &std::path::Path) -> std::path::PathBuf {
+                path.canonicalize().unwrap_or_else(|_| {
+                    let parent = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(std::path::Path::new("."));
+                    parent.canonicalize().unwrap_or_else(|_| parent.to_path_buf())
+                        .join(path.file_name().unwrap_or_default())
+                })
+            }
+            let normalized = absolute_output(&path);
+            if normalized == absolute_output(proj_path)
+                || stats_json.as_deref().is_some_and(|stats| normalized == absolute_output(stats))
+                || wav.as_deref().is_some_and(|out| normalized == absolute_output(out))
+            {
+                return Err("--probe needs a separate output path".into());
+            }
+            if settings.stems && wav.as_deref().is_some_and(|out| normalized.starts_with(absolute_output(out))) {
+                return Err("--probe output must be outside the stems directory".into());
+            }
+            export::render_with_probes(proj, settings, wav.clone(), probes::ProbeRequest {
+                path: path.clone(), window: probe_window.unwrap_or_default(),
+            }).map_err(|e| format!("Probe render failed: {e}"))?;
+            println!("Wrote probes: {}", path.display());
+        } else if let Some(destination) = &wav {
+            let job = export::ExportJob::start(proj, false, export::ExportRequest {
+                settings, destination: destination.clone(),
+            }).map_err(|e| format!("WAV export setup failed: {e}"))?;
+            job.finish().map_err(|e| format!("WAV export failed: {e}"))?;
+        }
+        let Some(written) = wav else { return Ok(true); };
         if let Some(stats_path) = stats_json {
             let master_wav = if settings.stems {
                 written.join("master.wav")

@@ -9,6 +9,7 @@ use leviathan_core::{EngineConfig, LaunchTarget, SongPlayer, NUM_LANES};
 use leviathan_dsp::{echo, CaptureSamples, LanePatch, StereoDelay, SynthRack};
 
 use crate::project::Project;
+use crate::probes::{NodeFrames, OfflineProbes, ProbePosition, ProbeRequest};
 use crate::shader_bus::{ReturnFrame, CV_CHANNELS};
 use crate::wav::{StereoWav, WavEncoding, WavWriter};
 
@@ -238,12 +239,44 @@ impl ExportJob {
     }
 }
 
+#[cfg(test)]
 fn render(
     project: &Project,
     fill: bool,
     plan: RenderPlan,
     progress: &AtomicU32,
     mut write: impl FnMut([f32; 2], &[[f32; 2]; NUM_LANES], [f32; 2], ReturnFrame) -> io::Result<()>,
+) -> io::Result<()> {
+    render_observed(project, fill, plan, progress, None, |master, stems, wet, _, cv| write(master, stems, wet, cv))
+}
+
+#[cfg(not(target_os = "android"))]
+pub(crate) fn render_with_probes(
+    project: Project, settings: ExportSettings, wav: Option<PathBuf>, probes: ProbeRequest,
+) -> io::Result<()> {
+    if project.instruments.optical_reader.enabled {
+        return Err(invalid(LIVE_OPTICAL_EXPORT_MESSAGE));
+    }
+    let plan = RenderPlan::new(&project, settings)?;
+    thread::Builder::new().name("leviathan-probe-export".into()).stack_size(8 * 1024 * 1024)
+        .spawn(move || {
+            let progress = AtomicU32::new(0);
+            if let Some(destination) = wav {
+                write_outputs_observed(&project, false, plan, &destination, &progress, Some(probes))
+            } else {
+                render_observed(&project, false, plan, &progress, Some(probes), |_, _, _, _, _| Ok(()))
+            }
+        })?
+        .join().map_err(|_| io::Error::other("Probe render worker stopped unexpectedly"))?
+}
+
+fn render_observed(
+    project: &Project,
+    fill: bool,
+    plan: RenderPlan,
+    progress: &AtomicU32,
+    probes: Option<ProbeRequest>,
+    mut write: impl FnMut([f32; 2], &[[f32; 2]; NUM_LANES], [f32; 2], [f32; 2], ReturnFrame) -> io::Result<()>,
 ) -> io::Result<()> {
     let mut player = SongPlayer::new(EngineConfig {
         bpm: project.bpm,
@@ -266,6 +299,7 @@ fn render(
     rack.set_note_release_lanes(gates.release_lanes());
     rack.set_lane_sweeps(project.instruments.lane_sweeps);
     rack.set_lane_inserts(project.instruments.lane_inserts);
+    rack.set_mixer_eq(project.instruments.mixer_eq);
     rack.set_release_spillover(project.instruments.release_spillover);
     rack.set_bbus_grit_lanes(project.instruments.bbus.grit_lanes());
     rack.set_otis_warm_tables(project.instruments.otis.warm_tables);
@@ -287,6 +321,8 @@ fn render(
         .then(Box::<std::cell::RefCell<leviathan_dsp::ReleaseTails>>::default);
     let splice_host = project.instruments.splice.any_enabled().then(|| crate::splice_ui::SpliceHost::new(plan.settings.sample_rate as f32));
     let graph = project.instruments.patch_studio.to_graph();
+    let mut probes = probes.map(|request| OfflineProbes::new(request, &graph, plan.settings.sample_rate)).transpose()?;
+    rack.enable_mix_taps(probes.is_some() || plan.settings.stems);
     let patch_host = if graph.is_empty() { None } else {
         let host = crate::patch_host::PatchHostBox::new(plan.settings.sample_rate as f32);
         host.set_graph(graph).map_err(|error| io::Error::new(io::ErrorKind::InvalidInput,
@@ -333,6 +369,9 @@ fn render(
     let morph_bank = Box::new(CompiledMorph::new(&project.instruments.performance_morph.to_bank()));
     let morph_active = morph_bank.has_active_targets();
     let base_morph = project.instruments.performance_morph.live_morph.clamp(0.0, 1.0);
+    let mut pattern_start = 0.0;
+    let mut pattern_duration = 0.0;
+    let mut node_frames: NodeFrames = [(0, [0.0; 2]); leviathan_dsp::patchbay::MAX_PATCH_NODES];
     for frame in 0..plan.frames {
         if frame == plan.music_frames {
             player.evaluator.playing = false;
@@ -371,6 +410,8 @@ fn render(
         };
         let mut master = [left, right];
         let mut wet = wet;
+        let mut taps = rack.mix_taps();
+        let mut aux = taps.as_ref().map_or([0.0; 2], |taps| taps.aux_return);
         if let Some(gain) = plan.end_fade_gain(frame) {
             // One post-render gain preserves the stereo image and keeps every
             // audio file aligned. Digital ByteBus data/clock/reset bypass it.
@@ -379,12 +420,36 @@ fn render(
                 *stem = stem.map(|sample| sample * gain);
             }
             wet = wet.map(|sample| sample * gain);
+            aux = aux.map(|sample| sample * gain);
+            if let Some(taps) = &mut taps {
+                taps.master = master;
+                taps.aux_return = aux;
+                taps.fx_return = taps.fx_return.map(|sample| sample * gain);
+                for lane in &mut taps.lanes { *lane = lane.map(|sample| sample * gain); }
+            }
         }
-        write(master, &stems, wet, return_frame)?;
+        if let (Some(probes), Some(taps)) = (&mut probes, taps) {
+            let song = player.status();
+            if retrigger {
+                pattern_start += pattern_duration;
+                pattern_duration = project.patterns[song.pattern].duration_beats();
+            }
+            let count = patch_host.as_ref().map_or(0, |host| host.probe_frames(&mut node_frames));
+            let nodes = &mut node_frames[..count];
+            if let Some(gain) = plan.end_fade_gain(frame) {
+                for (_, pair) in &mut *nodes { *pair = pair.map(|sample| sample * gain); }
+            }
+            probes.push(ProbePosition {
+                song, local_beat: cv.beat - pattern_start,
+                pattern_started: retrigger, in_tail: frame >= plan.music_frames,
+            }, taps, nodes)?;
+        }
+        write(master, &stems, wet, aux, return_frame)?;
         if frame & 1023 == 1023 {
             progress.store(frame + 1, Ordering::Relaxed);
         }
     }
+    if let Some(probes) = probes { probes.finish(project.instruments.mixer_eq)?; }
     progress.store(plan.frames, Ordering::Relaxed);
     Ok(())
 }
@@ -395,6 +460,13 @@ fn write_outputs(
     plan: RenderPlan,
     destination: &Path,
     progress: &AtomicU32,
+) -> io::Result<()> {
+    write_outputs_observed(project, fill, plan, destination, progress, None)
+}
+
+fn write_outputs_observed(
+    project: &Project, fill: bool, plan: RenderPlan, destination: &Path, progress: &AtomicU32,
+    probes: Option<ProbeRequest>,
 ) -> io::Result<()> {
     if plan.settings.uses_folder() {
         require_new_folder(destination)?;
@@ -412,7 +484,11 @@ fn write_outputs(
     let mut master_writer = create_writer("master.wav")?;
     let mut lane_writers = Vec::new();
     let mut bender_writer = None;
+    let mut fx_writer = None;
+    let mut aux_writer = None;
     if plan.settings.stems {
+        fx_writer = Some(create_writer("fx_return.wav")?);
+        aux_writer = Some(create_writer("aux_return.wav")?);
         for (lane, patch) in project.lane_patches.iter().enumerate() {
             lane_writers.push(create_writer(&stem_filename(lane, patch))?);
         }
@@ -431,7 +507,7 @@ fn write_outputs(
     } else {
         None
     };
-    render(project, fill, plan, progress, |master, stems, wet, return_frame| {
+    render_observed(project, fill, plan, progress, probes, |master, stems, wet, aux, return_frame| {
         master_writer.write_frame(master)?;
         for (writer, &stem) in lane_writers.iter_mut().zip(stems) {
             writer.write_frame(stem)?;
@@ -439,16 +515,46 @@ fn write_outputs(
         if let Some(writer) = &mut bender_writer {
             writer.write_frame(wet)?;
         }
+        if let Some(writer) = &mut fx_writer { writer.write_frame(wet)?; }
+        if let Some(writer) = &mut aux_writer { writer.write_frame(aux)?; }
         if let Some(writer) = &mut shader_cv_writer {
             writer.write_frame(return_frame.cv_samples())?;
         }
         Ok(())
     })?;
-    for writer in std::iter::once(master_writer).chain(lane_writers).chain(bender_writer) {
+    for writer in std::iter::once(master_writer).chain(lane_writers).chain(bender_writer).chain(fx_writer).chain(aux_writer) {
         writer.finish()?.get_ref().sync_all()?;
     }
     if let Some(writer) = shader_cv_writer {
         writer.finish()?.get_ref().sync_all()?;
+    }
+    if plan.settings.stems {
+        let lanes: Vec<_> = project.lane_patches.iter().enumerate()
+            .map(|(lane, patch)| stem_filename(lane, patch)).collect();
+        let manifest = serde_json::json!({
+            "schema_version": 1, "master": "master.wav", "lanes": lanes,
+            "fx_return": "fx_return.wav", "aux_return": "aux_return.wav",
+            "fx_alias_if_present": BENDER_STEM_NAME,
+            "master_processing": {
+                "master_send": project.master_send,
+                "delay_mode": format!("{:?}", project.delay_mode),
+                "echo_mix": project.instruments.echo.echo_mix,
+                "bend_space_mix": project.instruments.echo.space_mix,
+                "master_eq_enabled": project.instruments.mixer_eq.master.enabled,
+                "dc_blocker": true, "stereo_limiter": true,
+                "export_fade_seconds": plan.settings.end_fade_seconds,
+            },
+            "summing": [
+                "Lane files are post-fader and include each lane's independently rendered delay contribution, including the master send.",
+                "The actual delay is shared; its fixed-point rounding and saturation can differ from independent lane delays.",
+                "FX return contains the shared echo/BEND return. If bend.wav exists it is the same signal.",
+                "AUX is the Patch Studio return after AUX gain and before the master bus.",
+                "The master applies its optional EQ, DC blocker and stereo limiter to the sum. PCM16 encoding can introduce further differences."
+            ],
+        });
+        let mut writer = BufWriter::new(File::create(stage.path.join("stems.json"))?);
+        serde_json::to_writer_pretty(&mut writer, &manifest)?;
+        std::io::Write::flush(&mut writer)?;
     }
     if plan.settings.uses_folder() {
         stage.publish(destination)?;
@@ -992,7 +1098,10 @@ mod tests {
                 .unwrap(),
             stems
         );
-        assert_eq!(fs::read_dir(&stems).unwrap().count(), NUM_LANES + 1);
+        assert_eq!(fs::read_dir(&stems).unwrap().count(), NUM_LANES + 4);
+        for name in ["fx_return.wav", "aux_return.wav", "stems.json"] {
+            assert!(stems.join(name).is_file(), "missing {name}");
+        }
     for (lane, name) in ["0-kick.wav", "1-fm4.wav", "2-sub.wav", "3-air.wav", "4-smpl.wav", "5-acid.wav"].iter().enumerate() {
             let bytes = fs::read(stems.join(name)).unwrap();
             let decoded = decode_wav_bytes(name, &bytes).unwrap();
