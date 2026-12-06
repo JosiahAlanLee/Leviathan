@@ -2829,7 +2829,7 @@ mod tests {
             let [l, r] = stereo_pan(i as f32 * 0.01);
             assert!((l * l + r * r - 1.0).abs() < 5e-7);
         }
-        for (lane, channel) in DEFAULT_LANE_CHANNELS.iter().enumerate() {
+        for (lane, channel) in DEFAULT_LANE_CHANNELS[..leviathan_core::LEGACY_NUM_LANES].iter().enumerate() {
             let actual = stereo_pan(channel.pan).map(|gain| gain * channel.level);
             let old = 0.2 + 0.6 * lane as f32 / 5.0;
             assert!((actual[0] - (1.0 - old)).abs() < 2e-7);
@@ -2837,6 +2837,10 @@ mod tests {
             assert_eq!(channel.delay_send, 0.0);
             assert_eq!(channel.fx_send, 0.0);
         }
+        assert_eq!(
+            DEFAULT_LANE_CHANNELS[leviathan_core::LEGACY_NUM_LANES..],
+            [LaneChannel::dry(1.0, 0.0); 2]
+        );
     }
 
     #[test]
@@ -3247,6 +3251,8 @@ mod tests {
             MachineKind::ElectroPerc,
             MachineKind::WestCoastLpg,
             MachineKind::OtisTranswave,
+            MachineKind::OtisTwin,
+            MachineKind::Fs77FormantFm,
         ];
         for (lane, engine) in engines.into_iter().enumerate() {
             rack.set_lane_patch(lane, LanePatch::for_machine(engine));

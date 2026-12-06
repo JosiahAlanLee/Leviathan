@@ -302,7 +302,8 @@ mod tests {
     fn duplicate_targets_and_invalid_note_sources_are_rejected() {
         let mut p = program(); assert!(p.is_valid());
         p.lanes[1] = p.lanes[0]; assert!(!p.is_valid());
-        p.lanes[1] = ControlLane::default(); p.lanes[0].source = ControlSource::Notes(6);
+        p.lanes[1] = ControlLane::default();
+        p.lanes[0].source = ControlSource::Notes(NUM_LANES as u8);
         assert!(!p.is_valid());
     }
 
