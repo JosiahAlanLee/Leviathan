@@ -82,6 +82,8 @@ pub enum AudioCommand {
     SetSplice(crate::splice_ui::SpliceSettings),
     SetPerc(crate::perc_ui::PercSettings),
     SetPatchGraph(leviathan_dsp::patchbay::PatchGraph),
+    SetDroidMemory(leviathan_dsp::droid_memory_bank::Settings),
+    ClearDroidMemory(u8),
     SetRackRouting(RackRouting),
     SetLanWord(Option<u8>),
     SetShaderRoute(shader_bus::Route),
@@ -196,6 +198,7 @@ pub struct AudioProject {
     splice: crate::splice_ui::SpliceSettings,
     perc: crate::perc_ui::PercSettings,
     patch_graph: leviathan_dsp::patchbay::PatchGraph,
+    droid_memory: leviathan_dsp::droid_memory_bank::Settings,
     routing: RackRouting,
     shader_route: shader_bus::Route,
     optical_reader: OpticalParams,
@@ -242,6 +245,7 @@ impl AudioProject {
             splice: project.instruments.splice,
             perc: project.instruments.perc,
             patch_graph: project.instruments.patch_studio.to_graph(),
+            droid_memory: project.instruments.droid_memory.runtime(),
             routing: project.instruments.routing,
             shader_route: project.instruments.shader_bus.route,
             optical_reader: project.instruments.optical_reader.to_dsp_params(),
@@ -469,6 +473,7 @@ pub struct AudioTelemetry {
     pub midi_clock_bpm: Option<f32>,
     pub shader: shader_bus::Status,
     pub patch: leviathan_dsp::patchbay::PatchTelemetry,
+    pub droid_memory_seconds: [f32; NUM_LANES],
     pub effective_morph: f32,
     /// Resolved audio-side settings, including score controls and the smoothed morph.
     /// The visual scanner consumes these same settings on its next frame.
@@ -532,6 +537,7 @@ struct RtAudioWorker {
     release_tails: Box<RefCell<leviathan_dsp::ReleaseTails>>,
     splice_host: crate::splice_ui::SpliceHost,
     patch_host: crate::patch_host::PatchHostBox,
+    droid_memory: crate::droid_memory_host::MemoryHost,
     audition: audition::Player,
     recorder: Option<Recorder>,
     last_playing_beat: Option<f64>,
@@ -651,6 +657,7 @@ impl RtAudioWorker {
             release_tails: Box::default(),
             splice_host: crate::splice_ui::SpliceHost::new(sample_rate as f32),
             patch_host: crate::patch_host::PatchHostBox::new(sample_rate as f32),
+            droid_memory: crate::droid_memory_host::MemoryHost::new(sample_rate as f32),
             audition: audition::Player::default(),
             recorder: None,
             last_playing_beat: None,
@@ -775,6 +782,8 @@ impl RtAudioWorker {
                 AudioCommand::SetSplice(settings) => settings.apply(&mut self.synth),
                 AudioCommand::SetPerc(settings) => settings.apply(&mut self.synth),
                 AudioCommand::SetPatchGraph(graph) => { let _ = self.patch_host.set_graph(graph); }
+                AudioCommand::SetDroidMemory(settings) => self.droid_memory.set_settings(settings),
+                AudioCommand::ClearDroidMemory(bank) => self.droid_memory.clear(bank),
                 AudioCommand::SetLanWord(word) => {
                     self.lan_word = word;
                     self.lan_remaining = if word.is_some() { (self.player.evaluator.config.sample_rate * 0.75) as u32 } else { 0 };
@@ -932,6 +941,8 @@ impl RtAudioWorker {
                     project.perc.apply(&mut self.synth);
                     self.patch_host.reset_transport();
                     let _ = self.patch_host.set_graph(project.patch_graph);
+                    self.droid_memory.clear_all();
+                    self.droid_memory.set_settings(project.droid_memory);
                     self.synth.set_routing(project.routing);
                     self.shader.reset_transport();
                     self.shader.set_route(project.shader_route);
@@ -1351,6 +1362,7 @@ impl RtAudioWorker {
         samples.sampler_window = self.sampler_window;
         samples.release_tails = Some(&self.release_tails);
         samples.splice_storage = Some(&self.splice_host);
+        samples.droid_memory = Some(&self.droid_memory);
         if self.patch_host.is_active() {
             samples.patch_host = Some(&self.patch_host);
         }
@@ -1484,6 +1496,7 @@ impl RtAudioWorker {
                 midi_clock_bpm: self.clock.bpm.filter(|_| self.clock.active(self.sample_clock)),
                 shader: self.shader.status(),
                 patch: self.patch_host.telemetry(),
+                droid_memory_seconds: self.droid_memory.durations(),
                 effective_morph: self.last_effective_morph,
                 optical: self.optical_reader.params(),
                 analysis: self.latest_analysis,
@@ -2692,6 +2705,135 @@ mod tests {
         assert_eq!(only, read_probes("stems.json"));
         assert_eq!(only["taps"], read_probes("live.json")["taps"]);
         fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn droid_memory_commands_hold_clear_and_replace_at_callback_boundary() {
+        use crate::droid_memory_host::{Mode, Settings, Source};
+        let mut project = modular_test_project();
+        project.instruments.routing = Default::default();
+        project.lane_patches[0] = LanePatch::for_machine(leviathan_dsp::MachineKind::DroidFm);
+        let (tx, rx) = rtrb::RingBuffer::new(16);
+        let (tel_tx, _tel_rx) = rtrb::RingBuffer::new(16);
+        let mut audio = AudioControl::new(tx);
+        let mut worker = RtAudioWorker::new(Pattern::default(), 8_000.0, rx, tel_tx, None);
+        audio.send(AudioCommand::ReplaceProject(Arc::new(AudioProject::prepare(&project, 1))));
+        audio.send(AudioCommand::SetPlaying { playing: true, request: 1 });
+        worker.drain_commands();
+        for _ in 0..128 { worker.next_stereo(); }
+        assert_eq!(worker.droid_memory.durations(), [0.0; NUM_LANES]);
+        let mut settings = Settings::default();
+        for bank in [2, 4] {
+            settings.banks[bank].mode = Mode::Record;
+            settings.banks[bank].source = Source::Lane(0);
+        }
+        audio.send(AudioCommand::SetDroidMemory(settings.runtime()));
+        assert_eq!(worker.droid_memory.durations(), [0.0; NUM_LANES]);
+        worker.drain_commands();
+        for _ in 0..256 { worker.next_stereo(); }
+        let captured = worker.droid_memory.durations();
+        assert_eq!(captured[2], 256.0 / 8_000.0);
+        assert_eq!(captured[4], captured[2]);
+        audio.send(AudioCommand::SetDroidMemory(Settings::default().runtime()));
+        audio.send(AudioCommand::SetPlaying { playing: false, request: 2 });
+        audio.send(AudioCommand::Reset);
+        worker.drain_commands();
+        for _ in 0..256 { worker.next_stereo(); }
+        assert_eq!(worker.droid_memory.durations(), captured);
+        audio.send(AudioCommand::ClearDroidMemory(2));
+        assert_eq!(worker.droid_memory.durations(), captured);
+        worker.drain_commands();
+        assert_eq!(worker.droid_memory.durations()[2], 0.0);
+        assert_eq!(worker.droid_memory.durations()[4], captured[4]);
+        project.instruments.droid_memory.banks[5].mode = Mode::Record;
+        audio.send(AudioCommand::ReplaceProject(Arc::new(AudioProject::prepare(&project, 2))));
+        worker.drain_commands();
+        assert_eq!(worker.droid_memory.durations(), [0.0; NUM_LANES]);
+        worker.next_stereo();
+        assert_eq!(worker.droid_memory.durations()[5], 1.0 / 8_000.0);
+        assert_eq!(worker.droid_memory.durations()[4], 0.0);
+    }
+
+    #[test]
+    fn droid_memory_tracker_and_graph_match_live_wav_and_stems_after_reload() {
+        use crate::droid_memory_host::{Bank, Mode, Source};
+        use crate::patch_studio_ui::{PatchLayoutMode, PatchSettings};
+        use crate::wav::WavEncoding;
+        use leviathan_core::control::RunMode;
+        use leviathan_dsp::{droid_graph, MachineKind};
+        use leviathan_dsp::patchbay::{PatchCable, PatchDest, PatchGraph, PatchModule, PatchNodeDef, PatchSource};
+        let mut project = modular_test_project();
+        project.instruments.routing = Default::default();
+        project.instruments.note_gates.enabled = true;
+        project.lane_mix = LaneMix::default();
+        project.lane_mix.mute_mask = 1;
+        for (lane, machine) in [(0, MachineKind::DroidFm), (1, MachineKind::DroidGranular), (2, MachineKind::DroidImprint)] {
+            project.lane_patches[lane] = LanePatch::for_machine(machine);
+        }
+        project.lane_mix.channels[1].0.pan = -0.4;
+        project.lane_mix.channels[2].0.pan = 0.5;
+        for lane in 0..NUM_LANES {
+            for row in 0..4 {
+                project.patterns[0].lanes[lane][row] = NoteCell {
+                    active: lane < 3, midi: 60 + row as u8, velocity: 110,
+                    gate_fraction: 0.9, ..Default::default()
+                };
+            }
+        }
+        project.instruments.droid_memory.banks[0].mode = Mode::Record;
+        project.instruments.droid_memory.banks[1] = Bank {
+            mode: Mode::Overdub, source: Source::PatchAux, retention: 0.7,
+        };
+        let mut graph = PatchGraph::default();
+        graph.node_count = 2;
+        for (index, source) in [droid_graph::Source::Granular, droid_graph::Source::Imprint].into_iter().enumerate() {
+            graph.nodes[index] = PatchNodeDef {
+                id: 10 + index as u16, pos: [index as f32 * 100.0, 0.0], bypassed: false, run_mode: RunMode::Free,
+                module: PatchModule::DroidGraph { params: droid_graph::Params {
+                    source, memory_bank: index as u8, reverse: index == 0, ..Default::default()
+                } },
+            };
+        }
+        let cables = [
+            PatchCable { source: PatchSource::LaneGate(1), dest: PatchDest::NodeIn { node_id: 10, port: 1 } },
+            PatchCable { source: PatchSource::LaneGate(2), dest: PatchDest::NodeIn { node_id: 11, port: 1 } },
+            PatchCable { source: PatchSource::LanePitch(1), dest: PatchDest::NodeIn { node_id: 10, port: 0 } },
+            PatchCable { source: PatchSource::LanePitch(2), dest: PatchDest::NodeIn { node_id: 11, port: 0 } },
+            PatchCable { source: PatchSource::NodeOut { node_id: 10, port: 0 }, dest: PatchDest::MasterAuxReturn },
+            PatchCable { source: PatchSource::NodeOut { node_id: 11, port: 0 }, dest: PatchDest::LaneAudioReturn(4) },
+        ];
+        graph.cable_count = cables.len() as u8;
+        graph.cables[..cables.len()].copy_from_slice(&cables);
+        project.instruments.patch_studio = PatchSettings::from_graph(&graph, PatchLayoutMode::Off);
+        let encoded = crate::project::encode(project).unwrap();
+        let project = crate::project::decode(&encoded).unwrap();
+        let directory = std::env::temp_dir().join(format!("leviathan-droid-memory-parity-{}", std::process::id()));
+        std::fs::create_dir_all(&directory).unwrap();
+        let read = |bytes: &[u8]| f32::from_le_bytes(bytes.try_into().unwrap());
+        for rate in crate::export::SAMPLE_RATES {
+            let destination = directory.join(rate.to_string());
+            ExportJob::start(crate::project::decode(&encoded).unwrap(), false, ExportRequest {
+                destination: destination.clone(),
+                settings: ExportSettings { sample_rate: rate, encoding: WavEncoding::Float32, stems: true,
+                    tail_seconds: 0.02, ..Default::default() },
+            }).unwrap().finish().unwrap();
+            let master = std::fs::read(destination.join("master.wav")).unwrap();
+            let data = master.windows(4).position(|bytes| bytes == b"data").unwrap() + 8;
+            let frames = (master.len() - data) / 8;
+            let music_frames = frames - (0.02 * f64::from(rate)).round() as usize;
+            let live = render_test_project_live_at(&project, f64::from(rate), music_frames, frames);
+            for (index, frame) in master[data..].chunks_exact(8).enumerate() {
+                assert_eq!((read(&frame[..4]), read(&frame[4..])), live[index], "{rate} Hz frame {index}");
+            }
+            for lane in [1, 2, 4] {
+                let stem = std::fs::read_dir(&destination).unwrap().map(|entry| entry.unwrap().path())
+                    .find(|path| path.file_name().unwrap().to_string_lossy().starts_with(&format!("{lane}-"))).unwrap();
+                let bytes = std::fs::read(stem).unwrap();
+                assert_eq!(bytes.len(), master.len());
+                assert!(bytes[data..].chunks_exact(4).any(|bytes| read(bytes).abs() > 0.00001), "{rate} Hz lane {lane} must render memory audio");
+            }
+        }
+        std::fs::remove_dir_all(directory).unwrap();
     }
 
     #[test]

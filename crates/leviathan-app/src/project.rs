@@ -8,7 +8,7 @@ use leviathan_core::rack_routing::RackRouting;
 use leviathan_core::control::{ControlOp, ControlTarget, RunMode};
 use leviathan_core::morph::{MorphBank, MorphEntry, MAX_MORPH_SNAPSHOTS, MAX_SNAPSHOT_TARGETS};
 use leviathan_core::{
-    ChainOverrides, Pattern, PatternChain, LANE_MASK, LEGACY_NUM_LANES, MAX_CHAIN_ENTRIES,
+    ChainOverrides, Pattern, PatternChain, LANE_MASK, MAX_CHAIN_ENTRIES,
     MAX_NUDGE, MAX_RETRIG, MAX_SWING, NUM_LANES, ROWS_PER_PATTERN, SOUND_PARAMS,
 };
 use leviathan_dsp::sampler::{ExtendedMemory, ExtendedSample, SampleBank, SampleRegion, SamplerWindow, EXTENDED_BANKS, EXTENDED_FRAMES, MAX_WAVE_LEN, NUM_BANKS};
@@ -82,6 +82,7 @@ pub struct InstrumentSettings {
     pub splice: crate::splice_ui::SpliceSettings,
     pub perc: crate::perc_ui::PercSettings,
     pub patch_studio: crate::patch_studio_ui::PatchSettings,
+    pub droid_memory: crate::droid_memory_host::Settings,
     pub shader_bus: shader_bus::Patch,
     pub optical_reader: OpticalReaderSettings,
     pub extended_sampler: Option<Arc<ExtendedSampler>>,
@@ -535,6 +536,7 @@ impl Project {
             }
             return Err("Invalid modular patchbay settings".into());
         }
+        if !instruments.droid_memory.is_valid() { return Err("Invalid Droid memory settings".into()); }
         if !instruments.echo.is_valid() { return Err("Invalid BEND Echo or ESP settings".into()); }
         if !instruments.kit.is_valid() { return Err("Invalid OtisKit controls".into()); }
         for sample in instruments.kit.samples.iter().flatten() {
@@ -732,6 +734,8 @@ struct InstrumentFile {
     perc: crate::perc_ui::PercSettings,
     #[serde(skip_serializing_if = "crate::patch_studio_ui::PatchSettings::is_default")]
     patch_studio: crate::patch_studio_ui::PatchSettings,
+    #[serde(skip_serializing_if = "crate::droid_memory_host::Settings::is_default")]
+    droid_memory: crate::droid_memory_host::Settings,
     #[serde(skip_serializing_if = "shader_bus::Patch::is_default")]
     shader_bus: shader_bus::Patch,
     #[serde(skip_serializing_if = "OpticalReaderSettings::is_default")]
@@ -775,6 +779,7 @@ impl InstrumentFile {
             && self.splice.is_default()
             && self.perc.is_default()
             && self.patch_studio.is_default()
+            && self.droid_memory.is_default()
             && self.shader_bus.is_default()
             && self.optical_reader.is_default()
             && self.extended_sampler.is_none()
@@ -1342,6 +1347,7 @@ impl ProjectFile {
                 splice: self.instruments.splice,
                 perc: self.instruments.perc,
                 patch_studio: self.instruments.patch_studio,
+                droid_memory: self.instruments.droid_memory,
                 shader_bus: self.instruments.shader_bus,
                 optical_reader: self.instruments.optical_reader,
                 extended_sampler: self.instruments.extended_sampler.map(ExtendedSamplerFile::decode).transpose()?,
@@ -1451,7 +1457,7 @@ pub struct PaddedArray {
 pub fn load_for_validation(path: &Path) -> Result<(Project, usize, Vec<PaddedArray>), String> {
     let bytes = read_project_bytes(path)?;
     let file = decode_file(&bytes)?;
-    let lane_count = if file.version < PROJECT_VERSION { LEGACY_NUM_LANES } else { NUM_LANES };
+    let lane_count = if file.version < PROJECT_VERSION { leviathan_core::LEGACY_NUM_LANES } else { NUM_LANES };
     let project = file.into_project()?;
     Ok((project, lane_count, padded_arrays(&bytes)?))
 }
@@ -1573,6 +1579,7 @@ pub fn encode(project: Project) -> Result<Vec<u8>, String> {
             splice: project.instruments.splice,
             perc: project.instruments.perc,
             patch_studio: project.instruments.patch_studio,
+            droid_memory: project.instruments.droid_memory,
             shader_bus: project.instruments.shader_bus,
             optical_reader: project.instruments.optical_reader,
             extended_sampler: project.instruments.extended_sampler.as_deref().map(ExtendedSamplerFile::from),
@@ -1682,6 +1689,7 @@ mod tests {
             ("empty bank", |p| p.patterns.clear()),
             ("chain reference", |p| { assert!(p.chain.push(1)); }),
             ("patch settings", |p| p.instruments.patch_studio.aux_gain = f32::NAN),
+            ("Droid memory", |p| p.instruments.droid_memory.banks[0].retention = f32::NAN),
             ("lane insert", |p| p.instruments.lane_inserts[0].mix = 1.1),
             ("morph", |p| p.instruments.performance_morph.live_morph = f32::NAN),
             ("optical", |p| p.instruments.optical_reader.scan_hz = 1.0),
@@ -2224,6 +2232,46 @@ mod tests {
     }
 
     #[test]
+    fn droid_memory_settings_and_new_voices_round_trip_without_pcm() {
+        use crate::droid_memory_host::{Bank, Mode, Source};
+        let path = std::env::temp_dir()
+            .join(format!("leviathan-droid-memory-{}.json", std::process::id()));
+        let mut project = control_project();
+        for (lane, machine) in [(0, MachineKind::DroidGranular), (1, MachineKind::DroidImprint)] {
+            project.lane_patches[lane] = LanePatch::for_machine(machine);
+            project.lane_patches[lane].params[6] = 0.75;
+            project.patterns[0].lanes[lane][0].lock.machine = machine as i16;
+        }
+        project.instruments.droid_memory.banks[5] = Bank {
+            mode: Mode::Overdub, source: Source::PatchAux, retention: 0.73,
+        };
+        project.instruments.droid_memory.banks[1] = Bank {
+            mode: Mode::Record, source: Source::Lane(5), retention: 0.4,
+        };
+        let expected_memory = project.instruments.droid_memory;
+        let expected_patches = project.lane_patches;
+        let expected_lanes = project.patterns[0].lanes;
+        save(&path, project).unwrap();
+        let json = fs::read_to_string(&path).unwrap();
+        assert!(json.contains("droid_granular") && json.contains("droid_imprint"));
+        assert!(json.contains("droid_memory") && json.contains("patch_aux"));
+        assert!(!json.contains("pcm_s16le"));
+        let restored = load(&path).unwrap();
+        assert_eq!(restored.instruments.droid_memory, expected_memory);
+        assert_eq!(restored.lane_patches, expected_patches);
+        assert_eq!(restored.patterns[0].lanes, expected_lanes);
+        let mut value: serde_json::Value = serde_json::from_str(&json).unwrap();
+        value["instruments"].as_object_mut().unwrap().remove("droid_memory");
+        let old = serde_json::from_value::<ProjectFile>(value.clone()).unwrap().into_project().unwrap();
+        assert!(old.instruments.droid_memory.is_default());
+        value["instruments"]["droid_memory"] = serde_json::to_value(crate::droid_memory_host::Settings::default()).unwrap();
+        value["instruments"]["droid_memory"]["banks"][0]["source"] = serde_json::json!({"lane": 8});
+        let error = project_error(&value);
+        assert!(error.contains("Droid memory"), "{error}");
+        fs::remove_file(path).unwrap();
+    }
+
+    #[test]
     fn droid_patches_and_numeric_step_locks_round_trip() {
         let path = std::env::temp_dir()
             .join(format!("leviathan-droid-voices-{}.json", std::process::id()));
@@ -2317,7 +2365,7 @@ mod tests {
         let pattern = json["patterns"][0].as_object_mut().unwrap();
         pattern.remove("swing");
         let lanes = pattern.get_mut("lanes").unwrap().as_array_mut().unwrap();
-        lanes.truncate(LEGACY_NUM_LANES);
+        lanes.truncate(leviathan_core::LEGACY_NUM_LANES);
         for lane in lanes {
             for cell in lane.as_array_mut().unwrap() {
                 let cell = cell.as_object_mut().unwrap();

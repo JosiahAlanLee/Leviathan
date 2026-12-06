@@ -486,4 +486,100 @@ mod tests {
             assert!((0.0..0.01).contains(&recurrent.elapsed));
         }
     }
+
+    #[test]
+    fn decode_is_deterministic_and_bounded() {
+        for latent in [
+            [0.0_f32, 0.0, 0.0, 0.0],
+            [1.0, 1.0, 1.0, 1.0],
+            [0.25, 0.5, 0.75, 1.0],
+            [-1.0, -2.0, 3.0, 100.0],
+        ] {
+            let a = decode(latent);
+            let b = decode(latent);
+            assert_eq!(a, b);
+            assert!(a.iter().all(|x| x.is_finite()));
+            assert!(a.iter().all(|x| x.abs() <= 1.0));
+            assert!(a.iter().map(|x| x.abs()).sum::<f32>() <= 0.850_000_4);
+        }
+    }
+
+    #[test]
+    fn spectral_target_ramps_to_target_and_completes() {
+        let mut state = SpectralState::new();
+        let target = decode([0.3, 0.6, 0.9, 0.15]);
+        state.target(target, 1.0);
+        assert!(state.active);
+        for _ in 0..INTERVAL {
+            state.advance();
+        }
+        for k in 0..16 {
+            assert!((state.value[k] - target[k]).abs() < 1.0e-5);
+        }
+        assert!((state.mix - 1.0).abs() < 1.0e-6);
+        assert_eq!(state.remaining, 0);
+    }
+
+    #[test]
+    fn spectral_target_replaces_non_finite_entries_with_zero() {
+        let mut state = SpectralState::new();
+        let mut target = [0.5_f32; 16];
+        target[0] = f32::NAN;
+        target[1] = f32::INFINITY;
+        target[2] = f32::NEG_INFINITY;
+        state.target(target, f32::NAN);
+        for _ in 0..INTERVAL {
+            state.advance();
+        }
+        assert!(state.value.iter().all(|x| x.is_finite()));
+        assert!(state.mix.is_finite());
+        assert!(state.increment.iter().all(|x| x.is_finite()));
+        assert!((state.value[0]).abs() < 1.0e-5);
+    }
+
+    #[test]
+    fn spectral_sample_without_active_target_is_dry() {
+        let state = SpectralState::new();
+        let phase = 0.37_f32;
+        let expected = 0.65 * sin_radians(core::f32::consts::TAU * phase);
+        assert_eq!(state.sample(phase, 0.01), expected);
+        assert_eq!(state.sample(0.0, 0.01), 0.0);
+        assert!(state.sample(0.13, 0.5).is_finite());
+    }
+
+    #[test]
+    fn decode_zero_latent_is_finite_and_bounded() {
+        let coefficients = decode([0.0, 0.0, 0.0, 0.0]);
+        assert!(coefficients.iter().all(|x| x.is_finite()));
+        assert!(coefficients.iter().all(|x| x.abs() <= 1.0));
+        assert!(coefficients.iter().map(|x| x.abs()).sum::<f32>() <= 0.850_000_4);
+    }
+
+    #[test]
+    fn spectral_advance_with_no_active_target_is_noop() {
+        let mut state = SpectralState::new();
+        let before = state;
+        state.advance();
+        assert_eq!(state.value, before.value);
+        assert_eq!(state.mix, before.mix);
+        assert_eq!(state.remaining, before.remaining);
+    }
+
+    #[test]
+    fn recurrent_reset_restores_defaults() {
+        let mut recurrent = RecurrentState::new();
+        recurrent.advance([0.4, 0.6, 0.2, 0.8], 0.5, 1.0);
+        recurrent.reset();
+        assert_eq!(recurrent.state, [0.0; 4]);
+        assert_eq!(recurrent.elapsed, 0.0);
+    }
+
+    #[test]
+    fn recurrent_advance_caps_elapsed_at_one_second() {
+        let mut recurrent = RecurrentState::new();
+        let out = recurrent.advance([0.5, 0.5, 0.5, 0.5], 10.0, 1.0);
+        assert!(out.iter().all(|x| x.is_finite() && (0.0..=1.0).contains(x)));
+        assert!(recurrent.elapsed < 0.01);
+        assert!(recurrent.elapsed >= 0.0);
+    }
 }

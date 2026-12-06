@@ -97,6 +97,22 @@ pub(crate) fn exp2(value: f32) -> f32 {
     (exp_wide(f64::from(value) * core::f64::consts::LN_2) as f32).min(f32::MAX)
 }
 
+/// Wide power of two for the original double-precision granular pitch step
+/// and imprint harmonic gains. The finite input range covers both sources.
+#[inline]
+pub(crate) fn exp2_wide(value: f64) -> f64 {
+    if value.is_nan() {
+        return 1.0;
+    }
+    if value >= 128.0 {
+        return f64::from(f32::MAX);
+    }
+    if value <= -150.0 {
+        return 0.0;
+    }
+    exp_wide(value * core::f64::consts::LN_2)
+}
+
 /// Hyperbolic tangent for both trained networks and the Droid shaper.
 /// The small-input series avoids cancellation in exp(2*x)-1. Saturation at
 /// |x| >= 10 is already indistinguishable from +/-1 in f32.

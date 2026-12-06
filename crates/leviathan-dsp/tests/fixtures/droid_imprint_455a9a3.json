@@ -1,0 +1,28 @@
+{
+  "source_commit": "455a9a300db925c5640ad34080f2a59b0a8a6970",
+  "source_hashes_sha256": {
+    "memory.hpp": "26e907503530b961d6680b9b9d1781a2dc6685170c315bbe01f14a1740ae4397",
+    "program.hpp": "e230df37e680065ac71c171d7ab5d5661f577c32c7febfb524df26b5ad2e49dd"
+  },
+  "compiler": "g++ (Debian 14.2.0-19) 14.2.0",
+  "flags": [
+    "-std=c++17",
+    "-O2",
+    "-ffp-contract=off",
+    "-Wall",
+    "-Wextra",
+    "-Werror"
+  ],
+  "fixture_sha256": "3dc3acab7308fe0f14f31e0aa1beaa962edb979249a7ddd018c14eba7daedf55",
+  "impulse_responses": 128,
+  "sample_rates": [
+    8000,
+    48000,
+    192000
+  ],
+  "analysis_stages_each": 9,
+  "analysis_cases": 675,
+  "state_traces": 9,
+  "state_frames_each": 1075,
+  "state_checkpoints": 846
+}

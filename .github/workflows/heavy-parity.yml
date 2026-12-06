@@ -1,0 +1,59 @@
+name: Heavy audio parity
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  processing-pcm:
+    name: Native vs Heavy processing PCM (Linux)
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    env:
+      CARGO_TERM_COLOR: always
+      RUSTFLAGS: -D warnings
+      CXX: g++
+      LEVIATHAN_REQUIRE_HEAVY_TESTS: "1"
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install compiler, audio and windowing headers
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            g++ pkg-config libasound2-dev libxcb-render0-dev \
+            libxcb-shape0-dev libxcb-xfixes0-dev libxkbcommon-dev libssl-dev
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install the supported Heavy compiler
+        run: |
+          python -m pip install hvcc==0.17.3
+          hvcc --version
+          g++ --version
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: heavy-audio-parity
+
+      - name: Compare native DSP and render complete generated scores
+        env:
+          LEVIATHAN_HEAVY_ARTIFACT_DIR: ${{ runner.temp }}/leviathan-heavy-parity
+        run: |
+          cargo test -p leviathan-app --lib heavy:: -- --nocapture --test-threads=1
+
+      - name: Preserve failed comparison inputs and outputs
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: heavy-audio-parity-failure
+          path: ${{ runner.temp }}/leviathan-heavy-parity
+          if-no-files-found: ignore

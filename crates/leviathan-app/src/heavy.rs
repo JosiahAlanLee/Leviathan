@@ -22,6 +22,11 @@ use serde::Serialize;
 use crate::export::ExportSource;
 use crate::project::Project;
 
+mod processing;
+mod space;
+#[cfg(test)]
+mod parity_tests;
+
 /// Heavy (`hvcc 0.17.3`) MurmurHash2 receiver IDs matching UZDoom's `NRHeavyDSP`.
 pub const HV_HASH_NR_SECTION: u32 = 0x98F7_B925;
 pub const HV_HASH_NR_INTENSITY: u32 = 0x53D4_722D;
@@ -83,6 +88,40 @@ pub struct HeavyLaneSummary {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct HeavyRenderContract {
+    pub sample_rate_hz: u32,
+    pub simd_define: &'static str,
+    pub floating_point_flags: [&'static str; 2],
+    pub mix_profile: &'static str,
+    pub effects: &'static str,
+    pub limitations: Vec<&'static str>,
+}
+
+fn render_contract(project: &Project) -> HeavyRenderContract {
+    let mut limitations = vec![
+        "Voice models, lane inserts and gameplay score behavior are not covered by processor parity.",
+        "Effect parameters are static; named score-control programs remain unsupported.",
+    ];
+    if project.instruments.echo.esp != leviathan_dsp::esp::Mode::Off {
+        limitations.push("ESP rate conversion, fixed-point arithmetic and memory behavior are not reproduced.");
+    }
+    if project.instruments.echo.sync == echo::Sync::ByteBus {
+        limitations.push("ByteBus Echo uses nominal sixteenth-note timing, not measured edges or native clock acquisition/glide.");
+    }
+    if !project.instruments.heavy_calibration {
+        limitations.push("Game mix retains its legacy voice levels, ducking, delay coloration and final limiter.");
+    }
+    HeavyRenderContract {
+        sample_rate_hz: EXPORT_SAMPLE_RATE,
+        simd_define: "HV_SIMD_NONE=1",
+        floating_point_flags: ["-ffp-contract=off", "-fno-fast-math"],
+        mix_profile: if project.instruments.heavy_calibration { "native_calibration" } else { "game" },
+        effects: "native_float_static",
+        limitations,
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct HeavyExportReport {
     pub score_name: String,
     pub namespace: String,
@@ -100,6 +139,7 @@ pub struct HeavyExportReport {
     pub loop_ticks: u32,
     pub compiled_c: bool,
     pub c_output_dir: Option<String>,
+    pub render_contract: HeavyRenderContract,
     pub receivers: [HeavyReceiverSpec; 5],
     pub lanes: Vec<HeavyLaneSummary>,
 }
@@ -234,7 +274,8 @@ fn is_droid_machine(machine: MachineKind) -> bool {
     matches!(machine, MachineKind::DroidFoldedPhase | MachineKind::DroidFm
         | MachineKind::DroidInharmonic | MachineKind::DroidPhaseFeedback
         | MachineKind::DroidResonator | MachineKind::DroidCoupledPhase
-        | MachineKind::DroidNeural | MachineKind::DroidRecurrent)
+        | MachineKind::DroidNeural | MachineKind::DroidRecurrent
+        | MachineKind::DroidGranular | MachineKind::DroidImprint)
 }
 
 fn validate_request(project: &Project, request: &HeavyRequest) -> io::Result<(String, String, LaunchTarget, [usize; NUM_LANES])> {
@@ -846,6 +887,8 @@ fn measure_reference_loudness(
     rack.sample_bank = project.sample_bank();
     rack.set_lane_audible_mask(project.lane_mix.audible_mask());
     rack.set_lane_channels(project.lane_mix.dsp_channels());
+    rack.set_mixer_eq(project.instruments.mixer_eq);
+    rack.set_mixer_drive(project.instruments.mixer_drive);
     rack.set_lane_patches(project.lane_patches);
     rack.set_voice_calibration(project.voice_calibration);
     rack.set_note_release_lanes(gates.release_lanes());
@@ -922,6 +965,7 @@ struct NodeId(usize);
 struct PdPatch {
     width: u32,
     height: u32,
+    scope: String,
     nodes: Vec<String>,
     wires: Vec<(usize, usize, usize, usize)>,
 }
@@ -931,6 +975,7 @@ impl PdPatch {
         Self {
             width,
             height,
+            scope: "nr".to_string(),
             nodes: Vec::new(),
             wires: Vec::new(),
         }
@@ -977,6 +1022,26 @@ impl PdPatch {
 
     fn connect(&mut self, src: NodeId, src_out: usize, dst: NodeId, dst_in: usize) {
         self.wires.push((src.0, src_out, dst.0, dst_in));
+    }
+
+    fn child(&self) -> Self {
+        Self { scope: format!("{}_{}", self.scope, self.nodes.len()), ..Self::new(1600, 1200) }
+    }
+
+    fn state_name(&self, purpose: &str) -> String {
+        format!("{}_{purpose}_{}", self.scope, self.nodes.len())
+    }
+
+    /// Embed a signal graph as a single Pd object. A child can use block~ 1
+    /// for sample-state feedback in Pd; Heavy schedules those states directly.
+    fn subpatch(&mut self, x: i32, y: i32, name: &str, child: PdPatch) -> NodeId {
+        let id = self.nodes.len();
+        let contents = child.finish();
+        let (_, body) = contents.split_once('\n').expect("Pd canvas header");
+        self.nodes.push(format!(
+            "#N canvas 0 0 1600 1200 {name} 0;\n{body}#X restore {x} {y} pd {name};"
+        ));
+        NodeId(id)
     }
 
     fn finish(self) -> String {
@@ -3699,7 +3764,9 @@ fn build_machine_voice(
         | MachineKind::DroidResonator
         | MachineKind::DroidCoupledPhase
         | MachineKind::DroidNeural
-        | MachineKind::DroidRecurrent => {
+        | MachineKind::DroidRecurrent
+        | MachineKind::DroidGranular
+        | MachineKind::DroidImprint => {
             unreachable!("Droid voices are rejected by Heavy preflight before generation")
         }
     }
@@ -3942,7 +4009,7 @@ fn build_lane_abstraction(
                             let delay = score_delay_send(project, ch);
                             let level = score_level(project, ch);
                             let controls = patch.msg(ex + 100, ey + 72, &format!(
-                                "{:.6} {:.6} {delay:.6} {:.6}", level * left, level * right, ch.fx_send
+                                "{:.6} {:.6} {delay:.6} {:.6}", level * left, level * right, score_fx_send(project, ch)
                             ));
                             patch.connect(trig_src, trig_out, controls, 0);
                             patch.connect(controls, 0, send, 0);
@@ -4015,9 +4082,17 @@ fn score_delay_send(project: &Project, channel: LaneChannel) -> f32 {
     }
 }
 
+fn score_fx_send(project: &Project, channel: LaneChannel) -> f32 {
+    channel.fx_send * if project.instruments.heavy_calibration { 0.5 } else { 1.0 }
+}
+
 fn build_calibrated_master(patch: &mut PdPatch, left: NodeId, right: NodeId) {
-    let left_dc = patch.obj(940, 900, "hip~ 8");
-    let right_dc = patch.obj(1100, 900, "hip~ 8");
+    patch.text(940, 875, "Native 8 Hz stereo DC blocker and linked knee limiter");
+    let pole = 1.0 / (1.0 + core::f32::consts::TAU * 8.0 / EXPORT_SAMPLE_RATE as f32);
+    let gain = (1.0 + pole) * 0.5;
+    let dc = format!("biquad~ {pole:.9e} 0 {gain:.9e} {:.9e} 0", -gain);
+    let left_dc = patch.obj(940, 900, &dc);
+    let right_dc = patch.obj(1100, 900, &dc);
     let left_mag = patch.obj(940, 928, "abs~");
     let right_mag = patch.obj(1100, 928, "abs~");
     let peak = patch.obj(1020, 956, "max~");
@@ -4392,7 +4467,7 @@ fn build_master_score_patch(
         }
     }
 
-    patch.text(28, 490, "--- SIX LEVIATHAN TRACKER LANES (TOPOLOGICAL RACK ROUTING) ---");
+    patch.text(28, 490, "--- EIGHT LEVIATHAN TRACKER LANES (TOPOLOGICAL RACK ROUTING) ---");
     let zero_sig = patch.obj(28, 516, "sig~ 0");
     let audible_mask = project.lane_mix.audible_mask();
     let channels: [LaneChannel; NUM_LANES] = project.lane_mix.dsp_channels();
@@ -4478,8 +4553,13 @@ fn build_master_score_patch(
             continue;
         }
         let lx = 40 + (lane as i32) * 210;
-        let mut sig = node;
-        let mut right = right_nodes[lane];
+        let input = [node, right_nodes[lane].unwrap_or(node)];
+        let input = processing::build_eq(&mut patch, lx, 1400, input,
+            project.instruments.mixer_eq.lanes[lane], EXPORT_SAMPLE_RATE as f32);
+        let input = processing::build_drive(&mut patch, lx, 1700, input,
+            project.instruments.mixer_drive.lanes[lane], EXPORT_SAMPLE_RATE as f32);
+        let mut sig = input[0];
+        let mut right = Some(input[1]);
         if let Some((duck_n, duck_o)) = duck_env {
             if is_ducked_machine(project.lane_patches[lane].machine) {
                 let d_mul = patch.obj(lx, 612, "*~");
@@ -4503,7 +4583,7 @@ fn build_master_score_patch(
             let receiver = patch.obj(lx, 1230, &format!("r nr_lmix{lane}"));
             let unpack = patch.obj(lx, 1258, "unpack f f f f");
             patch.connect(receiver, 0, unpack, 0);
-            let initial_levels = [gl, gr, send_dly, ch.fx_send];
+            let initial_levels = [gl, gr, send_dly, score_fx_send(project, ch)];
             std::array::from_fn(|index| {
                 let value = initial_levels[index];
                 let initial = patch.msg(lx, 1286, &format!("{value:.6}"));
@@ -4555,8 +4635,8 @@ fn build_master_score_patch(
         }
 
         if ch.fx_send > 0.005 || mixer.is_some() {
-            let sfl = patch.obj(lx, 758, &multiplier(ch.fx_send));
-            let sfr = patch.obj(lx + 90, 758, &multiplier(ch.fx_send));
+            let sfl = patch.obj(lx, 758, &multiplier(score_fx_send(project, ch)));
+            let sfr = patch.obj(lx + 90, 758, &multiplier(score_fx_send(project, ch)));
             let afl = patch.obj(lx, 786, "+~");
             let afr = patch.obj(lx + 90, 786, "+~");
             patch.connect(ml, 0, sfl, 0);
@@ -4611,118 +4691,13 @@ fn build_master_score_patch(
     patch.connect(dhip_l, 0, fb_l, 0);
     patch.connect(dhip_r, 0, fb_r, 0);
 
-    // SpoonBender Frequency-Shifted 4-Line Hadamard Cistern Reverb Tank
-    let shift_base = project.bender_params.shift_hz().abs().min(32.0);
-    let shift_expr = patch.obj(
-        400,
-        812,
-        &format!("expr {:.3} + $f1 * 2.1", shift_base.max(0.35)),
+    // Use the native floating-point BEND/Echo routing, including feedback Drive
+    // and post-tank Space trim. The default game receivers still modulate voices.
+    let [tank_l, tank_r] = space::build_return(
+        &mut patch, [fx_l, fx_r], project.bender_params, project.instruments.echo,
+        project.instruments.mixer_drive.echo, compute_echo_seconds(project),
+        EXPORT_SAMPLE_RATE as f32,
     );
-    let shift_osc = patch.obj(400, 840, "osc~ 0.85");
-    let shift_mod_l = patch.obj(400, 868, "*~");
-    let shift_mod_r = patch.obj(500, 868, "*~");
-    let shift_mix_l = patch.obj(400, 896, "*~ 0.34");
-    let shift_mix_r = patch.obj(500, 896, "*~ 0.34");
-    let pre_fx_l = patch.obj(400, 924, "+~");
-    let pre_fx_r = patch.obj(500, 924, "+~");
-    patch.connect(c_men, 0, shift_expr, 0);
-    patch.connect(shift_expr, 0, shift_osc, 0);
-    patch.connect(fx_l, 0, shift_mod_l, 0);
-    patch.connect(shift_osc, 0, shift_mod_l, 1);
-    patch.connect(fx_r, 0, shift_mod_r, 0);
-    patch.connect(shift_osc, 0, shift_mod_r, 1);
-    patch.connect(shift_mod_l, 0, shift_mix_l, 0);
-    patch.connect(shift_mod_r, 0, shift_mix_r, 0);
-    patch.connect(fx_l, 0, pre_fx_l, 0);
-    patch.connect(shift_mix_l, 0, pre_fx_l, 1);
-    patch.connect(fx_r, 0, pre_fx_r, 0);
-    patch.connect(shift_mix_r, 0, pre_fx_r, 1);
-
-    let echo_ms = compute_echo_ms(project);
-    let bender_fb = (0.32 + project.bender_params.feedback * 0.38 + project.bender_params.decay * 0.14)
-        .clamp(0.24, 0.78);
-    let space_damp_expr = patch.obj(620, 812, "expr 1750 - $f1 * 185");
-    patch.connect(ch_rm, 0, space_damp_expr, 0);
-
-    let t_ms = [
-        29.3_f32,
-        43.7_f32,
-        (echo_ms * 0.61).clamp(61.9, 980.0),
-        (echo_ms * 0.89).clamp(89.3, 1450.0),
-    ];
-    let mut t_in = [NodeId(0); 4];
-    let mut t_dw = [NodeId(0); 4];
-    let mut t_dr = [NodeId(0); 4];
-    let mut t_flt = [NodeId(0); 4];
-    for i in 0..4 {
-        let tx = 400 + (i as i32) * 115;
-        t_in[i] = patch.obj(tx, 956, "+~");
-        t_dw[i] = patch.obj(tx, 984, &format!("delwrite~ nr_tank{i} 1600"));
-        t_dr[i] = patch.obj(tx, 1012, &format!("delread~ nr_tank{i} {:.2}", t_ms[i]));
-        let lop = patch.obj(tx, 1040, "lop~ 1450");
-        let hip = patch.obj(tx, 1068, "hip~ 52");
-        patch.connect(t_in[i], 0, t_dw[i], 0);
-        patch.connect(t_dr[i], 0, lop, 0);
-        patch.connect(space_damp_expr, 0, lop, 1);
-        patch.connect(lop, 0, hip, 0);
-        t_flt[i] = hip;
-    }
-
-    let h_s01 = patch.obj(400, 1098, "+~");
-    let h_d01 = patch.obj(515, 1098, "-~");
-    let h_s23 = patch.obj(630, 1098, "+~");
-    let h_d23 = patch.obj(745, 1098, "-~");
-    patch.connect(t_flt[0], 0, h_s01, 0);
-    patch.connect(t_flt[1], 0, h_s01, 1);
-    patch.connect(t_flt[0], 0, h_d01, 0);
-    patch.connect(t_flt[1], 0, h_d01, 1);
-    patch.connect(t_flt[2], 0, h_s23, 0);
-    patch.connect(t_flt[3], 0, h_s23, 1);
-    patch.connect(t_flt[2], 0, h_d23, 0);
-    patch.connect(t_flt[3], 0, h_d23, 1);
-
-    let half_fb = 0.5 * bender_fb;
-    let h_o0 = patch.obj(400, 1126, "+~");
-    let h_o1 = patch.obj(515, 1126, "+~");
-    let h_o2 = patch.obj(630, 1126, "-~");
-    let h_o3 = patch.obj(745, 1126, "-~");
-    patch.connect(h_s01, 0, h_o0, 0);
-    patch.connect(h_s23, 0, h_o0, 1);
-    patch.connect(h_d01, 0, h_o1, 0);
-    patch.connect(h_d23, 0, h_o1, 1);
-    patch.connect(h_s01, 0, h_o2, 0);
-    patch.connect(h_s23, 0, h_o2, 1);
-    patch.connect(h_d01, 0, h_o3, 0);
-    patch.connect(h_d23, 0, h_o3, 1);
-
-    let inj_sum = patch.obj(560, 924, "+~");
-    let inj_dif = patch.obj(640, 924, "-~");
-    let inj_s_w = patch.obj(560, 940, "*~ 0.42");
-    let inj_d_w = patch.obj(640, 940, "*~ 0.42");
-    patch.connect(pre_fx_l, 0, inj_sum, 0);
-    patch.connect(pre_fx_r, 0, inj_sum, 1);
-    patch.connect(pre_fx_l, 0, inj_dif, 0);
-    patch.connect(pre_fx_r, 0, inj_dif, 1);
-    patch.connect(inj_sum, 0, inj_s_w, 0);
-    patch.connect(inj_dif, 0, inj_d_w, 0);
-
-    for (i, &ho) in [h_o0, h_o1, h_o2, h_o3].iter().enumerate() {
-        let fb_g = patch.obj(400 + (i as i32) * 115, 1154, &format!("*~ {half_fb:.4}"));
-        patch.connect(ho, 0, fb_g, 0);
-        patch.connect(if i % 2 == 0 { inj_s_w } else { inj_d_w }, 0, t_in[i], 0);
-        patch.connect(fb_g, 0, t_in[i], 1);
-    }
-
-    let tank_l_raw = patch.obj(400, 1184, "+~");
-    let tank_r_raw = patch.obj(515, 1184, "-~");
-    let tank_l = patch.obj(400, 1212, "*~ 0.48");
-    let tank_r = patch.obj(515, 1212, "*~ 0.48");
-    patch.connect(h_s01, 0, tank_l_raw, 0);
-    patch.connect(h_d23, 0, tank_l_raw, 1);
-    patch.connect(h_s23, 0, tank_r_raw, 0);
-    patch.connect(h_d01, 0, tank_r_raw, 1);
-    patch.connect(tank_l_raw, 0, tank_l, 0);
-    patch.connect(tank_r_raw, 0, tank_r, 0);
 
     let sum1_l = patch.obj(940, 812, "+~");
     let sum1_r = patch.obj(1100, 812, "+~");
@@ -4736,6 +4711,11 @@ fn build_master_score_patch(
     patch.connect(tank_l, 0, bus_l, 1);
     patch.connect(sum1_r, 0, bus_r, 0);
     patch.connect(tank_r, 0, bus_r, 1);
+
+    let bus = processing::build_eq(&mut patch, 940, 1500, [bus_l, bus_r],
+        project.instruments.mixer_eq.master, EXPORT_SAMPLE_RATE as f32);
+    let [bus_l, bus_r] = processing::build_drive(&mut patch, 940, 1800, bus,
+        project.instruments.mixer_drive.master, EXPORT_SAMPLE_RATE as f32);
 
     if project.instruments.heavy_calibration {
         build_calibrated_master(&mut patch, bus_l, bus_r);
@@ -4785,11 +4765,8 @@ fn build_master_score_patch(
     patch.finish()
 }
 
-fn compute_echo_ms(project: &Project) -> f32 {
+fn compute_echo_seconds(project: &Project) -> f32 {
     let params = project.instruments.echo;
-    if params.echo_mix <= 0.005 {
-        return 137.0;
-    }
     let idx = usize::from(params.ratio).min(echo::RATIOS.len() - 1);
     let (num, den) = echo::RATIOS[idx];
     let ratio = f32::from(num) / f32::from(den);
@@ -4798,7 +4775,7 @@ fn compute_echo_ms(project: &Project) -> f32 {
         echo::Sync::Transport => (60.0 / project.bpm as f32) * ratio,
         echo::Sync::ByteBus => (15.0 / project.bpm as f32) * ratio,
     };
-    (seconds.min(params.max_seconds(EXPORT_SAMPLE_RATE as f32)) * 1000.0).clamp(48.0, 1550.0)
+    seconds.clamp(0.001, params.max_seconds(EXPORT_SAMPLE_RATE as f32))
 }
 
 fn receiver_specs() -> [HeavyReceiverSpec; 5] {
@@ -4880,7 +4857,38 @@ fn invoke_hvcc(hvcc_bin: &Path, pd_entry: &Path, namespace: &str, out_dir: &Path
             header.display()
         )));
     }
+    enforce_generated_contract(out_dir, namespace)?;
     Ok(())
+}
+
+fn enforce_generated_contract(out_dir: &Path, namespace: &str) -> io::Result<()> {
+    let path = out_dir.join("c").join(format!("Heavy_{namespace}.cpp"));
+    let mut source = fs::read_to_string(&path)?;
+    let include = format!("#include \"Heavy_{namespace}.hpp\"");
+    if !source.contains(&include) {
+        return Err(invalid("The hvcc C++ entrypoint has an unsupported format; use hvcc 0.17.3"));
+    }
+    source = source.replacen(&include, &format!("\
+        // One-sample state feedback requires explicit scalar Heavy scheduling.\n\
+        #if !defined(HV_SIMD_NONE) || HV_SIMD_NONE != 1\n\
+        #error \"Leviathan processing requires -DHV_SIMD_NONE=1\"\n\
+        #endif\n\
+        {include}\n\
+        #if HV_N_SIMD != 1\n\
+        #error \"Leviathan processing requires -DHV_SIMD_NONE=1 without a SIMD override\"\n\
+        #endif\n\
+        #if defined(__FAST_MATH__)\n\
+        #error \"Leviathan processing requires -fno-fast-math -ffp-contract=off\"\n\
+        #endif\n"), 1);
+    for suffix in ["new", "new_with_options"] {
+        let signature = format!("HV_EXPORT HeavyContextInterface *hv_{namespace}_{suffix}(");
+        let start = source.find(&signature)
+            .ok_or_else(|| invalid("The hvcc factory has an unsupported format; use hvcc 0.17.3"))?;
+        let body = source[start..].find('{').map(|offset| start + offset + 1)
+            .ok_or_else(|| invalid("The hvcc factory has no body"))?;
+        source.insert_str(body, "\n    // Coefficients and sample-state delays were authored at 48 kHz.\n    if (sampleRate != 48000.0) return nullptr;\n");
+    }
+    write_text_file(&path, &source)
 }
 
 fn export_with_progress(
@@ -4978,6 +4986,7 @@ fn export_with_progress(
         loop_ticks: timeline.loop_ticks,
         compiled_c: request.settings.compile_c,
         c_output_dir,
+        render_contract: render_contract(project),
         receivers: receiver_specs(),
         lanes: lane_summaries,
     };
@@ -5224,7 +5233,8 @@ mod tests {
         assert_eq!((timeline.recommended_gain, timeline.out_trim), (1.0, 1.0));
         let order = core::array::from_fn(|lane| lane);
         let master = build_master_score_patch(&project, "levels", "nr_levels", &order, &timeline);
-        assert!(master.contains("hip~ 8;"));
+        assert!(master.contains("Native 8 Hz stereo DC blocker"));
+        assert_eq!(render_contract(&project).mix_profile, "native_calibration");
         let (voice, _) = build_lane_abstraction(&project, 1, &timeline.lanes[1], &kit_slot_profiles(&project), &[0.0; 4]);
         assert!(voice.contains("*~ -250;"));
         project.instruments.heavy_calibration = false;
@@ -5398,8 +5408,9 @@ mod tests {
             "r nr_menace @hv_param 0 1 0.30;",
             "r nr_room @hv_param 0 5 0;",
             "r nr_seed @hv_param 0 9999999 101;",
-            "delwrite~ nr_tank0 1600;",
-            "delwrite~ nr_tank3 1600;",
+            "Native BEND: quadrature shift",
+            "block~ 1;",
+            "pd native_space;",
             "dac~ 1 2;",
             "lop~ 110;",
             "hip~ 22;",
@@ -5798,6 +5809,43 @@ mod tests {
         assert!(chain_dir.join("heavy/c/Heavy_nr_chain_probe.cpp").is_file());
 
         let mut c_dirs = vec![("nr_chain_probe".to_string(), chain_dir.join("heavy/c"))];
+        // Exercise production score wiring, including the eighth lane, master
+        // processing and driven Echo feeding Space, beyond isolated DSP tests.
+        let mut processed = sample_project();
+        processed.instruments.heavy_calibration = true;
+        for pattern in &mut processed.patterns {
+            pattern.lanes[NUM_LANES - 1][0] = pattern.lanes[0][0];
+        }
+        processed.lane_patches[NUM_LANES - 1] = LanePatch::for_machine(MachineKind::SubBass);
+        processed.lane_mix.channels[NUM_LANES - 1].0.fx_send = 0.4;
+        processed.instruments.mixer_eq.lanes[NUM_LANES - 1].enabled = true;
+        processed.instruments.mixer_eq.lanes[NUM_LANES - 1].bands[2].gain_db = 9.0;
+        processed.instruments.mixer_eq.master.enabled = true;
+        processed.instruments.mixer_eq.master.bands[0].enabled = true;
+        processed.instruments.mixer_drive.lanes[NUM_LANES - 1] = leviathan_dsp::drive::Params {
+            mode: leviathan_dsp::drive::Mode::Tube, mix: 0.7, drive_db: 12.0,
+            ..Default::default()
+        };
+        processed.instruments.mixer_drive.master.mix = 0.25;
+        processed.instruments.mixer_drive.master.drive_db = 6.0;
+        processed.instruments.mixer_drive.echo.mix = 0.7;
+        processed.instruments.mixer_drive.echo.mode = leviathan_dsp::drive::Mode::Diode;
+        processed.instruments.mixer_drive.echo.drive_db = 18.0;
+        processed.instruments.echo.echo_mix = 0.35;
+        processed.instruments.echo.space_mix = 0.65;
+        processed.instruments.echo.space_level = 1.5;
+        let destination = stage.path.join("nr_processing_score");
+        let report = export_heavy_bundle(&processed, false, &HeavyRequest {
+            settings: HeavySettings {
+                source: ExportSource::Chain, score_name: "processing_score".to_string(),
+                compile_c: true, hvcc_path: Some(hvcc_bin.clone()),
+            }, destination: destination.clone(),
+        }).unwrap();
+        assert_eq!(report.lanes.len(), NUM_LANES);
+        assert!(report.lanes[NUM_LANES - 1].event_count > 0);
+        assert_eq!(report.render_contract.sample_rate_hz, 48_000);
+        assert_eq!(report.render_contract.mix_profile, "native_calibration");
+        c_dirs.push(("nr_processing_score".to_string(), destination.join("heavy/c")));
         let machines: Vec<_> = MachineKind::ALL.into_iter().filter(|&machine| !is_droid_machine(machine)).collect();
         for (chunk_idx, chunk) in machines.chunks(NUM_LANES).enumerate() {
             let mut project = sample_project();
@@ -5869,7 +5917,7 @@ mod tests {
                 );
                 fs::write(&harness, code).unwrap();
                 let mut cmd = Command::new("g++");
-                cmd.arg("-O2").arg("-DHV_SIMD_NONE=1").arg("-I").arg(&c_dir);
+                cmd.arg("-O2").arg("-ffp-contract=off").arg("-fno-fast-math").arg("-DHV_SIMD_NONE=1").arg("-I").arg(&c_dir);
                 for entry in fs::read_dir(&c_dir).unwrap() {
                     let path = entry.unwrap().path();
                     if path.extension().is_some_and(|e| e == "c" || e == "cpp") {
@@ -5882,9 +5930,8 @@ mod tests {
                     "g++ failed for {ns}: {}",
                     String::from_utf8_lossy(&out.stderr)
                 );
-                if let Ok(run) = Command::new(&bin).output() {
-                    assert!(run.status.success(), "runtime check failed for {ns}: {:?}", run.status);
-                }
+                let run = Command::new(&bin).output().expect("launch generated Heavy score");
+                assert!(run.status.success(), "runtime check failed for {ns}: {:?}", run.status);
             }
         }
     }

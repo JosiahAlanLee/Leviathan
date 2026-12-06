@@ -63,6 +63,16 @@ pub trait PatchHost {
         self.process_frame(cv, bpm, sample_rate, lane_audio, kit_audio, sample_bank, extended_sampler)
     }
 
+    fn process_frame_with_memory(
+        &self, cv: &CvFrame, bpm: f64, sample_rate: f32,
+        lane_audio: &mut [[f32; 2]; NUM_LANES], kit_audio: [f32; 2],
+        sample_bank: &SampleBank, extended_sampler: Option<&dyn ExtendedMemory>,
+        morph: leviathan_core::morph_compiled::MorphInput<'_>,
+        _memory: Option<&dyn crate::droid_memory_bank::Host>,
+    ) -> [f32; 2] {
+        self.process_frame_with_morph(cv, bpm, sample_rate, lane_audio, kit_audio, sample_bank, extended_sampler, morph)
+    }
+
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -1059,8 +1069,29 @@ impl PatchState {
         loop_storage: &mut [[f32; 2]],
         morph: leviathan_core::morph_compiled::MorphInput<'_>,
     ) -> [f32; 2] {
-        self.step_frame_with_storage_and_morph(cv, bpm, sample_rate, lane_audio, kit_audio,
-            sample_bank, extended_sampler, rows, loop_storage, &mut [], morph)
+        self.step_frame_with_memory(cv, bpm, sample_rate, lane_audio, kit_audio,
+            sample_bank, extended_sampler, rows, loop_storage, morph, None)
+    }
+
+    /// Without Delay storage: Delay nodes pass nothing. Hosts that own Delay
+    /// lines call `step_frame_with_storage_and_memory`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn step_frame_with_memory(
+        &mut self,
+        cv: &CvFrame,
+        bpm: f64,
+        sample_rate: f32,
+        lane_audio: &mut [[f32; 2]; NUM_LANES],
+        kit_audio: [f32; 2],
+        sample_bank: &SampleBank,
+        extended_sampler: Option<&dyn ExtendedMemory>,
+        rows: &mut [SeanceRow],
+        loop_storage: &mut [[f32; 2]],
+        morph: leviathan_core::morph_compiled::MorphInput<'_>,
+        memory: Option<&dyn crate::droid_memory_bank::Host>,
+    ) -> [f32; 2] {
+        self.step_frame_with_storage_and_memory(cv, bpm, sample_rate, lane_audio, kit_audio,
+            sample_bank, extended_sampler, rows, loop_storage, &mut [], morph, memory)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1077,6 +1108,28 @@ impl PatchState {
         loop_storage: &mut [[f32; 2]],
         delay_storage: &mut [[f32; 2]],
         morph: leviathan_core::morph_compiled::MorphInput<'_>,
+    ) -> [f32; 2] {
+        self.step_frame_with_storage_and_memory(cv, bpm, sample_rate, lane_audio, kit_audio,
+            sample_bank, extended_sampler, rows, loop_storage, delay_storage, morph, None)
+    }
+
+    /// One frame with every caller-owned store: looper slots, Delay lines and
+    /// the Droid memory bank.
+    #[allow(clippy::too_many_arguments)]
+    pub fn step_frame_with_storage_and_memory(
+        &mut self,
+        cv: &CvFrame,
+        bpm: f64,
+        sample_rate: f32,
+        lane_audio: &mut [[f32; 2]; NUM_LANES],
+        kit_audio: [f32; 2],
+        sample_bank: &SampleBank,
+        extended_sampler: Option<&dyn ExtendedMemory>,
+        rows: &mut [SeanceRow],
+        loop_storage: &mut [[f32; 2]],
+        delay_storage: &mut [[f32; 2]],
+        morph: leviathan_core::morph_compiled::MorphInput<'_>,
+        memory: Option<&dyn crate::droid_memory_bank::Host>,
     ) -> [f32; 2] {
         let sr = if sample_rate.is_finite() && sample_rate >= 8000.0_f32 {
             sample_rate
@@ -1811,9 +1864,9 @@ impl PatchState {
                     }
                     let phase_mod = (droid_cv[1].unwrap_or(0.0) * 0.2).clamp(-1.0, 1.0);
                     let amp_mod = (droid_cv[2].unwrap_or(0.0) * 0.2).clamp(-1.0, 1.0);
-                    let sample = rt.droid.step(
+                    let sample = rt.droid.step_host(
                         v_oct_to_hz(cv0.unwrap_or(0.0)), sr, gate, trigger,
-                        params, phase_mod, amp_mod,
+                        params, phase_mod, amp_mod, memory, u32::from(def.id),
                     );
                     out.audio[0] = [sample; 2];
                     out.cv[1] = rt.droid.envelope() * 10.0;
@@ -3988,7 +4041,11 @@ mod runtime_tests {
                     if frame < 128 { assert_eq!(actual, [0.0; 2]); }
                     energy += actual[0].abs();
                 }
-                assert!(energy > 0.001, "silent source {source:?}");
+                if matches!(source, Source::Granular | Source::Imprint) {
+                    assert_eq!(energy, 0.0, "unavailable memory must be silent");
+                } else {
+                    assert!(energy > 0.001, "silent source {source:?}");
+                }
                 assert_eq!(state.graph.nodes[0].module, PatchModule::DroidGraph { params });
             }
         });

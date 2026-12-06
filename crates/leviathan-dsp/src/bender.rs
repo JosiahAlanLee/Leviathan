@@ -334,7 +334,7 @@ impl SpoonBenderBus {
     }
 
     #[inline]
-    pub(crate) fn process(&mut self, input: [f32; 2]) -> [f32; 2] {
+    pub fn process(&mut self, input: [f32; 2]) -> [f32; 2] {
         self.process_mode(input, false)
     }
 

@@ -19,6 +19,7 @@ mod patch_studio_ui;
 mod ans_ui;
 mod swarm_ui;
 mod patch_host;
+mod droid_memory_host;
 mod dual_av_osc_ui;
 mod eq_file;
 mod drive_file;
@@ -307,6 +308,8 @@ struct LeviathanApp {
     splice_ui: splice_ui::SpliceUi,
     perc_ui: perc_ui::PercUi,
     patch_studio_ui: patch_studio_ui::PatchStudioUi,
+    droid_memory_ui: droid_memory_host::MemoryUi,
+    droid_memory_seconds: [f32; NUM_LANES],
     morph_ui: morph_ui::MorphUiState,
     control_lanes_ui: control_lanes_ui::ControlLanesUiState,
     effective_morph: f32,
@@ -492,6 +495,8 @@ impl LeviathanApp {
             splice_ui: splice_ui::SpliceUi::default(),
             perc_ui: perc_ui::PercUi::default(),
             patch_studio_ui: patch_studio_ui::PatchStudioUi::default(),
+            droid_memory_ui: droid_memory_host::MemoryUi::default(),
+            droid_memory_seconds: [0.0; NUM_LANES],
             morph_ui: morph_ui::MorphUiState::default(),
             control_lanes_ui: control_lanes_ui::ControlLanesUiState::default(),
             effective_morph: 0.0,
@@ -1080,6 +1085,7 @@ impl LeviathanApp {
         if after != before {
             self.send_audio(AudioCommand::SetNoteGates(after));
         }
+        self.droid_memory_ui.button(ui, Some(lane));
         let patch = &self.lane_patches[lane];
         let machine = if self.edit_lane_patch {
             patch.machine
@@ -2199,6 +2205,8 @@ impl LeviathanApp {
         self.opm_ui.reset();
         self.jungle_ui.reset();
         self.splice_ui.reset();
+        self.droid_memory_ui.reset();
+        self.droid_memory_seconds = [0.0; NUM_LANES];
         self.perc_ui.reset();
         self.rack_panel.status = "";
         self.kit_ui.status.clear();
@@ -2345,6 +2353,7 @@ impl eframe::App for LeviathanApp {
                 self.routed_byte = telemetry.routed_byte;
                 self.latest_shader = telemetry.shader;
                 self.latest_patch_tel = telemetry.patch;
+                self.droid_memory_seconds = telemetry.droid_memory_seconds;
                 self.effective_morph = telemetry.effective_morph;
                 self.effective_optical = telemetry.optical.into();
                 self.latest_analysis = telemetry.analysis;
@@ -2745,6 +2754,7 @@ impl eframe::App for LeviathanApp {
                     if self.patch_studio_ui.draw_toolbar_controls(ui) {
                         self.deck = Deck::Grid;
                     }
+                    self.droid_memory_ui.button(ui, None);
                     ui.separator();
                     let morph_bar_actions = self.morph_ui.draw_toolbar_strip(
                         ui,
@@ -3292,6 +3302,13 @@ impl eframe::App for LeviathanApp {
             }
         }
 
+        if !modal_open {
+            let actions = self.droid_memory_ui.draw(ctx, &mut self.instruments.droid_memory, &self.droid_memory_seconds);
+            if actions.changed {
+                self.send_audio(AudioCommand::SetDroidMemory(self.instruments.droid_memory.runtime()));
+            }
+            if let Some(bank) = actions.clear { self.send_audio(AudioCommand::ClearDroidMemory(bank)); }
+        }
         if !modal_open && self.splice_ui.draw(ctx, &mut self.instruments.splice) {
             self.send_audio(AudioCommand::SetSplice(self.instruments.splice));
         }

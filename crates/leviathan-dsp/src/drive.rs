@@ -57,6 +57,42 @@ impl Params {
             && (0.0..=1.0).contains(&self.mix)
             && (-60.0..=24.0).contains(&self.output_db)
     }
+
+    /// Shared host-rate coefficients for native processing and generated DSP.
+    pub fn coefficients(self, rate: f32) -> Coefficients {
+        let cutoff = 1_200.0 * exp2_f32(5.0 * self.tone);
+        Coefficients {
+            gain: db_gain(self.drive_db),
+            trim: db_gain(self.output_db),
+            dc_pole: 1.0 / (1.0 + core::f32::consts::TAU * 12.0 / rate),
+            tone: 1.0 - exp2_f32(-9.064_72 * cutoff / rate),
+            power_step: 1.0 / (1.0 + 0.045 * rate),
+        }
+    }
+
+    /// Quantizer scale and integer sample-hold period of Crush mode.
+    pub fn crush_resolution(self) -> (f32, u32) {
+        let amount = self.drive_db / 36.0;
+        (
+            exp2_f32(11.0 - (9.0 * amount + 0.5) as u32 as f32),
+            1 + (23.0 * amount) as u32,
+        )
+    }
+
+    /// Tube's input bias and matching zero-input shaper offset.
+    pub fn tube_bias(self) -> (f32, f32) {
+        let bias = 0.28 + self.bias * 0.7;
+        (bias, bias / sqrt_f32(1.0 + bias * bias))
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Coefficients {
+    pub gain: f32,
+    pub trim: f32,
+    pub dc_pole: f32,
+    pub tone: f32,
+    pub power_step: f32,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -74,7 +110,7 @@ type Frame = [f32; 2];
 
 // 33-tap Blackman-windowed sinc, centred at tap 16. The non-centre
 // even taps vanish, so only one phase needs multiply-accumulates.
-const ODD: [f32; 8] = [
+pub const HALF_BAND_ODD: [f32; 8] = [
     0.313_274_1,
     -0.091_911_01,
     0.042_468_063,
@@ -96,7 +132,7 @@ struct HalfBand {
 impl HalfBand {
     fn odd_phase(history: &[Frame; 16], middle: usize) -> Frame {
         let mut sum = [0.0; 2];
-        for (i, weight) in ODD.into_iter().enumerate() {
+        for (i, weight) in HALF_BAND_ODD.into_iter().enumerate() {
             let a = history[(middle + i) & 15];
             let b = history[(middle + 15 - i) & 15];
             for ch in 0..2 {
@@ -160,11 +196,11 @@ impl Drive {
             *self = Self::default();
         }
         if self.settings != Some(params) {
-            self.gain = db_gain(params.drive_db);
-            self.trim = db_gain(params.output_db);
-            self.pole = 1.0 / (1.0 + core::f32::consts::TAU * 12.0 / rate);
-            let cutoff = 1_200.0 * exp2_f32(5.0 * params.tone);
-            self.tone = 1.0 - exp2_f32(-9.064_72 * cutoff / rate);
+            let coefficients = params.coefficients(rate);
+            self.gain = coefficients.gain;
+            self.trim = coefficients.trim;
+            self.pole = coefficients.dc_pole;
+            self.tone = coefficients.tone;
             self.rate = rate;
             self.settings = Some(params);
         }
@@ -221,10 +257,9 @@ impl Drive {
 
     fn crush(&mut self, input: Frame, params: Params) -> Frame {
         if self.hold_left == 0 {
-            let amount = params.drive_db / 36.0;
-            let steps = exp2_f32(11.0 - (9.0 * amount + 0.5) as u32 as f32);
+            let (steps, period) = params.crush_resolution();
             self.held = input.map(|x| floor_f32(x.clamp(-1.0, 1.0) * steps + 0.5) / steps);
-            self.hold_left = 1 + (23.0 * amount) as u32;
+            self.hold_left = period;
         }
         self.hold_left -= 1;
         self.held
@@ -236,8 +271,8 @@ fn shaper(x: f32, params: Params) -> f32 {
     match params.mode {
         Mode::Tape => soft(x * 0.8) * 1.25,
         Mode::Tube => {
-            let bias = 0.28 + params.bias * 0.7;
-            soft(x + bias) - soft(bias)
+            let (bias, offset) = params.tube_bias();
+            soft(x + bias) - offset
         }
         Mode::Diode => {
             let knee = ((x.abs() - 0.75) * 2.0).clamp(0.0, 1.0);
