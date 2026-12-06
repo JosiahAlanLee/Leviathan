@@ -8,7 +8,7 @@ use leviathan_core::rack_routing::RackRouting;
 use leviathan_core::control::{ControlOp, ControlTarget, RunMode};
 use leviathan_core::morph::{MorphBank, MorphEntry, MAX_MORPH_SNAPSHOTS, MAX_SNAPSHOT_TARGETS};
 use leviathan_core::{
-    ChainOverrides, Pattern, PatternChain, LANE_MASK, LEGACY_NUM_LANES, MAX_CHAIN_ENTRIES,
+    ChainOverrides, Pattern, PatternChain, LANE_MASK, MAX_CHAIN_ENTRIES,
     MAX_NUDGE, MAX_RETRIG, MAX_SWING, NUM_LANES, ROWS_PER_PATTERN, SOUND_PARAMS,
 };
 use leviathan_dsp::sampler::{ExtendedMemory, ExtendedSample, SampleBank, SampleRegion, SamplerWindow, EXTENDED_BANKS, EXTENDED_FRAMES, MAX_WAVE_LEN, NUM_BANKS};
@@ -1444,7 +1444,7 @@ pub struct PaddedArray {
 pub fn load_for_validation(path: &Path) -> Result<(Project, usize, Vec<PaddedArray>), String> {
     let bytes = read_project_bytes(path)?;
     let file = decode_file(&bytes)?;
-    let lane_count = if file.version < PROJECT_VERSION { LEGACY_NUM_LANES } else { NUM_LANES };
+    let lane_count = if file.version < PROJECT_VERSION { leviathan_core::LEGACY_NUM_LANES } else { NUM_LANES };
     let project = file.into_project()?;
     Ok((project, lane_count, padded_arrays(&bytes)?))
 }
@@ -2310,7 +2310,7 @@ mod tests {
         let pattern = json["patterns"][0].as_object_mut().unwrap();
         pattern.remove("swing");
         let lanes = pattern.get_mut("lanes").unwrap().as_array_mut().unwrap();
-        lanes.truncate(LEGACY_NUM_LANES);
+        lanes.truncate(leviathan_core::LEGACY_NUM_LANES);
         for lane in lanes {
             for cell in lane.as_array_mut().unwrap() {
                 let cell = cell.as_object_mut().unwrap();
