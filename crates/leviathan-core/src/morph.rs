@@ -175,4 +175,149 @@ mod tests {
         assert!(a.is_none());
         assert!(b.is_some_and(|e| (e.value - 0.9).abs() < 1e-6));
     }
+
+    #[test]
+    fn fixed_capacity_constants_are_eight_snapshots_of_thirty_two_targets() {
+        assert_eq!(MAX_MORPH_SNAPSHOTS, 8);
+        assert_eq!(MAX_SNAPSHOT_TARGETS, 32);
+        assert_eq!(core::mem::size_of::<MorphSnapshot>(), 32 * core::mem::size_of::<MorphEntry>());
+    }
+
+    #[test]
+    fn inert_entry_with_none_target_is_inert() {
+        let e = MorphEntry { target: ControlTarget::None, value: 1.0, depth: 1.0 };
+        assert!(e.inert());
+        assert!(e.sanitized().inert());
+    }
+
+    #[test]
+    fn inert_entry_with_zero_or_negative_depth_is_inert() {
+        assert!(entry(1.0, 0.0).inert());
+        assert!(entry(1.0, -0.5).inert());
+        assert!(!entry(1.0, 0.5).inert());
+    }
+
+    #[test]
+    fn sanitized_clamps_depth_above_one() {
+        let s = entry(0.7, 2.5).sanitized();
+        assert!((s.value - 0.7).abs() < 1e-7);
+        assert!((s.depth - 1.0).abs() < 1e-7);
+    }
+
+    #[test]
+    fn sanitized_zeroes_invalid_entries() {
+        let nan_depth = entry(1.0, f32::NAN).sanitized();
+        assert_eq!(nan_depth.value, 0.0);
+        assert_eq!(nan_depth.depth, 0.0);
+        assert!(nan_depth.inert());
+
+        let inf_value = entry(f32::INFINITY, 0.5).sanitized();
+        assert_eq!(inf_value.value, 0.0);
+        assert_eq!(inf_value.depth, 0.0);
+        assert!(inf_value.inert());
+
+        let neg_depth = entry(1.0, -1.0).sanitized();
+        assert!(neg_depth.inert());
+
+        let none_target = MorphEntry { target: ControlTarget::None, value: 1.0, depth: 1.0 }.sanitized();
+        assert_eq!(none_target.value, 0.0);
+        assert_eq!(none_target.depth, 0.0);
+        assert!(none_target.inert());
+    }
+
+    #[test]
+    fn snapshot_is_empty_when_no_live_entries() {
+        let snap = MorphSnapshot::default();
+        assert!(snap.is_empty());
+
+        let mut snap = MorphSnapshot::default();
+        snap.entries[3] = entry(0.5, 0.0);
+        assert!(snap.is_empty());
+
+        snap.entries[3] = entry(0.5, 0.5);
+        assert!(!snap.is_empty());
+    }
+
+    #[test]
+    fn snapshot_entry_skips_inert_duplicates_and_missing_targets() {
+        let target = ControlTarget::Mixer { lane: 0, parameter: 1 };
+        let mut snap = MorphSnapshot::default();
+        snap.entries[0] = MorphEntry { target, value: 1.0, depth: 0.0 };
+        snap.entries[1] = MorphEntry { target, value: 0.5, depth: 1.0 };
+        let found = snap.entry(target);
+        assert!(found.is_some_and(|e| (e.value - 0.5).abs() < 1e-6));
+        assert!(snap.entry(ControlTarget::Master { parameter: 9 }).is_none());
+    }
+
+    #[test]
+    fn bank_entries_handle_out_of_range_active_indices() {
+        let bank = MorphBank { active_a: 255, active_b: 200, ..MorphBank::default() };
+        assert!(!bank.has_active_targets());
+        let (a, b) = bank.entries(ControlTarget::Mixer { lane: 0, parameter: 1 });
+        assert!(a.is_none() && b.is_none());
+    }
+
+    #[test]
+    fn bank_has_active_targets_requires_nonempty_active_snapshot() {
+        let mut bank = MorphBank::default();
+        bank.active_a = 2;
+        bank.active_b = 3;
+        assert!(!bank.has_active_targets());
+        bank.snapshots[3].entries[0] = entry(0.3, 0.5);
+        assert!(bank.has_active_targets());
+        bank.snapshots[3].entries[0] = entry(0.3, 0.0);
+        assert!(!bank.has_active_targets());
+    }
+
+    #[test]
+    fn effective_applies_depth_and_clamps_depth_above_one() {
+        assert!((effective(0.2, Some(entry(1.0, 0.5))) - 0.6).abs() < 1e-6);
+        assert!((effective(0.2, Some(entry(1.0, 4.0))) - 1.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn effective_none_and_inert_return_base() {
+        assert_eq!(effective(0.42, None), 0.42);
+        assert_eq!(effective(0.42, Some(entry(1.0, 0.0))), 0.42);
+        assert_eq!(effective(0.42, Some(entry(f32::NAN, 1.0))), 0.42);
+        assert_eq!(effective(0.42, Some(MorphEntry { target: ControlTarget::None, value: 1.0, depth: 1.0 })), 0.42);
+    }
+
+    #[test]
+    fn resolve_clamps_morph_factor_and_handles_non_finite_morph() {
+        let a = Some(entry(0.0, 1.0));
+        let b = Some(entry(1.0, 1.0));
+        assert!((resolve(0.5, a, b, -1.0) - 0.0).abs() < 1e-6);
+        assert!((resolve(0.5, a, b, 2.0) - 1.0).abs() < 1e-6);
+        assert!((resolve(0.5, a, b, f32::INFINITY) - 0.0).abs() < 1e-6);
+        assert!((resolve(0.5, a, b, f32::NAN) - 0.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn resolve_both_sides_none_returns_base() {
+        assert_eq!(resolve(0.33, None, None, 0.7), 0.33);
+    }
+
+    #[test]
+    fn resolve_is_deterministic_for_same_inputs() {
+        let a = Some(entry(0.8, 0.7));
+        let b = Some(entry(0.1, 0.9));
+        let r1 = resolve(0.4, a, b, 0.3);
+        let r2 = resolve(0.4, a, b, 0.3);
+        assert_eq!(r1, r2);
+    }
+
+    #[test]
+    fn resolve_stepped_exact_half_is_true() {
+        let a = Some(entry(0.0, 1.0));
+        let b = Some(entry(1.0, 1.0));
+        assert!(resolve_stepped(0.5, a, b, 0.5));
+    }
+
+    #[test]
+    fn resolve_stepped_non_finite_morph_uses_zero_side() {
+        let a = Some(entry(1.0, 1.0));
+        let b = Some(entry(0.0, 1.0));
+        assert!(resolve_stepped(0.5, a, b, f32::NAN));
+    }
 }
