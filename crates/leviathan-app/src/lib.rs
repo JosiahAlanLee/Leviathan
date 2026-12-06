@@ -107,8 +107,10 @@ use workflow_ui::{Deck, TransportShortcut};
 
 const OFFLINE_CLOCK_HZ: f64 = 60.0;
 
-fn starter_electro_pattern() -> Pattern {
-    let mut pat = Pattern::default();
+fn starter_pattern_bank() -> Vec<Pattern> {
+    let mut patterns = Vec::with_capacity(1);
+    patterns.resize_with(1, Pattern::default);
+    let pat = &mut patterns[0];
     let bass_notes: [u8; 8] = [42, 42, 45, 42, 49, 47, 45, 43];
 
     for row in 0..ROWS_PER_PATTERN {
@@ -224,7 +226,7 @@ fn starter_electro_pattern() -> Pattern {
         pat.automation[row].feedback =
             0.45 + 0.30 * (phase * core::f32::consts::PI * 4.0).sin().abs();
     }
-    pat
+    patterns
 }
 
 fn midi_label(midi: u8) -> String {
@@ -381,7 +383,7 @@ impl LeviathanApp {
         ui_style::configure(&cc.egui_ctx);
         let viewport = FeedbackViewport::new(cc);
 
-        let initial_pattern = starter_electro_pattern();
+        let patterns = starter_pattern_bank();
         let (cmd_tx, cmd_rx) = rtrb::RingBuffer::<AudioCommand>::new(256);
         let (tel_tx, tel_rx) = rtrb::RingBuffer::<AudioTelemetry>::new(256);
         let (midi, midi_events) = MidiControls::new();
@@ -389,7 +391,7 @@ impl LeviathanApp {
         let (capture_port, recorder) = Recorder::channel();
 
         let (_audio_stream, offline_player, audio_status) = match start_audio(
-            initial_pattern.clone(),
+            patterns[0].clone(),
             cmd_rx,
             tel_tx,
             midi_events,
@@ -411,7 +413,7 @@ impl LeviathanApp {
 
         let mut app = Self {
             _audio_stream,
-            patterns: vec![initial_pattern],
+            patterns,
             histories: vec![EditHistory::default()],
             selected_pattern: 0,
             chain: PatternChain::default(),
@@ -3736,7 +3738,7 @@ pub fn try_run_cli<I: IntoIterator<Item = String>>(args: I) -> Result<bool, Stri
             bender_params: BenderParams::default(),
             lane_mix: LaneMix::default(),
             lane_patches: calibrated_lane_patches(),
-            patterns: vec![starter_electro_pattern()],
+            patterns: starter_pattern_bank(),
             selected_pattern: 0,
             chain: PatternChain::default(),
             samples: core::array::from_fn(|_| None),
@@ -3920,6 +3922,69 @@ mod tests {
     fn offline_app(ctx: &egui::Context) -> LeviathanApp {
         let cc = eframe::CreationContext::_new_kittest(ctx.clone());
         LeviathanApp::with_audio(&cc, |_, _, _, _, _| Err("Offline test clock".to_string()))
+    }
+
+    #[test]
+    fn eight_lane_project_round_trips_on_a_small_stack() {
+        use leviathan_core::control::{ControlOp, ControlTarget, MAX_CONTROL_LANES};
+
+        let input = std::env::temp_dir().join(format!("leviathan-small-stack-input-{}.json", std::process::id()));
+        let output = input.with_extension("roundtrip.json");
+
+        // Prepare the source on the test harness stack so the limited thread
+        // measures the normal open, snapshot and save path.
+        let mut source = offline_app(&egui::Context::default()).project_snapshot();
+        let pattern = &mut source.patterns[0];
+        pattern.length = leviathan_core::ROWS_PER_PATTERN;
+        for (index, lane) in pattern.lanes.iter_mut().enumerate() {
+            for (row, cell) in lane.iter_mut().enumerate() {
+                cell.active = true;
+                cell.midi = 24 + index as u8 + row as u8;
+            }
+        }
+        for (index, lane) in pattern.controls.lanes.iter_mut().enumerate() {
+            lane.enabled = true;
+            lane.target = ControlTarget::Mixer { lane: index as u8, parameter: leviathan_dsp::control::MIXER_LEVEL };
+            for cell in &mut lane.cells {
+                cell.op = ControlOp::Lfo;
+                cell.beats = 0.75;
+                cell.centre = 0.5;
+                cell.depth = 0.25;
+            }
+        }
+        let samples = vec![100_i16; leviathan_dsp::sampler::MAX_WAVE_LEN];
+        source.samples[0] = Some(wav::DecodedWav {
+            name: "fixture.wav".into(),
+            peaks: wav::sample_peaks(&samples),
+            c4_rate_hz: 48_000.0,
+            original_frames: samples.len(),
+            original_sr: 48_000,
+            samples: samples.into(),
+        });
+        project::save(&input, source).unwrap();
+
+        std::thread::Builder::new()
+            .stack_size(512 * 1024)
+            .spawn(move || {
+                let mut app = offline_app(&egui::Context::default());
+                app.install_project(project::load(&input).unwrap());
+                let snapshot = app.project_snapshot();
+                project::save(&output, snapshot).unwrap();
+                let reloaded = project::load(&output).unwrap();
+                let pattern = &reloaded.patterns[0];
+                assert_eq!(pattern.lanes.len(), NUM_LANES);
+                assert_eq!(pattern.controls.lanes.len(), MAX_CONTROL_LANES);
+                assert_eq!(pattern.lanes[NUM_LANES - 1][leviathan_core::ROWS_PER_PATTERN - 1].midi, 94);
+                assert_eq!(pattern.controls.lanes[MAX_CONTROL_LANES - 1].cells[leviathan_core::ROWS_PER_PATTERN - 1].op, ControlOp::Lfo);
+                let sample = reloaded.samples[0].as_ref().unwrap();
+                assert_eq!(sample.samples.len(), leviathan_dsp::sampler::MAX_WAVE_LEN);
+                assert!(sample.samples.iter().all(|&value| value == 100));
+                std::fs::remove_file(input).unwrap();
+                std::fs::remove_file(output).unwrap();
+            })
+            .unwrap()
+            .join()
+            .unwrap();
     }
 
     #[test]

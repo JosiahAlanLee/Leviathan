@@ -604,6 +604,50 @@ impl Project {
     }
 }
 
+// Each score occupies a slot in the project's heap allocation while Serde
+// reads its lane and control arrays. Passing Patterns through SeqAccess by
+// value leaves multiple full copies live in debug builds.
+fn read_project_patterns<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Vec<Pattern>, D::Error> {
+    use serde::de::{DeserializeSeed, Error, IgnoredAny, SeqAccess, Visitor};
+
+    struct PatternSlot<'a>(&'a mut Pattern);
+
+    impl<'de> DeserializeSeed<'de> for PatternSlot<'_> {
+        type Value = ();
+
+        fn deserialize<D: serde::Deserializer<'de>>(self, deserializer: D) -> Result<(), D::Error> {
+            Pattern::deserialize_in_place(deserializer, self.0)
+        }
+    }
+
+    struct Patterns;
+
+    impl<'de> Visitor<'de> for Patterns {
+        type Value = Vec<Pattern>;
+
+        fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            write!(formatter, "a pattern bank of at most {PATTERN_BANK_CAPACITY} patterns")
+        }
+
+        fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Vec<Pattern>, A::Error> {
+            let mut patterns = Vec::new();
+            for index in 0..PATTERN_BANK_CAPACITY {
+                patterns.resize_with(index + 1, Pattern::default);
+                if seq.next_element_seed(PatternSlot(&mut patterns[index]))?.is_none() {
+                    patterns.truncate(index);
+                    return Ok(patterns);
+                }
+            }
+            if seq.next_element::<IgnoredAny>()?.is_some() {
+                return Err(A::Error::custom("Invalid pattern bank or selection"));
+            }
+            Ok(patterns)
+        }
+    }
+
+    deserializer.deserialize_seq(Patterns)
+}
+
 #[derive(Serialize, Deserialize)]
 struct ProjectFile {
     version: u32,
@@ -619,6 +663,7 @@ struct ProjectFile {
     /// Per-lane instrument patches; absent in projects saved before `T15`.
     #[serde(default)]
     lane_patches: Option<StoredLanePatches>,
+    #[serde(deserialize_with = "read_project_patterns")]
     patterns: Vec<Pattern>,
     selected_pattern: usize,
     chain: Vec<ChainEntryFile>,
@@ -1461,18 +1506,7 @@ fn decode_file(bytes: &[u8]) -> Result<ProjectFile, String> {
     if bytes.len() as u64 > project_bytes(PATTERN_BANK_CAPACITY, true) {
         return Err("Project exceeds the maximum size limit".into());
     }
-    // Deserializing the fixed-size score and patch data needs stack space
-    // independent of the host thread that opens the project.
-    let file: ProjectFile = std::thread::scope(|scope| {
-        std::thread::Builder::new()
-            .name("leviathan-project-decode".into())
-            .stack_size(4 * 1024 * 1024)
-            .spawn_scoped(scope, || serde_json::from_slice(bytes))
-            .map_err(|error| error.to_string())?
-            .join()
-            .map_err(|_| "Project decoder stopped unexpectedly".to_string())?
-            .map_err(|error| error.to_string())
-    })?;
+    let file: ProjectFile = serde_json::from_slice(bytes).map_err(|error| error.to_string())?;
     if bytes.len() as u64 > project_bytes(file.patterns.len(), file.instruments.extended_sampler.is_some()) {
         return Err("Project exceeds its size limit".into());
     }

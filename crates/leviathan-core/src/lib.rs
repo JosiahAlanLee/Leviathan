@@ -249,17 +249,16 @@ impl AutomationRow {
 }
 
 #[derive(Clone, Debug)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", derive(serde::Serialize))]
 pub struct Pattern {
     pub length: usize,
     pub rate: PlaybackRate,
-    #[cfg_attr(feature = "serde", serde(default = "straight_swing"))]
     pub swing: f32,
-    #[cfg_attr(feature = "serde", serde(with = "pattern_serde::lanes"))]
+    #[cfg_attr(feature = "serde", serde(serialize_with = "pattern_serde::lanes::serialize"))]
     pub lanes: [[NoteCell; ROWS_PER_PATTERN]; NUM_LANES],
-    #[cfg_attr(feature = "serde", serde(with = "pattern_serde::automation"))]
+    #[cfg_attr(feature = "serde", serde(serialize_with = "pattern_serde::automation::serialize"))]
     pub automation: [AutomationRow; ROWS_PER_PATTERN],
-    #[cfg_attr(feature = "serde", serde(default, skip_serializing_if = "control::ControlProgram::is_empty"))]
+    #[cfg_attr(feature = "serde", serde(skip_serializing_if = "control::ControlProgram::is_empty"))]
     pub controls: control::ControlProgram,
 }
 

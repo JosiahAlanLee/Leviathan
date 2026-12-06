@@ -276,20 +276,15 @@ pub fn collect_warnings(project: &Project) -> Vec<Diagnostic> {
 
 fn warn_sampler_ties(project: &Project, warnings: &mut Vec<Diagnostic>) {
     use leviathan_core::rack_routing::LaneInput;
-    use leviathan_dsp::sampler::{window_bank, ExtendedMemory, SamplerWindow};
+    use leviathan_dsp::sampler::{window_bank, ExtendedMemory, SamplerWindow, NUM_BANKS, ROM_WAVE_LEN};
 
     let settings = &project.instruments;
     let mode = settings.sampler_window;
     if mode == SamplerWindow::Off || settings.note_gates.enabled {
         return;
     }
-    let legacy;
-    let memory: &dyn ExtendedMemory = if let Some(extended) = settings.active_extended_sampler() {
-        extended
-    } else {
-        legacy = project.sample_bank();
-        &legacy
-    };
+    let extended = settings.active_extended_sampler();
+    let bank_count = extended.map_or(NUM_BANKS, ExtendedMemory::bank_count);
 
     for (pattern_index, pattern) in project.patterns.iter().enumerate() {
         for (lane, notes) in pattern.lanes.iter().enumerate() {
@@ -304,8 +299,14 @@ fn warn_sampler_ties(project: &Project, warnings: &mut Vec<Diagnostic>) {
                     return None;
                 }
                 let lock = patch.resolve_lock(&note.lock);
-                let bank = memory.bank(window_bank(&lock, memory.bank_count()))?;
-                let frames = bank.region.frames(bank.pcm.len()).len();
+                let index = window_bank(&lock, bank_count);
+                let frames = if let Some(extended) = extended {
+                    let bank = extended.bank(index)?;
+                    bank.region.frames(bank.pcm.len()).len()
+                } else {
+                    let frames = project.samples[index].as_ref().map_or(ROM_WAVE_LEN, |sample| sample.samples.len());
+                    project.sample_regions[index].frames(frames).len()
+                };
                 Some(mode.range(frames, leviathan_dsp::lock_param(&lock, 4, 0.0),
                     leviathan_dsp::lock_param(&lock, 5, 0.85)))
             };
@@ -925,7 +926,7 @@ mod tests {
             },
             lane_mix: crate::lane_mix::LaneMix::default(),
             lane_patches: leviathan_dsp::default_lane_patches(),
-            patterns: vec![crate::starter_electro_pattern()],
+            patterns: crate::starter_pattern_bank(),
             selected_pattern: 0,
             chain: leviathan_core::PatternChain::default(),
             samples: core::array::from_fn(|_| None),
@@ -1039,7 +1040,7 @@ mod tests {
             bender_params: leviathan_dsp::BenderParams::default(),
             lane_mix: crate::lane_mix::LaneMix::default(),
             lane_patches: leviathan_dsp::default_lane_patches(),
-            patterns: vec![crate::starter_electro_pattern()],
+            patterns: crate::starter_pattern_bank(),
             selected_pattern: 0,
             chain: leviathan_core::PatternChain::default(),
             samples: core::array::from_fn(|_| None),

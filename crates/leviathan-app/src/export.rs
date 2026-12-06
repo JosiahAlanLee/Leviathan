@@ -1302,7 +1302,7 @@ mod tests {
         use leviathan_core::rack_routing::LaneInput;
 
         let mut fixture = project();
-        let mut pattern = crate::starter_electro_pattern();
+        let mut pattern = crate::starter_pattern_bank().pop().unwrap();
         pattern.length = 16;
         pattern.swing = 0.552;
         fixture.patterns = vec![pattern];
