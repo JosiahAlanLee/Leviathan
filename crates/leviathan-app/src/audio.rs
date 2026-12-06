@@ -67,6 +67,7 @@ pub enum AudioCommand {
     SetLaneAudibleMask(u8),
     SetLaneChannels([LaneChannel; NUM_LANES]),
     SetLaneInsert { lane: usize, insert: LaneInsert },
+    SetLaneSweeps([Option<LaneSweep>; NUM_LANES]),
     SetMixerEq(leviathan_dsp::eq::MixerEq),
     SetMixerDrive(leviathan_dsp::drive::MixerDrive),
     SetLanePatch { lane: usize, patch: LanePatch },
@@ -176,7 +177,7 @@ pub struct AudioProject {
     patterns: Vec<Pattern>,
     selected_pattern: usize,
     chain: PatternChain,
-    sample_bank: SampleBank,
+    sample_bank: Box<SampleBank>,
     extended_sampler: Option<Arc<ExtendedSampler>>,
     sampler_window: SamplerWindow,
     lane_sweeps: [Option<LaneSweep>; NUM_LANES],
@@ -222,7 +223,7 @@ impl AudioProject {
             patterns: project.patterns.clone(),
             selected_pattern: project.selected_pattern,
             chain: project.chain,
-            sample_bank: project.sample_bank(),
+            sample_bank: Box::new(project.sample_bank()),
             extended_sampler: project.instruments.extended_sampler.clone(),
             sampler_window: project.instruments.sampler_window,
             lane_sweeps: project.instruments.lane_sweeps,
@@ -754,6 +755,7 @@ impl RtAudioWorker {
                 AudioCommand::SetLaneChannels(channels) => self.synth.set_lane_channels(channels),
                 AudioCommand::SetMixerEq(eq) => self.synth.set_mixer_eq(eq),
                 AudioCommand::SetMixerDrive(drive) => self.synth.set_mixer_drive(drive),
+                AudioCommand::SetLaneSweeps(sweeps) => self.synth.set_lane_sweeps(sweeps),
                 AudioCommand::SetLaneInsert { lane, insert } => {
                     self.synth.set_lane_insert(lane, insert);
                 }
@@ -4881,7 +4883,7 @@ mod tests {
             lane.enabled = true;
             lane.target = ControlTarget::Performance { parameter: leviathan_dsp::control::PERFORMANCE_MORPH };
             lane.cells[0] = ControlCell { op: ControlOp::Set, value: 0.0, ..Default::default() };
-            lane.cells[1] = ControlCell { op: ControlOp::Ramp, value: 1.0, beats: 0.0625 };
+            lane.cells[1] = ControlCell { op: ControlOp::Ramp, value: 1.0, beats: 0.0625, ..Default::default() };
             project
         };
         let dir = std::env::temp_dir().join(format!("leviathan-native-morph-export-{}", std::process::id()));

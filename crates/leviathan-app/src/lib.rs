@@ -107,8 +107,10 @@ use workflow_ui::{Deck, TransportShortcut};
 
 const OFFLINE_CLOCK_HZ: f64 = 60.0;
 
-fn starter_electro_pattern() -> Pattern {
-    let mut pat = Pattern::default();
+fn starter_pattern_bank() -> Vec<Pattern> {
+    let mut patterns = Vec::with_capacity(1);
+    patterns.resize_with(1, Pattern::default);
+    let pat = &mut patterns[0];
     let bass_notes: [u8; 8] = [42, 42, 45, 42, 49, 47, 45, 43];
 
     for row in 0..ROWS_PER_PATTERN {
@@ -224,7 +226,7 @@ fn starter_electro_pattern() -> Pattern {
         pat.automation[row].feedback =
             0.45 + 0.30 * (phase * core::f32::consts::PI * 4.0).sin().abs();
     }
-    pat
+    patterns
 }
 
 fn midi_label(midi: u8) -> String {
@@ -381,7 +383,7 @@ impl LeviathanApp {
         ui_style::configure(&cc.egui_ctx);
         let viewport = FeedbackViewport::new(cc);
 
-        let initial_pattern = starter_electro_pattern();
+        let patterns = starter_pattern_bank();
         let (cmd_tx, cmd_rx) = rtrb::RingBuffer::<AudioCommand>::new(256);
         let (tel_tx, tel_rx) = rtrb::RingBuffer::<AudioTelemetry>::new(256);
         let (midi, midi_events) = MidiControls::new();
@@ -389,7 +391,7 @@ impl LeviathanApp {
         let (capture_port, recorder) = Recorder::channel();
 
         let (_audio_stream, offline_player, audio_status) = match start_audio(
-            initial_pattern.clone(),
+            patterns[0].clone(),
             cmd_rx,
             tel_tx,
             midi_events,
@@ -411,7 +413,7 @@ impl LeviathanApp {
 
         let mut app = Self {
             _audio_stream,
-            patterns: vec![initial_pattern],
+            patterns,
             histories: vec![EditHistory::default()],
             selected_pattern: 0,
             chain: PatternChain::default(),
@@ -1251,6 +1253,9 @@ impl LeviathanApp {
         if mixer_ui::draw_lane_insert(ui, lane, &mut self.instruments.lane_inserts[lane]) {
             let insert = self.instruments.lane_inserts[lane];
             self.send_audio(AudioCommand::SetLaneInsert { lane, insert });
+        }
+        if mixer_ui::draw_lane_sweep(ui, lane, &mut self.instruments.lane_sweeps[lane]) {
+            self.send_audio(AudioCommand::SetLaneSweeps(self.instruments.lane_sweeps));
         }
         ui.separator();
         ui.horizontal(|ui| {
@@ -2970,6 +2975,7 @@ impl eframe::App for LeviathanApp {
                 mixer_eq: self.instruments.mixer_eq,
                 mixer_drive: self.instruments.mixer_drive,
                 master_send: self.master_send,
+                space_level: self.instruments.echo.space_level,
                 bender_params: self.bender_params,
                 optical: self.instruments.optical_reader,
                 visual_z: live_uniforms.z_norm,
@@ -3375,18 +3381,44 @@ pub fn run_cli_main<I: IntoIterator<Item = String>>(args: I) -> cli_parity::CliO
 }
 
 #[cfg(not(target_os = "android"))]
+fn cli_argument(args: &[String], position: usize) -> Option<&str> {
+    args.get(position).map(String::as_str)
+        .filter(|arg| !arg.is_empty() && !arg.starts_with("--") && *arg != "-h")
+}
+
+#[cfg(not(target_os = "android"))]
+fn cli_folder(flag: &str, path: &std::path::Path) -> Result<(), String> {
+    let wav_name = path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("wav"));
+    if path.is_file() || (wav_name && !path.is_dir()) {
+        return Err(format!("{flag} needs an output folder, got {}", path.display()));
+    }
+    Ok(())
+}
+
+#[cfg(not(target_os = "android"))]
+fn cli_file(flag: &str, kind: &str, path: &std::path::Path) -> Result<(), String> {
+    if path.is_dir() {
+        return Err(format!("{flag} needs {kind}, got folder {}", path.display()));
+    }
+    Ok(())
+}
+
+#[cfg(not(target_os = "android"))]
 fn run_validate_cli(rest: &[String]) -> cli_parity::CliOutcome {
-    if rest.is_empty() {
-        eprintln!("leviathan-app: --validate requires <project.leviathan.json>\n\n{CLI_USAGE}");
+    let Some(path) = cli_argument(rest, 0).map(std::path::Path::new) else {
+        eprintln!("leviathan-app: --validate requires a project file");
+        return cli_parity::CliOutcome::Exit(2);
+    };
+    if let Err(error) = cli_file("--validate", "a project file", path) {
+        eprintln!("leviathan-app: {error}");
         return cli_parity::CliOutcome::Exit(2);
     }
-    let path = std::path::Path::new(&rest[0]);
     let mut as_json = false;
     for flag in &rest[1..] {
         match flag.as_str() {
             "--json" => as_json = true,
             other => {
-                eprintln!("leviathan-app: Unknown --validate flag {other:?}\n\n{CLI_USAGE}");
+                eprintln!("leviathan-app: Unknown --validate flag {other:?}");
                 return cli_parity::CliOutcome::Exit(2);
             }
         }
@@ -3395,17 +3427,18 @@ fn run_validate_cli(rest: &[String]) -> cli_parity::CliOutcome {
         Ok(report) => {
             if as_json {
                 println!("{}", serde_json::to_string(&report).unwrap_or_default());
-            } else if report.ok {
-                for w in &report.warnings {
-                    println!("WARN {}: {}", w.path, w.message);
-                }
-                println!("OK ({} warnings)", report.warnings.len());
             } else {
-                for e in &report.errors {
-                    println!("ERROR {}: {}", e.path, e.message);
+                for info in &report.infos {
+                    println!("INFO {}: {}", info.path, info.message);
+                }
+                for error in &report.errors {
+                    println!("ERROR {}: {}", error.path, error.message);
                 }
                 for w in &report.warnings {
                     println!("WARN {}: {}", w.path, w.message);
+                }
+                if report.ok {
+                    println!("OK ({} warnings)", report.warnings.len());
                 }
             }
             cli_parity::CliOutcome::Exit(if report.ok { 0 } else { 1 })
@@ -3436,11 +3469,11 @@ pub fn try_run_cli<I: IntoIterator<Item = String>>(args: I) -> Result<bool, Stri
                 "--compact" => { pretty = false; idx += 1; }
                 "--pretty" => { pretty = true; idx += 1; }
                 "--section" => {
-                    let val = args.get(idx + 1).ok_or_else(|| "--section requires a section name".to_string())?;
-                    section = Some(val.as_str());
+                    let val = cli_argument(&args, idx + 1).ok_or("--section requires a section name")?;
+                    section = Some(val);
                     idx += 2;
                 }
-                other => return Err(format!("Unknown --catalog flag {other:?}\n\n{CLI_USAGE}")),
+                other => return Err(format!("Unknown --catalog flag {other:?}")),
             }
         }
         let catalog = cli_parity::build_catalog(section)?;
@@ -3454,17 +3487,15 @@ pub fn try_run_cli<I: IntoIterator<Item = String>>(args: I) -> Result<bool, Stri
         return Ok(true);
     }
     if args[0] == "--inspect" {
-        if args.len() < 2 {
-            return Err(format!("--inspect requires <project.leviathan.json>\n\n{CLI_USAGE}"));
-        }
-        let path = std::path::Path::new(&args[1]);
+        let path = std::path::Path::new(cli_argument(&args, 1).ok_or("--inspect requires a project file")?);
+        cli_file("--inspect", "a project file", path)?;
         let mut pretty = false;
         let mut summary = false;
         for flag in &args[2..] {
             match flag.as_str() {
                 "--pretty" => pretty = true,
                 "--summary" => summary = true,
-                other => return Err(format!("Unknown --inspect flag {other:?}\n\n{CLI_USAGE}")),
+                other => return Err(format!("Unknown --inspect flag {other:?}")),
             }
         }
         let proj = project::load(path)?;
@@ -3491,18 +3522,26 @@ pub fn try_run_cli<I: IntoIterator<Item = String>>(args: I) -> Result<bool, Stri
     }
     if matches!(args[0].as_str(), "--render-wav" | "--probe") {
         let probe_only = args[0] == "--probe";
-        if args.len() < 3 {
-            return Err(format!("{} requires a project and an output path\n\n{CLI_USAGE}", args[0]));
-        }
-        let (proj_path, wav, mut probe_path) = if probe_only {
-            (std::path::Path::new(&args[2]), None, Some(std::path::PathBuf::from(&args[1])))
+        let leading_stems = !probe_only && args.get(2).is_some_and(|arg| arg == "--stems");
+        let last_position = if leading_stems { 3 } else { 2 };
+        let (project_arg, wav, mut probe_path) = if probe_only {
+            let output = cli_argument(&args, 1).ok_or("--probe requires a JSON output path")?;
+            let project = cli_argument(&args, 2).ok_or("--probe requires a project file")?;
+            (project, None, Some(std::path::PathBuf::from(output)))
         } else {
-            (std::path::Path::new(&args[1]), Some(std::path::PathBuf::from(&args[2])), None)
+            let project = cli_argument(&args, 1).ok_or("--render-wav requires a project file")?;
+            let destination = cli_argument(&args, last_position).ok_or(if leading_stems {
+                "--stems needs an output folder"
+            } else {
+                "--render-wav requires an output path"
+            })?;
+            (project, Some(std::path::PathBuf::from(destination)), None)
         };
+        let proj_path = std::path::Path::new(project_arg);
         let mut probe_window = None;
-        let mut settings = export::ExportSettings::default();
+        let mut settings = export::ExportSettings { stems: leading_stems, ..Default::default() };
         let mut stats_json: Option<std::path::PathBuf> = None;
-        let mut idx = 3;
+        let mut idx = last_position + 1;
         while idx < args.len() {
             match args[idx].as_str() {
                 "--chain" => {
@@ -3514,37 +3553,37 @@ pub fn try_run_cli<I: IntoIterator<Item = String>>(args: I) -> Result<bool, Stri
                     idx += 1;
                 }
                 "--loops" => {
-                    let val = args.get(idx + 1).ok_or_else(|| "--loops requires a number".to_string())?;
+                    let val = cli_argument(&args, idx + 1).ok_or("--loops requires a number")?;
                     settings.loops = val.parse::<u32>().map_err(|_| format!("Invalid --loops {val:?}"))?;
                     idx += 2;
                 }
                 "--tail" => {
-                    let val = args.get(idx + 1).ok_or_else(|| "--tail requires seconds".to_string())?;
+                    let val = cli_argument(&args, idx + 1).ok_or("--tail requires seconds")?;
                     settings.tail_seconds = val.parse::<f64>().map_err(|_| format!("Invalid --tail {val:?}"))?;
                     idx += 2;
                 }
                 "--end-fade" => {
-                    let val = args.get(idx + 1).ok_or_else(|| "--end-fade requires seconds".to_string())?;
+                    let val = cli_argument(&args, idx + 1).ok_or("--end-fade requires seconds")?;
                     settings.end_fade_seconds = val.parse::<f64>().map_err(|_| format!("Invalid --end-fade {val:?}"))?;
                     idx += 2;
                 }
                 "--rate" => {
-                    let val = args.get(idx + 1).ok_or_else(|| "--rate requires Hz".to_string())?;
+                    let val = cli_argument(&args, idx + 1).ok_or("--rate requires Hz")?;
                     settings.sample_rate = val.parse::<u32>().map_err(|_| format!("Invalid --rate {val:?}"))?;
                     idx += 2;
                 }
                 "--probe" if !probe_only && probe_path.is_none() => {
-                    let path = args.get(idx + 1).ok_or("--probe requires a JSON output path")?;
+                    let path = cli_argument(&args, idx + 1).ok_or("--probe requires a JSON output path")?;
                     probe_path = Some(std::path::PathBuf::from(path));
                     idx += 2;
                 }
                 "--probe-window" => {
-                    let value = args.get(idx + 1).ok_or("--probe-window requires a resolution")?;
+                    let value = cli_argument(&args, idx + 1).ok_or("--probe-window requires a resolution")?;
                     probe_window = Some(value.parse::<probes::ProbeWindow>()?);
                     idx += 2;
                 }
                 "--stats-json" => {
-                    let val = args.get(idx + 1).ok_or_else(|| "--stats-json requires a file path".to_string())?;
+                    let val = cli_argument(&args, idx + 1).ok_or("--stats-json requires a file path")?;
                     stats_json = Some(std::path::PathBuf::from(val));
                     idx += 2;
                 }
@@ -3552,7 +3591,7 @@ pub fn try_run_cli<I: IntoIterator<Item = String>>(args: I) -> Result<bool, Stri
                     settings.encoding = cli_parity::parse_render_wav_encoding(flag).unwrap();
                     idx += 1;
                 }
-                other => return Err(format!("Unknown --render-wav flag {other:?}\n\n{CLI_USAGE}")),
+                other => return Err(format!("Unknown {} flag {other:?}", args[0])),
             }
         }
         if probe_only && (settings.stems || stats_json.is_some()) {
@@ -3561,6 +3600,20 @@ pub fn try_run_cli<I: IntoIterator<Item = String>>(args: I) -> Result<bool, Stri
         if probe_window.is_some() && probe_path.is_none() {
             return Err("--probe-window requires --probe".into());
         }
+        if let Some(out) = &wav {
+            if settings.stems {
+                cli_folder("--stems", out)?;
+            } else {
+                cli_file("--render-wav", "a WAV output file", out)?;
+            }
+        }
+        if let Some(out) = &probe_path {
+            cli_file("--probe", "a JSON output file", out)?;
+        }
+        if let Some(out) = &stats_json {
+            cli_file("--stats-json", "a JSON output file", out)?;
+        }
+        cli_file(&args[0], "a project file", proj_path)?;
         let proj = project::load(proj_path)?;
         if let Some(path) = probe_path {
             fn absolute_output(path: &std::path::Path) -> std::path::PathBuf {
@@ -3605,21 +3658,26 @@ pub fn try_run_cli<I: IntoIterator<Item = String>>(args: I) -> Result<bool, Stri
         println!("Rendered WAV: {}", written.display());
         return Ok(true);
     }
+    if args[0] == "--stems" {
+        if let Some(path) = cli_argument(&args, 1) {
+            cli_folder("--stems", std::path::Path::new(path))?;
+        }
+        return Err("--stems requires --render-wav".into());
+    }
     if args[0] != "--export-heavy" {
-        return Err(format!("Unknown argument {:?}\n\n{CLI_USAGE}", args[0]));
+        return Err(format!("Unknown argument {:?}", args[0]));
     }
     if args.iter().any(|a| matches!(a.as_str(), "-h" | "--help")) {
         println!("{CLI_USAGE}");
         return Ok(true);
     }
-    if args.len() < 3 {
-        return Err(format!(
-            "--export-heavy requires <project.leviathan.json | --starter> and <out_dir>\n\n{CLI_USAGE}"
-        ));
-    }
-
-    let project_arg = &args[1];
-    let destination = std::path::PathBuf::from(&args[2]);
+    let project_arg = if args.get(1).is_some_and(|arg| arg == "--starter") {
+        "--starter"
+    } else {
+        cli_argument(&args, 1).ok_or("--export-heavy requires a project file or --starter")?
+    };
+    let destination = std::path::PathBuf::from(cli_argument(&args, 2).ok_or("--export-heavy needs an output folder")?);
+    cli_folder("--export-heavy", &destination)?;
     let mut source = export::ExportSource::Pattern;
     let mut pattern_override: Option<usize> = None;
     let mut score_name: Option<String> = None;
@@ -3635,9 +3693,7 @@ pub fn try_run_cli<I: IntoIterator<Item = String>>(args: I) -> Result<bool, Stri
                 idx += 1;
             }
             "--pattern" => {
-                let raw = args
-                    .get(idx + 1)
-                    .ok_or_else(|| "--pattern requires a pattern index".to_string())?;
+                let raw = cli_argument(&args, idx + 1).ok_or("--pattern requires a pattern index")?;
                 let parsed = if let Some(hex) = raw.strip_prefix("0x").or_else(|| raw.strip_prefix("0X")) {
                     usize::from_str_radix(hex, 16)
                 } else {
@@ -3649,10 +3705,8 @@ pub fn try_run_cli<I: IntoIterator<Item = String>>(args: I) -> Result<bool, Stri
                 idx += 2;
             }
             "--name" => {
-                let raw = args
-                    .get(idx + 1)
-                    .ok_or_else(|| "--name requires a score name".to_string())?;
-                score_name = Some(raw.clone());
+                let raw = cli_argument(&args, idx + 1).ok_or("--name requires a score name")?;
+                score_name = Some(raw.to_owned());
                 idx += 2;
             }
             "--compile-c" => {
@@ -3660,9 +3714,8 @@ pub fn try_run_cli<I: IntoIterator<Item = String>>(args: I) -> Result<bool, Stri
                 idx += 1;
             }
             "--hvcc" => {
-                let raw = args
-                    .get(idx + 1)
-                    .ok_or_else(|| "--hvcc requires an executable path".to_string())?;
+                let raw = cli_argument(&args, idx + 1).ok_or("--hvcc requires an executable path")?;
+                cli_file("--hvcc", "an executable file", std::path::Path::new(raw))?;
                 hvcc_path = Some(std::path::PathBuf::from(raw));
                 compile_c = true;
                 idx += 2;
@@ -3672,7 +3725,7 @@ pub fn try_run_cli<I: IntoIterator<Item = String>>(args: I) -> Result<bool, Stri
                 idx += 1;
             }
             other => {
-                return Err(format!("Unknown --export-heavy flag {other:?}\n\n{CLI_USAGE}"));
+                return Err(format!("Unknown --export-heavy flag {other:?}"));
             }
         }
     }
@@ -3685,7 +3738,7 @@ pub fn try_run_cli<I: IntoIterator<Item = String>>(args: I) -> Result<bool, Stri
             bender_params: BenderParams::default(),
             lane_mix: LaneMix::default(),
             lane_patches: calibrated_lane_patches(),
-            patterns: vec![starter_electro_pattern()],
+            patterns: starter_pattern_bank(),
             selected_pattern: 0,
             chain: PatternChain::default(),
             samples: core::array::from_fn(|_| None),
@@ -3695,7 +3748,9 @@ pub fn try_run_cli<I: IntoIterator<Item = String>>(args: I) -> Result<bool, Stri
             instruments: Default::default(),
         }
     } else {
-        project::load(std::path::Path::new(project_arg))?
+        let path = std::path::Path::new(project_arg);
+        cli_file("--export-heavy", "a project file", path)?;
+        project::load(path)?
     };
 
     if let Some(pat) = pattern_override {
@@ -3867,6 +3922,69 @@ mod tests {
     fn offline_app(ctx: &egui::Context) -> LeviathanApp {
         let cc = eframe::CreationContext::_new_kittest(ctx.clone());
         LeviathanApp::with_audio(&cc, |_, _, _, _, _| Err("Offline test clock".to_string()))
+    }
+
+    #[test]
+    fn eight_lane_project_round_trips_on_a_small_stack() {
+        use leviathan_core::control::{ControlOp, ControlTarget, MAX_CONTROL_LANES};
+
+        let input = std::env::temp_dir().join(format!("leviathan-small-stack-input-{}.json", std::process::id()));
+        let output = input.with_extension("roundtrip.json");
+
+        // Prepare the source on the test harness stack so the limited thread
+        // measures the normal open, snapshot and save path.
+        let mut source = offline_app(&egui::Context::default()).project_snapshot();
+        let pattern = &mut source.patterns[0];
+        pattern.length = leviathan_core::ROWS_PER_PATTERN;
+        for (index, lane) in pattern.lanes.iter_mut().enumerate() {
+            for (row, cell) in lane.iter_mut().enumerate() {
+                cell.active = true;
+                cell.midi = 24 + index as u8 + row as u8;
+            }
+        }
+        for (index, lane) in pattern.controls.lanes.iter_mut().enumerate() {
+            lane.enabled = true;
+            lane.target = ControlTarget::Mixer { lane: index as u8, parameter: leviathan_dsp::control::MIXER_LEVEL };
+            for cell in &mut lane.cells {
+                cell.op = ControlOp::Lfo;
+                cell.beats = 0.75;
+                cell.centre = 0.5;
+                cell.depth = 0.25;
+            }
+        }
+        let samples = vec![100_i16; leviathan_dsp::sampler::MAX_WAVE_LEN];
+        source.samples[0] = Some(wav::DecodedWav {
+            name: "fixture.wav".into(),
+            peaks: wav::sample_peaks(&samples),
+            c4_rate_hz: 48_000.0,
+            original_frames: samples.len(),
+            original_sr: 48_000,
+            samples: samples.into(),
+        });
+        project::save(&input, source).unwrap();
+
+        std::thread::Builder::new()
+            .stack_size(512 * 1024)
+            .spawn(move || {
+                let mut app = offline_app(&egui::Context::default());
+                app.install_project(project::load(&input).unwrap());
+                let snapshot = app.project_snapshot();
+                project::save(&output, snapshot).unwrap();
+                let reloaded = project::load(&output).unwrap();
+                let pattern = &reloaded.patterns[0];
+                assert_eq!(pattern.lanes.len(), NUM_LANES);
+                assert_eq!(pattern.controls.lanes.len(), MAX_CONTROL_LANES);
+                assert_eq!(pattern.lanes[NUM_LANES - 1][leviathan_core::ROWS_PER_PATTERN - 1].midi, 94);
+                assert_eq!(pattern.controls.lanes[MAX_CONTROL_LANES - 1].cells[leviathan_core::ROWS_PER_PATTERN - 1].op, ControlOp::Lfo);
+                let sample = reloaded.samples[0].as_ref().unwrap();
+                assert_eq!(sample.samples.len(), leviathan_dsp::sampler::MAX_WAVE_LEN);
+                assert!(sample.samples.iter().all(|&value| value == 100));
+                std::fs::remove_file(input).unwrap();
+                std::fs::remove_file(output).unwrap();
+            })
+            .unwrap()
+            .join()
+            .unwrap();
     }
 
     #[test]
@@ -4229,7 +4347,7 @@ mod tests {
         let lane = &mut app.patterns[0].controls.lanes[0];
         lane.enabled = true;
         lane.target = ControlTarget::Visual { parameter: 1 };
-        lane.cells[0] = ControlCell { op: ControlOp::Ramp, value: 0.25, beats: 1.0 };
+        lane.cells[0] = ControlCell { op: ControlOp::Ramp, value: 0.25, beats: 1.0, ..Default::default() };
         app.control_editor.select(0, 0, false);
         for _ in 0..3 { frame(ctx, &mut app, Vec::new()); }
         app

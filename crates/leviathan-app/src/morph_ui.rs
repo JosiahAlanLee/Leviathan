@@ -4,7 +4,7 @@ use leviathan_core::morph::{MorphEntry, MAX_MORPH_SNAPSHOTS, MAX_SNAPSHOT_TARGET
 use leviathan_core::NUM_LANES;
 use leviathan_dsp::control::{
     self, INSERT_DEPTH, INSERT_MIX, INSERT_RATE, INSERT_TONE, MASTER_BEND_DECAY,
-    MASTER_BEND_FEEDBACK, MASTER_BEND_FREEZE, MASTER_BEND_SHIFT, MASTER_DELAY_SEND,
+    MASTER_BEND_FEEDBACK, MASTER_BEND_FREEZE, MASTER_BEND_SHIFT, MASTER_DELAY_SEND, MASTER_SPACE_LEVEL,
     MIXER_DELAY_SEND, MIXER_FX_SEND, MIXER_LEVEL, MIXER_PAN, OPTICAL_GAIN, OPTICAL_SCAN_HZ,
     OPTICAL_SLIT_SPREAD, OPTICAL_SLIT_X, OPTICAL_THRESHOLD, OPTICAL_TONE_HZ, VOICE_MACRO_BASE,
 };
@@ -81,6 +81,7 @@ impl TargetGroup {
                 (MASTER_BEND_FEEDBACK, "BEND Feedback"),
                 (MASTER_BEND_DECAY, "BEND Decay"),
                 (MASTER_BEND_FREEZE, "BEND Freeze"),
+                (MASTER_SPACE_LEVEL, "BEND Space Level"),
             ],
             Self::Optical => &[
                 (OPTICAL_GAIN, "Optical Gain"),
@@ -118,6 +119,7 @@ pub struct LiveMorphSnapshot<'a> {
     pub mixer_eq: leviathan_dsp::eq::MixerEq,
     pub mixer_drive: leviathan_dsp::drive::MixerDrive,
     pub master_send: f32,
+    pub space_level: f32,
     pub bender_params: BenderParams,
     pub optical: OpticalReaderSettings,
     pub visual_z: f32,
@@ -176,6 +178,7 @@ impl LiveMorphSnapshot<'_> {
             }
             ControlTarget::Master { parameter } => match parameter {
                 MASTER_DELAY_SEND => self.master_send,
+                MASTER_SPACE_LEVEL => self.space_level,
                 MASTER_BEND_SHIFT => self.bender_params.shift_norm,
                 MASTER_BEND_FEEDBACK => self.bender_params.feedback,
                 MASTER_BEND_DECAY => self.bender_params.decay,
@@ -775,6 +778,7 @@ pub fn capture_master_into(entries: &mut Vec<MorphEntry>, live: &LiveMorphSnapsh
         MASTER_BEND_FEEDBACK,
         MASTER_BEND_DECAY,
         MASTER_BEND_FREEZE,
+        MASTER_SPACE_LEVEL,
     ] {
         let target = ControlTarget::Master { parameter: param };
         upsert_entry(entries, target, live.current_value(target));
@@ -817,6 +821,7 @@ mod tests {
             mixer_eq: Default::default(),
             mixer_drive: Default::default(),
                 master_send: 0.0,
+                space_level: 1.0,
                 bender_params: BenderParams::default(),
                 optical: OpticalReaderSettings::default(),
                 visual_z: original.z_norm,
@@ -849,6 +854,7 @@ mod tests {
             mixer_eq: Default::default(),
             mixer_drive: Default::default(),
             master_send: 0.4,
+            space_level: 1.0,
             bender_params: BenderParams::default(),
             optical: OpticalReaderSettings::default(),
             visual_z: 0.3,

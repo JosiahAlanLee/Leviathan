@@ -25,6 +25,10 @@ The [UI specification](docs/UI_SPEC.md) records the desktop workflow pass and th
 
 - **Implemented** in `c76a54d`. Drive is available on lane strips, the master, echo feedback and in Patch Studio. Patch Studio adds stereo gain and mixing, per-lane return modes and a Séance Freeze gate. Offline probe schema 2 reports rolling meter maxima. Adds `AudioCommand::SetMixerDrive`. Existing keyboard shortcuts apply. All four Linux gates passed with warnings denied and 1,476 tests passed, with four ignored. [Behavior and demo](docs/PROBES.md#drive-and-patch-studio).
 
+## Project Authoring Shortfalls
+
+- BEND Space gain and trim landed in `8a7ad5b` and `a5845be`. FM Percussion Punch, the 20 Hz sampler/SubBass cutoff and the ANS fade are in `06a0f7b`, `e989f3d`, `2cf9b7d` and `b0f8ed1`. Fractional lane sweeps and score LFOs are in `a94f6dc` and `2e88ef6`. Short-array loading, tied-window warnings and one-line CLI errors are in `0e2b59c`, `68bf60b` and `e478e93`. The Mixer sends `AudioCommand::SetLaneSweeps` after a sweep edit. [Agent authoring workflow](README.md#writing-projects-as-an-agent).
+
 ## Composition Control PR Series
 
 - **Named control runtime — implemented** in [`13111c8`](https://github.com/JosiahAlanLee/Leviathan/commit/13111c8874f2ac235b6b9ae7c06f726779bda807): eight bounded score lanes, stable targets, native parameter overlays, persistent node IDs and per-node Free/Composition policy. Reuses existing pattern/project commands; no new keyboard shortcuts. [Runtime semantics](docs/score-controls.md).

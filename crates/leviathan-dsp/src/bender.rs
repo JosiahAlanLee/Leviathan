@@ -3,6 +3,8 @@ use crate::wrap_turns;
 
 pub const BENDER_MAX_SHIFT_HZ: f32 = 200.0;
 const DELAY_SECONDS: [f32; 4] = [0.019, 0.027, 0.036, 0.045];
+// Match the echo return for a shared send without changing tank feedback.
+const RETURN_GAIN: f32 = 0.85;
 const DIFFUSER_SAMPLES: usize = 192;
 const MAX_TANK_RATE: f32 = 96_000.0;
 const TANK_SAMPLES: usize = {
@@ -364,7 +366,7 @@ impl SpoonBenderBus {
         } else {
             self.quiet_frames = 0;
         }
-        output.map(|sample| (0.31 * sample).clamp(-1.0, 1.0))
+        output.map(|sample| (RETURN_GAIN * sample).clamp(-1.0, 1.0))
     }
 }
 

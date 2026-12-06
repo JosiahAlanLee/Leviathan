@@ -61,6 +61,7 @@ pub struct StoredAns {
     pub stereo_slit: f32,
     pub cell_slew: f32,
     pub lamp_drive: f32,
+    pub output_gain: f32,
     pub field_mask_mix: f32,
     pub mirror_y: bool,
     pub strokes: Vec<StoredAnsStroke>,
@@ -83,6 +84,7 @@ impl From<AnsParams> for StoredAns {
             stereo_slit: p.stereo_slit,
             cell_slew: p.cell_slew,
             lamp_drive: p.lamp_drive,
+            output_gain: p.output_gain,
             field_mask_mix: p.field_mask_mix,
             mirror_y: p.mirror_y,
             strokes: p.strokes[..count].iter().copied().map(Into::into).collect(),
@@ -105,6 +107,7 @@ impl From<StoredAns> for AnsParams {
             stereo_slit: s.stereo_slit,
             cell_slew: s.cell_slew,
             lamp_drive: s.lamp_drive,
+            output_gain: s.output_gain,
             field_mask_mix: s.field_mask_mix,
             mirror_y: s.mirror_y,
             stroke_count: count as u8,
@@ -498,6 +501,8 @@ pub fn draw_ans_editor(
                 let msk_s = format!("{:.0}%", params.field_mask_mix * 100.0);
                 *changed |= labeled_bar(ui, "Field Bus optical mask", &mut params.field_mask_mix, 0.0, 1.0, FIELD_VIOLET, &msk_s);
             }
+            let gain = format!("{:.2}×", params.output_gain);
+            *changed |= labeled_bar(ui, "Output gain", &mut params.output_gain, 0.0, 2.0, ui_style::ACCENT_AMBER, &gain);
         });
     };
 

@@ -201,6 +201,7 @@ pub fn draw_echo(
             )
             .on_hover_text("Echo feedback (above 100% self-oscillates)");
         });
+        ui.add(egui::Slider::new(&mut params.space_level, 0.0..=4.0).text("Space level").suffix("×"));
         ui.add_space(2.0);
         ui.columns(3, |cols| {
             let tn = format!("{:.0}%", params.tone * 100.0);

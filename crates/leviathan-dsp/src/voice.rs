@@ -1,5 +1,5 @@
 use crate::{fast_tanh, v_oct_to_hz, wrap_turns, ParamSpec};
-use core::f32::consts::PI;
+pub(super) use leviathan_core::modulation::sine_cycle;
 use leviathan_core::SOUND_PARAMS;
 
 #[inline]
@@ -39,20 +39,6 @@ pub(super) fn noise(state: &mut u32) -> f32 {
     *state ^= *state >> 17;
     *state ^= *state << 5;
     (*state as i32) as f32 * (1.0 / 2_147_483_648.0)
-}
-
-#[inline]
-pub(super) const fn sine_cycle(phase: f32) -> f32 {
-    let turns = if phase <= 0.25 {
-        phase
-    } else if phase <= 0.75 {
-        0.5 - phase
-    } else {
-        phase - 1.0
-    };
-    let x = turns * (2.0 * PI);
-    let x2 = x * x;
-    x * (1.0 + x2 * (-1.0 / 6.0 + x2 * (1.0 / 120.0 - x2 / 5040.0)))
 }
 
 #[inline]

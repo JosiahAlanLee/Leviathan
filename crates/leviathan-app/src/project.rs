@@ -604,6 +604,50 @@ impl Project {
     }
 }
 
+// Each score occupies a slot in the project's heap allocation while Serde
+// reads its lane and control arrays. Passing Patterns through SeqAccess by
+// value leaves multiple full copies live in debug builds.
+fn read_project_patterns<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Vec<Pattern>, D::Error> {
+    use serde::de::{DeserializeSeed, Error, IgnoredAny, SeqAccess, Visitor};
+
+    struct PatternSlot<'a>(&'a mut Pattern);
+
+    impl<'de> DeserializeSeed<'de> for PatternSlot<'_> {
+        type Value = ();
+
+        fn deserialize<D: serde::Deserializer<'de>>(self, deserializer: D) -> Result<(), D::Error> {
+            Pattern::deserialize_in_place(deserializer, self.0)
+        }
+    }
+
+    struct Patterns;
+
+    impl<'de> Visitor<'de> for Patterns {
+        type Value = Vec<Pattern>;
+
+        fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            write!(formatter, "a pattern bank of at most {PATTERN_BANK_CAPACITY} patterns")
+        }
+
+        fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Vec<Pattern>, A::Error> {
+            let mut patterns = Vec::new();
+            for index in 0..PATTERN_BANK_CAPACITY {
+                patterns.resize_with(index + 1, Pattern::default);
+                if seq.next_element_seed(PatternSlot(&mut patterns[index]))?.is_none() {
+                    patterns.truncate(index);
+                    return Ok(patterns);
+                }
+            }
+            if seq.next_element::<IgnoredAny>()?.is_some() {
+                return Err(A::Error::custom("Invalid pattern bank or selection"));
+            }
+            Ok(patterns)
+        }
+    }
+
+    deserializer.deserialize_seq(Patterns)
+}
+
 #[derive(Serialize, Deserialize)]
 struct ProjectFile {
     version: u32,
@@ -619,6 +663,7 @@ struct ProjectFile {
     /// Per-lane instrument patches; absent in projects saved before `T15`.
     #[serde(default)]
     lane_patches: Option<StoredLanePatches>,
+    #[serde(deserialize_with = "read_project_patterns")]
     patterns: Vec<Pattern>,
     selected_pattern: usize,
     chain: Vec<ChainEntryFile>,
@@ -747,7 +792,11 @@ fn sampler_window_off(mode: &SamplerWindow) -> bool { *mode == SamplerWindow::Of
 #[derive(Clone, Copy, Serialize, Deserialize)]
 #[serde(remote = "LaneSweep")]
 struct LaneSweepDef {
-    bars: u8,
+    bars: f32,
+    #[serde(default)]
+    phase: f32,
+    #[serde(default)]
+    shape: leviathan_core::modulation::ModulationShape,
     cutoff_hz: Option<[f32; 2]>,
     level: Option<[f32; 2]>,
 }
@@ -1016,6 +1065,8 @@ impl KitFile {
 struct EchoParamsDef {
     echo_mix: f32,
     space_mix: f32,
+    #[serde(default = "default_space_level")]
+    space_level: f32,
     time: f32,
     #[serde(with = "EchoSyncDef")]
     sync: echo::Sync,
@@ -1029,6 +1080,8 @@ struct EchoParamsDef {
     esp: esp::Mode,
     limit_64k: bool,
 }
+
+fn default_space_level() -> f32 { echo::Params::default().space_level }
 
 #[derive(Serialize, Deserialize)]
 #[serde(remote = "echo::Sync", rename_all = "snake_case")]
@@ -1329,9 +1382,9 @@ pub(crate) fn validate_pattern(pattern: &Pattern) -> Result<(), &'static str> {
         if lane.target == ControlTarget::None { continue; }
         let bounds = scalar_target_bounds(lane.target)?;
         for cell in &lane.cells {
-            if matches!(cell.op, ControlOp::Set | ControlOp::Ramp) {
+            if let Some([lower, upper]) = cell.value_range() {
                 let (min, max) = bounds.ok_or("A value requires a scalar control target")?;
-                if !(min..=max).contains(&cell.value) { return Err("Control value is outside the parameter range"); }
+                if lower < min || upper > max { return Err("Control value is outside the parameter range"); }
             }
             if cell.op == ControlOp::Trigger && matches!(lane.target, ControlTarget::Visual { .. }) {
                 return Err("Visual controls support Reset, not Trigger");
@@ -1377,17 +1430,71 @@ pub(crate) fn validate_pattern(pattern: &Pattern) -> Result<(), &'static str> {
 }
 
 pub fn load(path: &Path) -> Result<Project, String> {
-    load_with_lane_count(path).map(|(project, _)| project)
+    decode_file(&read_project_bytes(path)?)?.into_project()
 }
 
-pub fn load_with_lane_count(path: &Path) -> Result<(Project, usize), String> {
+#[cfg(not(target_os = "android"))]
+pub struct PaddedArray {
+    pub path: String,
+    pub actual: usize,
+    pub full: usize,
+}
+
+#[cfg(not(target_os = "android"))]
+pub fn load_for_validation(path: &Path) -> Result<(Project, usize, Vec<PaddedArray>), String> {
+    let bytes = read_project_bytes(path)?;
+    let file = decode_file(&bytes)?;
+    let lane_count = if file.version < PROJECT_VERSION { LEGACY_NUM_LANES } else { NUM_LANES };
+    let project = file.into_project()?;
+    Ok((project, lane_count, padded_arrays(&bytes)?))
+}
+
+fn read_project_bytes(path: &Path) -> Result<Vec<u8>, String> {
     let mut bytes = Vec::new();
     File::open(path)
         .and_then(|file| file.take(project_bytes(PATTERN_BANK_CAPACITY, true) + 1).read_to_end(&mut bytes))
         .map_err(|error| error.to_string())?;
-    let file = decode_file(&bytes)?;
-    let lane_count = if file.version < PROJECT_VERSION { LEGACY_NUM_LANES } else { NUM_LANES };
-    Ok((file.into_project()?, lane_count))
+    Ok(bytes)
+}
+
+#[cfg(not(target_os = "android"))]
+fn padded_arrays(bytes: &[u8]) -> Result<Vec<PaddedArray>, String> {
+    use leviathan_core::control::MAX_CONTROL_LANES;
+    use serde::de::IgnoredAny;
+
+    // Revisit only the authored lengths for diagnostics. The project loader
+    // keeps no metadata about implicit defaults in its runtime arrays.
+    #[derive(Deserialize)]
+    struct Layout { patterns: Vec<PatternLayout> }
+    #[derive(Deserialize)]
+    struct PatternLayout { automation: Vec<IgnoredAny>, controls: Option<ControlsLayout> }
+    #[derive(Deserialize)]
+    struct ControlsLayout { lanes: Option<Vec<ColumnLayout>> }
+    #[derive(Deserialize)]
+    struct ColumnLayout { cells: Option<Vec<IgnoredAny>> }
+
+    let layout: Layout = serde_json::from_slice(bytes).map_err(|error| error.to_string())?;
+    let mut padded = Vec::new();
+    for (index, pattern) in layout.patterns.into_iter().enumerate() {
+        let actual = pattern.automation.len();
+        if actual < ROWS_PER_PATTERN {
+            padded.push(PaddedArray { path: format!("patterns[{index}].automation"), actual, full: ROWS_PER_PATTERN });
+        }
+        if let Some(lanes) = pattern.controls.and_then(|controls| controls.lanes) {
+            if lanes.len() < MAX_CONTROL_LANES {
+                padded.push(PaddedArray { path: format!("patterns[{index}].controls.lanes"), actual: lanes.len(), full: MAX_CONTROL_LANES });
+            }
+            for (column, lane) in lanes.into_iter().enumerate() {
+                if let Some(cells) = lane.cells.filter(|cells| cells.len() < ROWS_PER_PATTERN) {
+                    padded.push(PaddedArray {
+                        path: format!("patterns[{index}].controls.lanes[{column}].cells"),
+                        actual: cells.len(), full: ROWS_PER_PATTERN,
+                    });
+                }
+            }
+        }
+    }
+    Ok(padded)
 }
 
 #[cfg(test)]
@@ -1399,18 +1506,7 @@ fn decode_file(bytes: &[u8]) -> Result<ProjectFile, String> {
     if bytes.len() as u64 > project_bytes(PATTERN_BANK_CAPACITY, true) {
         return Err("Project exceeds the maximum size limit".into());
     }
-    // Deserializing the fixed-size score and patch data needs stack space
-    // independent of the host thread that opens the project.
-    let file: ProjectFile = std::thread::scope(|scope| {
-        std::thread::Builder::new()
-            .name("leviathan-project-decode".into())
-            .stack_size(4 * 1024 * 1024)
-            .spawn_scoped(scope, || serde_json::from_slice(bytes))
-            .map_err(|error| error.to_string())?
-            .join()
-            .map_err(|_| "Project decoder stopped unexpectedly".to_string())?
-            .map_err(|error| error.to_string())
-    })?;
+    let file: ProjectFile = serde_json::from_slice(bytes).map_err(|error| error.to_string())?;
     if bytes.len() as u64 > project_bytes(file.patterns.len(), file.instruments.extended_sampler.is_some()) {
         return Err("Project exceeds its size limit".into());
     }
@@ -1635,7 +1731,11 @@ mod tests {
         lane.enabled = true;
         lane.target = ControlTarget::Patch { node: 42, parameter: 0x109 };
         lane.source = ControlSource::Notes(2);
-        lane.cells[3] = ControlCell { op: ControlOp::Ramp, value: 0.65, beats: 2.0 };
+        lane.cells[3] = ControlCell { op: ControlOp::Ramp, value: 0.65, beats: 2.0, ..Default::default() };
+        lane.cells[4] = ControlCell {
+            op: ControlOp::Lfo, beats: 0.75, shape: leviathan_core::modulation::ModulationShape::Sine,
+            centre: 0.5, depth: 0.4, phase: 0.25, ..Default::default()
+        };
         lane.cells[6].op = ControlOp::Return;
         let expected = project.patterns[0].controls;
         let bytes = encode(project).unwrap();

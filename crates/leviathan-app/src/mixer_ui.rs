@@ -1,7 +1,7 @@
 use eframe::egui;
-use leviathan_core::NUM_LANES;
+use leviathan_core::{modulation::ModulationShape, NUM_LANES};
 use leviathan_dsp::lane_fx::{InsertKind, LaneInsert};
-use leviathan_dsp::{LanePatch, DEFAULT_LANE_CHANNELS};
+use leviathan_dsp::{LanePatch, LaneSweep, DEFAULT_LANE_CHANNELS};
 
 use crate::lane_mix::LaneMix;
 
@@ -210,6 +210,53 @@ pub fn draw(
                 });
             });
     });
+}
+
+pub fn draw_lane_sweep(ui: &mut egui::Ui, lane: usize, sweep: &mut Option<LaneSweep>) -> bool {
+    let before = *sweep;
+    ui.collapsing(format!("Lane {} sweep", lane + 1), |ui| {
+        let mut enabled = sweep.is_some();
+        if ui.checkbox(&mut enabled, "Enable sweep").changed() {
+            *sweep = enabled.then(|| LaneSweep { cutoff_hz: Some([3200.0, 420.0]), ..Default::default() });
+        }
+        let Some(sweep) = sweep.as_mut() else { return; };
+        ui.horizontal_wrapped(|ui| {
+            ui.add(egui::DragValue::new(&mut sweep.bars).range(1.0 / 16.0..=32.0)
+                .speed(0.025).max_decimals(4).suffix(" bars"));
+            egui::ComboBox::from_id_salt("sweep_period").selected_text("Period presets").show_ui(ui, |ui| {
+                for (label, bars) in [
+                    ("¼ bar", 0.25), ("½ bar", 0.5), ("¾ bar", 0.75), ("1 bar", 1.0),
+                    ("Dotted quarter", 0.375), ("Dotted bar", 1.5),
+                    ("Quarter triplet", 1.0 / 6.0), ("Half triplet", 1.0 / 3.0), ("Whole triplet", 2.0 / 3.0),
+                ] {
+                    ui.selectable_value(&mut sweep.bars, bars, label);
+                }
+            });
+            egui::ComboBox::from_id_salt("sweep_shape").selected_text(sweep.shape.label()).show_ui(ui, |ui| {
+                for shape in ModulationShape::ALL {
+                    ui.selectable_value(&mut sweep.shape, shape, shape.label());
+                }
+            });
+            ui.add(egui::DragValue::new(&mut sweep.phase).range(-1.0..=1.0)
+                .speed(0.01).prefix("Phase ").suffix(" turns"));
+        });
+        for (label, range, seed, endpoints) in [
+            ("Cutoff (Hz)", 20.0..=20_000.0, [3200.0, 420.0], &mut sweep.cutoff_hz),
+            ("Level (×)", 0.0..=2.0, [1.0, 0.5], &mut sweep.level),
+        ] {
+            ui.horizontal(|ui| {
+                let mut enabled = endpoints.is_some();
+                if ui.checkbox(&mut enabled, label).changed() {
+                    *endpoints = enabled.then_some(seed);
+                }
+                if let Some([start, end]) = endpoints {
+                    ui.add(egui::DragValue::new(start).range(range.clone()).prefix("Start "));
+                    ui.add(egui::DragValue::new(end).range(range).prefix("End "));
+                }
+            });
+        }
+    });
+    *sweep != before
 }
 
 pub fn draw_lane_insert(ui: &mut egui::Ui, lane: usize, insert: &mut LaneInsert) -> bool {

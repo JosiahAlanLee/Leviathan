@@ -12,12 +12,12 @@ its eight-macro `SoundLock`.
   automation, including rows with no notes. Empty cells hold the previous value.
 - **Notes** follows an existing note lane's accepted notes, including probability,
   FILL, mute, nudge, and retriggers. An empty control cell on the next accepted
-  note returns that parameter to its authored base. Rests retain the preceding
-  lock, matching existing sound-lock lifetime. Trigger actions follow each actual
+  note returns that parameter to its authored base unless an LFO is active.
+  Rests retain the preceding lock, matching existing sound-lock lifetime. Trigger actions follow each actual
   ratchet pulse; scalar locks are not repeatedly restarted by ratchets.
 - **Set** holds a value. **Ramp** reaches a value over a duration in quarter-note
-  beats. **Base** immediately releases the overlay. **Trigger** articulates the
-  addressed instrument. **Reset** resets that instrument's owned state.
+  beats. **LFO** runs a repeating waveform from its event. **Base** immediately
+  releases the overlay. **Trigger** articulates the addressed instrument. **Reset** resets that instrument's owned state.
 - Ordinary pattern boundaries retain state for the same target. Reordering
   control columns retains the held value by target. Disabling or retargeting a
   lane releases the old target, including while paused. Restart resets score
@@ -35,6 +35,43 @@ values are rounded within valid register ranges. No implicit logarithmic pitch
 glide or tempo synchronization is imposed. Events have audio-sample timestamps;
 modules retain their own documented control rates (Aquifer physics uses 32 audio
 frames per update).
+
+## Tempo modulation JSON
+
+A scalar control lane can start an LFO with a cell like this.
+
+```json
+{"op":"lfo","shape":"sine","beats":0.75,"centre":0.5,"depth":0.4,"phase":0.25}
+```
+
+`beats` is the period in quarter-note beats, greater than zero and no more than
+256. `centre` and `depth` use the target's native units. Depth is the excursion
+on either side of centre. Both endpoints must fit the target's range. `phase`
+is the initial offset in turns, from −1 to 1. An LFO continues across empty cells
+until Set, Ramp, Return, or a new LFO. A Ramp begins from the instantaneous LFO
+value. The same target must stay enabled across pattern boundaries to retain the
+LFO. Starting a new LFO cell restarts its phase.
+
+Each entry in `instruments.lane_sweeps` is `null` or a sweep for the corresponding
+audio lane. For example:
+
+```json
+{"bars":0.75,"phase":0.25,"shape":"saw_up","cutoff_hz":[1600,110],"level":[1,0.6]}
+```
+
+A bar is four quarter notes. `bars` accepts fractional periods from 1/16 to 32
+bars, including 0.25, 0.5, 0.75, 0.375 for a dotted quarter, and 1/3 for a half-note
+triplet. The Mixer has presets for these musical divisions. Use a JSON number
+for a triplet, such as `0.33333333`. A sweep uses the transport beat and its phase
+offset in turns. Supply `cutoff_hz` (20–20,000 Hz) and/or `level` (0–2) as endpoint
+pairs. The original integer `bars` values retain their timing.
+
+Both forms accept `triangle`, `sine`, `saw_up`, `saw_down` and `square`. The
+default is `triangle` with phase 0. Triangle and sine start at the first endpoint
+and reach the second halfway through. Saw up starts at the first and saw down
+starts at the second. Square spends the first half at the second endpoint, the
+second half at the first, and smooths each transition. At zero phase it starts
+mid-transition.
 
 ## Supported native parameters
 
@@ -87,6 +124,12 @@ free-running inputs reproducible.
 
 Legacy projects load with empty controls and Free node policies. Extended scores
 use project version 5 on save. Versions 1–4 retain their saved control data.
+Short `patterns[].automation`, `patterns[].controls.lanes` and
+`patterns[].controls.lanes[].cells` arrays are padded to 64, 8 and 64 entries
+respectively. Padding supplies neutral automation, disabled columns with
+`target: "none"`, and empty cells. Explicitly shortened arrays produce one
+`--validate` info line each. Overlong arrays produce a named load error.
+
 Known controls whose node was deleted remain saved and visibly unresolved; the
 editor never transfers them to a replacement node. Node allocation reserves a
 monotonic high-water mark, including orphaned IDs imported with score data.

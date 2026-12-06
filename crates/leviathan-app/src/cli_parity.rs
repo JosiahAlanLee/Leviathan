@@ -36,6 +36,7 @@ pub struct ValidationReport {
     pub ok: bool,
     pub errors: Vec<Diagnostic>,
     pub warnings: Vec<Diagnostic>,
+    pub infos: Vec<Diagnostic>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -189,10 +190,12 @@ pub fn build_catalog(section: Option<&str>) -> Result<Value, String> {
         "run_mode": [RunMode::Free, RunMode::Composition],
         "echo_sync": ["free", "transport", "byte_bus"],
         "esp_mode": ["off", "rate336", "rate224", "rate128"],
+        "modulation_shape": leviathan_core::modulation::ModulationShape::ALL,
         "control_op": [
             ControlOp::Empty,
             ControlOp::Set,
             ControlOp::Ramp,
+            ControlOp::Lfo,
             ControlOp::Return,
             ControlOp::Trigger,
             ControlOp::Reset,
@@ -208,7 +211,7 @@ pub fn build_catalog(section: Option<&str>) -> Result<Value, String> {
             { "voice": { "lane": lane_indices, "parameter": "u16" } },
             { "mixer": { "lane": lane_indices, "parameter": "0x800..=0x803, 0x850..=0x85B, 0x860..=0x862" } },
             { "lane_insert": { "lane": lane_indices, "parameter": "0x810..=0x813" } },
-            { "master": { "parameter": "0x820..=0x824, 0x850..=0x85B, 0x860..=0x862, 0x870..=0x872" } },
+            { "master": { "parameter": "0x820..=0x825, 0x850..=0x85B, 0x860..=0x862, 0x870..=0x872" } },
             { "optical": { "parameter": "0x830..=0x835" } },
             { "performance": { "parameter": "0x840..=0x842" } },
         ],
@@ -269,6 +272,66 @@ pub fn build_catalog(section: Option<&str>) -> Result<Value, String> {
 
 pub fn collect_warnings(project: &Project) -> Vec<Diagnostic> {
     collect_warnings_for_lanes(project, NUM_LANES)
+}
+
+fn warn_sampler_ties(project: &Project, warnings: &mut Vec<Diagnostic>) {
+    use leviathan_core::rack_routing::LaneInput;
+    use leviathan_dsp::sampler::{window_bank, ExtendedMemory, SamplerWindow, NUM_BANKS, ROM_WAVE_LEN};
+
+    let settings = &project.instruments;
+    let mode = settings.sampler_window;
+    if mode == SamplerWindow::Off || settings.note_gates.enabled {
+        return;
+    }
+    let extended = settings.active_extended_sampler();
+    let bank_count = extended.map_or(NUM_BANKS, ExtendedMemory::bank_count);
+
+    for (pattern_index, pattern) in project.patterns.iter().enumerate() {
+        for (lane, notes) in pattern.lanes.iter().enumerate() {
+            if settings.routing.inputs[lane] != LaneInput::Instrument || settings.jungle.grain(lane) {
+                continue;
+            }
+            let patch = &project.lane_patches[lane];
+            let window = |note: &leviathan_core::NoteCell| {
+                if !note.active || note.probability == 0 || note.retrig != 1 || note.micro_offset != 0
+                    || MachineKind::from_patch_and_lock(patch, &note.lock) != MachineKind::VarSampler
+                {
+                    return None;
+                }
+                let lock = patch.resolve_lock(&note.lock);
+                let index = window_bank(&lock, bank_count);
+                let frames = if let Some(extended) = extended {
+                    let bank = extended.bank(index)?;
+                    bank.region.frames(bank.pcm.len()).len()
+                } else {
+                    let frames = project.samples[index].as_ref().map_or(ROM_WAVE_LEN, |sample| sample.samples.len());
+                    project.sample_regions[index].frames(frames).len()
+                };
+                Some(mode.range(frames, leviathan_dsp::lock_param(&lock, 4, 0.0),
+                    leviathan_dsp::lock_param(&lock, 5, 0.85)))
+            };
+            for (row, pair) in notes[..pattern.length.min(ROWS_PER_PATTERN)].windows(2).enumerate() {
+                let [previous, next] = &pair[..] else { continue; };
+                if previous.gate_fraction != 1.0
+                    || (previous.fill != next.fill && previous.fill != FillCondition::Always && next.fill != FillCondition::Always)
+                {
+                    continue;
+                }
+                if let (Some(a), Some(b)) = (window(previous), window(next)) {
+                    if a != b {
+                        warnings.push(Diagnostic {
+                            path: format!("patterns[{pattern_index}].lanes[{lane}]"),
+                            code: "sampler_window_tie",
+                            message: format!(
+                                "Pattern {pattern_index}, lane {}, rows {row:02X}–{:02X} tie across different sampler windows. Lower the first gate or enable note retriggering.",
+                                lane + 1, row + 1
+                            ),
+                        });
+                    }
+                }
+            }
+        }
+    }
 }
 
 fn collect_warnings_for_lanes(project: &Project, lane_count: usize) -> Vec<Diagnostic> {
@@ -380,6 +443,7 @@ fn collect_warnings_for_lanes(project: &Project, lane_count: usize) -> Vec<Diagn
         }
     }
 
+    warn_sampler_ties(project, &mut warnings);
     warnings
 }
 
@@ -387,8 +451,8 @@ pub fn validate_project_file(path: &Path) -> Result<ValidationReport, String> {
     if !path.exists() {
         return Err(format!("Project file not found: {}", path.display()));
     }
-    match project::load_with_lane_count(path) {
-        Ok((proj, lane_count)) => {
+    match project::load_for_validation(path) {
+        Ok((proj, lane_count, padded)) => {
             let mut errors = Vec::new();
             let graph = proj.instruments.patch_studio.to_graph();
             if !graph.is_empty() {
@@ -405,6 +469,11 @@ pub fn validate_project_file(path: &Path) -> Result<ValidationReport, String> {
                 ok: errors.is_empty(),
                 errors,
                 warnings,
+                infos: padded.into_iter().map(|array| Diagnostic {
+                    path: array.path,
+                    code: "padded_array",
+                    message: format!("Padded {} entries to {}", array.actual, array.full),
+                }).collect(),
             })
         }
         Err(message) => Ok(ValidationReport {
@@ -415,6 +484,7 @@ pub fn validate_project_file(path: &Path) -> Result<ValidationReport, String> {
                 message,
             }],
             warnings: Vec::new(),
+            infos: Vec::new(),
         }),
     }
 }
@@ -536,9 +606,9 @@ pub fn inspect_project(project: &Project) -> Value {
                     for cell in cl.cells.iter().take(pat.length) {
                         if cell.op != ControlOp::Empty {
                             active_steps += 1;
-                            if matches!(cell.op, ControlOp::Set | ControlOp::Ramp) {
-                                min_v = min_v.min(cell.value);
-                                max_v = max_v.max(cell.value);
+                            if let Some([min, max]) = cell.value_range() {
+                                min_v = min_v.min(min);
+                                max_v = max_v.max(max);
                             }
                         }
                     }
@@ -856,7 +926,7 @@ mod tests {
             },
             lane_mix: crate::lane_mix::LaneMix::default(),
             lane_patches: leviathan_dsp::default_lane_patches(),
-            patterns: vec![crate::starter_electro_pattern()],
+            patterns: crate::starter_pattern_bank(),
             selected_pattern: 0,
             chain: leviathan_core::PatternChain::default(),
             samples: core::array::from_fn(|_| None),
@@ -879,6 +949,55 @@ mod tests {
         assert!(rendered_json.len() < 4096, "inspect JSON too large: {}", rendered_json.len());
         assert!(format_inspect_summary(&inspected).contains("BPM:"));
 
+        let mut short: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        let pattern = &mut short["patterns"][0];
+        pattern["automation"].as_array_mut().unwrap().truncate(10);
+        pattern["controls"] = json!({ "lanes": [{ "cells": [{ "op": "set", "value": 0.5 }] }] });
+        fs::write(&path, serde_json::to_vec(&short).unwrap()).unwrap();
+        let report = validate_project_file(&path).unwrap();
+        assert!(report.ok);
+        let paths: Vec<_> = report.infos.iter().map(|entry| entry.path.as_str()).collect();
+        assert_eq!(paths, ["patterns[0].automation", "patterns[0].controls.lanes", "patterns[0].controls.lanes[0].cells"]);
+        let loaded = project::load(&path).unwrap();
+        assert_eq!(loaded.patterns[0].automation[10], leviathan_core::AutomationRow::default());
+        assert_eq!(loaded.patterns[0].controls.lanes[1], leviathan_core::control::ControlLane::default());
+        assert_eq!(loaded.patterns[0].controls.lanes[0].cells[1], leviathan_core::control::ControlCell::default());
+
+        let mut too_many = short.clone();
+        let row = too_many["patterns"][0]["automation"][0].clone();
+        too_many["patterns"][0]["automation"] = json!(vec![row; 65]);
+        let error = project::decode(&serde_json::to_vec(&too_many).unwrap()).err().expect("oversize array");
+        assert!(error.contains("automation with at most 64"), "{error}");
+        let mut too_many = short.clone();
+        too_many["patterns"][0]["controls"]["lanes"] = json!(vec![json!({}); 9]);
+        let error = project::decode(&serde_json::to_vec(&too_many).unwrap()).err().expect("oversize array");
+        assert!(error.contains("controls.lanes with at most 8"), "{error}");
+        short["patterns"][0]["controls"]["lanes"][0]["cells"] = json!(vec![json!({}); 65]);
+        let error = project::decode(&serde_json::to_vec(&short).unwrap()).err().expect("oversize array");
+        assert!(error.contains("controls.lanes[].cells with at most 64"), "{error}");
+
+        short["patterns"][0]["controls"] = json!({});
+        let mut tied = project::decode(&serde_json::to_vec(&short).unwrap()).unwrap();
+        tied.instruments.sampler_window = leviathan_dsp::sampler::SamplerWindow::Slices4;
+        for row in 0..2 {
+            let cell = &mut tied.patterns[0].lanes[0][row];
+            cell.active = true;
+            cell.gate_fraction = 1.0;
+            cell.lock.machine = MachineKind::VarSampler as i16;
+            cell.lock.mask = 1 << 4;
+            cell.lock.values[4] = row as f32 * 0.25;
+        }
+        project::save(&path, tied).unwrap();
+        let report = validate_project_file(&path).unwrap();
+        let tie = report.warnings.iter().find(|w| w.code == "sampler_window_tie").unwrap();
+        assert_eq!(tie.path, "patterns[0].lanes[0]");
+        assert!(tie.message.contains("lane 1, rows 00–01"));
+        let mut tied = project::load(&path).unwrap();
+        let inspected = inspect_project(&tied);
+        assert!(format_inspect_summary(&inspected).contains("sampler_window_tie"));
+        tied.instruments.note_gates.enabled = true;
+        assert!(!collect_warnings(&tied).iter().any(|w| w.code == "sampler_window_tie"));
+
         // Invalid JSON produces ok=false with structured error.
         fs::write(&path, b"{ not valid json").unwrap();
         let bad = validate_project_file(&path).unwrap();
@@ -886,6 +1005,23 @@ mod tests {
         assert!(!bad.errors.is_empty());
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn cli_reports_argument_errors_without_usage() {
+        for (args, expected) in [
+            (&["--render-wav", "project.json", "out.wav", "--stems"][..],
+                "--stems needs an output folder, got out.wav"),
+            (&["--render-wav", "project.json", "--stems", "out.wav"],
+                "--stems needs an output folder, got out.wav"),
+            (&["--export-heavy", "--starter", "out.wav"],
+                "--export-heavy needs an output folder, got out.wav"),
+            (&["--inspect", "--summary"], "--inspect requires a project file"),
+            (&["--catalog", "--section", "--pretty"], "--section requires a section name"),
+            (&["--render-wav", "project.json", "out.wav", "--rate", "fast"], "Invalid --rate \"fast\""),
+        ] {
+            assert_eq!(crate::try_run_cli(args.iter().map(|arg| (*arg).to_owned())).unwrap_err(), expected);
+        }
     }
 
     #[test]
@@ -904,7 +1040,7 @@ mod tests {
             bender_params: leviathan_dsp::BenderParams::default(),
             lane_mix: crate::lane_mix::LaneMix::default(),
             lane_patches: leviathan_dsp::default_lane_patches(),
-            patterns: vec![crate::starter_electro_pattern()],
+            patterns: crate::starter_pattern_bank(),
             selected_pattern: 0,
             chain: leviathan_core::PatternChain::default(),
             samples: core::array::from_fn(|_| None),

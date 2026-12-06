@@ -40,11 +40,27 @@ Each reading also contains per-channel `rms_dbfs`, `clipped`, `dc_offset`, and `
 
 `max_momentary_lufs`, `max_short_term_lufs`, and `max_vu_dbfs` report the highest rolling readings. In a time-series window they use the meter updates that land in that window, including the signal history before its start. The meter updates every 100 ms, and loudness is null until a complete 400 ms or three-second measurement is available, respectively. The offline schema omits the end-state fast peak and peak hold. `peak_dbfs` and `true_peak_dbtp` report the highest peaks across the whole interval. The analyzer uses BS.1770-4 K weighting, stereo summing, gating and Annex 2 true-peak interpolation. Spectrum power is averaged across the two channels. [ITU-R BS.1770-4](https://www.itu.int/dms_pubrec/itu-r/rec/bs/R-REC-BS.1770-4-201510-S%21%21PDF-E.pdf)
 
+## Project diagnostics
+
+`--validate project.leviathan.json` prints an `INFO` line per explicitly padded
+control or automation array. `--validate ... --json` includes those entries in
+`infos`, alongside `errors` and `warnings`. Validation and inspection report
+`sampler_window_tie` for adjacent VarSampler notes that tie and select different
+windows. The warning includes a zero-based pattern index and one-based lane number,
+and gives rows in tracker hexadecimal. Lower the first gate or enable Note Gates
+to start the subsequent window.
+
+The echo settings accept `instruments.echo.space_level` (0–4, default 1). It trims
+the Space branch of `fx_return` after the tank. Use Master target
+`{"master":{"parameter":2085}}` for automation. For ANS, `lamp_drive: 0` darkens the
+lamp and `output_gain: 0` mutes the node's audio outputs independently. ANS
+`output_gain` ranges from 0–2, defaults to 1 and uses Patch parameter 1023.
+
 ## EQ and stems
 
 Choose the master or tracker-selected lane in the Mixer. Enable EQ and adjust the six bands using the curve handles or the frequency, gain and Q fields. The HPF and LPF offer 12 or 24 dB/octave slopes. The project stores settings in `instruments.mixer_eq` with independent `master` and `lanes` entries. Missing settings bypass EQ. EQ frequencies and gains are available under Mixer and Master/BEND in the control-column target picker. `--inspect` shows the enabled EQs' saved response curves. The probe file's `eq_response_db` map gives the same saved curves at the render rate and uses the 31 spectrum band centres.
 
-With `--stems`, the destination is a folder with the master, lane files, `fx_return.wav`, `aux_return.wav`, and `stems.json`. Legacy `bend.wav`, when present, duplicates the FX return. The manifest lists the master processing and describes why the exported tracks can differ from an exact master sum.
+With `--stems`, the destination is a folder with the master, lane files, `fx_return.wav`, `aux_return.wav`, and `stems.json`. A WAV filename produces `--stems needs an output folder, got out.wav`. Use `--help` to display the usage summary. Legacy `bend.wav`, when present, duplicates the FX return. The manifest lists the master processing and describes why the exported tracks can differ from an exact master sum.
 
 ## Live snapshots
 

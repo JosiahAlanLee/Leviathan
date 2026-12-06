@@ -1120,13 +1120,8 @@ impl VoiceState {
             _ => 0.0,
         };
 
-        let cutoff_norm = if raw_lock.has_param(2) {
-            raw_lock.values[2]
-        } else {
-            (0.22 + (lock.values[2] - 0.5) * 0.8 + 0.52 * self.env).clamp(0.05, 0.88)
-        }
-        .clamp(0.04, 0.88);
-        let g = voice::rate_g((cutoff_norm * 0.72).clamp(0.01, 0.78), sample_rate);
+        let cutoff = legacy_cutoff_g(machine, lock.values[2], raw_lock.has_param(2), self.env);
+        let g = voice::rate_g(cutoff, sample_rate);
         let base_k = if matches!(machine, MachineKind::AcidLead) {
             0.55_f32
         } else {
@@ -1616,8 +1611,13 @@ impl SynthRack {
     }
 
     pub fn set_lane_sweeps(&mut self, sweeps: [Option<LaneSweep>; NUM_LANES]) {
-        self.sweeps = sweeps.map(|sweep| sweep.filter(|sweep| sweep.is_valid()));
-        self.sweep_state = Default::default();
+        for (lane, sweep) in sweeps.into_iter().enumerate() {
+            let sweep = sweep.filter(|sweep| sweep.is_valid());
+            if sweep != self.sweeps[lane] {
+                self.sweeps[lane] = sweep;
+                self.sweep_state[lane] = sweep::SweepState::default();
+            }
+        }
     }
 
     pub fn set_routing(&mut self, routing: RackRouting) -> bool {
@@ -2156,9 +2156,15 @@ impl SynthRack {
             let target_send = control::resolve_master_send(self.master.base_send(), &cv.controls, bank, m);
             let eff_bend = control::resolve_bender_params(self.master.base_bender_params(), &cv.controls, bank, m);
             self.master.set_effective_bender_params(eff_bend);
+            self.master.set_effective_space_level(control::resolve_scalar(
+                self.master.base_space_level(),
+                leviathan_core::control::ControlTarget::Master { parameter: control::MASTER_SPACE_LEVEL },
+                &cv.controls, bank, m,
+            ));
             self.master.next_send_override(target_send)
         } else {
             self.master.set_effective_bender_params(self.master.base_bender_params());
+            self.master.set_effective_space_level(self.master.base_space_level());
             self.master.next_send()
         };
         let mut lane_dry = [[0.0; 2]; NUM_LANES];
@@ -2444,8 +2450,48 @@ fn lane_target(audible_mask: u8, lane: usize) -> f32 {
     }
 }
 
+// At 48 kHz the legacy floor is g = 0.0288 (about 440 Hz).
+// Interpolate only below that floor so existing higher cutoffs stay exact.
+fn legacy_cutoff_g(machine: MachineKind, knob: f32, locked: bool, env: f32) -> f32 {
+    const FLOOR: f32 = 0.04;
+    const G_20_HZ: f32 = 0.001_309;
+    let extended = matches!(machine, MachineKind::VarSampler | MachineKind::SubBass);
+    let cutoff = if locked {
+        knob
+    } else {
+        (0.22 + (knob - 0.5) * 0.8 + 0.52 * env).clamp(0.05, 0.88)
+    };
+    let legacy = cutoff.clamp(FLOOR, 0.88) * 0.72;
+    if extended && knob < FLOOR {
+        // A low unlocked macro (including score automation) scales the
+        // enveloped cutoff down, reaching the same floor as a step lock.
+        G_20_HZ + (knob.max(0.0) / FLOOR) * (legacy - G_20_HZ)
+    } else {
+        legacy
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn sampler_and_subbass_cutoff_extend_to_twenty_hz() {
+        for machine in [MachineKind::VarSampler, MachineKind::SubBass] {
+            let cutoff_hz = |value| {
+                f64::from(super::legacy_cutoff_g(machine, value, true, 0.5)).atan() * 48_000.0 / core::f64::consts::PI
+            };
+            assert!((cutoff_hz(0.0) - 20.0).abs() < 0.01);
+            assert!(cutoff_hz(0.02) > 200.0);
+            let automated = |value| super::legacy_cutoff_g(machine, value, false, 0.5);
+            assert_eq!(automated(0.0), 0.001_309);
+            assert!(automated(0.02) > automated(0.0));
+            assert!(automated(0.02) < automated(0.04));
+            assert_eq!(super::legacy_cutoff_g(machine, 0.04, true, 0.5), 0.04 * 0.72);
+            assert_eq!(super::legacy_cutoff_g(machine, 0.3, true, 0.5), 0.3 * 0.72);
+        }
+        assert_eq!(super::legacy_cutoff_g(MachineKind::FourOpFm, 0.0, true, 0.5), 0.04 * 0.72);
+    }
+
+
     use super::*;
 
     #[test]
@@ -2978,7 +3024,7 @@ mod tests {
     #[test]
     fn upper_lanes_play_step_locks_and_follow_sweeps_and_the_audible_mask() {
         let mut rack = SynthRack::new(48_000.0);
-        let sweep = LaneSweep { bars: 1, cutoff_hz: None, level: Some([0.0, 1.0]) };
+        let sweep = LaneSweep { level: Some([0.0, 1.0]), ..Default::default() };
         let mut sweeps = [None; NUM_LANES];
         let mut cv = CvFrame { run_v: 10.0, ..CvFrame::default() };
         for lane in [6, 7] {

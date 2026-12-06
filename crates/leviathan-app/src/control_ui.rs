@@ -223,7 +223,8 @@ impl ControlEditor {
         let edit = if response.double_clicked() && cell.op == ControlOp::Empty {
             catalog.choice(control.target).map(|choice| ControlCell {
                 op: if choice.scalar { ControlOp::Set } else if choice.can_trigger { ControlOp::Trigger } else { ControlOp::Reset },
-                value: choice.base.clamp(choice.min, choice.max), beats: 1.0,
+                value: choice.base.clamp(choice.min, choice.max),
+                ..Default::default()
             })
         } else { None };
         (response, edit)
@@ -252,7 +253,7 @@ impl ControlEditor {
                     });
                 if lane.target != previous_target {
                     if catalog.choice(lane.target).is_some_and(|choice| lane.cells.iter().any(|cell|
-                        (!choice.scalar && matches!(cell.op, ControlOp::Set | ControlOp::Ramp | ControlOp::Return))
+                        (!choice.scalar && (cell.op.has_value() || cell.op == ControlOp::Return))
                         || (!choice.can_trigger && cell.op == ControlOp::Trigger))) {
                         self.status = "Target unchanged: clear incompatible scalar or Trigger cells before selecting this action-only target.".into();
                         lane.target = previous_target;
@@ -263,7 +264,7 @@ impl ControlEditor {
                     // newly selected parameter's domain only on explicit rebind.
                     if let Some(choice) = catalog.choice(lane.target) {
                         for cell in &mut lane.cells {
-                            if matches!(cell.op, ControlOp::Set | ControlOp::Ramp) { cell.value = cell.value.clamp(choice.min, choice.max); }
+                            cell.clamp_values(choice.min, choice.max);
                         }
                     }
                 }
@@ -355,6 +356,7 @@ pub fn cell_label(cell: ControlCell) -> String {
         ControlOp::Empty => "···".into(),
         ControlOp::Set => format!("= {}", value_label(cell.value)),
         ControlOp::Ramp => format!("/ {} :{}", value_label(cell.value), value_label(cell.beats)),
+        ControlOp::Lfo => format!("LFO {}", value_label(cell.beats)),
         ControlOp::Return => "BASE".into(),
         ControlOp::Trigger => "TRIG".into(),
         ControlOp::Reset => "RESET".into(),
@@ -369,8 +371,8 @@ fn value_label(value: f32) -> String {
 
 fn source_help(source: ControlSource) -> &'static str {
     match source {
-        ControlSource::Rows => "Independent row controls work without a note. Empty rows hold; BASE restores the authored base. Ramp duration is in quarter-note beats.",
-        ControlSource::Notes(_) => "Note locks follow accepted notes, including probability, FILL, nudges and retriggers. An empty lock on the next accepted note restores the base.",
+        ControlSource::Rows => "Independent row controls work without a note. Empty rows hold; BASE restores the authored base. Ramp duration and LFO period are in quarter-note beats.",
+        ControlSource::Notes(_) => "Note locks follow accepted notes, including probability, FILL, nudges and retriggers. An empty lock restores the base unless an LFO is running.",
     }
 }
 
@@ -458,6 +460,7 @@ mod tests {
         let live = crate::morph_ui::LiveMorphSnapshot {
             lane_patches: &voices, lane_channels: crate::lane_mix::LaneMix::default().dsp_channels(),
             lane_inserts: &instruments.lane_inserts, mixer_eq: instruments.mixer_eq, mixer_drive: instruments.mixer_drive, master_send: 0.13,
+            space_level: instruments.echo.space_level,
             bender_params: Default::default(), optical: instruments.optical_reader,
             visual_z: 0.0, visual_roll: 0.0, visual_feedback: 0.0,
         };
@@ -519,7 +522,7 @@ mod tests {
         let mut pattern = Pattern::default();
         pattern.controls.lanes[0].target = target;
         pattern.controls.lanes[0].enabled = true;
-        pattern.controls.lanes[0].cells[3] = ControlCell { op: ControlOp::Ramp, value: 0.8, beats: 4.0 };
+        pattern.controls.lanes[0].cells[3] = ControlCell { op: ControlOp::Ramp, value: 0.8, beats: 4.0, ..Default::default() };
         let before = pattern.controls;
         let mut editor = ControlEditor::default();
         editor.select(0, 3, false);
@@ -547,7 +550,7 @@ mod tests {
     fn control_actions_remain_legible_without_audio_notes() {
         assert_eq!(cell_label(ControlCell { op: ControlOp::Trigger, ..Default::default() }), "TRIG");
         assert_eq!(cell_label(ControlCell { op: ControlOp::Return, ..Default::default() }), "BASE");
-        assert!(cell_label(ControlCell { op: ControlOp::Ramp, value: 0.8, beats: 4.0 }).contains(":4.00"));
+        assert!(cell_label(ControlCell { op: ControlOp::Ramp, value: 0.8, beats: 4.0, ..Default::default() }).contains(":4.00"));
     }
 
     #[test]
@@ -557,7 +560,7 @@ mod tests {
             let mut pattern = Pattern::default();
             pattern.controls.lanes[0].target = ControlTarget::Visual { parameter: 1 };
             pattern.controls.lanes[0].enabled = true;
-            pattern.controls.lanes[0].cells[0] = ControlCell { op: ControlOp::Ramp, value: 0.72, beats: 6.0 };
+            pattern.controls.lanes[0].cells[0] = ControlCell { op: ControlOp::Ramp, value: 0.72, beats: 6.0, ..Default::default() };
             let source = pattern.controls.lanes[0].cells[0];
             let notes = pattern.lanes;
             let mut editor = ControlEditor::default();

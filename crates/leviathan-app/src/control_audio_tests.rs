@@ -12,7 +12,7 @@ use leviathan_dsp::MachineKind;
 const FRAMES: usize = 48_000;
 
 fn cell(op: ControlOp, value: f32, beats: f32) -> ControlCell {
-    ControlCell { op, value, beats }
+    ControlCell { op, value, beats, ..Default::default() }
 }
 
 fn fixture() -> Project {

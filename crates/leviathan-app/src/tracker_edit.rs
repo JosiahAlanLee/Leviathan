@@ -718,7 +718,7 @@ mod tests {
         let target = ControlTarget::Patch { node: 17, parameter: 0x105 };
         pattern.controls.lanes[0].target = target;
         pattern.controls.lanes[0].enabled = true;
-        pattern.controls.lanes[0].cells[2] = ControlCell { op: ControlOp::Ramp, value: 0.7, beats: 2.0 };
+        pattern.controls.lanes[0].cells[2] = ControlCell { op: ControlOp::Ramp, value: 0.7, beats: 2.0, ..Default::default() };
         let notes = pattern.lanes;
         let clipboard = ControlClipboard::capture(&pattern, 0, 2, 3).unwrap();
         assert!(clipboard.paste(&mut pattern, 0, 8));
@@ -738,7 +738,7 @@ mod tests {
         use leviathan_core::control::{ControlCell, ControlOp, ControlSource, ControlTarget};
         let clipboard = ControlClipboard { target: ControlTarget::Visual { parameter: 1 },
             source: ControlSource::Rows,
-            cells: vec![ControlCell { op: ControlOp::Ramp, value: 0.72, beats: 6.0 }] };
+            cells: vec![ControlCell { op: ControlOp::Ramp, value: 0.72, beats: 6.0, ..Default::default() }] };
         let text = clipboard.to_text().unwrap();
         assert_eq!(ControlClipboard::from_text(&text), Some(clipboard.clone()));
         assert!(ControlClipboard::from_text("a project filename").is_none());
@@ -747,7 +747,7 @@ mod tests {
         for invalid in [
             ControlClipboard { source: ControlSource::Notes(NUM_LANES as u8), ..clipboard.clone() },
             ControlClipboard { target: ControlTarget::Visual { parameter: 255 }, ..clipboard.clone() },
-            ControlClipboard { cells: vec![ControlCell { op: ControlOp::Set, value: 2.0, beats: 1.0 }], ..clipboard.clone() },
+            ControlClipboard { cells: vec![ControlCell { op: ControlOp::Set, value: 2.0, beats: 1.0, ..Default::default() }], ..clipboard.clone() },
             ControlClipboard { cells: vec![ControlCell { op: ControlOp::Trigger, ..Default::default() }], ..clipboard.clone() },
             ControlClipboard { cells: vec![ControlCell::default(); ROWS_PER_PATTERN + 1], ..clipboard.clone() },
         ] {

@@ -66,7 +66,7 @@ impl Voice {
         }
         let base_hz = (hz * (0.5 + 2.0 * tune)).clamp(20.0, 9000.0);
         let ratio_hz = base_hz * (0.25 + 8.0 * ratio);
-        let swept = base_hz * (1.0 + 6.0 * self.pitch_env);
+        let swept = base_hz * (1.0 + 6.0 * punch * self.pitch_env);
         let carrier_step = phase_step(swept, sr);
         let modulator_step = phase_step(ratio_hz, sr);
         self.carrier_phase = wrap_turns(self.carrier_phase + carrier_step);
@@ -79,7 +79,7 @@ impl Voice {
             0.6,
             0.0,
         ).low;
-        let click = noise(rng) * self.click * (0.25 + 0.75 * punch);
+        let click = noise(rng) * self.click * punch;
         let membrane = noise(rng) * self.noise_env * noise_mix;
         self.body = approach(self.body, 0.0, 0.015 + 0.4 * decay, sr);
         self.index_env = approach(self.index_env, 0.0, 0.004 + 0.12 * decay, sr);
@@ -122,6 +122,23 @@ mod tests {
         assert_eq!(first, second);
         assert!(first.iter().all(|sample| (-1.0..=1.0).contains(sample)));
         assert!(first.iter().any(|sample| sample.abs() > 0.15));
+    }
+
+    #[test]
+    fn punch_controls_click_and_pitch_glide() {
+        let hit = |punch, mut rng| {
+            let mut params = MachineKind::FmPercussion.spec().default_params();
+            params[4] = 0.0; // Isolate the transient click from the noise body.
+            params[6] = punch;
+            let mut voice = Voice::default();
+            let first = voice.step(160.0, 48_000.0, Some(0.8), &params, &mut rng);
+            (first, voice.carrier_phase)
+        };
+        let (quiet, base_phase) = hit(0.0, 1);
+        assert_eq!(quiet, hit(0.0, 987_123).0);
+        assert_ne!(hit(0.5, 1).0, hit(0.5, 987_123).0);
+        assert!((hit(0.5, 1).1 / base_phase - 4.0).abs() < 1e-6);
+        assert!((hit(1.0, 1).1 / base_phase - 7.0).abs() < 1e-6);
     }
 
     #[test]

@@ -4055,26 +4055,52 @@ fn build_calibrated_master(patch: &mut PdPatch, left: NodeId, right: NodeId) {
 fn build_lane_sweep(
     patch: &mut PdPatch, x: i32, y: i32, input: NodeId, sweep: LaneSweep, bpm: f64, ticks_per_beat: u32,
 ) -> NodeId {
-    let period_ticks = u32::from(sweep.bars) * ticks_per_beat * 4;
+    use leviathan_core::modulation::ModulationShape;
+    let period_ticks = f64::from(sweep.bars) * f64::from(ticks_per_beat) * 4.0;
     let hz = bpm / (240.0 * f64::from(sweep.bars));
     let global_tick = patch.obj(x, y, "r nr_gstep");
-    let relative_tick = patch.obj(x, y + 28, &format!("mod {period_ticks}"));
-    let phase_target = patch.obj(x, y + 56, &format!("/ {period_ticks}.0"));
+    let phase_target = patch.obj(x, y + 56, &format!("/ {period_ticks:.9}"));
     let phase = patch.obj(x, y + 84, &format!("phasor~ {hz:.9}"));
-    patch.connect(global_tick, 0, relative_tick, 0);
-    patch.connect(relative_tick, 0, phase_target, 0);
+    patch.connect(global_tick, 0, phase_target, 0);
     patch.connect(phase_target, 0, phase, 1);
 
-    let doubled = patch.obj(x, y + 112, "*~ 2");
-    let centered = patch.obj(x, y + 140, "-~ 1");
-    let distance = patch.obj(x, y + 168, "abs~");
-    let inverse = patch.obj(x, y + 196, "*~ -1");
-    let triangle = patch.obj(x, y + 224, "+~ 1");
-    patch.connect(phase, 0, doubled, 0);
-    patch.connect(doubled, 0, centered, 0);
-    patch.connect(centered, 0, distance, 0);
-    patch.connect(distance, 0, inverse, 0);
-    patch.connect(inverse, 0, triangle, 0);
+    let mut stage = |signal, offset, object: &str| {
+        let node = patch.obj(x, y + offset, object);
+        patch.connect(signal, 0, node, 0);
+        node
+    };
+    let phase = if sweep.phase != 0.0 {
+        let shifted = stage(phase, 100, &format!("+~ {:.9}", sweep.phase));
+        stage(shifted, 115, "wrap~")
+    } else {
+        phase
+    };
+    let amount = match sweep.shape {
+        ModulationShape::Triangle => {
+            let doubled = stage(phase, 128, "*~ 2");
+            let centered = stage(doubled, 151, "-~ 1");
+            let distance = stage(centered, 174, "abs~");
+            let inverse = stage(distance, 197, "*~ -1");
+            stage(inverse, 220, "+~ 1")
+        }
+        ModulationShape::Sine => {
+            let cosine = stage(phase, 128, "cos~");
+            let scaled = stage(cosine, 151, "*~ -0.5");
+            stage(scaled, 174, "+~ 0.5")
+        }
+        ModulationShape::SawUp => phase,
+        ModulationShape::SawDown => {
+            let inverse = stage(phase, 128, "*~ -1");
+            stage(inverse, 151, "+~ 1")
+        }
+        ModulationShape::Square => {
+            let quarter = stage(phase, 128, "-~ 0.25");
+            let sine = stage(quarter, 151, "cos~");
+            let steep = stage(sine, 174, "*~ 4");
+            let limited = stage(steep, 197, "clip~ -0.5 0.5");
+            stage(limited, 220, "+~ 0.5")
+        }
+    };
 
     let mut output = input;
     if let Some([first, second]) = sweep.cutoff_hz {
@@ -4090,7 +4116,7 @@ fn build_lane_sweep(
         let scaled_input = patch.obj(x + 65, y + 392, "*~");
         let filtered = patch.obj(x + 65, y + 420, "rpole~");
         for (source, node, inlet) in [
-            (triangle, scaled, 0), (scaled, cutoff, 0), (init, rate, 0), (rate, rate_scale, 0),
+            (amount, scaled, 0), (scaled, cutoff, 0), (init, rate, 0), (rate, rate_scale, 0),
             (cutoff, denominator, 0), (rate_scale, denominator, 1), (cutoff, a, 0), (denominator, a, 1),
             (a, negative, 0), (negative, feedback, 0), (output, scaled_input, 0), (a, scaled_input, 1),
             (scaled_input, filtered, 0), (feedback, filtered, 1),
@@ -4103,7 +4129,7 @@ fn build_lane_sweep(
         let scaled = patch.obj(x, y + 448, &format!("*~ {:.6}", second - first));
         let gain = patch.obj(x, y + 476, &format!("+~ {first:.6}"));
         let adjusted = patch.obj(x, y + 504, "*~");
-        patch.connect(triangle, 0, scaled, 0);
+        patch.connect(amount, 0, scaled, 0);
         patch.connect(scaled, 0, gain, 0);
         patch.connect(output, 0, adjusted, 0);
         patch.connect(gain, 0, adjusted, 1);
