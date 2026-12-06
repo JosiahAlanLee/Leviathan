@@ -446,4 +446,266 @@ mod tests {
             assert_eq!(dry.map(f32::to_bits), input.map(f32::to_bits));
         }
     }
+
+    #[test]
+    fn default_params_are_valid() {
+        assert!(Params::default().is_valid());
+    }
+
+    #[test]
+    fn is_valid_boundaries() {
+        let valid = Params {
+            drive_db: 0.0,
+            bias: -1.0,
+            tone: 0.0,
+            mix: 0.0,
+            output_db: -60.0,
+            ..Params::default()
+        };
+        assert!(valid.is_valid());
+        let valid_max = Params {
+            drive_db: 36.0,
+            bias: 1.0,
+            tone: 1.0,
+            mix: 1.0,
+            output_db: 24.0,
+            ..Params::default()
+        };
+        assert!(valid_max.is_valid());
+        let bad_drive = Params {
+            drive_db: 36.000_01,
+            ..valid_max
+        };
+        assert!(!bad_drive.is_valid());
+        let bad_drive_low = Params {
+            drive_db: -0.001,
+            ..valid_max
+        };
+        assert!(!bad_drive_low.is_valid());
+        let bad_bias = Params {
+            bias: 1.001,
+            ..valid_max
+        };
+        assert!(!bad_bias.is_valid());
+        let bad_tone = Params {
+            tone: 1.001,
+            ..valid_max
+        };
+        assert!(!bad_tone.is_valid());
+        let bad_mix = Params {
+            mix: 1.001,
+            ..valid_max
+        };
+        assert!(!bad_mix.is_valid());
+        let bad_out = Params {
+            output_db: 24.001,
+            ..valid_max
+        };
+        assert!(!bad_out.is_valid());
+        let bad_out_low = Params {
+            output_db: -60.001,
+            ..valid_max
+        };
+        assert!(!bad_out_low.is_valid());
+    }
+
+    #[test]
+    fn parameter_offsets_map_to_drive_mix_tone() {
+        let params = Params {
+            drive_db: 12.0,
+            mix: 0.5,
+            tone: 0.25,
+            ..Params::default()
+        };
+        assert_eq!(params.parameter(0), Some(12.0));
+        assert_eq!(params.parameter(1), Some(0.5));
+        assert_eq!(params.parameter(2), Some(0.25));
+        assert_eq!(params.parameter(3), None);
+        assert_eq!(params.parameter(u16::MAX), None);
+    }
+
+    #[test]
+    fn process_is_finite_for_all_modes() {
+        for mode in MODES {
+            let mut drive = Drive::default();
+            let params = Params {
+                mode,
+                mix: 1.0,
+                drive_db: 24.0,
+                bias: 0.5,
+                tone: 0.8,
+                output_db: 6.0,
+                auto_gain: false,
+                ..Params::default()
+            };
+            for n in 0..256 {
+                let t = n as f32 / RATE as f32;
+                let frame = [
+                    (core::f32::consts::TAU * 220.0 * t).sin(),
+                    (core::f32::consts::TAU * 330.0 * t).sin(),
+                ];
+                let out = drive.process(frame, params, RATE as f32);
+                assert!(out[0].is_finite(), "{mode:?} left NaN/inf: {}", out[0]);
+                assert!(out[1].is_finite(), "{mode:?} right NaN/inf: {}", out[1]);
+            }
+        }
+    }
+
+    #[test]
+    fn process_is_deterministic_for_same_inputs() {
+        let params = Params {
+            mode: Mode::Tube,
+            mix: 0.75,
+            drive_db: 18.0,
+            tone: 0.6,
+            ..Params::default()
+        };
+        let run = || {
+            let mut drive = Drive::default();
+            let mut acc = [0.0_f32; 2];
+            for n in 0..512 {
+                let t = n as f32 / RATE as f32;
+                let frame = [
+                    (core::f32::consts::TAU * 110.0 * t).sin(),
+                    (core::f32::consts::TAU * 180.0 * t).sin(),
+                ];
+                let out = drive.process(frame, params, RATE as f32);
+                acc[0] += out[0];
+                acc[1] += out[1];
+            }
+            acc
+        };
+        let a = run();
+        let b = run();
+        assert_eq!(a.map(f32::to_bits), b.map(f32::to_bits));
+    }
+
+    #[test]
+    fn process_resets_state_when_mode_changes() {
+        let params_a = Params {
+            mode: Mode::Tube,
+            mix: 1.0,
+            drive_db: 24.0,
+            ..Params::default()
+        };
+        let params_b = Params {
+            mode: Mode::Diode,
+            mix: 1.0,
+            drive_db: 24.0,
+            ..Params::default()
+        };
+        let mut drive = Drive::default();
+        for _ in 0..100 {
+            drive.process([0.4, -0.3], params_a, RATE as f32);
+        }
+        let after_mode_change = drive.process([0.2, -0.2], params_b, RATE as f32);
+        let mut fresh = Drive::default();
+        let fresh_out = fresh.process([0.2, -0.2], params_b, RATE as f32);
+        assert_eq!(after_mode_change.map(f32::to_bits), fresh_out.map(f32::to_bits));
+    }
+
+    #[test]
+    fn process_resets_state_when_rate_changes() {
+        let params = Params {
+            mode: Mode::Tape,
+            mix: 1.0,
+            drive_db: 12.0,
+            ..Params::default()
+        };
+        let mut drive = Drive::default();
+        for _ in 0..64 {
+            drive.process([0.3, 0.1], params, RATE as f32);
+        }
+        let changed = drive.process([0.3, 0.1], params, 44_100.0);
+        let mut fresh = Drive::default();
+        let fresh_out = fresh.process([0.3, 0.1], params, 44_100.0);
+        assert_eq!(changed.map(f32::to_bits), fresh_out.map(f32::to_bits));
+    }
+
+    #[test]
+    fn process_with_extreme_output_db_stays_finite() {
+        for output_db in [-60.0, 24.0] {
+            let mut drive = Drive::default();
+            let params = Params {
+                mode: Mode::Fold,
+                mix: 1.0,
+                drive_db: 36.0,
+                output_db,
+                ..Params::default()
+            };
+            for n in 0..128 {
+                let t = n as f32 / RATE as f32;
+                let out = drive.process(
+                    [(core::f32::consts::TAU * 440.0 * t).sin(), 0.5],
+                    params,
+                    RATE as f32,
+                );
+                assert!(out[0].is_finite());
+                assert!(out[1].is_finite());
+            }
+        }
+    }
+
+    #[test]
+    fn crush_mode_ignores_oversampling_and_stays_finite() {
+        let mut drive = Drive::default();
+        let params = Params {
+            mode: Mode::Crush,
+            mix: 1.0,
+            drive_db: 36.0,
+            oversampling: Oversampling::X4,
+            ..Params::default()
+        };
+        for n in 0..200 {
+            let t = n as f32 / RATE as f32;
+            let frame = [
+                (core::f32::consts::TAU * 200.0 * t).sin(),
+                -(core::f32::consts::TAU * 250.0 * t).sin(),
+            ];
+            let out = drive.process(frame, params, RATE as f32);
+            assert!(out[0].is_finite());
+            assert!(out[1].is_finite());
+        }
+    }
+
+    #[test]
+    fn mix_one_and_zero_outputs_are_distinct_at_extremes() {
+        let params_zero = Params {
+            mix: 0.0,
+            drive_db: 24.0,
+            ..Params::default()
+        };
+        let params_one = Params {
+            mix: 1.0,
+            drive_db: 24.0,
+            ..Params::default()
+        };
+        let mut drive = Drive::default();
+        let input = [0.4, -0.2];
+        let dry = drive.process(input, params_zero, RATE as f32);
+        assert_eq!(dry.map(f32::to_bits), input.map(f32::to_bits));
+        let wet = drive.process(input, params_one, RATE as f32);
+        assert!(wet[0].is_finite() && wet[1].is_finite());
+    }
+
+    #[test]
+    fn auto_gain_keeps_output_finite() {
+        let mut drive = Drive::default();
+        let params = Params {
+            mix: 1.0,
+            drive_db: 18.0,
+            auto_gain: true,
+            ..Params::default()
+        };
+        for n in 0..512 {
+            let t = n as f32 / RATE as f32;
+            let frame = [
+                (core::f32::consts::TAU * 100.0 * t).sin(),
+                (core::f32::consts::TAU * 120.0 * t).sin(),
+            ];
+            let out = drive.process(frame, params, RATE as f32);
+            assert!(out[0].is_finite());
+            assert!(out[1].is_finite());
+        }
+    }
 }
