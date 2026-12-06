@@ -4232,7 +4232,7 @@ mod tests {
         let lane = &mut app.patterns[0].controls.lanes[0];
         lane.enabled = true;
         lane.target = ControlTarget::Visual { parameter: 1 };
-        lane.cells[0] = ControlCell { op: ControlOp::Ramp, value: 0.25, beats: 1.0 };
+        lane.cells[0] = ControlCell { op: ControlOp::Ramp, value: 0.25, beats: 1.0, ..Default::default() };
         app.control_editor.select(0, 0, false);
         for _ in 0..3 { frame(ctx, &mut app, Vec::new()); }
         app

@@ -19,7 +19,7 @@ pub fn draw_control_cell(
     egui::ComboBox::from_id_salt(("control_cell_operation", lane))
         .selected_text(match cell.op {
             ControlOp::Empty => "Empty / hold", ControlOp::Set => "Set / hold",
-            ControlOp::Ramp => "Ramp", ControlOp::Return => "Return to base",
+            ControlOp::Ramp => "Ramp", ControlOp::Lfo => "LFO", ControlOp::Return => "Return to base",
             ControlOp::Trigger => "Trigger", ControlOp::Reset => "Reset",
         }).show_ui(ui, |ui| {
             ui.selectable_value(&mut cell.op, ControlOp::Empty, "Empty / hold");
@@ -27,6 +27,7 @@ pub fn draw_control_cell(
                 ui.add_enabled_ui(choice.is_some_and(|choice| choice.scalar), |ui| {
                     ui.selectable_value(&mut cell.op, ControlOp::Set, "Set / hold");
                     ui.selectable_value(&mut cell.op, ControlOp::Ramp, "Ramp");
+                    ui.selectable_value(&mut cell.op, ControlOp::Lfo, "LFO");
                     ui.selectable_value(&mut cell.op, ControlOp::Return, "Return to base");
                 });
                 if choice.is_some_and(|choice| choice.can_trigger) {
@@ -35,19 +36,39 @@ pub fn draw_control_cell(
                 ui.selectable_value(&mut cell.op, ControlOp::Reset, "Reset");
             });
         });
-    if previous == ControlOp::Empty && matches!(cell.op, ControlOp::Set | ControlOp::Ramp) {
-        if let Some(choice) = choice { cell.value = choice.base.clamp(choice.min, choice.max); }
-    }
     if let Some(choice) = choice {
-        if matches!(cell.op, ControlOp::Set | ControlOp::Ramp) {
+        if cell.op == ControlOp::Lfo {
+            if previous != cell.op { cell.centre = choice.base.clamp(choice.min, choice.max); }
+            draw_lfo_fields(ui, cell, choice.min, choice.max);
+        } else if cell.op.has_value() {
+            if previous == ControlOp::Empty { cell.value = choice.base.clamp(choice.min, choice.max); }
             ui.add(egui::DragValue::new(&mut cell.value)
                 .speed(((choice.max - choice.min) / 500.0).max(0.001))
                 .range(choice.min..=choice.max).suffix(format!(" {}", choice.unit)));
         }
     }
-    if cell.op == ControlOp::Ramp {
+    if cell.op.uses_beats() {
+        if cell.beats <= 0.0 { cell.beats = 1.0; }
         ui.add(egui::DragValue::new(&mut cell.beats).speed(0.125).range(0.001..=256.0).suffix(" beats"));
     }
+}
+
+pub fn draw_lfo_fields(
+    ui: &mut egui::Ui, cell: &mut leviathan_core::control::ControlCell, min: f32, max: f32,
+) -> bool {
+    use leviathan_core::modulation::ModulationShape;
+    let before = *cell;
+    egui::ComboBox::from_id_salt("lfo_shape").selected_text(cell.shape.label()).show_ui(ui, |ui| {
+        for shape in ModulationShape::ALL {
+            ui.selectable_value(&mut cell.shape, shape, shape.label());
+        }
+    });
+    let speed = ((max - min) / 500.0).max(0.001);
+    ui.add(egui::DragValue::new(&mut cell.centre).range(min..=max).speed(speed).prefix("Centre "));
+    let max_depth = (cell.centre - min).min(max - cell.centre).max(0.0);
+    ui.add(egui::DragValue::new(&mut cell.depth).range(0.0..=max_depth).speed(speed).prefix("Depth "));
+    ui.add(egui::DragValue::new(&mut cell.phase).range(-1.0..=1.0).speed(0.01).prefix("Phase ").suffix(" turns"));
+    *cell != before
 }
 
 const ALL_FILLS: [(FillCondition, &str, &str); 3] = [

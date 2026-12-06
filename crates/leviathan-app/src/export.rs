@@ -1395,7 +1395,7 @@ mod tests {
                     parameter: leviathan_dsp::control::PERFORMANCE_MORPH,
                 };
                 lane.cells[0] = ControlCell { op: ControlOp::Set, value: 0.0, ..Default::default() };
-                lane.cells[2] = ControlCell { op: ControlOp::Ramp, value: 1.0, beats: 1.0 };
+                lane.cells[2] = ControlCell { op: ControlOp::Ramp, value: 1.0, beats: 1.0, ..Default::default() };
             }
             p
         };

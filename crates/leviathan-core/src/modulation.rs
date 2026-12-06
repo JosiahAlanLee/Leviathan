@@ -33,7 +33,7 @@ impl ModulationShape {
         let phase = if phase < 0.0 { phase + 1.0 } else { phase };
         match self {
             Self::Triangle => 1.0 - (2.0 * phase - 1.0).abs(),
-            Self::Sine => 0.5 - 0.5 * sine_cycle((phase + 0.25) % 1.0),
+            Self::Sine => 0.5 - 0.5 * sine_cycle((phase + 0.25) % 1.0) / sine_cycle(0.25),
             Self::SawUp => phase,
             Self::SawDown => 1.0 - phase,
             Self::Square => 0.5 + 0.5 * (8.0 * sine_cycle(phase)).clamp(-1.0, 1.0),

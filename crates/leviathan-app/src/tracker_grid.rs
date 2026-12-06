@@ -689,7 +689,7 @@ mod tests {
         let mut app = app(&ctx);
         app.patterns[0].controls.lanes[0].enabled = true;
         app.patterns[0].controls.lanes[0].target = ControlTarget::Visual { parameter: 1 };
-        app.patterns[0].controls.lanes[0].cells[0] = ControlCell { op: ControlOp::Set, value: 0.73, beats: 1.0 };
+        app.patterns[0].controls.lanes[0].cells[0] = ControlCell { op: ControlOp::Set, value: 0.73, beats: 1.0, ..Default::default() };
         let _ = frame(&ctx, &mut app, 900.0, vec![]);
         let initial = frame(&ctx, &mut app, 900.0, vec![]);
         let header_before = bounds(&initial, "Zoom");

@@ -525,12 +525,13 @@ impl ControlLanesUiState {
                                 let ops: &[ControlOp] = if is_visual && !is_scalar {
                                     &[ControlOp::Empty, ControlOp::Reset]
                                 } else if is_visual {
-                                    &[ControlOp::Empty, ControlOp::Set, ControlOp::Ramp, ControlOp::Return, ControlOp::Reset]
+                                    &[ControlOp::Empty, ControlOp::Set, ControlOp::Ramp, ControlOp::Lfo, ControlOp::Return, ControlOp::Reset]
                                 } else if is_scalar {
                                     &[
                                         ControlOp::Empty,
                                         ControlOp::Set,
                                         ControlOp::Ramp,
+                                        ControlOp::Lfo,
                                         ControlOp::Return,
                                         ControlOp::Trigger,
                                         ControlOp::Reset,
@@ -544,34 +545,41 @@ impl ControlLanesUiState {
                                             if !(min_v..=max_v).contains(&cell.value) {
                                                 cell.value = def_v;
                                             }
-                                            if op == ControlOp::Ramp && cell.beats <= 0.0 {
-                                                cell.beats = 1.0;
-                                            }
+                                        } else if op == ControlOp::Lfo {
+                                            cell.centre = def_v;
+                                            cell.clamp_values(min_v, max_v);
+                                        }
+                                        if op.uses_beats() && cell.beats <= 0.0 {
+                                            cell.beats = 1.0;
                                         }
                                         changed = true;
                                     }
                                 }
                             });
 
-                        if matches!(cell.op, ControlOp::Set | ControlOp::Ramp) && is_scalar {
-                            ui.scope(|ui| {
-                                ui.style_mut().spacing.slider_width = 140.0;
-                                if ui
-                                    .add(
-                                        egui::Slider::new(&mut cell.value, min_v..=max_v)
-                                            .max_decimals(2),
-                                    )
-                                    .changed()
-                                {
-                                    changed = true;
-                                }
-                            });
-                            if cell.op == ControlOp::Ramp {
-                                ui.label("Beats:");
+                        if cell.op.has_value() && is_scalar {
+                            if cell.op == ControlOp::Lfo {
+                                changed |= ui.push_id(row, |ui| crate::inspector_ui::draw_lfo_fields(ui, cell, min_v, max_v)).inner;
+                            } else {
+                                ui.scope(|ui| {
+                                    ui.style_mut().spacing.slider_width = 140.0;
+                                    if ui
+                                        .add(
+                                            egui::Slider::new(&mut cell.value, min_v..=max_v)
+                                                .max_decimals(2),
+                                        )
+                                        .changed()
+                                    {
+                                        changed = true;
+                                    }
+                                });
+                            }
+                            if cell.op.uses_beats() {
+                                ui.label("Beats");
                                 if ui
                                     .add(
                                         egui::DragValue::new(&mut cell.beats)
-                                            .range(0.0625..=64.0)
+                                            .range(0.001..=256.0)
                                             .speed(0.125)
                                             .max_decimals(2),
                                     )
@@ -602,6 +610,7 @@ fn op_label(op: ControlOp) -> &'static str {
         ControlOp::Empty => "·",
         ControlOp::Set => "Set",
         ControlOp::Ramp => "Ramp",
+        ControlOp::Lfo => "LFO",
         ControlOp::Return => "Return",
         ControlOp::Trigger => "Trig",
         ControlOp::Reset => "Reset",
@@ -636,12 +645,12 @@ fn sanitize_cells_for_target(
     let visual = matches!(target, ControlTarget::Visual { .. });
     let (min_v, max_v, _) = control_bounds(target);
     for cell in cells.iter_mut() {
-        if matches!(cell.op, ControlOp::Set | ControlOp::Ramp) {
+        if cell.op.has_value() {
             if !scalar {
                 cell.op = ControlOp::Empty;
             } else {
-                cell.value = cell.value.clamp(min_v, max_v);
-                if cell.op == ControlOp::Ramp && cell.beats <= 0.0 {
+                cell.clamp_values(min_v, max_v);
+                if cell.op.uses_beats() && cell.beats <= 0.0 {
                     cell.beats = 1.0;
                 }
             }
@@ -671,23 +680,27 @@ pub fn apply_ramp_preset(
             op: ControlOp::Ramp,
             value: max_v,
             beats: half_beats,
+            ..Default::default()
         };
         lane.cells[half_row] = ControlCell {
             op: ControlOp::Ramp,
             value: min_v,
             beats: (total_beats - half_beats).max(0.25),
+            ..Default::default()
         };
     } else {
         lane.cells[0] = ControlCell {
             op: ControlOp::Set,
             value: min_v,
             beats: 1.0,
+            ..Default::default()
         };
         let start = usize::from(length > 1);
         lane.cells[start] = ControlCell {
             op: ControlOp::Ramp,
             value: max_v,
             beats: ((length - start) as f32 / 4.0).max(0.25),
+            ..Default::default()
         };
     }
 }
@@ -703,7 +716,7 @@ mod tests {
         lane.enabled = true;
         lane.target = ControlTarget::Visual { parameter: 0 };
         for (cell, op) in lane.cells.iter_mut().zip([
-            ControlOp::Reset, ControlOp::Set, ControlOp::Ramp, ControlOp::Return, ControlOp::Trigger,
+            ControlOp::Reset, ControlOp::Set, ControlOp::Ramp, ControlOp::Lfo, ControlOp::Return, ControlOp::Trigger,
         ]) { cell.op = op; }
         sanitize_cells_for_target(&mut lane.cells, lane.target);
         assert_eq!(lane.cells[0].op, ControlOp::Reset);

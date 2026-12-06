@@ -1,5 +1,5 @@
 //! Bounded, allocation-free score control, separate from the SoundLink ABI.
-use crate::{NUM_LANES, ROWS_PER_PATTERN};
+use crate::{modulation::ModulationShape, NUM_LANES, ROWS_PER_PATTERN};
 
 pub const MAX_CONTROL_LANES: usize = 8;
 
@@ -67,9 +67,20 @@ pub enum ControlOp {
     Empty,
     Set,
     Ramp,
+    Lfo,
     Return,
     Trigger,
     Reset,
+}
+
+impl ControlOp {
+    pub const fn has_value(self) -> bool {
+        matches!(self, Self::Set | Self::Ramp | Self::Lfo)
+    }
+
+    pub const fn uses_beats(self) -> bool {
+        matches!(self, Self::Ramp | Self::Lfo)
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -78,18 +89,58 @@ pub enum ControlOp {
 pub struct ControlCell {
     pub op: ControlOp,
     pub value: f32,
-    /// Ramp duration in quarter-note beats; independent of pattern row rate.
+    /// Ramp duration or LFO period in quarter-note beats.
     pub beats: f32,
+    #[cfg_attr(feature = "serde", serde(skip_serializing_if = "is_default"))]
+    pub shape: ModulationShape,
+    #[cfg_attr(feature = "serde", serde(skip_serializing_if = "is_default"))]
+    pub centre: f32,
+    #[cfg_attr(feature = "serde", serde(skip_serializing_if = "is_default"))]
+    pub depth: f32,
+    #[cfg_attr(feature = "serde", serde(skip_serializing_if = "is_default"))]
+    pub phase: f32,
+}
+
+#[cfg(feature = "serde")]
+fn is_default<T: Default + PartialEq>(value: &T) -> bool {
+    *value == T::default()
 }
 
 impl Default for ControlCell {
-    fn default() -> Self { Self { op: ControlOp::Empty, value: 0.0, beats: 1.0 } }
+    fn default() -> Self {
+        Self {
+            op: ControlOp::Empty, value: 0.0, beats: 1.0, shape: ModulationShape::Triangle,
+            centre: 0.0, depth: 0.0, phase: 0.0,
+        }
+    }
 }
 impl ControlCell {
     pub fn is_valid(self) -> bool {
         self.value.is_finite() && self.value.abs() <= 1.0e8
             && self.beats.is_finite() && (0.0..=256.0).contains(&self.beats)
-            && (self.op != ControlOp::Ramp || self.beats > 0.0)
+            && (!self.op.uses_beats() || self.beats > 0.0)
+            && self.centre.is_finite() && self.centre.abs() <= 1.0e8
+            && (0.0..=1.0e8).contains(&self.depth)
+            && (-1.0..=1.0).contains(&self.phase)
+    }
+
+    pub fn value_range(self) -> Option<[f32; 2]> {
+        match self.op {
+            ControlOp::Set | ControlOp::Ramp => Some([self.value; 2]),
+            ControlOp::Lfo => Some([self.centre - self.depth, self.centre + self.depth]),
+            _ => None,
+        }
+    }
+
+    pub fn clamp_values(&mut self, min: f32, max: f32) {
+        match self.op {
+            ControlOp::Set | ControlOp::Ramp => self.value = self.value.clamp(min, max),
+            ControlOp::Lfo => {
+                self.centre = self.centre.clamp(min, max);
+                self.depth = self.depth.clamp(0.0, (self.centre - min).min(max - self.centre));
+            }
+            _ => {}
+        }
     }
 }
 
@@ -164,8 +215,13 @@ impl ControlFrame {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct EventKey { pub start: u64, pub pattern: usize, pub cycle: u32, pub row: usize }
 
-#[derive(Clone, Copy, Debug)]
-struct Ramp { start: f64, duration: f64, from_mix: f32, from_offset: f32, to: f32 }
+#[derive(Clone, Copy, Debug, Default)]
+enum Motion {
+    #[default]
+    Hold,
+    Ramp { start: f64, duration: f64, from_mix: f32, from_offset: f32, to: f32 },
+    Lfo { start: f64, period: f64, shape: ModulationShape, centre: f32, depth: f32, phase: f32 },
+}
 
 #[derive(Clone, Copy, Debug, Default)]
 struct LaneState {
@@ -173,28 +229,52 @@ struct LaneState {
     source: ControlSource,
     last: Option<EventKey>,
     last_pulse: Option<(EventKey, u8)>,
-    ramp: Option<Ramp>,
+    motion: Motion,
 }
 impl LaneState {
     fn advance(&mut self, beat: f64) {
-        if let Some(ramp) = self.ramp {
-            let t = ((beat - ramp.start) / ramp.duration).clamp(0.0, 1.0) as f32;
-            self.value.base_mix = ramp.from_mix * (1.0 - t);
-            self.value.offset = ramp.from_offset + (ramp.to - ramp.from_offset) * t;
-            if t >= 1.0 { self.ramp = None; }
+        match self.motion {
+            Motion::Hold => {}
+            Motion::Ramp { start, duration, from_mix, from_offset, to } => {
+                let t = ((beat - start) / duration).clamp(0.0, 1.0) as f32;
+                self.value.base_mix = from_mix * (1.0 - t);
+                self.value.offset = from_offset + (to - from_offset) * t;
+                if t >= 1.0 {
+                    self.motion = Motion::Hold;
+                }
+            }
+            Motion::Lfo { start, period, shape, centre, depth, phase } => {
+                let turns = (beat - start) / period + f64::from(phase);
+                self.value.base_mix = 0.0;
+                self.value.offset = centre + depth * (2.0 * shape.value(turns) - 1.0);
+            }
         }
     }
+
     fn event(&mut self, cell: ControlCell, beat: f64, note: bool) {
         match cell.op {
             ControlOp::Set => {
                 self.value.base_mix = 0.0;
                 self.value.offset = cell.value;
-                self.ramp = None;
+                self.motion = Motion::Hold;
             }
-            ControlOp::Ramp => self.ramp = Some(Ramp { start: beat, duration: f64::from(cell.beats.max(0.000_001)),
-                from_mix: self.value.base_mix, from_offset: self.value.offset, to: cell.value }),
-            ControlOp::Return | ControlOp::Empty if note || cell.op == ControlOp::Return => {
-                self.value.base_mix = 1.0; self.value.offset = 0.0; self.ramp = None;
+            ControlOp::Ramp => self.motion = Motion::Ramp {
+                start: beat, duration: f64::from(cell.beats.max(0.000_001)),
+                from_mix: self.value.base_mix, from_offset: self.value.offset, to: cell.value,
+            },
+            ControlOp::Lfo => {
+                self.motion = Motion::Lfo {
+                    start: beat, period: f64::from(cell.beats.max(0.000_001)),
+                    shape: cell.shape, centre: cell.centre, depth: cell.depth, phase: cell.phase,
+                };
+                self.advance(beat);
+            }
+            ControlOp::Return | ControlOp::Empty
+                if cell.op == ControlOp::Return || (note && !matches!(self.motion, Motion::Lfo { .. })) =>
+            {
+                self.value.base_mix = 1.0;
+                self.value.offset = 0.0;
+                self.motion = Motion::Hold;
             }
             _ => {}
         }
@@ -275,9 +355,28 @@ mod tests {
         s.step(p, EventKey { row, ..Default::default() }, beat, [None; NUM_LANES], [None; NUM_LANES]).values[0]
     }
     #[test]
+    fn lfo_tracks_fractional_beats_until_replaced() {
+        let mut p = program();
+        p.lanes[0].cells[1] = ControlCell {
+            op: ControlOp::Lfo, beats: 0.75, shape: ModulationShape::SawUp,
+            centre: 0.5, depth: 0.25, phase: 0.25, ..Default::default()
+        };
+        p.lanes[0].cells[3] = ControlCell {
+            op: ControlOp::Ramp, value: 0.0, beats: 0.5, ..Default::default()
+        };
+        p.lanes[0].cells[4].op = ControlOp::Return;
+        let mut state = ControlState::default();
+        assert_eq!(step(&mut state, &p, 1, 1.0).apply(0.9), 0.375);
+        assert_eq!(step(&mut state, &p, 2, 1.375).apply(0.9), 0.625);
+        assert_eq!(step(&mut state, &p, 3, 1.75).apply(0.9), 0.375);
+        assert_eq!(step(&mut state, &p, 3, 2.0).apply(0.9), 0.1875);
+        assert_eq!(step(&mut state, &p, 4, 2.125).apply(0.9), 0.9);
+    }
+
+    #[test]
     fn first_ramp_uses_live_base_then_holds_and_returns_without_mutating_it() {
         let mut p = program(); let mut s = ControlState::default();
-        p.lanes[0].cells[0] = ControlCell { op: ControlOp::Ramp, value: 0.8, beats: 2.0 };
+        p.lanes[0].cells[0] = ControlCell { op: ControlOp::Ramp, value: 0.8, beats: 2.0, ..Default::default() };
         assert_eq!(step(&mut s, &p, 0, 0.0).apply(0.2), 0.2);
         assert!((step(&mut s, &p, 1, 1.0).apply(0.2) - 0.5).abs() < 1e-6);
         assert_eq!(step(&mut s, &p, 2, 2.0).apply(0.2), 0.8);
@@ -328,7 +427,7 @@ mod tests {
         use crate::{EngineConfig, Pattern, TrackerEvaluator};
         let mut pattern = Pattern { swing: 0.75, ..Default::default() };
         pattern.controls = program();
-        pattern.controls.lanes[0].cells[1] = ControlCell { op: ControlOp::Ramp, value: 1.0, beats: 1.0 };
+        pattern.controls.lanes[0].cells[1] = ControlCell { op: ControlOp::Ramp, value: 1.0, beats: 1.0, ..Default::default() };
         let mut evaluator = TrackerEvaluator::new(EngineConfig { bpm: 120.0, sample_rate: 1000.0, ..Default::default() });
         evaluator.playing = true;
         for _ in 0..188 { assert!(evaluator.step_sample(&pattern).controls.is_empty()); }

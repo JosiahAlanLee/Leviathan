@@ -1333,9 +1333,9 @@ pub(crate) fn validate_pattern(pattern: &Pattern) -> Result<(), &'static str> {
         if lane.target == ControlTarget::None { continue; }
         let bounds = scalar_target_bounds(lane.target)?;
         for cell in &lane.cells {
-            if matches!(cell.op, ControlOp::Set | ControlOp::Ramp) {
+            if let Some([lower, upper]) = cell.value_range() {
                 let (min, max) = bounds.ok_or("A value requires a scalar control target")?;
-                if !(min..=max).contains(&cell.value) { return Err("Control value is outside the parameter range"); }
+                if lower < min || upper > max { return Err("Control value is outside the parameter range"); }
             }
             if cell.op == ControlOp::Trigger && matches!(lane.target, ControlTarget::Visual { .. }) {
                 return Err("Visual controls support Reset, not Trigger");
@@ -1639,7 +1639,11 @@ mod tests {
         lane.enabled = true;
         lane.target = ControlTarget::Patch { node: 42, parameter: 0x109 };
         lane.source = ControlSource::Notes(2);
-        lane.cells[3] = ControlCell { op: ControlOp::Ramp, value: 0.65, beats: 2.0 };
+        lane.cells[3] = ControlCell { op: ControlOp::Ramp, value: 0.65, beats: 2.0, ..Default::default() };
+        lane.cells[4] = ControlCell {
+            op: ControlOp::Lfo, beats: 0.75, shape: leviathan_core::modulation::ModulationShape::Sine,
+            centre: 0.5, depth: 0.4, phase: 0.25, ..Default::default()
+        };
         lane.cells[6].op = ControlOp::Return;
         let expected = project.patterns[0].controls;
         let bytes = encode(project).unwrap();

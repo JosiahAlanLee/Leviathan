@@ -193,6 +193,7 @@ pub fn build_catalog(section: Option<&str>) -> Result<Value, String> {
             ControlOp::Empty,
             ControlOp::Set,
             ControlOp::Ramp,
+            ControlOp::Lfo,
             ControlOp::Return,
             ControlOp::Trigger,
             ControlOp::Reset,
@@ -536,9 +537,9 @@ pub fn inspect_project(project: &Project) -> Value {
                     for cell in cl.cells.iter().take(pat.length) {
                         if cell.op != ControlOp::Empty {
                             active_steps += 1;
-                            if matches!(cell.op, ControlOp::Set | ControlOp::Ramp) {
-                                min_v = min_v.min(cell.value);
-                                max_v = max_v.max(cell.value);
+                            if let Some([min, max]) = cell.value_range() {
+                                min_v = min_v.min(min);
+                                max_v = max_v.max(max);
                             }
                         }
                     }

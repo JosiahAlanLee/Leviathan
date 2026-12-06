@@ -4883,7 +4883,7 @@ mod tests {
             lane.enabled = true;
             lane.target = ControlTarget::Performance { parameter: leviathan_dsp::control::PERFORMANCE_MORPH };
             lane.cells[0] = ControlCell { op: ControlOp::Set, value: 0.0, ..Default::default() };
-            lane.cells[1] = ControlCell { op: ControlOp::Ramp, value: 1.0, beats: 0.0625 };
+            lane.cells[1] = ControlCell { op: ControlOp::Ramp, value: 1.0, beats: 0.0625, ..Default::default() };
             project
         };
         let dir = std::env::temp_dir().join(format!("leviathan-native-morph-export-{}", std::process::id()));
