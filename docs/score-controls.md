@@ -75,9 +75,9 @@ mid-transition.
 
 ## Supported native parameters
 
-The DSP registry contains 183 stable IDs, including 16 Aquifer, 13 Dual A/V,
+The DSP registry contains 220 stable IDs, including 16 Aquifer, 13 Dual A/V,
 8 ANS, 8 Jungle, 14 membrane, 10 Beater, 22 native OPM/OPZ FM, and 6 Patch Studio
-Delay controls, plus 12 ESQ-1 controls. These counts include output-gain controls where available.
+Delay controls, plus 12 ESQ-1 and 11 Disorder Resonator controls. These counts include output-gain controls where available.
 The Delay IDs `0x890`–`0x895` set beats, milliseconds, feedback, tone, low cut
 in Hz, and mix in that order. Availability is checked against the actual target.
 For example, sympathetic membrane excitation is available on the full patch
@@ -90,6 +90,17 @@ DCA4, Wheel, Pedal and Pressure; `0xBFF` sets output gain. Both tracker voices
 and polyphonic patch nodes accept these targets. Register values combine score
 and morph contributions before rounding once; the three performance sources
 remain fractional. [ESQ-1 mappings and patch ownership](ESQ1.md).
+
+Disorder Resonator patch IDs `0xE00`–`0xE09` address centre frequency, coupling,
+disorder, amplitude RT60, excitation position/width, pickup position/spacing,
+external gain and strike level; `0xEFF` sets output gain. V/Oct transposes the
+centre, while the four modulation inlets add CV offsets after score/morph
+overlays. Trigger adds a strike to the existing body and Reset clears it;
+strike level affects subsequent strikes. Scalar changes preserve the tail.
+Topology and seed are saved editor settings rather than scalar targets.
+Pickup movement uses the instrument's explicit 5 ms observation-weight smoothing;
+initial setup and Reset adopt the requested pickups immediately.
+[Ranges, stereo mapping and finite-model limits](DISORDER_RESONATOR.md).
 
 Scalar updates operate on effective parameter copies. They do not reinstall a
 patch graph or invoke the editor's voice-restarting Apply command. Same-family

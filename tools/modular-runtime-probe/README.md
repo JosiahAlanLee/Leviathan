@@ -39,6 +39,41 @@ The combined case has two stereo nodes, each with two Freeze slots, Scramble, an
 Bridge. This is a stressful admitted configuration, not an exhaustive worst case
 for every legal graph or input spectrum.
 
+The `disorder_one` fixture has one 32-site chain resonator; `disorder_two` has a
+ring and a grid. Both receive unequal stereo excitation, changing pitch CV,
+recurring strikes, and velocity CV. `disorder_two_modulated` adds continuous
+coupling, disorder, excitation-position, and pickup-position CV on both nodes,
+so its timing includes coefficient and pickup updates rather than only steady
+playback. These fixtures are available in both graph and native scopes. The
+`disorder_two_controlled` case drives the same four parameters through all eight
+named control slots instead of CV cables; it measures application of prepared
+control overlays, not score event compilation. The
+isolated graph measurement consumes only the resonators' master AUX output;
+untouched dry input cannot satisfy its non-silence check. All existing fixtures
+keep their original input signals. The native scope retains its normal dry
+lanes and master processing in addition to the resonators.
+
+The Disorder installation checks also vary seed, topology, pitch, coupling,
+disorder, and pickup position over 20 graph updates, checking zero heap activity
+for those edits. To measure just these new cases after building:
+
+```sh
+cargo run --locked --release --manifest-path tools/modular-runtime-probe/Cargo.toml -- \
+  --label disorder --rate 48000 --frames 96000 --warmup 8192 \
+  --blocks 64,128,256 --runs 3 \
+  --graphs disorder_one,disorder_two,disorder_two_modulated,disorder_two_controlled
+```
+
+These are bounded, reproducible capacity fixtures, not evidence that all legal
+modulation programs meet a device's scheduling deadline. Run a second pass with
+`--rate 96000` when comparing sample-rate cost, and avoid concurrent compilation
+or other timing probes.
+
+The [2026-12-06 Linux Disorder measurements](results/disorder-linux-2026-12-06.txt)
+include the disabled baseline and all four Disorder fixtures at 48/96 kHz.
+[Interpretation and measured limits](../../docs/DISORDER_RESONATOR.md#optimized-throughput-and-allocation-measurements)
+retain the observed scheduling outliers as well as the zero-heap results.
+
 ## Reading the output
 
 Each `measurement` line reports actual frame/block counts, callback budget, mean,

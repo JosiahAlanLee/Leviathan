@@ -2,8 +2,10 @@
 //! Reproducible graph and native synthesis timing/allocation probe.
 //! The native path includes SongPlayer, six active lanes, PatchHost, and the master
 //! buses; it excludes CPAL/device I/O, UI commands, MIDI, and telemetry publication.
+use leviathan_core::control::{ControlTarget, ControlValue, RunMode};
 use leviathan_core::SongPlayer;
 use leviathan_core::{CvFrame, EngineConfig, NoteCell, Pattern, NUM_LANES};
+use leviathan_dsp::disorder_resonator::{DisorderParams, Topology as DisorderTopology};
 use leviathan_dsp::patchbay::{
     PatchCable, PatchDest, PatchGraph, PatchHost, PatchModule, PatchNodeDef, PatchSource,
     PatchState, PreVoiceOverrides, SeanceSlotConfig, MAX_SEANCE_SLOTS,
@@ -56,7 +58,14 @@ impl Host {
     fn active(&self) -> bool {
         !self.storage.borrow().state.graph().is_empty()
     }
-    fn graph_frame(&self, frame: usize, rate: u32) -> [f32; 2] {
+    fn graph_frame(
+        &self,
+        frame: usize,
+        rate: u32,
+        disorder: bool,
+        modulated: bool,
+        controlled: bool,
+    ) -> [f32; 2] {
         let mut cv = CvFrame::default();
         cv.run_v = 10.0;
         cv.beat = frame as f64 * 2.0 / rate as f64;
@@ -65,6 +74,22 @@ impl Host {
         } else {
             0.0
         };
+        if disorder {
+            let step = frame / (rate as usize / 8);
+            cv.sample_position = frame as u64;
+            cv.bpm = 120.0;
+            for lane in 0..NUM_LANES {
+                cv.pitch_v[lane] = [0.0, 3.0, 7.0, 5.0][step % 4] / 12.0;
+                cv.gate_v[lane] = cv.clock_v;
+                cv.velocity_v[lane] = 7.0 + lane as f32 * 0.25;
+            }
+        }
+        if modulated {
+            modulate_disorder(&mut cv, frame, rate);
+        }
+        if controlled {
+            control_disorder(&mut cv, frame, rate);
+        }
         let input = ((frame % 1009) as f32 / 1009.0 - 0.5) * 0.2;
         let mut lanes = [[input, -0.37 * input]; NUM_LANES];
         let mut storage = self.storage.borrow_mut();
@@ -79,10 +104,16 @@ impl Host {
             None,
             rows,
         );
-        // Consume every output, including the two heavy nodes' lane 2/3 returns.
-        lanes
-            .iter()
-            .fold(out, |sum, lane| [sum[0] + lane[0], sum[1] + lane[1]])
+        if disorder {
+            // Disorder fixtures route only their wet output to master AUX. Do not
+            // let untouched dry input conceal a silent or disconnected resonator.
+            out
+        } else {
+            // Consume every output, including the two heavy nodes' lane 2/3 returns.
+            lanes
+                .iter()
+                .fold(out, |sum, lane| [sum[0] + lane[0], sum[1] + lane[1]])
+        }
     }
 }
 impl PatchHost for Host {
@@ -127,12 +158,14 @@ impl Native {
             ]
             .map(LanePatch::for_machine),
         );
-        rack.set_lane_channels([LaneChannel {
-            level: 0.65,
-            pan: 0.0,
-            delay_send: 0.15,
-            fx_send: 0.2,
-        }; NUM_LANES]);
+        rack.set_lane_channels(
+            [LaneChannel {
+                level: 0.65,
+                pan: 0.0,
+                delay_send: 0.15,
+                fx_send: 0.2,
+            }; NUM_LANES],
+        );
         rack.set_tempo(120.0);
         rack.set_master_send(0.12);
         rack.set_echo_params(leviathan_dsp::echo::Params {
@@ -169,8 +202,21 @@ impl Native {
             echo: vec![[0.0; 2]; leviathan_dsp::echo::capacity(rate as f32)],
         }
     }
-    fn frame(&mut self, host: &Host) -> [f32; 2] {
-        let (cv, retrigger) = self.song.step_sample(self.patterns.as_slice());
+    fn frame(
+        &mut self,
+        host: &Host,
+        frame: usize,
+        rate: u32,
+        modulated: bool,
+        controlled: bool,
+    ) -> [f32; 2] {
+        let (mut cv, retrigger) = self.song.step_sample(self.patterns.as_slice());
+        if modulated {
+            modulate_disorder(&mut cv, frame, rate);
+        }
+        if controlled {
+            control_disorder(&mut cv, frame, rate);
+        }
         if retrigger {
             self.rack.retrigger_gates();
         }
@@ -221,10 +267,12 @@ fn seance_graph(count: usize, slots: [SeanceSlotConfig; 4]) -> PatchGraph {
             id,
             pos: [0.0; 2],
             bypassed: false,
+            run_mode: RunMode::Free,
             module: PatchModule::Seance {
                 size: FftSize::S4096,
                 seed: 42 + i as u16,
                 mix: 1.0,
+                release_ms: leviathan_dsp::patchbay::SEANCE_RELEASE_MS,
                 slots,
             },
         };
@@ -255,7 +303,121 @@ fn seance_graph(count: usize, slots: [SeanceSlotConfig; 4]) -> PatchGraph {
     assert!(graph.compile());
     graph
 }
-fn fixtures() -> [(&'static str, PatchGraph); 9] {
+/// Continuous CV exercises changing coefficients independently of the fixed
+/// fixtures. Avoid altering inputs in the pre-existing baseline comparisons.
+fn modulate_disorder(cv: &mut CvFrame, frame: usize, rate: u32) {
+    let phase = (frame % rate as usize) as f32 / rate as f32;
+    let triangle = 1.0 - 4.0 * (phase - 0.5).abs();
+    cv.z_v = triangle * 1.5;
+    cv.roll_v = triangle * -2.0;
+    cv.feedback_v = triangle * 0.75;
+}
+
+/// Fill all eight control slots with sample-varying named parameter overlays.
+/// This measures application of the controls, not the score event compiler.
+fn control_disorder(cv: &mut CvFrame, frame: usize, rate: u32) {
+    let phase = (frame % rate as usize) as f32 / rate as f32;
+    let triangle = 1.0 - 4.0 * (phase - 0.5).abs();
+    for node in 0..2 {
+        for (offset, (parameter, value)) in [
+            (0xE01, 0.25 + triangle * 0.15),
+            (0xE02, 0.35 - triangle * 0.2),
+            (0xE04, 0.2 + triangle * 0.075),
+            (0xE06, 0.65 + triangle * 0.15),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            cv.controls.values[node * 4 + offset] = ControlValue {
+                target: ControlTarget::Patch {
+                    node: (node + 1) as u16,
+                    parameter,
+                },
+                base_mix: 0.0,
+                offset: value,
+                ..ControlValue::default()
+            };
+        }
+    }
+}
+
+fn disorder_graph(count: usize, modulated: bool) -> PatchGraph {
+    let mut graph = PatchGraph::default();
+    let mut cable_count = 0;
+    for i in 0..count {
+        let id = (i + 1) as u16;
+        graph.nodes[i] = PatchNodeDef {
+            id,
+            pos: [0.0; 2],
+            bypassed: false,
+            run_mode: RunMode::Composition,
+            module: PatchModule::DisorderResonator {
+                base_hz: 110.0 + 55.0 * i as f32,
+                params: DisorderParams {
+                    topology: if count == 1 {
+                        DisorderTopology::Chain
+                    } else if i == 0 {
+                        DisorderTopology::Ring
+                    } else {
+                        DisorderTopology::Grid
+                    },
+                    seed: 42 + i as u32,
+                    coupling: 0.25,
+                    disorder: 0.35,
+                    decay_s: 1.4,
+                    excite_position: 0.2,
+                    excite_width: 0.12,
+                    pickup_position: 0.65,
+                    pickup_spread: 0.3,
+                    input_gain: 0.5,
+                    strike_level: 0.5,
+                    ..DisorderParams::default()
+                },
+            },
+        };
+        for (source, port) in [
+            (PatchSource::LanePitch(i as u8), 0),
+            (PatchSource::LaneGate(i as u8), 1),
+            (PatchSource::LaneAudio(i as u8), 2),
+            (PatchSource::LaneVel(i as u8), 3),
+            (PatchSource::TransportReset, 8),
+        ] {
+            graph.cables[cable_count] = PatchCable {
+                source,
+                dest: PatchDest::NodeIn { node_id: id, port },
+            };
+            cable_count += 1;
+        }
+        if modulated {
+            for (source, port) in [
+                (PatchSource::AutomationZ, 4),
+                (PatchSource::AutomationRoll, 5),
+                (PatchSource::AutomationFeedback, 6),
+                (PatchSource::AutomationZ, 7),
+            ] {
+                graph.cables[cable_count] = PatchCable {
+                    source,
+                    dest: PatchDest::NodeIn { node_id: id, port },
+                };
+                cable_count += 1;
+            }
+        }
+        graph.cables[cable_count] = PatchCable {
+            source: PatchSource::NodeOut {
+                node_id: id,
+                port: 0,
+            },
+            dest: PatchDest::MasterAuxReturn,
+        };
+        cable_count += 1;
+    }
+    graph.node_count = count as u8;
+    graph.cable_count = cable_count as u8;
+    assert!(graph.compile());
+    graph
+}
+
+fn fixtures() -> [(&'static str, PatchGraph); 13] {
     use SeanceSlotConfig::{Bridge, Freeze, Off, Scramble};
     let freeze = Freeze {
         active: true,
@@ -298,6 +460,10 @@ fn fixtures() -> [(&'static str, PatchGraph); 9] {
             "two_seance_4096_2freeze_scramble_bridge",
             seance_graph(2, [freeze, freeze, scramble, bridge]),
         ),
+        ("disorder_one", disorder_graph(1, false)),
+        ("disorder_two", disorder_graph(2, false)),
+        ("disorder_two_modulated", disorder_graph(2, true)),
+        ("disorder_two_controlled", disorder_graph(2, false)),
     ]
 }
 
@@ -422,6 +588,33 @@ fn operation_checks(host: &Host, graph: PatchGraph, name: &str, label: &str) {
     let stats = region.change();
     heap_unchanged(&stats);
     println!("operation label={label} graph={name} kind=reinstall_same avg_us={:.3} allocs={} deallocs={} reallocs={}",elapsed.as_secs_f64()*1e6/20.0,stats.allocations,stats.deallocations,stats.reallocations);
+    if name.starts_with("disorder_") {
+        let mut edited = graph;
+        let region = Region::new(GLOBAL);
+        let start = Instant::now();
+        for step in 0..20 {
+            for node in &mut edited.nodes[..edited.node_count as usize] {
+                if let PatchModule::DisorderResonator { base_hz, params } = &mut node.module {
+                    *base_hz = 110.0 + 5.0 * step as f32;
+                    params.seed = 42 + step;
+                    params.topology = match step % 3 {
+                        0 => DisorderTopology::Chain,
+                        1 => DisorderTopology::Ring,
+                        _ => DisorderTopology::Grid,
+                    };
+                    params.coupling = 0.2 + step as f32 * 0.01;
+                    params.disorder = 0.3 + step as f32 * 0.01;
+                    params.pickup_position = 0.4 + step as f32 * 0.01;
+                }
+            }
+            host.install(black_box(edited));
+        }
+        let elapsed = start.elapsed();
+        let stats = region.change();
+        heap_unchanged(&stats);
+        println!("operation label={label} graph={name} kind=edit_params avg_us={:.3} allocs={} deallocs={} reallocs={}",elapsed.as_secs_f64()*1e6/20.0,stats.allocations,stats.deallocations,stats.reallocations);
+        host.install(graph);
+    }
     let region = Region::new(GLOBAL);
     let start = Instant::now();
     for _ in 0..20 {
@@ -536,6 +729,9 @@ fn main() {
                         .name("render-probe".into())
                         .stack_size(2 * 1024 * 1024)
                         .spawn(move || {
+                            let disorder = name.starts_with("disorder_");
+                            let modulated = name.ends_with("_modulated");
+                            let controlled = name.ends_with("_controlled");
                             if scope == "graph" && block == cfg.blocks[0] {
                                 operation_checks(&context.host, graph, name, &cfg.label);
                             } else {
@@ -543,11 +739,19 @@ fn main() {
                             }
                             if scope == "graph" {
                                 measure(&cfg, run, scope, name, block, |frame| {
-                                    context.host.graph_frame(frame, rate)
+                                    context
+                                        .host
+                                        .graph_frame(frame, rate, disorder, modulated, controlled)
                                 });
                             } else {
-                                measure(&cfg, run, scope, name, block, |_| {
-                                    context.native.frame(&context.host)
+                                measure(&cfg, run, scope, name, block, |frame| {
+                                    context.native.frame(
+                                        &context.host,
+                                        frame,
+                                        rate,
+                                        modulated,
+                                        controlled,
+                                    )
                                 });
                             }
                         })

@@ -9,6 +9,7 @@ use crate::aquifer_swarm::{AquiferInputs, AquiferSwarmVoice};
 use crate::esq1::{Esq1PolySynth, MODE_AM, MODE_SYNC};
 use crate::cz5000::Cz5000Synth;
 use crate::mn3209_chorus::Mn3209Chorus;
+use crate::disorder_resonator::DisorderResonator;
 use crate::bytebus_lab::{
     byte_from_bipolar, byte_to_bipolar, byte_to_volts, eval_lookup, eval_lookup2, eval_switch,
     AdapterNode, BusSignal, ConverterNode, Counter2Node, CounterNode, FanNode, LatticeNode,
@@ -141,7 +142,8 @@ fn trigger_port(module: PatchModule) -> Option<u8> {
     match module {
         PatchModule::K2000Vast { .. } | PatchModule::PvxVoice { .. }
         | PatchModule::BesselMembrane { .. } | PatchModule::K2600Kb3 { .. }
-        | PatchModule::DroidGraph { .. } | PatchModule::Esq1Voice { .. } => Some(1),
+        | PatchModule::DroidGraph { .. } | PatchModule::Esq1Voice { .. }
+        | PatchModule::DisorderResonator { .. } => Some(1),
         PatchModule::BeaterImpulse { .. } | PatchModule::Cz5000 { .. } => Some(0),
         PatchModule::PickupLooper { .. } => Some(2),
         _ => None,
@@ -290,6 +292,8 @@ struct NodeRuntime {
     droid: crate::droid_graph::Instrument,
     droid_prev_gate: bool,
     droid_reset: SchmittGate,
+    disorder_trig: SchmittGate,
+    disorder_reset: SchmittGate,
 }
 
 impl Default for NodeRuntime {
@@ -329,6 +333,8 @@ impl Default for NodeRuntime {
             droid: crate::droid_graph::Instrument::default(),
             droid_prev_gate: false,
             droid_reset: SchmittGate::default(),
+            disorder_trig: SchmittGate::default(),
+            disorder_reset: SchmittGate::default(),
         }
     }
 }
@@ -467,6 +473,7 @@ pub struct PatchState {
     esq1_owner: [Option<u16>; MAX_ESQ1_SLOTS],
     cz5000_owner: [Option<u16>; MAX_CZ5000_SLOTS],
     chorus_owner: [Option<u16>; MAX_CHORUS_SLOTS],
+    disorder_owner: [Option<u16>; MAX_DISORDER_SLOTS],
     k2000_pool: [K2000SlotState; MAX_K2000_SLOTS],
     crt_pool: [CrtSpeaker; MAX_CRT_SLOTS],
     membrane_pool: [MembraneVoice; MAX_MEMBRANE_SLOTS],
@@ -479,6 +486,7 @@ pub struct PatchState {
     esq1_pool: [Esq1PolySynth; MAX_ESQ1_SLOTS],
     cz5000_pool: [Cz5000Synth; MAX_CZ5000_SLOTS],
     chorus_pool: [Mn3209Chorus; MAX_CHORUS_SLOTS],
+    disorder_pool: [DisorderResonator; MAX_DISORDER_SLOTS],
 }
 
 fn reconcile_owners<const N: usize>(
@@ -515,12 +523,26 @@ fn reconcile_owners<const N: usize>(
 fn compatible_node_state(old: PatchNodeDef, next: PatchNodeDef) -> bool {
     old.id == next.id
         && core::mem::discriminant(&old.module) == core::mem::discriminant(&next.module)
-        // Séance bypass selects its delayed dry output while the spectral row
-        // keeps running. Retain its clock history and reconstruction state.
-        && (old.bypassed == next.bypassed || matches!(next.module, PatchModule::Seance { .. }))
+        // Séance retains spectral reconstruction. Disorder retains only its
+        // edge detectors across bypass; its separate body pool is cleared.
+        && (old.bypassed == next.bypassed
+            || matches!(next.module, PatchModule::Seance { .. } | PatchModule::DisorderResonator { .. }))
 }
 
 impl PatchState {
+    /// Build site telemetry only when the host has room to publish a snapshot.
+    /// The audio sample loop does not copy the 32-site energy arrays.
+    pub fn telemetry_snapshot(&self) -> PatchTelemetry {
+        let mut snapshot = self.telemetry;
+        snapshot.disorder_snapshots = core::array::from_fn(|slot| {
+            self.disorder_owner[slot].map(|node_id| DisorderSnapshot {
+                node_id,
+                energy: self.disorder_pool[slot].site_energy(),
+            })
+        });
+        snapshot
+    }
+
     /// Read this render pass's Probe outputs. A disabled graph reads as silence.
     pub fn probe_frames(&self, frames: &mut [(u16, [f32; 2])]) -> usize {
         if self.graph.is_empty() { return 0; }
@@ -578,6 +600,7 @@ impl PatchState {
             esq1_owner: [None; MAX_ESQ1_SLOTS],
             cz5000_owner: [None; MAX_CZ5000_SLOTS],
             chorus_owner: [None; MAX_CHORUS_SLOTS],
+            disorder_owner: [None; MAX_DISORDER_SLOTS],
             k2000_pool => |slot| crate::init::array_with(slot, |slot, _| K2000SlotState::init(slot, rate)),
             crt_pool => |slot| crate::init::array(slot, |_| CrtSpeaker::default()),
             membrane_pool => |slot| crate::init::array(slot, |_| MembraneVoice::default()),
@@ -590,6 +613,7 @@ impl PatchState {
             esq1_pool => |slot| crate::init::array(slot, |_| Esq1PolySynth::default()),
             cz5000_pool => |slot| crate::init::array(slot, |_| Cz5000Synth::default()),
             chorus_pool => |slot| crate::init::array(slot, |_| Mn3209Chorus::default()),
+            disorder_pool => |slot| crate::init::array(slot, |_| DisorderResonator::default()),
         })
     }
     pub fn graph(&self) -> &PatchGraph {
@@ -624,6 +648,7 @@ impl PatchState {
             self.esq1_owner = [None; MAX_ESQ1_SLOTS];
             self.cz5000_owner = [None; MAX_CZ5000_SLOTS];
             self.chorus_owner = [None; MAX_CHORUS_SLOTS];
+            self.disorder_owner = [None; MAX_DISORDER_SLOTS];
             self.reset_transport(rows);
             return Ok(());
         }
@@ -827,6 +852,17 @@ impl PatchState {
                 old.nodes[index].bypassed != next.nodes[next.node_index(id).unwrap()].bypassed));
             if reassigned || bypass_changed { self.chorus_pool[slot].reset(); }
         }
+        let resets = reconcile_owners(&mut self.disorder_owner, &next, |module| {
+            matches!(module, PatchModule::DisorderResonator { .. })
+        });
+        for (slot, reassigned) in resets.into_iter().enumerate() {
+            let bypass_changed = self.disorder_owner[slot].is_some_and(|id| {
+                old.node_index(id).is_some_and(|index| {
+                    old.nodes[index].bypassed != next.nodes[next.node_index(id).unwrap()].bypassed
+                })
+            });
+            if reassigned || bypass_changed { self.disorder_pool[slot].reset(); }
+        }
         // Retain outputs for stable delayed wires; discard previous rail overrides
         // when a graph changes its actual routing or processor configuration.
         let same = old.enabled == next.enabled
@@ -905,6 +941,7 @@ impl PatchState {
         }
         for engine in &mut self.cz5000_pool { engine.reset(); }
         for chorus in &mut self.chorus_pool { chorus.reset(); }
+        for disorder in &mut self.disorder_pool { disorder.reset(); }
     }
 
     /// Eagerly zero any pickup looper slots flagged for reset (call after
@@ -948,6 +985,7 @@ impl PatchState {
         if let Some(slot) = self.esq1_owner.iter().position(|&owner| owner == Some(id)) { self.esq1_pool[slot].reset(); }
         if let Some(slot) = self.cz5000_owner.iter().position(|&owner| owner == Some(id)) { self.cz5000_pool[slot].reset(); }
         if let Some(slot) = self.chorus_owner.iter().position(|&owner| owner == Some(id)) { self.chorus_pool[slot].reset(); }
+        if let Some(slot) = self.disorder_owner.iter().position(|&owner| owner == Some(id)) { self.disorder_pool[slot].reset(); }
     }
 
     #[inline]
@@ -1259,6 +1297,17 @@ impl PatchState {
             }
             let fade_step = 1.0 / (sr * 0.004).max(1.0);
             if def.run_mode == RunMode::Composition && cv.run_v <= 2.5 {
+                if matches!(def.module, PatchModule::DisorderResonator { .. })
+                    && (overlay.reset || def.bypassed)
+                {
+                    // Reset and bypass discard excitation, even during pause.
+                    // Consume their held input levels before the frozen-state
+                    // return so resuming cannot defer a Strike or Reset edge.
+                    let strike = self.read_cv_input(ni, 1, cv, transport_clk_high, lane_audio, kit_audio);
+                    let reset = self.read_cv_input(ni, 8, cv, transport_clk_high, lane_audio, kit_audio);
+                    self.nodes[ni].disorder_trig.step(strike.unwrap_or(0.0));
+                    self.nodes[ni].disorder_reset.step(reset.unwrap_or(0.0));
+                }
                 let rt = &mut self.nodes[ni];
                 rt.run_gain = (rt.run_gain - fade_step).max(0.0);
                 let held = rt.held_output;
@@ -1300,6 +1349,16 @@ impl PatchState {
             let bus3 = self.read_bus_input(ni, 3, cv, transport_clk_high, tracker_bus);
             let bus4 = self.read_bus_input(ni, 4, cv, transport_clk_high, tracker_bus);
             let bus5 = self.read_bus_input(ni, 5, cv, transport_clk_high, tracker_bus);
+            let (disorder_input, disorder_cv) = if matches!(def.module, PatchModule::DisorderResonator { .. }) {
+                (
+                    self.read_audio_input(ni, 2, cv, transport_clk_high, lane_audio, kit_audio),
+                    core::array::from_fn::<_, 3, _>(|index| {
+                        self.read_cv_input(ni, 6 + index as u8, cv, transport_clk_high, lane_audio, kit_audio)
+                    }),
+                )
+            } else {
+                (None, [None; 3])
+            };
 
             if def.bypassed && !matches!(def.module, PatchModule::Seance { .. }) {
                 for (port, (_, kind)) in def.module.output_ports().iter().enumerate() {
@@ -1317,6 +1376,12 @@ impl PatchState {
                     }
                 }
                 let rt = &mut self.nodes[ni];
+                if matches!(def.module, PatchModule::DisorderResonator { .. }) {
+                    // Bypass is silent for this instrument. Observe edges while
+                    // muted so re-enabling a held gate never invents a strike.
+                    rt.disorder_trig.step(cv1.unwrap_or(0.0));
+                    rt.disorder_reset.step(disorder_cv[2].unwrap_or(0.0));
+                }
                 rt.held_output = out;
                 rt.run_gain = if def.run_mode == RunMode::Composition { (rt.run_gain + fade_step).min(1.0) } else { 1.0 };
                 self.telemetry.node_bus_words[ni] = out.bus.iter().flatten().next().map(|b| b.word);
@@ -1961,6 +2026,29 @@ impl PatchState {
                         );
                         out.audio[0] = stereo;
                         out.audio[1] = wet;
+                    }
+                }
+                PatchModule::DisorderResonator { base_hz, mut params } => {
+                    if let Some(slot) = self.disorder_owner.iter().position(|&id| id == Some(def.id)) {
+                        let (gate, edge) = rt.disorder_trig.step(cv1.unwrap_or(0.0));
+                        let (_, reset_edge) = rt.disorder_reset.step(disorder_cv[2].unwrap_or(0.0));
+                        let reset = reset_edge || overlay.reset;
+                        let engine = &mut self.disorder_pool[slot];
+                        if reset {
+                            engine.reset();
+                        } else {
+                            params.coupling = (params.coupling + cv4.unwrap_or(0.0) * 0.1).clamp(0.0, 1.0);
+                            params.disorder = (params.disorder + cv5.unwrap_or(0.0) * 0.1).clamp(0.0, 1.0);
+                            params.excite_position = (params.excite_position + disorder_cv[0].unwrap_or(0.0) * 0.1).clamp(0.0, 1.0);
+                            params.pickup_position = (params.pickup_position + disorder_cv[1].unwrap_or(0.0) * 0.1).clamp(0.0, 1.0);
+                            let hz = base_hz * (v_oct_to_hz(cv0.unwrap_or(0.0)) / 261.625_58);
+                            let strength = (cv3.unwrap_or(10.0) * 0.1).clamp(0.0, 1.0);
+                            out.audio[0] = engine.process(
+                                hz, sr, overlay.trigger || edge || (gate && gate_retrigger),
+                                strength, disorder_input.unwrap_or([0.0; 2]), &params,
+                            );
+                        }
+                        out.cv[1] = engine.energy().clamp(0.0, 1.0) * 10.0;
                     }
                 }
                 PatchModule::Esq1Voice { mut patch, wave_scan_mode, bytebus_modes, performance } => {
@@ -4389,6 +4477,359 @@ mod runtime_tests {
 
     fn control_sample(state: &mut PatchState, rows: &mut [SeanceRow], cv: &CvFrame, bank: &SampleBank) -> [f32; 2] {
         state.step_frame(cv, 120.0, 48_000.0, &mut [[0.0; 2]; NUM_LANES], [0.0; 2], bank, None, rows)
+    }
+
+    #[test]
+    fn disorder_ports_match_core_stereo_excitation_controls_retriggers_and_resets() {
+        use crate::disorder_resonator::{DisorderParams, Topology};
+        use leviathan_core::control::{ControlAction, ControlTarget, ControlValue};
+        with_host(|state, rows| {
+            let bank = SampleBank::new();
+            for topology in [Topology::Chain, Topology::Ring, Topology::Grid] {
+                for rate in [44_100.0, 48_000.0, 96_000.0] {
+                    let params = DisorderParams { topology, pickup_spread: 0.4, input_gain: 1.3, ..Default::default() };
+                    let module = PatchModule::DisorderResonator { base_hz: 261.625_58, params };
+                    let mut graph = percussion_graph(module, 1);
+                    for (offset, (source, port)) in [
+                        (PatchSource::LanePitch(0), 0),
+                        (PatchSource::LaneAudio(1), 2),
+                        (PatchSource::LaneVel(0), 3),
+                        (PatchSource::AutomationZ, 4),
+                        (PatchSource::AutomationRoll, 5),
+                        (PatchSource::LanePitch(1), 6),
+                        (PatchSource::LanePitch(2), 7),
+                        (PatchSource::TransportReset, 8),
+                    ].into_iter().enumerate() {
+                        graph.cables[offset + 2] = PatchCable { source, dest: PatchDest::NodeIn { node_id: 1, port } };
+                    }
+                    graph.cables[10] = PatchCable {
+                        source: PatchSource::NodeOut { node_id: 1, port: 1 }, dest: PatchDest::LanePitchMod(7),
+                    };
+                    graph.cable_count = 11;
+                    state.set_graph(graph, rows).unwrap();
+                    state.reset_transport(rows);
+                    let mut reference = DisorderResonator::default();
+                    let mut effective = params;
+                    effective.coupling = (params.coupling + 2.0 * 0.1).clamp(0.0, 1.0);
+                    effective.disorder = (params.disorder - 0.1).clamp(0.0, 1.0);
+                    effective.excite_position = (params.excite_position - 0.2 * 0.1).clamp(0.0, 1.0);
+                    effective.pickup_position = (params.pickup_position + 0.3 * 0.1).clamp(0.0, 1.0);
+                    let hz = 261.625_58 * (v_oct_to_hz(0.25) / 261.625_58);
+                    let mut audible = 0.0;
+                    for frame in 0..768 {
+                        let mut cv = CvFrame {
+                            run_v: 10.0,
+                            pitch_v: [0.25, -0.2, 0.3, 0.0, 0.0, 0.0, 0.0, 0.0],
+                            gate_v: [if (32..448).contains(&frame) { 10.0 } else { 0.0 }; NUM_LANES],
+                            velocity_v: [6.0; NUM_LANES],
+                            z_v: 2.0, roll_v: -1.0,
+                            retrigger_mask: if frame == 128 { 1 } else { 0 },
+                            reset_v: if (256..272).contains(&frame) { 10.0 } else { 0.0 },
+                            ..Default::default()
+                        };
+                        if frame == 512 || frame == 640 {
+                            cv.controls.values[0] = ControlValue {
+                                target: ControlTarget::Patch { node: 1, parameter: 0 },
+                                action: if frame == 512 { ControlAction::Trigger } else { ControlAction::Reset },
+                                ..Default::default()
+                            };
+                        }
+                        let mut lanes = [[0.0; 2]; NUM_LANES];
+                        if (160..192).contains(&frame) {
+                            lanes[1] = if frame % 2 == 0 { [0.2, -0.6] } else { [-0.1, 0.3] };
+                        }
+                        let expected = if frame == 256 || frame == 640 {
+                            reference.reset();
+                            [0.0; 2]
+                        } else {
+                            reference.process(hz, rate, matches!(frame, 32 | 128 | 512), 0.6, lanes[1], &effective)
+                        };
+                        let actual = state.step_frame(&cv, 120.0, rate, &mut lanes, [0.0; 2], &bank, None, rows);
+                        // Every graph return flushes magnitudes below 1e-20;
+                        // compare the core through that existing host boundary.
+                        assert_eq!(actual, expected.map(flush_denorm), "{topology:?}, {rate} Hz, frame {frame}");
+                        assert_eq!(state.pre_voice().pitch_add_voct[7], reference.energy().clamp(0.0, 1.0) * 10.0);
+                        if frame < 32 || frame >= 640 { assert_eq!(actual, [0.0; 2]); }
+                        audible += actual[0].abs() + actual[1].abs();
+                        if frame == 200 {
+                            assert_eq!(state.telemetry.disorder_snapshots, [None; MAX_DISORDER_SLOTS],
+                                "site arrays are assembled only when telemetry is requested");
+                            let snapshot = state.telemetry_snapshot().disorder_snapshots[0].unwrap();
+                            assert_eq!(snapshot.node_id, 1);
+                            assert_eq!(snapshot.energy, reference.site_energy());
+                        }
+                    }
+                    assert!(audible > 0.0001);
+                    assert_eq!(state.graph.nodes[0].module, module, "CV must not rewrite authored parameters");
+                }
+            }
+        });
+    }
+
+    #[test]
+    fn disorder_edits_reorder_without_restriking_and_bypass_consumes_held_gate() {
+        use crate::disorder_resonator::{DisorderParams, Topology};
+        with_host(|state, rows| {
+            let bank = SampleBank::new();
+            let mut params = DisorderParams { pickup_position: 0.2, ..Default::default() };
+            let mut graph = percussion_graph(PatchModule::DisorderResonator { base_hz: 220.0, params }, 1);
+            state.set_graph(graph, rows).unwrap();
+            let mut reference = DisorderResonator::default();
+            let mut cv = CvFrame { run_v: 10.0, gate_v: [10.0; NUM_LANES], ..Default::default() };
+            for frame in 0..640 {
+                if frame == 128 {
+                    params.coupling = 0.25;
+                    params.disorder = 0.9;
+                    params.decay_s = 8.0;
+                    params.seed ^= 0x1357_2468;
+                    params.topology = Topology::Chain;
+                    graph.nodes[1] = graph.nodes[0];
+                    graph.nodes[1].module = PatchModule::DisorderResonator { base_hz: 220.0, params };
+                    graph.nodes[1].pos = [440.0, 60.0];
+                    graph.nodes[0] = PatchGraph::default().nodes[0];
+                    graph.nodes[0].id = 17;
+                    graph.node_count = 2;
+                    state.set_graph(graph, rows).unwrap();
+                }
+                if frame == 256 || frame == 320 {
+                    graph.nodes[1].bypassed = frame == 256;
+                    state.set_graph(graph, rows).unwrap();
+                    reference.reset();
+                }
+                // A held tracker gate can explicitly retrigger after bypass.
+                cv.retrigger_mask = if frame == 448 { 1 } else { 0 };
+                let expected = if (256..320).contains(&frame) { [0.0; 2] } else {
+                    reference.process(220.0, 48_000.0, frame == 0 || frame == 448, 1.0, [0.0; 2], &params)
+                };
+                let actual = control_sample(state, rows, &cv, &bank);
+                assert_eq!(actual, expected, "edit/bypass frame {frame}");
+                if (256..448).contains(&frame) { assert_eq!(actual, [0.0; 2]); }
+            }
+            assert_eq!(state.telemetry_snapshot().disorder_snapshots[0].unwrap().node_id, 1);
+        });
+    }
+
+    #[test]
+    fn disorder_composition_pause_preserves_body_while_free_node_keeps_decaying() {
+        use crate::disorder_resonator::DisorderParams;
+        with_host(|state, rows| {
+            let bank = SampleBank::new();
+            let params = DisorderParams { pickup_position: 0.2, ..Default::default() };
+            let mut graph = percussion_graph(PatchModule::DisorderResonator { base_hz: 180.0, params }, 1);
+            graph.nodes[0].run_mode = RunMode::Composition;
+            graph.nodes[1] = graph.nodes[0];
+            graph.nodes[1].id = 2;
+            graph.nodes[1].run_mode = RunMode::Free;
+            graph.node_count = 2;
+            graph.cables[2] = PatchCable { source: PatchSource::LaneGate(1), dest: PatchDest::NodeIn { node_id: 2, port: 1 } };
+            graph.cable_count = 3;
+            state.set_graph(graph, rows).unwrap();
+            let mut composition = DisorderResonator::default();
+            let mut free = DisorderResonator::default();
+            let mut cv = CvFrame { run_v: 10.0, gate_v: [10.0; NUM_LANES], ..Default::default() };
+            for frame in 0..1024 {
+                let paused = (256..768).contains(&frame);
+                cv.run_v = if paused { 0.0 } else { 10.0 };
+                let expected_free = free.process(180.0, 48_000.0, frame == 0, 1.0, [0.0; 2], &params);
+                let expected_composition = if paused { None } else {
+                    Some(composition.process(180.0, 48_000.0, frame == 0, 1.0, [0.0; 2], &params))
+                };
+                let actual = control_sample(state, rows, &cv, &bank);
+                assert_eq!(state.cur_out[1].audio[0], expected_free, "free frame {frame}");
+                if let Some(expected) = expected_composition {
+                    assert_eq!(state.cur_out[0].audio[0], expected, "composition frame {frame}");
+                }
+                assert_eq!(state.disorder_pool[0].site_energy(), composition.site_energy());
+                assert_eq!(state.disorder_pool[1].site_energy(), free.site_energy());
+                if (480..768).contains(&frame) { assert_eq!(actual, [0.0; 2]); }
+            }
+            state.reset_transport(rows);
+            assert!(state.disorder_pool.iter().all(|engine| engine.energy() == 0.0));
+        });
+    }
+
+    #[test]
+    fn disorder_paused_reset_and_bypass_do_not_defer_gate_edges_until_resume() {
+        use crate::disorder_resonator::DisorderParams;
+        use leviathan_core::control::{ControlAction, ControlTarget, ControlValue};
+        with_host(|state, rows| {
+            let bank = SampleBank::new();
+            for bypass in [false, true] {
+                for held_reset in [false, true] {
+                    state.reset_transport(rows);
+                    let mut graph = percussion_graph(PatchModule::DisorderResonator {
+                        base_hz: 220.0,
+                        params: DisorderParams { pickup_position: 0.2, ..Default::default() },
+                    }, 1);
+                    graph.nodes[0].run_mode = RunMode::Composition;
+                    graph.cables[2] = PatchCable {
+                        source: PatchSource::LaneGate(1),
+                        dest: PatchDest::NodeIn { node_id: 1, port: 8 },
+                    };
+                    graph.cable_count = 3;
+                    state.set_graph(graph, rows).unwrap();
+                    let mut cv = CvFrame { run_v: 10.0, ..Default::default() };
+                    cv.gate_v[0] = 10.0;
+                    for _ in 0..64 { control_sample(state, rows, &cv, &bank); }
+                    assert!(state.disorder_pool[0].energy() > 0.0, "the body must start ringing");
+                    if bypass {
+                        // Make a new Strike edge arrive only after pause/bypass.
+                        cv.gate_v[0] = 0.0;
+                        control_sample(state, rows, &cv, &bank);
+                        graph.nodes[0].bypassed = true;
+                        state.set_graph(graph, rows).unwrap();
+                    } else {
+                        cv.controls.values[0] = ControlValue {
+                            target: ControlTarget::Patch { node: 1, parameter: 0 },
+                            action: ControlAction::Reset,
+                            ..Default::default()
+                        };
+                    }
+                    cv.run_v = 0.0;
+                    cv.gate_v[0] = 10.0;
+                    cv.gate_v[1] = if held_reset { 10.0 } else { 0.0 };
+                    control_sample(state, rows, &cv, &bank);
+                    cv.controls = Default::default();
+                    for _ in 0..32 {
+                        control_sample(state, rows, &cv, &bank);
+                        assert_eq!(state.disorder_pool[0].energy(), 0.0,
+                            "pause must not excite a reset body: bypass={bypass}, reset={held_reset}");
+                    }
+                    if bypass {
+                        graph.nodes[0].bypassed = false;
+                        state.set_graph(graph, rows).unwrap();
+                    }
+                    // Re-enable while still paused, with both input levels held.
+                    for _ in 0..4 { control_sample(state, rows, &cv, &bank); }
+                    cv.run_v = 10.0;
+                    if !held_reset {
+                        for frame in 0..64 {
+                            assert_eq!(control_sample(state, rows, &cv, &bank), [0.0; 2],
+                                "held Strike must not become a new edge: bypass={bypass}, frame={frame}");
+                            assert_eq!(state.disorder_pool[0].energy(), 0.0);
+                        }
+                    }
+                    // A real tracker retrigger remains effective. With Reset
+                    // held, test the first resumed sample: a deferred Reset edge
+                    // would incorrectly swallow this new event.
+                    cv.retrigger_mask = 1;
+                    control_sample(state, rows, &cv, &bank);
+                    assert!(state.disorder_pool[0].energy() > 0.0,
+                        "a fresh retrigger must survive resume: bypass={bypass}, reset={held_reset}");
+                    cv.retrigger_mask = 0;
+                    let mut audible = 0.0;
+                    for _ in 0..32 {
+                        let output = control_sample(state, rows, &cv, &bank);
+                        audible += output[0].abs() + output[1].abs();
+                    }
+                    assert!(audible > 1e-5, "the resumed instrument must remain playable");
+                }
+            }
+        });
+    }
+
+    #[test]
+    fn disorder_named_score_and_morph_change_live_coefficients_without_replacing_state() {
+        use crate::disorder_resonator::DisorderParams;
+        use leviathan_core::control::{ControlAction, ControlTarget, ControlValue};
+        use leviathan_core::morph::{MorphBank, MorphEntry};
+        use leviathan_core::morph_compiled::CompiledMorph;
+        with_host(|state, rows| {
+            let sample_bank = SampleBank::new();
+            let params = DisorderParams { pickup_position: 0.2, ..Default::default() };
+            let module = PatchModule::DisorderResonator { base_hz: 330.0, params };
+            state.set_graph(controlled_graph(module), rows).unwrap();
+            let coupling = ControlTarget::Patch { node: 41, parameter: 0xE01 };
+            let gain = ControlTarget::Patch { node: 41, parameter: 0xEFF };
+            let mut bank = MorphBank { active_a: 0, active_b: 1, ..Default::default() };
+            bank.snapshots[1].entries[0] = MorphEntry { target: coupling, value: 0.75, depth: 1.0 };
+            bank.snapshots[1].entries[1] = MorphEntry { target: gain, value: 0.25, depth: 1.0 };
+            let plan = CompiledMorph::new(&bank);
+            let mut reference = DisorderResonator::default();
+            let mut audible = 0.0;
+            for frame in 0..512 {
+                let mut cv = CvFrame { run_v: 10.0, ..Default::default() };
+                let score_coupling = if frame < 192 { 0.25 } else { 0.75 };
+                cv.controls.values[0] = ControlValue { target: coupling, base_mix: 0.0, offset: score_coupling, ..Default::default() };
+                cv.controls.values[1] = ControlValue { target: gain, base_mix: 0.0, offset: 0.5, ..Default::default() };
+                if frame == 32 {
+                    cv.controls.values[2] = ControlValue {
+                        target: ControlTarget::Patch { node: 41, parameter: 0 }, action: ControlAction::Trigger,
+                        ..Default::default()
+                    };
+                }
+                let effective = DisorderParams { coupling: if frame < 192 { 0.5 } else { 0.75 }, ..params };
+                let expected = reference.process(330.0, 48_000.0, frame == 32, 1.0, [0.0; 2], &effective)
+                    .map(|sample| sample * 0.375);
+                let actual = state.step_frame_with_loop_and_morph(&cv, 120.0, 48_000.0,
+                    &mut [[0.0; 2]; NUM_LANES], [0.0; 2], &sample_bank, None, rows, &mut [], Some((&plan, 0.5)));
+                assert_eq!(actual, expected, "named control/morph frame {frame}");
+                audible += actual[0].abs();
+            }
+            assert!(audible > 0.001);
+            assert_eq!(state.graph.nodes[0].module, module);
+        });
+    }
+
+    #[test]
+    fn disorder_node_removal_and_slot_reuse_do_not_transfer_old_energy() {
+        use crate::disorder_resonator::DisorderParams;
+        use leviathan_core::control::{ControlAction, ControlTarget, ControlValue};
+        with_host(|state, rows| {
+            let sample_bank = SampleBank::new();
+            let params = DisorderParams { pickup_position: 0.2, ..Default::default() };
+            let module = PatchModule::DisorderResonator { base_hz: 220.0, params };
+            let mut graph = controlled_graph(module);
+            graph.nodes[1] = graph.nodes[0];
+            graph.nodes[1].id = 42;
+            graph.node_count = 2;
+            state.set_graph(graph, rows).unwrap();
+            let mut surviving = DisorderResonator::default();
+            for frame in 0..384 {
+                let mut cv = CvFrame { run_v: 10.0, ..Default::default() };
+                if frame == 0 {
+                    for (index, node) in [41, 42].into_iter().enumerate() {
+                        cv.controls.values[index] = ControlValue {
+                            target: ControlTarget::Patch { node, parameter: 0 }, action: ControlAction::Trigger,
+                            ..Default::default()
+                        };
+                    }
+                }
+                if frame == 128 {
+                    graph.nodes[0] = graph.nodes[1];
+                    graph.node_count = 1;
+                    graph.cables[0].source = PatchSource::NodeOut { node_id: 42, port: 0 };
+                    state.set_graph(graph, rows).unwrap();
+                }
+                if frame == 64 {
+                    let before = *state.graph();
+                    let mut rejected = graph;
+                    rejected.nodes[2] = graph.nodes[1];
+                    rejected.nodes[2].id = 43;
+                    rejected.node_count = 3;
+                    assert_eq!(state.set_graph(rejected, rows), Err(RuntimeError::Graph));
+                    assert_eq!(state.graph(), &before, "capacity rejection must leave the active graph untouched");
+                }
+                if frame == 192 {
+                    graph.nodes[1] = graph.nodes[0];
+                    graph.nodes[1].id = 43;
+                    graph.node_count = 2;
+                    state.set_graph(graph, rows).unwrap();
+                }
+                let expected = surviving.process(220.0, 48_000.0, frame == 0, 1.0, [0.0; 2], &params);
+                control_sample(state, rows, &cv, &sample_bank);
+                let survivor = state.graph.node_index(42).unwrap();
+                assert_eq!(state.cur_out[survivor].audio[0], expected, "survivor frame {frame}");
+                if frame >= 192 {
+                    let newcomer = state.graph.node_index(43).unwrap();
+                    assert_eq!(state.cur_out[newcomer].audio[0], [0.0; 2]);
+                    let snapshots = state.telemetry_snapshot().disorder_snapshots;
+                    assert!(snapshots.iter().flatten().all(|snapshot| snapshot.node_id != 41));
+                    assert!(snapshots.iter().flatten().any(|snapshot| snapshot.node_id == 43
+                        && snapshot.energy.iter().all(|&energy| energy == 0.0)));
+                }
+            }
+        });
     }
 
     #[test]

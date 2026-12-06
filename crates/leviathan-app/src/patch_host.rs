@@ -77,7 +77,7 @@ impl PatchHostBox {
         state.telemetry.runtime_error = error;
     }
     pub(crate) fn telemetry(&self) -> PatchTelemetry {
-        self.storage.borrow().state.telemetry
+        self.storage.borrow().state.telemetry_snapshot()
     }
     pub(crate) fn probe_frames(&self, frames: &mut [(u16, [f32; 2])]) -> usize {
         self.storage.borrow().state.probe_frames(frames)

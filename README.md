@@ -129,7 +129,7 @@ with CZ-5000 emulation accuracy still unverified.
 | --- | --- |
 | Using it | [First session](docs/GETTING_STARTED.md) · [Keyboard shortcuts](docs/KEYBOARD_SHORTCUTS.md) · [Project and export reference](docs/REFERENCE.md) · [Meters, spectrum and EQ](docs/REFERENCE.md#meters-spectrum-and-eq) · [Probes](docs/PROBES.md) |
 | Instruments | [ESQ-1 hybrid](docs/ESQ1.md) · [OPM FM](docs/FM4_OPM.md) · [OPZ FM](docs/FM4_OPZ.md) · [CZ](docs/CZ_8STAGE.md) · [CZ-5000 extension](docs/CZ5000.md) · [K2000 VAST](docs/K2000_VAST.md) · [Droid](docs/DROID_PORTS.md) · [Jungle sampler](docs/JUNGLE_SAMPLER.md) |
-| Patch Studio | [Graph and modules](docs/MODULAR_PATCH_STUDIO.md) · [Pickup looper](docs/PICKUP_LOOPER.md) · [Control lanes](docs/control-lanes.md) · [Named score controls](docs/score-controls.md) · [Performance morph](docs/PERFORMANCE_MORPH.md) |
+| Patch Studio | [Graph and modules](docs/MODULAR_PATCH_STUDIO.md) · [Disorder Resonator](docs/DISORDER_RESONATOR.md) · [Pickup looper](docs/PICKUP_LOOPER.md) · [Control lanes](docs/control-lanes.md) · [Named score controls](docs/score-controls.md) · [Performance morph](docs/PERFORMANCE_MORPH.md) |
 | Visuals | [Composition clock](docs/visual-composition.md) · [Audio-reactive shaders](docs/AUDIO_SHADER_ANALYSIS.md) · [Custom WGSL](docs/REFERENCE.md#custom-wgsl-shaders--soundlink-udp) |
 | Integration | [MIDI](docs/MIDI_OUTPUT.md) · [SoundLink UDP](docs/SOUNDLINK_UDP_V1.md) · [ByteBus LAN](docs/BYTEBUS_LAN.md) · [ByteBus Studio](docs/BYTEBUS_STUDIO.md) · [Heavy export](docs/HEAVY_PARITY.md) |
 | Development | [Project authoring](docs/WRITING_PROJECTS.md) · [UI specification](docs/UI_SPEC.md) · [Roadmap](ROADMAP.md) · [Contributing rules](AGENTS.md) |

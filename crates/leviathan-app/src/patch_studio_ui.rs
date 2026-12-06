@@ -39,6 +39,7 @@ use crate::swarm_ui::{
     draw_aquifer_swarm_editor, paint_mini_swarm_oled, StoredAquiferSwarm,
 };
 use crate::perc_ui::{draw_beater_editor, draw_membrane_editor, StoredBeater, StoredMembrane};
+use crate::disorder_ui::StoredDisorder;
 use crate::editing_history::{self, Action as HistoryAction, History, Scope as HistoryScope};
 
 pub(crate) fn delay_capacity_message() -> String {
@@ -714,6 +715,12 @@ pub enum StoredModule {
         base_hz: f32,
         params: StoredMembrane,
     },
+    DisorderResonator {
+        #[serde(default = "crate::disorder_ui::default_base_hz")]
+        base_hz: f32,
+        #[serde(default)]
+        params: StoredDisorder,
+    },
     BeaterImpulse {
         base_hz: f32,
         params: StoredBeater,
@@ -1184,6 +1191,10 @@ impl From<PatchModule> for StoredModule {
                 base_hz,
                 params: params.into(),
             },
+            PatchModule::DisorderResonator { base_hz, params } => Self::DisorderResonator {
+                base_hz,
+                params: params.into(),
+            },
             PatchModule::BeaterImpulse { base_hz, params } => Self::BeaterImpulse {
                 base_hz,
                 params: params.into(),
@@ -1628,6 +1639,10 @@ impl From<StoredModule> for PatchModule {
             // Preserve stored values so validation rejects malformed patches
             // instead of silently changing their sound during conversion.
             StoredModule::BesselMembrane { base_hz, params } => Self::BesselMembrane {
+                base_hz,
+                params: params.into(),
+            },
+            StoredModule::DisorderResonator { base_hz, params } => Self::DisorderResonator {
                 base_hz,
                 params: params.into(),
             },
@@ -2303,6 +2318,8 @@ impl PatchStudioUi {
                     format!("Maximum of {} CZ-5000 modules per patch, including bypassed modules.", leviathan_dsp::patchbay::MAX_CZ5000_SLOTS),
                 (Some(GraphError::ProcessorCapacity), PatchModule::Mn3209Chorus { .. }) =>
                     format!("Maximum of {} standalone MN3209 chorus modules per patch, including bypassed modules.", leviathan_dsp::patchbay::MAX_CHORUS_SLOTS),
+                (Some(GraphError::ProcessorCapacity), PatchModule::DisorderResonator { .. }) =>
+                    format!("Maximum of {} Disorder Resonator modules per patch, including bypassed modules.", leviathan_dsp::patchbay::MAX_DISORDER_SLOTS),
                 _ => format!("Module rejected: {:?}", self.graph.compile_error),
             };
             self.graph.node_count -= 1;
@@ -2858,6 +2875,13 @@ impl PatchStudioUi {
             });
 
             ui.menu_button("+ Synths & Capture", |ui| {
+                if ui.button("Disorder Resonator · 32-site body").clicked() {
+                    actions.graph_changed |= self.add_module(PatchModule::DisorderResonator {
+                        base_hz: crate::disorder_ui::default_base_hz(),
+                        params: Default::default(),
+                    });
+                    ui.close_menu();
+                }
                 if ui.button("CZ-5000 · twin uPD933").clicked() {
                     actions.graph_changed |= self.add_module(PatchModule::Cz5000 {
                         tone_a: Default::default(), tone_b: Default::default(), perf: Default::default(),
@@ -3016,6 +3040,13 @@ impl PatchStudioUi {
 
             ui.separator();
             ui.menu_button("Starter Patches", |ui| {
+                if ui.button("Disorder Resonator · tracker strikes").clicked() {
+                    if !self.load_preset(PatchGraph::preset_disorder_resonator(), 1) { ui.close_menu(); return; }
+                    self.pending_wire = None;
+                    self.canvas_action = CanvasAction::Fit;
+                    actions.graph_changed = true;
+                    ui.close_menu();
+                }
                 if ui
                     .button("1 · OTIS × Séance Spectral Byte Feedback")
                     .clicked()
@@ -3908,6 +3939,14 @@ impl PatchStudioUi {
                     crate::ui_style::TEXT_PRIMARY,
                 );
             }
+            PatchModule::DisorderResonator { base_hz, params } => {
+                painter.text(
+                    egui::pos2(rect.left() + 7.0, rect.center().y),
+                    egui::Align2::LEFT_CENTER,
+                    format!("{} · {:.0} Hz · D {:.0}%", params.topology.name(), base_hz, params.disorder * 100.0),
+                    egui::FontId::monospace(9.0), crate::ui_style::ACCENT_CYAN,
+                );
+            }
             PatchModule::BeaterImpulse { base_hz, params } => {
                 // Miniature transient exponential decay sparkline + tau readout
                 let x0 = rect.left() + 5.0;
@@ -4607,6 +4646,10 @@ impl PatchStudioUi {
             PatchModule::BesselMembrane { .. } => {
                 ui.small("Center pickup is left; rim pickup is right. Separate pickup outputs are mono on both channels. Excite In uses (L+R)/2 as a mono force.");
                 ui.small("Modal approximation; acoustic and hardware parity have not been established. Up to four membrane modules, including bypassed modules.");
+            }
+            PatchModule::DisorderResonator { .. } => {
+                ui.small("A seeded 32-site resonant body. Strike starts a new excitation while retaining the existing tail. Up to two bodies per patch.");
+                ui.small("Strength is 0–10 V; unpatched strength is full. Coupling, Disorder and position CV add V/10. Reset clears the body; editing controls does not strike it.");
             }
             PatchModule::BeaterImpulse { .. } => {
                 ui.small("Drum Out and Click Spike are mono on both channels. Vel / Idx controls both strike velocity and algebra index.");
@@ -5495,6 +5538,11 @@ impl PatchStudioUi {
                     changed = true;
                 }
             }
+            PatchModule::DisorderResonator { base_hz, params } => {
+                let energy = telemetry.disorder_snapshots.iter().flatten()
+                    .find(|snapshot| snapshot.node_id == def.id).map(|snapshot| &snapshot.energy);
+                changed |= crate::disorder_ui::editor(ui, base_hz, params, energy);
+            }
             PatchModule::BeaterImpulse { base_hz, params } => {
                 changed |= Self::parameter_slider(ui, egui::Slider::new(base_hz, 24.0..=3200.0)
                     .logarithmic(true).clamping(egui::SliderClamping::Edits).text("Base Hz")).changed();
@@ -5820,6 +5868,56 @@ impl PatchStudioUi {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn disorder_project_preserves_controls_and_rejects_invalid_settings() {
+        use leviathan_dsp::disorder_resonator::{DisorderParams, Topology};
+        for topology in Topology::ALL {
+            let module = PatchModule::DisorderResonator {
+                base_hz: 329.627_56,
+                params: DisorderParams {
+                    topology, seed: u32::MAX, coupling: 0.125, disorder: 0.875,
+                    decay_s: 0.375, excite_position: 0.75, excite_width: 0.25,
+                    pickup_position: 0.625, pickup_spread: 0.5,
+                    input_gain: 1.75, strike_level: 0.375,
+                },
+            };
+            let mut studio = PatchStudioUi::default();
+            assert!(studio.add_module(module));
+            let settings = studio.snapshot();
+            assert!(settings.is_valid());
+            let json = serde_json::to_vec(&settings).unwrap();
+            let restored: PatchSettings = serde_json::from_slice(&json).unwrap();
+            assert_eq!(restored, settings);
+            assert_eq!(restored.to_graph().nodes[0].module, module);
+            for (field, value) in [("decay_s", -1.0), ("coupling", 1.01), ("pickup_spread", -0.01)] {
+                let mut invalid: serde_json::Value = serde_json::from_slice(&json).unwrap();
+                invalid["nodes"][0]["module"]["params"][field] = value.into();
+                assert!(!serde_json::from_value::<PatchSettings>(invalid).unwrap().is_valid());
+            }
+            let mut invalid: serde_json::Value = serde_json::from_slice(&json).unwrap();
+            invalid["nodes"][0]["module"]["base_hz"] = 0.into();
+            assert!(!serde_json::from_value::<PatchSettings>(invalid).unwrap().is_valid());
+        }
+        let stored: StoredModule = serde_json::from_str(r#"{"type":"disorder_resonator"}"#).unwrap();
+        assert_eq!(PatchModule::from(stored), PatchModule::DisorderResonator {
+            base_hz: crate::disorder_ui::default_base_hz(), params: DisorderParams::default(),
+        });
+    }
+
+    #[test]
+    fn disorder_capacity_rejection_preserves_playable_preset() {
+        let mut studio = PatchStudioUi::default();
+        assert!(studio.load_preset(PatchGraph::preset_disorder_resonator(), 1));
+        let module = studio.graph.nodes[0].module;
+        assert!(studio.add_module(module));
+        studio.graph.nodes[1].bypassed = true;
+        let before = studio.snapshot();
+        assert!(!studio.add_module(module));
+        assert_eq!(studio.snapshot().nodes, before.nodes);
+        assert_eq!(studio.snapshot().cables, before.cables);
+        assert!(studio.snapshot().is_valid());
+    }
 
     #[test]
     fn cz5000_nodes_round_trip_full_tones_all_modes_and_chorus() {
@@ -6783,6 +6881,96 @@ mod tests {
         }
         assert!(studio.graph.nodes[0].bypassed);
         assert!(studio.snapshot().nodes[0].bypassed);
+    }
+
+    #[test]
+    fn disorder_inspector_topology_click_persists_in_a_narrow_panel() {
+        use crate::disorder_ui::StoredTopology;
+        use leviathan_dsp::disorder_resonator::Topology;
+        use leviathan_dsp::patchbay::DisorderSnapshot;
+
+        fn frame(
+            ctx: &egui::Context,
+            studio: &mut PatchStudioUi,
+            telemetry: &PatchTelemetry,
+            events: Vec<egui::Event>,
+        ) -> (egui::FullOutput, StudioFrameActions) {
+            let mut actions = StudioFrameActions::default();
+            let output = ctx.run(egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO, egui::vec2(420.0, 1200.0),
+                )),
+                events,
+                ..Default::default()
+            }, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    studio.draw_bottom_inspector(ui, 120.0, telemetry, &mut actions);
+                });
+            });
+            (output, actions)
+        }
+
+        let ctx = egui::Context::default();
+        let mut studio = PatchStudioUi::default();
+        assert!(studio.load_preset(PatchGraph::preset_disorder_resonator(), 1));
+        let node_id = studio.selected_node.unwrap();
+        let PatchModule::DisorderResonator { base_hz, mut params } = studio.graph.nodes[0].module else {
+            panic!("the preset must select its resonator");
+        };
+        assert_eq!(params.topology, Topology::Grid);
+
+        // Deliberately put another body's telemetry first: the inspector must
+        // select the live energy by persistent node ID, not by pool position.
+        let mut energy = [0.0; 32];
+        energy[7] = 0.25;
+        energy[23] = 0.5;
+        let telemetry = PatchTelemetry {
+            disorder_snapshots: [
+                Some(DisorderSnapshot { node_id: node_id + 1, energy: [1.0; 32] }),
+                Some(DisorderSnapshot { node_id, energy }),
+            ],
+            ..Default::default()
+        };
+        let (first, actions) = frame(&ctx, &mut studio, &telemetry, Vec::new());
+        assert!(!actions.graph_changed, "drawing the inspector must not change the body");
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(420.0, 1200.0));
+        for label in [
+            "Grid 4x8", "Centre Hz", "Coupling", "Disorder",
+            "Pickup separation", "State energy 0.750000",
+        ] {
+            assert!(screen.contains_rect(label_rect(&first, label)),
+                "{label} must fit inside the 420-point inspector");
+        }
+
+        let combo = label_rect(&first, "Grid 4x8").center();
+        for pressed in [true, false] {
+            let (_, actions) = frame(&ctx, &mut studio, &telemetry, pointer(combo, pressed));
+            assert!(!actions.graph_changed, "opening the topology menu must not edit the graph");
+        }
+        // Allow the popup's measured layout to settle before locating its item.
+        let (menu, _) = frame(&ctx, &mut studio, &telemetry, Vec::new());
+        let ring = label_rect(&menu, "Ring").center();
+        frame(&ctx, &mut studio, &telemetry, pointer(ring, true));
+        let (_, actions) = frame(&ctx, &mut studio, &telemetry, pointer(ring, false));
+        assert!(actions.graph_changed, "clicking Ring must schedule the edited audio graph");
+        params.topology = Topology::Ring;
+        let expected = PatchModule::DisorderResonator { base_hz, params };
+        assert_eq!(studio.graph.nodes[0].module, expected,
+            "the topology interaction must preserve the other authored controls");
+
+        let saved: PatchSettings = serde_json::from_slice(
+            &serde_json::to_vec(&studio.snapshot()).unwrap(),
+        ).unwrap();
+        assert!(saved.is_valid());
+        let StoredModule::DisorderResonator { params, .. } = &saved.nodes[0].module else {
+            panic!("the edited body must persist as a Disorder node");
+        };
+        assert_eq!(params.topology, StoredTopology::Ring);
+        assert_eq!(saved.to_graph().nodes[0].module, expected);
+        let (selected, actions) = frame(&ctx, &mut studio, &telemetry, Vec::new());
+        assert!(!actions.graph_changed);
+        assert!(screen.contains_rect(label_rect(&selected, "Ring")));
+        assert!(find_label_rect(&selected, "Grid 4x8").is_none(), "the menu must close after selection");
     }
 
     #[test]
