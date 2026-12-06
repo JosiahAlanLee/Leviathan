@@ -223,7 +223,8 @@ impl ControlEditor {
         let edit = if response.double_clicked() && cell.op == ControlOp::Empty {
             catalog.choice(control.target).map(|choice| ControlCell {
                 op: if choice.scalar { ControlOp::Set } else if choice.can_trigger { ControlOp::Trigger } else { ControlOp::Reset },
-                value: choice.base.clamp(choice.min, choice.max), beats: 1.0,
+                value: choice.base.clamp(choice.min, choice.max),
+                ..Default::default()
             })
         } else { None };
         (response, edit)
