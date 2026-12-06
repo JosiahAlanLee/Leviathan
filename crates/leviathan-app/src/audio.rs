@@ -409,6 +409,9 @@ pub struct AudioTelemetry {
     pub shader: shader_bus::Status,
     pub patch: leviathan_dsp::patchbay::PatchTelemetry,
     pub effective_morph: f32,
+    /// Resolved audio-side settings, including score controls and the smoothed morph.
+    /// The visual scanner consumes these same settings on its next frame.
+    pub optical: OpticalParams,
     pub analysis: AudioAnalysis,
 }
 
@@ -1213,9 +1216,6 @@ impl RtAudioWorker {
         let (pair, capture) = self.synth.render_session_with_lan_word_and_morph(
             &render_cv, &samples, tap, &mut self.echo_storage, self.lan_word, morph_arg,
         );
-        if let Some(recorder) = self.recorder.as_mut().filter(|_| tap.is_some()) {
-            recorder.push(capture);
-        }
         let audition = self.audition.step(self.player.evaluator.config.sample_rate);
         if morph_arg.is_some() || !render_cv.controls.is_empty() {
             let eff_opt = leviathan_dsp::control::resolve_optical_params(
@@ -1231,6 +1231,19 @@ impl RtAudioWorker {
         let optical = self
             .optical_reader
             .next_sample(self.player.evaluator.config.sample_rate as f32);
+        if let Some(recorder) = self.recorder.as_mut().filter(|_| tap.is_some()) {
+            // Optical is part of the audible master. Monitor audition remains
+            // excluded, and lane/BEND/modular taps retain their original scope.
+            let capture = if tap == Some(leviathan_dsp::CaptureTap::Master)
+                && optical != (0.0, 0.0)
+            {
+                [(pair.0 + optical.0).clamp(-1.0, 1.0),
+                 (pair.1 + optical.1).clamp(-1.0, 1.0)]
+            } else {
+                capture
+            };
+            recorder.push(capture);
+        }
         let pair = if audition == [0.0; 2] && optical == (0.0, 0.0) {
             pair
         } else {
@@ -1292,6 +1305,7 @@ impl RtAudioWorker {
                 shader: self.shader.status(),
                 patch: self.patch_host.telemetry(),
                 effective_morph: self.last_effective_morph,
+                optical: self.optical_reader.params(),
                 analysis: self.latest_analysis,
             };
             // Carry the interval's peaks forward if the UI hasn't drained its ring yet.
@@ -4154,6 +4168,113 @@ mod tests {
             }
         }
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn optical_master_capture_matches_output_and_excludes_monitor_audition() {
+        use leviathan_dsp::CaptureTap;
+        use leviathan_dsp::optical_reader::OPTICAL_TABLE_LEN;
+
+        let run = |tap, monitor| {
+            let (tx, rx) = rtrb::RingBuffer::new(16);
+            let (tel_tx, _tel_rx) = rtrb::RingBuffer::new(8);
+            let (mut port, recorder) = Recorder::channel();
+            let mut audio = AudioControl::new(tx);
+            let mut worker = RtAudioWorker::new(Pattern::default(), 48_000.0, rx, tel_tx, None);
+            worker.recorder = Some(recorder);
+            audio.send(AudioCommand::SetBpm(120.0));
+            audio.send(AudioCommand::SetOpticalReader(OpticalParams {
+                enabled: true, gain: 0.55, scan_hz: 110.0, ..Default::default()
+            }));
+            let mut frame = OpticalWaveFrame::default();
+            for i in 0..OPTICAL_TABLE_LEN {
+                let phase = i as f32 / OPTICAL_TABLE_LEN as f32 * core::f32::consts::TAU;
+                frame.left[i] = phase.sin();
+                frame.right[i] = phase.cos() * 0.6;
+            }
+            audio.send_optical_frame(frame);
+            if monitor {
+                let take = Take::new(48_000, vec![[7000, -12000]; 24_001]).unwrap();
+                audio.send(AudioCommand::Audition(Arc::new(audition::Request {
+                    sample: audition::Sample::Take(take), range: 0..24_001, reverse: false,
+                })));
+            }
+            assert!(port.request(0, tap, 1, CaptureTiming::new(48_000, 120.0)));
+            audio.send(AudioCommand::ArmCapture);
+            audio.send(AudioCommand::SetPlaying { playing: true, request: 1 });
+            worker.drain_commands();
+            let mut output = Vec::with_capacity(24_000);
+            for _ in 0..24_000 {
+                let (left, right) = worker.next_stereo();
+                output.push([left, right]);
+            }
+            worker.next_stereo();
+            let capture = port.poll().expect("one beat finishes at the worker boundary");
+            assert!(matches!(capture.outcome, crate::capture::Outcome::Complete(48_000)));
+            assert_eq!(capture.frames.len(), output.len());
+            (capture.frames, output)
+        };
+        let (captured, audible) = run(CaptureTap::Master, false);
+        assert!(captured.iter().any(|frame| frame[0].unsigned_abs() > 4000));
+        assert!(captured.iter().any(|frame| frame[0] != frame[1]), "stereo is preserved");
+        for (actual, expected) in captured.iter().zip(&audible) {
+            assert_eq!(*actual, expected.map(|sample| (sample * 32768.0) as i16));
+        }
+        let (with_monitor, monitored) = run(CaptureTap::Master, true);
+        assert_eq!(captured, with_monitor, "monitor audition must not enter the take");
+        assert_ne!(audible, monitored, "the monitor really was audible");
+        for tap in [CaptureTap::Lane(0), CaptureTap::Bend, CaptureTap::PatchAux] {
+            let (other_tap, output) = run(tap, false);
+            assert_eq!(audible, output, "capture source must not change playback");
+            assert!(other_tap.iter().all(|frame| *frame == [0; 2]));
+        }
+    }
+
+    #[test]
+    fn optical_scanner_telemetry_carries_score_and_morph_values() {
+        use leviathan_core::control::{ControlCell, ControlOp, ControlTarget};
+        use leviathan_core::morph::MorphEntry;
+        use leviathan_dsp::control::{OPTICAL_SLIT_X, OPTICAL_SLIT_SPREAD, OPTICAL_THRESHOLD};
+
+        let (tx, rx) = rtrb::RingBuffer::new(16);
+        let (tel_tx, mut tel_rx) = rtrb::RingBuffer::new(16);
+        let mut audio = AudioControl::new(tx);
+        let mut pattern = Pattern::default();
+        let parameters = [OPTICAL_SLIT_X, OPTICAL_SLIT_SPREAD, OPTICAL_THRESHOLD];
+        for (lane, (&parameter, value)) in pattern.controls.lanes.iter_mut()
+            .zip(parameters.iter().zip([0.2, 0.12, 0.3]))
+        {
+            lane.enabled = true;
+            lane.target = ControlTarget::Optical { parameter };
+            lane.cells[0] = ControlCell { op: ControlOp::Set, value, ..Default::default() };
+        }
+        let mut worker = RtAudioWorker::new(pattern, 48_000.0, rx, tel_tx, None);
+        let base = OpticalParams { enabled: true, ..Default::default() };
+        audio.send(AudioCommand::SetOpticalReader(base));
+        audio.send(AudioCommand::PlayFromRow { pattern: 0, row: 0, request: 1 });
+        worker.drain_commands();
+        for _ in 0..256 { worker.next_stereo(); }
+        let mut telemetry = AudioTelemetry::default();
+        while let Ok(frame) = tel_rx.pop() { telemetry = frame; }
+        assert_eq!((telemetry.optical.slit_x, telemetry.optical.slit_spread, telemetry.optical.threshold),
+            (0.2, 0.12, 0.3));
+
+        let mut bank = MorphBank { active_a: 0, active_b: 1, ..Default::default() };
+        for (entry, (&parameter, value)) in bank.snapshots[0].entries.iter_mut()
+            .zip(parameters.iter().zip([0.75, 0.25, 0.85]))
+        {
+            *entry = MorphEntry { target: ControlTarget::Optical { parameter }, value, depth: 1.0 };
+        }
+        audio.send(AudioCommand::SetMorphBank(Arc::new(bank)));
+        worker.drain_commands();
+        for _ in 0..256 { worker.next_stereo(); }
+        while let Ok(frame) = tel_rx.pop() { telemetry = frame; }
+        for (actual, expected) in [telemetry.optical.slit_x, telemetry.optical.slit_spread, telemetry.optical.threshold]
+            .into_iter().zip([0.75, 0.25, 0.85])
+        {
+            assert!((actual - expected).abs() < 1e-6, "{actual} != {expected}");
+        }
+        assert_eq!(worker.optical_base_params, base, "automation must preserve saved settings");
     }
 
     #[test]

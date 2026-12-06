@@ -290,6 +290,7 @@ struct LeviathanApp {
     morph_ui: morph_ui::MorphUiState,
     control_lanes_ui: control_lanes_ui::ControlLanesUiState,
     effective_morph: f32,
+    effective_optical: project::OpticalReaderSettings,
     latest_analysis: leviathan_dsp::AudioAnalysis,
     latest_patch_tel: leviathan_dsp::patchbay::PatchTelemetry,
     capture_port: CapturePort,
@@ -466,6 +467,7 @@ impl LeviathanApp {
             morph_ui: morph_ui::MorphUiState::default(),
             control_lanes_ui: control_lanes_ui::ControlLanesUiState::default(),
             effective_morph: 0.0,
+            effective_optical: Default::default(),
             latest_analysis: leviathan_dsp::AudioAnalysis::default(),
             latest_patch_tel: Default::default(),
             capture_port,
@@ -1609,8 +1611,8 @@ impl LeviathanApp {
             }
             field.on_hover_text("The numbered probes show the bits of the last latched return.");
         }
-        if self.instruments.optical_reader.enabled {
-            let opt = self.instruments.optical_reader;
+        if self.effective_optical.enabled {
+            let opt = self.effective_optical;
             let painter = ui.painter_at(field_rect);
             if matches!(
                 opt.mode,
@@ -2084,6 +2086,7 @@ impl LeviathanApp {
         self.latest_shader = shader_bus::Status::default();
         self.latest_patch_tel = Default::default();
         self.effective_morph = self.instruments.performance_morph.live_morph;
+        self.effective_optical = self.instruments.optical_reader;
         self.latest_analysis = leviathan_dsp::AudioAnalysis::default();
         self.shader_recording = None;
         self.master_meters = MasterMeters::default();
@@ -2200,6 +2203,7 @@ impl eframe::App for LeviathanApp {
                 self.latest_shader = telemetry.shader;
                 self.latest_patch_tel = telemetry.patch;
                 self.effective_morph = telemetry.effective_morph;
+                self.effective_optical = telemetry.optical.into();
                 self.latest_analysis = telemetry.analysis;
                 self.echo_timing = telemetry.echo_timing;
                 self.kit_sounding = telemetry.kit_sounding;
@@ -2528,6 +2532,16 @@ impl eframe::App for LeviathanApp {
             &self.instruments.performance_morph.to_bank(),
             eff_morph,
         );
+        if self.offline_player.is_some() {
+            // Without an audio device the editor still previews the same score
+            // and morph resolution. Live playback uses the worker's telemetry.
+            self.effective_optical = leviathan_dsp::control::resolve_optical_params(
+                self.instruments.optical_reader.to_dsp_params(),
+                &visual_cv.controls,
+                Some(&self.instruments.performance_morph.to_bank()),
+                eff_morph,
+            ).into();
+        }
         self.viewport.set_audio_uniforms(
             leviathan_gpu::AudioUniforms::from_analysis(
                 self.latest_analysis.level,
@@ -2539,7 +2553,7 @@ impl eframe::App for LeviathanApp {
             ),
         );
         self.viewport
-            .set_optical_scan(self.instruments.optical_reader.scan_config());
+            .set_optical_scan(self.effective_optical.scan_config());
         let preview = if cfg!(target_os = "android") && option_env!("LEVIATHAN_ANDROID_BACKEND") == Some("glow") {
             None
         } else {
@@ -2649,6 +2663,7 @@ impl eframe::App for LeviathanApp {
             self.selected_pattern,
             !self.chain.as_slice().is_empty(),
             &self.instruments.shader_bus,
+            self.instruments.optical_reader.enabled,
         ) {
             let snapshot = self.project_snapshot();
             #[cfg(not(target_os = "android"))]
@@ -3640,6 +3655,95 @@ mod tests {
     fn offline_app(ctx: &egui::Context) -> LeviathanApp {
         let cc = eframe::CreationContext::_new_kittest(ctx.clone());
         LeviathanApp::with_audio(&cc, |_, _, _, _, _| Err("Offline test clock".to_string()))
+    }
+
+    #[test]
+    fn optical_scanner_and_guides_follow_audio_telemetry_without_changing_saved_knobs() {
+        let ctx = egui::Context::default();
+        let mut app = offline_app(&ctx);
+        app.offline_player = None;
+        app.deck = Deck::Scene;
+        app.instruments.optical_reader = project::OpticalReaderSettings {
+            enabled: true, mode: project::OpticalReaderMode::Hybrid,
+            slit_x: 0.2, slit_spread: 0.04, threshold: 0.2,
+            ..Default::default()
+        };
+        let base = app.instruments.optical_reader;
+        let effective = project::OpticalReaderSettings {
+            slit_x: 0.73, slit_spread: 0.2, threshold: 0.8, ..base
+        };
+        let (mut tel_tx, tel_rx) = rtrb::RingBuffer::new(8);
+        app.tel_rx = tel_rx;
+        let mut reference = FeedbackViewport::new_software();
+        reference.set_optical_scan(effective.scan_config());
+        let mut base_view = FeedbackViewport::new_software();
+        base_view.set_optical_scan(base.scan_config());
+        let reference_ctx = egui::Context::default();
+        let scope = leviathan_gpu::AudioScopeSnapshot::default();
+        let mut differs_from_base = false;
+        let mut guides_checked = false;
+        for step in 0..4 {
+            let now = step as f64 / 60.0;
+            let cv = CvFrame {
+                gate_v: [10.0, 10.0, 0.0, 10.0, 0.0, 0.0],
+                feedback_v: 7.5, z_v: 6.0, beat: now, ..Default::default()
+            };
+            assert!(tel_tx.push(audio::AudioTelemetry {
+                generation: app.project_generation, cv, optical: effective.to_dsp_params(),
+                ..Default::default()
+            }).is_ok());
+            let output = ctx.run(egui::RawInput {
+                time: Some(now),
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 840.0))),
+                ..Default::default()
+            }, |ctx| eframe::App::update(&mut app, ctx, &mut eframe::Frame::_new_kittest()));
+            reference.render_frame(&reference_ctx, now, &cv, &scope, None);
+            base_view.render_frame(&reference_ctx, now, &cv, &scope, None);
+            let actual = app.viewport.latest_optical_scan().expect("real scanner ran");
+            let expected = reference.latest_optical_scan().unwrap();
+            let unchanged = base_view.latest_optical_scan().unwrap();
+            assert_eq!(actual.left, expected.left);
+            assert_eq!(actual.right, expected.right);
+            assert_eq!(actual.contour_points, expected.contour_points);
+            differs_from_base |= actual.left != unchanged.left || actual.right != unchanged.right;
+            assert_eq!(app.instruments.optical_reader, base, "saved knob values remain authored values");
+            let color = egui::Color32::from_rgba_unmultiplied(240, 178, 72, 185);
+            let guides: Vec<_> = output.shapes.iter().filter_map(|shape| match &shape.shape {
+                egui::Shape::LineSegment { points, stroke } if stroke.color == color => Some(*points),
+                _ => None,
+            }).collect();
+            if guides.len() == 2 {
+                let field_width = (guides[0][1].y - guides[0][0].y) * 16.0 / 9.0;
+                assert!(((guides[1][0].x - guides[0][0].x).abs() - field_width * 0.4).abs() < 1.0);
+                guides_checked = true;
+            }
+        }
+        assert!(differs_from_base, "the telemetry must change the extracted optical waveform");
+        assert!(guides_checked, "both scanner guides use the effective separation");
+    }
+
+    #[test]
+    #[cfg(not(target_os = "android"))]
+    fn optical_cli_warns_on_validate_and_rejects_both_exports_without_output() {
+        let ctx = egui::Context::default();
+        let mut app = offline_app(&ctx);
+        app.instruments.optical_reader.enabled = true;
+        let root = std::env::temp_dir().join(format!("leviathan-optical-cli-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let project_path = root.join("live-optical.leviathan.json");
+        project::save(&project_path, app.project_snapshot()).unwrap();
+        let report = cli_parity::validate_project_file(&project_path).unwrap();
+        assert!(report.ok, "live optical remains valid for native playback");
+        assert!(report.warnings.iter().any(|warning| warning.code == "live_optical_export_unavailable"
+            && warning.message.contains("Keep capture")));
+        for (flag, output) in [("--render-wav", "must-not-create.wav"), ("--export-heavy", "must-not-create-heavy")] {
+            let destination = root.join(output);
+            let error = try_run_cli([flag.into(), project_path.to_string_lossy().into_owned(),
+                destination.to_string_lossy().into_owned()]).unwrap_err();
+            assert!(error.contains(export::LIVE_OPTICAL_EXPORT_MESSAGE), "{error}");
+            assert!(!destination.exists());
+        }
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

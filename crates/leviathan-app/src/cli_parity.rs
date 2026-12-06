@@ -258,6 +258,13 @@ pub fn build_catalog(section: Option<&str>) -> Result<Value, String> {
 
 pub fn collect_warnings(project: &Project) -> Vec<Diagnostic> {
     let mut warnings = Vec::new();
+    if project.instruments.optical_reader.enabled {
+        warnings.push(Diagnostic {
+            path: "instruments.optical_reader.enabled".into(),
+            code: "live_optical_export_unavailable",
+            message: crate::export::LIVE_OPTICAL_EXPORT_MESSAGE.into(),
+        });
+    }
     let channels = project.lane_mix.dsp_channels();
     let audible_mask = project.lane_mix.audible_mask();
 

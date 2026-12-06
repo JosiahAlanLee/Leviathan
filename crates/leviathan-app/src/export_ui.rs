@@ -95,6 +95,7 @@ impl ExportUi {
         selected: usize,
         has_chain: bool,
         shader: &shader_bus::Patch,
+        optical_enabled: bool,
     ) -> Option<ExportRequest> {
         if !self.dialog {
             return None;
@@ -106,6 +107,9 @@ impl ExportUi {
         }
         let modal = egui::Modal::new(egui::Id::new("wav_export")).show(ctx, |ui| {
             ui.heading("Export WAV");
+            if optical_enabled {
+                ui.colored_label(ui.visuals().error_fg_color, crate::export::LIVE_OPTICAL_EXPORT_MESSAGE);
+            }
             egui::Grid::new("wav_export_settings")
                 .num_columns(2)
                 .show(ui, |ui| {
@@ -216,6 +220,7 @@ impl ExportUi {
                 (true, false, "Render and choose location")
             };
             ui.horizontal(|ui| {
+                let valid = valid && !optical_enabled;
                 let confirmed = ui.add_enabled(valid, egui::Button::new(export_label)).clicked()
                     || (valid && enter);
                 (confirmed, ui.button("Cancel").clicked())
@@ -257,6 +262,10 @@ impl ExportUi {
         root: Option<PathBuf>,
     ) {
         self.result = None;
+        if project.instruments.optical_reader.enabled {
+            self.result = Some(Err(crate::export::LIVE_OPTICAL_EXPORT_MESSAGE.into()));
+            return;
+        }
         let stage = root.ok_or_else(|| std::io::Error::other("Private export storage unavailable"))
             .and_then(|root| crate::export::MobileStage::new(&root, request.settings.uses_folder()));
         match stage {
@@ -341,6 +350,30 @@ mod tests {
     }
 
     #[test]
+    fn optical_export_dialog_explains_capture_and_rejects_enter() {
+        let ctx = egui::Context::default();
+        let mut dialog = ExportUi {
+            path: "must-not-export.wav".into(), dialog: true, focus_path: true,
+            ..Default::default()
+        };
+        let mut explained = false;
+        for events in [vec![], vec![Event::Key {
+            key: Key::Enter, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE,
+        }]] {
+            let mut request = None;
+            let output = ctx.run(RawInput { events, ..Default::default() }, |ctx| {
+                request = dialog.show_dialog(ctx, 0, false, &shader_bus::Patch::default(), true);
+            });
+            assert!(request.is_none());
+            assert!(dialog.dialog_open());
+            explained |= output.shapes.iter().any(|shape| matches!(&shape.shape,
+                egui::Shape::Text(text) if text.galley.text().contains("Live optical audio")
+                    && text.galley.text().contains("Keep capture")));
+        }
+        assert!(explained, "the modal explains why export is blocked and how to capture it");
+    }
+
+    #[test]
     fn export_dialog_submits_the_path_and_selected_options() {
         let shader = shader_bus::Patch {
             route: shader_bus::Route {
@@ -389,7 +422,7 @@ mod tests {
                 vec![enter],
             ] {
                 let _ = ctx.run(RawInput { events, ..Default::default() }, |ctx| {
-                    request = dialog.show_dialog(ctx, 2, true, take);
+                    request = dialog.show_dialog(ctx, 2, true, take, false);
                 });
             }
             let request = request.expect("Enter in the path field submits the export");

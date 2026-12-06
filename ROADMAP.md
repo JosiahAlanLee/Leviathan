@@ -6,6 +6,8 @@ The [UI specification](docs/UI_SPEC.md) records the desktop workflow pass and th
 
 ## Native Workflow Review Remedies
 
+- **Optical capture and controls** — implemented in [`e40c8e7`](https://github.com/JosiahAlanLee/Leviathan/commit/e40c8e706b2cad8dc9a6551c2577a577c658df4d) on `fix/optical-capture-control`: Master capture includes optical audio without monitor audition; scanner and guides follow audio-resolved score/morph parameters; offline exports reject unsupported live optical with a capture workflow. No new shortcuts or `AudioCommand` variants. [Behavior and focused regression results](docs/OPTICAL_REVIEW_FIXES.md).
+
 - **Session editing safety** — implemented in [`b1b55f7`](https://github.com/JosiahAlanLee/Leviathan/commit/b1b55f709731b0256106a27a306ddf832bc99936) on `fix/session-editing-safety` for review: Unicode-safe morph snapshot names, shared validation before saving and after loading, Control Lanes gesture undo in the pattern history, and visual-roll snapshot unit conversion. Existing undo/redo shortcuts apply; no new `AudioCommand` variants. [Behavior and focused regressions](docs/SESSION_SAFETY_REVIEW_FIXES.md).
 
 - **Implemented** in [`2e5f332`](https://github.com/JosiahAlanLee/Leviathan/commit/2e5f332f8103fd65de4e2ac3cd620ef5130394fd): tracker keyboard ownership, native block clipboard, editing bounded by active Rows, and an optional WAV end fade. Tab/arrows and Ctrl/Cmd+C/X/V retain their documented actions; no new `AudioCommand` variants. See the [native regression checks and local gate results](docs/GUI_WORKFLOW_VERIFICATION.md).
