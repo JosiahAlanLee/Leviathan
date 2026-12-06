@@ -1,8 +1,7 @@
 //! Render the production Pd processing graphs through hvcc's generated C++ and
 //! compare them with the native processors using exactly the same input PCM.
 //! These are static-parameter, 48 kHz scalar-runtime comparisons of EQ, Drive,
-//! BEND and echo. They do not establish parity for exported voice models or
-//! game-driven score changes.
+//! BEND and echo, plus authored-note comparisons for the classic Droid lanes.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -383,9 +382,20 @@ fn render(
     }
     let pd = artifacts.path.join("processing.pd");
     fs::write(&pd, patch.finish()).expect("write production processing patch");
+    render_patch(toolchain, artifacts, namespace, &pd, input, output_channels)
+}
+
+fn render_patch(
+    toolchain: &Toolchain,
+    artifacts: &Artifacts,
+    namespace: &str,
+    pd: &Path,
+    input: &[[f32; 2]],
+    output_channels: usize,
+) -> Vec<f32> {
     let generated = artifacts.path.join("heavy");
-    invoke_hvcc(&toolchain.hvcc, &pd, namespace, &generated)
-        .expect("compile processing Pd with hvcc");
+    invoke_hvcc(&toolchain.hvcc, pd, namespace, &generated)
+        .expect("compile parity Pd with hvcc");
 
     let c_dir = generated.join("c");
     let harness = artifacts.path.join("render.cpp");
@@ -410,6 +420,7 @@ fn render(
             "-std=c++17",
             "-O2",
             "-ffp-contract=off",
+            "-fno-fast-math",
             "-DHV_SIMD_NONE=1",
             "-I",
         ])
@@ -514,7 +525,8 @@ int main(int argc, char** argv) {{
 
 fn compare_case(
     artifacts: &Artifacts,
-    case: &Case,
+    name: &str,
+    require_exact: bool,
     expected: &[[f32; 2]],
     actual: &[[f32; 2]],
 ) -> bool {
@@ -528,8 +540,7 @@ fn compare_case(
         for channel in 0..2 {
             assert!(
                 native[channel].is_finite() && heavy[channel].is_finite(),
-                "{} frame {frame}: nonfinite PCM",
-                case.name
+                "{name} frame {frame}: nonfinite PCM"
             );
             exact &= native[channel].to_bits() == heavy[channel].to_bits();
             let error = f64::from(heavy[channel]) - f64::from(native[channel]);
@@ -542,21 +553,21 @@ fn compare_case(
         }
     }
     let relative_rms = (error_power / reference_power.max(1e-24)).sqrt();
-    eprintln!("Heavy PCM {}: max_abs={max_error:.8e}, relative_rms={relative_rms:.8e}, worst_frame={worst_frame}, bit_exact={exact}", case.name);
+    eprintln!("Heavy PCM {name}: max_abs={max_error:.8e}, relative_rms={relative_rms:.8e}, worst_frame={worst_frame}, bit_exact={exact}");
     // These bounds permit float evaluation-order differences, not a changed
     // transfer function, missing oversampling, added delay, or altered gain.
-    let passed = if case.exact {
+    let passed = if require_exact {
         exact
     } else {
         max_error <= 2e-4 && relative_rms <= 1e-4
     };
     if !passed {
         write_pcm(
-            &artifacts.path.join(format!("{}-native.f32", case.name)),
+            &artifacts.path.join(format!("{name}-native.f32")),
             expected,
         );
         write_pcm(
-            &artifacts.path.join(format!("{}-heavy.f32", case.name)),
+            &artifacts.path.join(format!("{name}-heavy.f32")),
             actual,
         );
     }
@@ -590,7 +601,7 @@ fn run_cases_with_input(toolchain: &Toolchain, label: &str, cases: &[Case], inpu
                 "Space trim fixture must exercise tank clipping before 2x trim, got {peak}"
             );
         }
-        if !compare_case(&artifacts, case, &native, &actual) {
+        if !compare_case(&artifacts, &case.name, case.exact, &native, &actual) {
             failed.push(case.name.as_str());
         }
     }
@@ -1093,4 +1104,138 @@ fn heavy_generated_cpp_rejects_unsupported_execution_flags() {
             "{label} must fail with its execution-contract diagnostic: {stderr}"
         );
     }
+}
+
+#[test]
+fn heavy_droid_stage1_pcm_matches_native_authored_notes() {
+    use leviathan_core::{EngineConfig, LaunchTarget, NoteCell, Pattern, PlaybackRate, SongPlayer, NUM_LANES};
+    use leviathan_dsp::{LaneChannel, LanePatch, MachineKind};
+    use std::sync::atomic::AtomicU32;
+
+    let Some(toolchain) = Toolchain::available() else {
+        return;
+    };
+    let machines = [
+        MachineKind::DroidFoldedPhase,
+        MachineKind::DroidFm,
+        MachineKind::DroidInharmonic,
+        MachineKind::DroidPhaseFeedback,
+    ];
+    let target = LaunchTarget::Pattern(0);
+    let mut project = super::tests::sample_project();
+    project.bpm = 120.0;
+    project.instruments.heavy_calibration = true;
+    project.instruments.note_gates.enabled = true;
+    project.patterns = vec![Pattern {
+        length: 12,
+        rate: PlaybackRate::OneX,
+        ..Pattern::default()
+    }];
+    let sequences = [
+        (
+            "low-high",
+            [12, 127, 57],
+            [
+                [0.14, 0.22, 0.06, 0.11, 0.18, 0.12, 0.35, 0.61],
+                [0.89, 0.83, 0.31, 0.41, 0.92, 0.81, 0.93, 0.78],
+                [0.29, 0.43, 0.13, 0.04, 0.53, 0.25, 0.46, 0.53],
+            ],
+        ),
+        (
+            "high-low",
+            [127, 0, 84],
+            [
+                [0.85, 0.91, 0.15, 0.35, 0.87, 0.77, 0.83, 0.91],
+                [0.08, 0.09, 0.25, 0.29, 0.21, 0.06, 0.19, 0.43],
+                [0.63, 0.57, 0.04, 0.06, 0.73, 0.65, 0.62, 0.72],
+            ],
+        ),
+    ];
+    let names: [_; NUM_LANES] = std::array::from_fn(|lane| {
+        let machine = machines[lane % machines.len()];
+        let (label, notes, params) = sequences[lane / machines.len()];
+        project.lane_patches[lane] = LanePatch::for_machine(machine);
+        // Full gate on the first row makes the next row steal a sounding
+        // note. The last two gates fall before the end of their row.
+        for (index, row) in [0, 1, 3].into_iter().enumerate() {
+            let mut cell = NoteCell {
+                active: true,
+                midi: notes[index],
+                velocity: [113, 71, 97][index],
+                gate_fraction: [1.0, 0.61, 0.38][index],
+                ..NoteCell::default()
+            };
+            cell.lock.mask = 0xff;
+            cell.lock.values = params[index];
+            project.patterns[0].lanes[lane][row] = cell;
+        }
+        format!("{}-{label}", machine.slug())
+    });
+
+    let timeline = super::extract_timeline(&project, false, target, &AtomicU32::new(0));
+    let artifacts = Artifacts::new("droid-stage1");
+    let mut patch = PdPatch::new(1000, 500);
+    let load = patch.obj(20, 20, "loadbang");
+    let metro = patch.obj(20, 50, &format!("metro {:.6}", timeline.tick_ms));
+    let tick = patch.obj(20, 80, "f 0");
+    let advance = patch.obj(80, 80, "+ 1");
+    let send = patch.obj(20, 110, "s nr_tick");
+    patch.connect(load, 0, metro, 0);
+    patch.connect(metro, 0, tick, 0);
+    patch.connect(tick, 0, advance, 0);
+    patch.connect(advance, 0, tick, 1);
+    patch.connect(tick, 0, send, 0);
+    let dac = patch.obj(240, 170, "dac~ 1 2 3 4 5 6 7 8");
+    let adc = patch.obj(240, 20, "adc~ 1 2");
+    let kit = super::kit_slot_profiles(&project);
+    for lane in 0..NUM_LANES {
+        let stem = super::lane_patch_name(lane, project.lane_patches[lane].machine);
+        let (pd, _) = super::build_lane_abstraction(
+            &project, lane, &timeline.lanes[lane], &kit, &[0.0; 4],
+        );
+        fs::write(artifacts.path.join(format!("{stem}.pd")), pd).unwrap();
+        let voice = patch.obj(160 + 100 * lane as i32, 70, &stem);
+        // The test input is silence. Keep both input ports live for the PCM
+        // harness, and compare the dry lane at unity gain before native pan.
+        let output = patch.obj(160 + 100 * lane as i32, 110, "+~");
+        patch.connect(voice, 0, output, 0);
+        patch.connect(adc, lane % 2, output, 1);
+        patch.connect(output, 0, dac, lane);
+    }
+    let pd = artifacts.path.join("droid.pd");
+    fs::write(&pd, patch.finish()).unwrap();
+    let frames = (timeline.loop_beats * 60.0 * f64::from(RATE) / project.bpm) as usize;
+    let heavy = render_patch(&toolchain, &artifacts, "nr_droid_parity", &pd, &vec![[0.0; 2]; frames], NUM_LANES);
+
+    let mut rack = crate::boxed_rack(RATE);
+    project.load_sample_bank(&mut rack.sample_bank);
+    rack.set_lane_patches(project.lane_patches);
+    rack.set_note_release_lanes(project.instruments.note_gates.release_lanes());
+    rack.set_lane_channels([LaneChannel { level: 1.0, pan: -1.0, delay_send: 0.0, fx_send: 0.0 }; NUM_LANES]);
+    rack.reset_voices();
+    let mut player = SongPlayer::new(EngineConfig {
+        bpm: project.bpm,
+        sample_rate: f64::from(RATE),
+        ..EngineConfig::default()
+    });
+    player.evaluator.set_retrigger_held_notes(true);
+    player.launch(target, project.patterns.len());
+    player.evaluator.playing = true;
+    let mut native: [Vec<[f32; 2]>; NUM_LANES] = std::array::from_fn(|_| Vec::with_capacity(frames));
+    let mut stems = [[0.0; 2]; NUM_LANES];
+    for _ in 0..frames {
+        let (cv, _) = player.step_sample(&project.patterns);
+        rack.render_stereo_with_stems(&cv, &mut stems);
+        for lane in 0..NUM_LANES {
+            native[lane].push([stems[lane][0] / 0.45; 2]);
+        }
+    }
+    let mut failed = Vec::new();
+    for (lane, name) in names.iter().enumerate() {
+        let actual: Vec<_> = heavy.chunks_exact(NUM_LANES).map(|frame| [frame[lane]; 2]).collect();
+        if !compare_case(&artifacts, name, false, &native[lane], &actual) {
+            failed.push(name);
+        }
+    }
+    assert!(failed.is_empty(), "Heavy Droid PCM exceeded parity limits for {failed:?}");
 }

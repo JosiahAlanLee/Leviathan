@@ -16,9 +16,10 @@ Step machine locks can switch between these voices and existing instruments.
 Project saving retains the machine slug, macro values and numeric step locks;
 WAV export uses the same rack implementation and names stems with the slug.
 
-Heavy/Pure Data export has no model of these four voices yet. Its preflight
-rejects Droid lane assignments or active machine locks in the exported patterns
-before writing a bundle, with native WAV/stem export as the alternative.
+Heavy/Pure Data export supports these four classic voices. Each playing Droid
+lane uses one machine and has release spillover off. The
+[Droid Heavy export guide](DROID_HEAVY_EXPORT.md) lists the verified render
+scope and host requirements.
 
 | Instrument | Badge / stable ID | Saved slug | P0 | P1 |
 | --- | --- | --- | --- | --- |

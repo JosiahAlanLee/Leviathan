@@ -2,7 +2,9 @@
 
 Heavy exports now implement the native mixer EQ, Drive, and floating-point BEND/Echo processing. The exporter emits Pure Data graphs and compiles them with hvcc; it does not substitute a rendered recording or require the Rust engine in the game host.
 
-The verified target is **static authored parameters, 48 kHz, scalar Heavy processing, and ESP off**. This is processing parity for matching input audio. The older Heavy voice models and gameplay mix still differ from native song playback.
+The verified target is **static authored parameters, 48 kHz, scalar Heavy processing, and ESP off**. This is processing parity for matching input audio. The four classic Droid
+lane voices also have a separate [PCM comparison and export scope](DROID_HEAVY_EXPORT.md).
+The older Heavy voice models and gameplay mix still differ from native song playback.
 
 ## Implemented processing
 
@@ -84,7 +86,7 @@ The existing complete-score compilation/render smoke test additionally exercises
 These are separate gaps, not covered by the processor comparisons:
 
 - **Voice models:** Heavy still has separate approximations and substitutions. FM Percussion currently maps to ElectroPerc; several other machines also use legacy models. The new native low cutoff behavior of SubBass/VarSampler is not reproduced by those older filter models.
-- **Unsupported native systems:** Droid voices, native OPM/OPZ FM, modeled percussion backends, Jungle extensions, live splice, enabled Patch Studio graphs, and named score-control programs retain their existing preflight exclusions. The new control LFO and ANS/Patch Studio controls therefore are not exported by this work.
+- **Unsupported native systems:** Droid Stage 2 and 3 voices, ESQ-1 Hybrid, native OPM/OPZ FM, modeled percussion backends, Jungle extensions, live splice, enabled Patch Studio graphs, and named score-control programs retain their existing preflight exclusions. The new control LFO and ANS/Patch Studio controls therefore are not exported by this work.
 - **ESP:** chip-rate conversion, fixed-point node/coefficient/memory behavior, and the optional 64K limit are not implemented in the new graph. The manifest identifies an enabled ESP configuration as outside the verified scope.
 - **ByteBus Echo timing:** the exporter still uses nominal sixteenth-note timing. It does not reproduce native clock acquisition, measured swing/rate changes, or the 50 ms delay-time glide. The PCM comparisons exercise fixed delay times and Free-mode returns; Transport exports calculate a static delay from the authored BPM and ratio.
 - **Other processing:** lane inserts and the legacy shared delay/voice/gameplay paths still need their own ports and rendered comparisons.
