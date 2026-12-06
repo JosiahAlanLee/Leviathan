@@ -570,6 +570,7 @@ impl PatchModule {
                     && range(params.attack, 0.001, 0.301)
                     && range(params.release, 0.005, 2.005)
                     && unit(params.level)
+                    && usize::from(params.memory_bank) < crate::droid_memory_bank::BANKS
             }
             PickupLooper { feedback, beats, gain } => {
                 unit(feedback) && range(beats, 1.0, 16.0) && range(gain, 0.0, 2.0)
@@ -2177,6 +2178,7 @@ mod tests {
             crate::droid_graph::Params { attack: 0.0, ..params },
             crate::droid_graph::Params { release: 3.0, ..params },
             crate::droid_graph::Params { level: f32::INFINITY, ..params },
+            crate::droid_graph::Params { memory_bank: 8, ..params },
         ] {
             assert!(!PatchModule::DroidGraph { params: invalid }.valid_parameters());
         }

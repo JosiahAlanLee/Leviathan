@@ -2,6 +2,11 @@
 //! through the same `SongPlayer` + `SynthRack` path as the app's WAV export.
 //!
 //! `cargo run --release -p leviathan-dsp --example voice_demos -- <out-dir> [track]`
+//!
+//! The two Droid memory sources use an explicitly prefilled, held bank: a
+//! two-second synthetic 220–880 Hz sine sweep from the main sine helper,
+//! passed through Droid's normal capture DC removal/tanh. It is demonstration
+//! material, not shipped sample content or an automatic live input route.
 
 mod lab;
 
@@ -11,6 +16,9 @@ use lab::*;
 use leviathan_core::{Pattern, NUM_LANES};
 use leviathan_dsp::{BenderParams, LanePatch, MachineKind, DEFAULT_LANE_CHANNELS, DEFAULT_LANE_PATCHES, MACHINE_COUNT};
 use MachineKind::*;
+use leviathan_dsp::droid_imprint::ImprintAnalyzer;
+use leviathan_dsp::droid_memory::{capacity_for_rate, AudioMemory, CaptureMode, MemoryView};
+use leviathan_dsp::droid_memory_bank::Host as DroidMemoryHost;
 
 const SNARE: f32 = 0.10;
 const CLAP: f32 = 0.37;
@@ -50,7 +58,8 @@ fn trim(machine: MachineKind) -> f32 {
         // This is an authored balance, not a claimed RMS measurement or a
         // change to the instrument's normal lane level.
         DroidFoldedPhase | DroidFm | DroidInharmonic | DroidPhaseFeedback
-        | DroidResonator | DroidCoupledPhase | DroidNeural | DroidRecurrent => return 0.125,
+        | DroidResonator | DroidCoupledPhase | DroidNeural | DroidRecurrent
+        | DroidGranular | DroidImprint => return 0.125,
     };
     10f32.powf((-29.0 - rms_db) / 20.0)
 }
@@ -101,7 +110,8 @@ struct Track {
 }
 
 // ---------------------------------------------------------------------------
-// 0. VOICE TOUR: every machine alone, default patch then a two-macro sweep.
+// 0. VOICE TOUR: the first 32 machines, default patch then a two-macro sweep.
+//    The 64-entry chain is full; the memory-source continuation is track 7.
 // ---------------------------------------------------------------------------
 
 fn tour(e: usize) -> (Pattern, Scene) {
@@ -140,6 +150,8 @@ fn tour(e: usize) -> (Pattern, Scene) {
         DroidCoupledPhase => (0, 2), // Phase interaction against secondary ratio.
         DroidNeural => (0, 1), // Two inputs to the factory spectral decoder.
         DroidRecurrent => (2, 7), // Latent control against recurrent depth.
+        DroidGranular => (0, 1), // Memory lookback against grain length.
+        DroidImprint => (0, 1), // Analysis-window lookback against harmonic tilt.
     };
     let drum = matches!(machine, KickDrum | ElectroPerc | NoiseWash | AnalogDrum | FmPercussion);
     let mut p = empty();
@@ -841,16 +853,60 @@ fn tour_setup(song: &mut Song) {
     song.kit = Some(synth_kit(2));
 }
 
+/// Isolate the new memory voices without rerendering the long full tour.
+fn memory_tour(entry: usize) -> (Pattern, Scene) {
+    tour(2 * DroidGranular as usize + entry)
+}
+
+/// Only bank 1 is populated, before rendering. Capture remains held so the
+/// input stays identical in default and swept passages of both instruments.
+struct DemoMemory {
+    state: AudioMemory,
+    pcm: Box<[f32]>,
+    analyzer: ImprintAnalyzer,
+}
+
+impl DemoMemory {
+    fn new() -> Self {
+        let capacity = capacity_for_rate(RATE as f32);
+        let mut state = AudioMemory::new(capacity);
+        let mut pcm = vec![0.0; capacity].into_boxed_slice();
+        let dc = 1.0 - (-core::f32::consts::TAU * 12.0 / RATE as f32).exp();
+        let mut phase = 0.0;
+        for frame in 0..capacity {
+            let hz = 220.0 + 660.0 * frame as f32 / (capacity - 1) as f32;
+            phase = leviathan_dsp::wrap_turns(phase + hz / RATE as f32);
+            let input = 0.35 * leviathan_dsp::fast_sin_turns(phase);
+            state.capture(&mut pcm, input, CaptureMode::Replace, 0.0, dc);
+        }
+        Self { state, pcm, analyzer: ImprintAnalyzer::new() }
+    }
+}
+
+impl DroidMemoryHost for DemoMemory {
+    fn with_bank(
+        &self,
+        bank: usize,
+        read: &mut dyn FnMut(MemoryView<'_>, &ImprintAnalyzer, u64) -> f32,
+    ) -> f32 {
+        let view = if bank == 0 { self.state.view(&self.pcm) } else { MemoryView::empty() };
+        read(view, &self.analyzer, 0)
+    }
+
+    fn capture_frame(&self, _lanes: &[[f32; 2]; NUM_LANES], _aux: [f32; 2]) {}
+}
+
 fn no_setup(_: &mut Song) {}
 
-const TRACKS: [Track; 7] = [
-    Track { file: "00-voice-tour", title: "Voice tour", bpm: 120.0, entries: 2 * MACHINE_COUNT, build: tour, setup: tour_setup },
+const TRACKS: [Track; 8] = [
+    Track { file: "00-voice-tour", title: "Voice tour", bpm: 120.0, entries: 2 * DroidGranular as usize, build: tour, setup: tour_setup },
     Track { file: "01-undertow", title: "Undertow", bpm: 132.0, entries: 48, build: undertow, setup: no_setup },
     Track { file: "02-phase-garden", title: "Phase Garden", bpm: 118.0, entries: 48, build: phase_garden, setup: no_setup },
     Track { file: "03-cold-tables", title: "Cold Tables", bpm: 92.0, entries: 36, build: cold_tables, setup: no_setup },
     Track { file: "04-byte-bus", title: "Byte Bus", bpm: 140.0, entries: 52, build: byte_bus, setup: no_setup },
     Track { file: "05-kit-machine", title: "Kit Machine", bpm: 124.0, entries: 24, build: kit_machine, setup: kit_machine_setup },
     Track { file: "06-long-notes", title: "Long Notes", bpm: 96.0, entries: 24, build: long_notes, setup: long_notes_setup },
+    Track { file: "07-droid-memory", title: "Droid memory sources", bpm: 120.0, entries: 2 * (MACHINE_COUNT - DroidGranular as usize), build: memory_tour, setup: no_setup },
 ];
 
 fn main() -> std::io::Result<()> {
@@ -868,7 +924,16 @@ fn main() -> std::io::Result<()> {
             let (pattern, scene) = (track.build)(e);
             song.play(pattern, scene, 1);
         }
-        let mut audio = render(&song, true);
+        let uses_memory = song.chain.iter().any(|(_, scene)| scene.patches.iter()
+            .any(|patch| matches!(patch.machine, DroidGranular | DroidImprint)));
+        let memory = uses_memory.then(DemoMemory::new);
+        if memory.is_some() {
+            println!("  Droid bank 1: held two-second synthetic 220–880 Hz sine sweep; input level 0.35 before capture; demo voice trim 0.125");
+        }
+        let mut audio = match memory.as_ref() {
+            Some(memory) => render_with_droid_memory(&song, true, Some(memory)),
+            None => render(&song, true),
+        };
         let top = peak(&audio.master);
         let hot = audio.master.iter().filter(|f| f[0].abs() >= 0.999 || f[1].abs() >= 0.999).count();
         let gain = 0.891 / top.max(1e-6);

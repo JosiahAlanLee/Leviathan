@@ -332,6 +332,8 @@ pub enum StoredDroidSource {
     CoupledPhase,
     Neural,
     Recurrent,
+    Granular,
+    Imprint,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -368,6 +370,8 @@ pub struct StoredDroidGraph {
     pub attack: f32,
     pub release: f32,
     pub level: f32,
+    pub memory_bank: u8,
+    pub reverse: bool,
 }
 
 impl Default for StoredDroidGraph {
@@ -384,6 +388,8 @@ impl From<droid_graph::Params> for StoredDroidGraph {
                 droid_graph::Source::CoupledPhase => StoredDroidSource::CoupledPhase,
                 droid_graph::Source::Neural => StoredDroidSource::Neural,
                 droid_graph::Source::Recurrent => StoredDroidSource::Recurrent,
+                droid_graph::Source::Granular => StoredDroidSource::Granular,
+                droid_graph::Source::Imprint => StoredDroidSource::Imprint,
             },
             xyzw: params.xyzw,
             shaper: match params.shaper {
@@ -403,6 +409,8 @@ impl From<droid_graph::Params> for StoredDroidGraph {
             attack: params.attack,
             release: params.release,
             level: params.level,
+            memory_bank: params.memory_bank,
+            reverse: params.reverse,
         }
     }
 }
@@ -415,6 +423,8 @@ impl From<StoredDroidGraph> for droid_graph::Params {
                 StoredDroidSource::CoupledPhase => droid_graph::Source::CoupledPhase,
                 StoredDroidSource::Neural => droid_graph::Source::Neural,
                 StoredDroidSource::Recurrent => droid_graph::Source::Recurrent,
+                StoredDroidSource::Granular => droid_graph::Source::Granular,
+                StoredDroidSource::Imprint => droid_graph::Source::Imprint,
             },
             xyzw: params.xyzw,
             shaper: match params.shaper {
@@ -434,6 +444,8 @@ impl From<StoredDroidGraph> for droid_graph::Params {
             attack: params.attack,
             release: params.release,
             level: params.level,
+            memory_bank: params.memory_bank,
+            reverse: params.reverse,
         }
     }
 }
@@ -5334,6 +5346,18 @@ impl PatchStudioUi {
                         "Recurrent input Z and the ring shaper's modulation ratio.",
                         "Recurrent input W and filter resonance.",
                     ],
+                    droid_graph::Source::Granular => [
+                        "Lookback: newest complete grain at zero, oldest at one. Also filter cutoff.",
+                        "Grain duration: 12–180 ms with a squared mapping, shortened to fit history. Also shaper drive.",
+                        "Grain pitch offset: -12 to +12 semitones around the played note (C4 is original speed); playback is bounded to 1/8–4×. Also ring-modulator ratio.",
+                        "Up to ±18% lookback jitter and two overlapping sine-squared grains; higher means more overlap. Also filter resonance.",
+                    ],
+                    droid_graph::Source::Imprint => [
+                        "Lookback: newest complete 128-sample analysis window at zero, oldest at one. Also filter cutoff.",
+                        "Eight-harmonic tilt: exponent -0.75 to +0.75. Also shaper drive.",
+                        "Imprint phase offset: -45 to +45 degrees. Also ring-modulator ratio.",
+                        "Spectrum persistence: each 256-sample ramp moves 100% to 10% toward the new analysis. Also filter resonance.",
+                    ],
                 };
                 for ((value, label), help) in params.xyzw.iter_mut().zip(["X", "Y", "Z", "W"]).zip(xyzw_help) {
                     changed |= Self::parameter_slider(ui, egui::Slider::new(value, 0.0..=1.0)
@@ -5347,6 +5371,19 @@ impl PatchStudioUi {
                 if params.source == droid_graph::Source::Recurrent {
                     changed |= Self::parameter_slider(ui, egui::Slider::new(&mut params.depth, 0.0..=1.0)
                         .clamping(egui::SliderClamping::Edits).text("Recurrent depth")).changed();
+                }
+                if matches!(params.source, droid_graph::Source::Granular | droid_graph::Source::Imprint) {
+                    egui::ComboBox::from_id_salt(("droid_read_bank", def.id))
+                        .selected_text(format!("Read bank {}", params.memory_bank + 1))
+                        .show_ui(ui, |ui| {
+                            for bank in 0..leviathan_dsp::droid_memory_bank::BANKS as u8 {
+                                changed |= ui.selectable_value(&mut params.memory_bank, bank, format!("Bank {}", bank + 1)).changed();
+                            }
+                        });
+                    if params.source == droid_graph::Source::Granular {
+                        changed |= ui.checkbox(&mut params.reverse, "Reverse grains").changed();
+                    }
+                    ui.small("Capture a source in Droid memory first. Empty banks are silent; live audio lasts for this session.");
                 }
                 changed |= Self::parameter_slider(ui, egui::Slider::new(&mut params.level, 0.0..=1.0)
                     .clamping(egui::SliderClamping::Edits).text("Level")).changed();
@@ -5499,6 +5536,8 @@ mod tests {
                         attack: 0.125,
                         release: 1.25,
                         level: 0.75,
+                        memory_bank: 5,
+                        reverse: true,
                     };
                     let mut graph = PatchGraph::default();
                     graph.node_count = 1;

@@ -1,0 +1,30 @@
+{
+  "source_commit": "455a9a300db925c5640ad34080f2a59b0a8a6970",
+  "source_hashes_sha256": {
+    "memory.hpp": "26e907503530b961d6680b9b9d1781a2dc6685170c315bbe01f14a1740ae4397",
+    "program.hpp": "e230df37e680065ac71c171d7ab5d5661f577c32c7febfb524df26b5ad2e49dd"
+  },
+  "compiler": "g++ (Debian 14.2.0-19) 14.2.0",
+  "flags": [
+    "-std=c++17",
+    "-O2",
+    "-ffp-contract=off",
+    "-Wall",
+    "-Wextra",
+    "-Werror"
+  ],
+  "fixture_sha256": "b1a89089aafb3ba371f15ff225c3811bb0109b41aea60fc215519cc7cc673c18",
+  "sample_rates": [
+    8000,
+    44100,
+    48000,
+    96000,
+    192000
+  ],
+  "memory_cases": 5,
+  "capture_events_each": 14,
+  "granular_cases": 30,
+  "granular_duration_seconds": 0.5,
+  "granular_checkpoint_rule": "first 128 samples, every 127th sample, bank/clear/control/reverse changes, final sample",
+  "observations": "Original AudioMemory capture/read/location and GranularVoice sample/public grain/PRNG state"
+}

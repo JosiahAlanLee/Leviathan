@@ -10,7 +10,10 @@
 //! `Instrument` provides the same split for a single Patch Studio node.
 
 use crate::droid_coupled::Lattice;
+use crate::droid_imprint::{ImprintAnalyzer, ImprintState};
 use crate::droid_math::{exp, exp2, sin_radians, tanh};
+use crate::droid_memory::{GranularVoice, MemoryView};
+use crate::droid_memory_bank::Host as MemoryHost;
 use crate::droid_spectrum::{decode, RecurrentState, SpectralState, INTERVAL};
 use crate::wrap_turns;
 use core::f32::consts::{FRAC_PI_2, PI, TAU};
@@ -21,17 +24,21 @@ pub enum Source {
     CoupledPhase,
     Neural,
     Recurrent,
+    Granular,
+    Imprint,
 }
 
 impl Source {
-    pub const ALL: [Self; 4] = [
+    pub const ALL: [Self; 6] = [
         Self::Resonator,
         Self::CoupledPhase,
         Self::Neural,
         Self::Recurrent,
+        Self::Granular,
+        Self::Imprint,
     ];
     pub const fn from_index(index: usize) -> Self {
-        Self::ALL[index % 4]
+        Self::ALL[index % 6]
     }
     pub const fn index(self) -> usize {
         self as usize
@@ -42,6 +49,8 @@ impl Source {
             Self::CoupledPhase => "Coupled phase",
             Self::Neural => "Neural spectrum",
             Self::Recurrent => "Recurrent spectrum",
+            Self::Granular => "Granular memory",
+            Self::Imprint => "Spectral imprint",
         }
     }
 }
@@ -110,6 +119,9 @@ pub struct Params {
     pub attack: f32,
     pub release: f32,
     pub level: f32,
+    /// Zero-based host bank. Empty or unavailable memory is silent.
+    pub memory_bank: u8,
+    pub reverse: bool,
 }
 
 impl Default for Params {
@@ -124,6 +136,8 @@ impl Default for Params {
             attack: 0.004,
             release: 0.085,
             level: 0.7,
+            memory_bank: 0,
+            reverse: false,
         }
     }
 }
@@ -138,6 +152,9 @@ impl Params {
             attack: finite(self.attack, 0.001, 0.301, default.attack),
             release: finite(self.release, 0.005, 2.005, default.release),
             level: finite(self.level, 0.0, 1.0, default.level),
+            memory_bank: self
+                .memory_bank
+                .min((crate::droid_memory_bank::BANKS - 1) as u8),
             ..self
         }
     }
@@ -164,6 +181,16 @@ impl Params {
             Source::Recurrent => {
                 out.neural_mix = p[6];
                 out.depth = p[7];
+            }
+            Source::Granular | Source::Imprint => {
+                out.memory_bank = (finite(p[6], 0.0, 1.0, 0.0)
+                    * (crate::droid_memory_bank::BANKS - 1) as f32
+                    + 0.5) as u8;
+                if source == Source::Granular {
+                    out.reverse = p[7] >= 0.5;
+                } else {
+                    out.release = 0.005 + 2.0 * p[7] * p[7];
+                }
             }
         }
         out.sanitized()
@@ -252,12 +279,65 @@ pub(crate) struct Part {
     k: f32,
     neural: SpectralState,
     recurrent: RecurrentState,
+    imprint: ImprintState,
+    memory_clear_epoch: Option<u64>,
+    note_age: u32,
+    granular_seed: u32,
+    memory_bank: u8,
+    reverse: bool,
 }
 
 impl Part {
+    /// The host's lane/node identity and note allocation replace Droid's
+    /// four-part MIDI allocator; the original hash and default seed remain.
+    pub(crate) fn note_on(&mut self, identity: u32) {
+        self.note_age = self.note_age.wrapping_add(1);
+        self.granular_seed = self.note_age.wrapping_mul(0x9e37_79b9)
+            ^ 65_u32.wrapping_mul(0x85eb_ca6b)
+            ^ identity.wrapping_add(1);
+    }
+
     pub(crate) fn advance(&mut self, params: Params, sample_rate: f32, sounding: bool) {
+        self.advance_memory(params, sample_rate, sounding, None);
+    }
+
+    pub(crate) fn advance_host(
+        &mut self,
+        params: Params,
+        sample_rate: f32,
+        sounding: bool,
+        memory: Option<&dyn MemoryHost>,
+    ) {
+        if let Some(host) = memory.filter(|_| params.source == Source::Imprint) {
+            let params = params.sanitized();
+            host.with_bank(
+                usize::from(params.memory_bank),
+                &mut |view, analyzer, epoch| {
+                    self.advance_memory(
+                        params,
+                        sample_rate,
+                        sounding,
+                        Some((view, analyzer, epoch)),
+                    );
+                    0.0
+                },
+            );
+        } else {
+            self.advance(params, sample_rate, sounding);
+        }
+    }
+
+    fn advance_memory(
+        &mut self,
+        params: Params,
+        sample_rate: f32,
+        sounding: bool,
+        memory: Option<(MemoryView<'_>, &ImprintAnalyzer, u64)>,
+    ) {
         let p = params.sanitized();
         let sr = rate(sample_rate);
+        self.memory_bank = p.memory_bank;
+        self.reverse = p.reverse;
         let rate_changed = sr != self.sample_rate;
         if rate_changed {
             self.sample_rate = sr;
@@ -309,6 +389,29 @@ impl Part {
         if self.neural.active {
             self.neural.advance();
         }
+        if let Some((_, _, epoch)) = memory {
+            if self.memory_clear_epoch != Some(epoch) {
+                self.imprint = ImprintState::default();
+                self.memory_clear_epoch = Some(epoch);
+            }
+        } else if p.source == Source::Imprint {
+            self.imprint = ImprintState::default();
+        }
+        if tick & 255 == 0 {
+            if let Some((view, analyzer, _)) =
+                memory.filter(|_| sounding && p.source == Source::Imprint)
+            {
+                self.imprint.target(
+                    analyzer.analyze(view, self.controls[0], self.controls[1]),
+                    usize::from(p.memory_bank),
+                    view.version(),
+                    self.controls[3],
+                );
+            } else {
+                self.imprint = ImprintState::default();
+            }
+        }
+        self.imprint.advance();
     }
 
     #[cfg(test)]
@@ -333,6 +436,7 @@ pub(crate) struct Voice {
     phase: f32,
     mod_phase: f32,
     lattice: Lattice,
+    granular: GranularVoice,
     graph: GraphState,
     envelope: f32,
     velocity: f32,
@@ -367,6 +471,71 @@ impl Voice {
         phase_mod: f32,
         amp_mod: f32,
     ) -> f32 {
+        self.step_memory(
+            part,
+            hz,
+            sample_rate,
+            gate,
+            trigger,
+            params,
+            phase_mod,
+            amp_mod,
+            MemoryView::empty(),
+        )
+    }
+
+    pub(crate) fn step_host(
+        &mut self,
+        part: &Part,
+        hz: f32,
+        sample_rate: f32,
+        gate: bool,
+        trigger: Option<f32>,
+        params: Params,
+        phase_mod: f32,
+        amp_mod: f32,
+        memory: Option<&dyn MemoryHost>,
+    ) -> f32 {
+        if let Some(host) = memory.filter(|_| params.source == Source::Granular) {
+            host.with_bank(usize::from(part.memory_bank), &mut |view, _, _| {
+                self.step_memory(
+                    part,
+                    hz,
+                    sample_rate,
+                    gate,
+                    trigger,
+                    params,
+                    phase_mod,
+                    amp_mod,
+                    view,
+                )
+            })
+        } else {
+            self.step(
+                part,
+                hz,
+                sample_rate,
+                gate,
+                trigger,
+                params,
+                phase_mod,
+                amp_mod,
+            )
+        }
+    }
+
+    fn step_memory(
+        &mut self,
+        part: &Part,
+        hz: f32,
+        sample_rate: f32,
+        gate: bool,
+        trigger: Option<f32>,
+        params: Params,
+        phase_mod: f32,
+        amp_mod: f32,
+        memory: MemoryView<'_>,
+    ) -> f32 {
         let p = params.sanitized();
         self.params = p;
         let sr = rate(sample_rate);
@@ -390,6 +559,8 @@ impl Voice {
             self.phase = 0.0;
             self.mod_phase = 0.0;
             self.lattice = Lattice::default();
+            self.granular = GranularVoice::default();
+            self.granular.seed(part.granular_seed);
             self.graph = GraphState::default();
             self.envelope = 0.0;
             self.velocity = velocity;
@@ -422,6 +593,17 @@ impl Voice {
             Source::Resonator => self.lattice.step(self.phase, inc, z, w, 0.35 + 0.65 * x),
             Source::CoupledPhase => self.lattice.oscillator(phase, inc, x, z, w),
             Source::Neural | Source::Recurrent => part.neural.sample(phase, inc),
+            Source::Granular => self.granular.sample(
+                memory,
+                usize::from(part.memory_bank),
+                sr,
+                finite(hz, 0.0, sr, 0.0) / 261.625_58,
+                [x, y, z, w],
+                part.reverse,
+            ),
+            Source::Imprint => part
+                .imprint
+                .sample(wrap_turns(phase + 0.25 * (z - 0.5)), inc),
         };
         let raw = self.graph.process(
             source,
@@ -468,12 +650,43 @@ impl Instrument {
         phase_mod: f32,
         amp_mod: f32,
     ) -> f32 {
-        self.part.advance(
+        self.step_host(
+            hz,
+            sample_rate,
+            gate,
+            trigger,
+            params,
+            phase_mod,
+            amp_mod,
+            None,
+            0,
+        )
+    }
+
+    /// The same source graph with access to host-owned rolling capture banks.
+    /// `identity` supplies a stable lane/node number for granular jitter seeds.
+    pub fn step_host(
+        &mut self,
+        hz: f32,
+        sample_rate: f32,
+        gate: bool,
+        trigger: Option<f32>,
+        params: Params,
+        phase_mod: f32,
+        amp_mod: f32,
+        memory: Option<&dyn MemoryHost>,
+        identity: u32,
+    ) -> f32 {
+        if trigger.is_some_and(|v| v.is_finite() && v > 0.0) {
+            self.part.note_on(identity);
+        }
+        self.part.advance_host(
             params,
             sample_rate,
             trigger.map_or(self.voice.active, |v| v.is_finite() && v > 0.0),
+            memory,
         );
-        self.voice.step(
+        self.voice.step_host(
             &self.part,
             hz,
             sample_rate,
@@ -482,6 +695,7 @@ impl Instrument {
             params,
             phase_mod,
             amp_mod,
+            memory,
         )
     }
 
@@ -490,7 +704,15 @@ impl Instrument {
     }
 }
 
-const _: () = assert!(core::mem::size_of::<Instrument>() <= 384);
+const _: () = assert!(core::mem::size_of::<Instrument>() <= 640);
+
+#[cfg(test)]
+#[path = "droid_memory_lifecycle.rs"]
+mod memory_lifecycle;
+
+#[cfg(test)]
+#[path = "droid_memory_graph_reference.rs"]
+mod memory_reference;
 
 #[cfg(test)]
 mod extra_graph_tests {
@@ -917,7 +1139,11 @@ mod tests {
                 );
                 energy += sample * sample;
             }
-            assert!(energy > 0.01, "{source:?}");
+            if matches!(source, Source::Granular | Source::Imprint) {
+                assert_eq!(energy, 0.0, "unavailable memory must be silent");
+            } else {
+                assert!(energy > 0.01, "{source:?}");
+            }
             for _ in 0..48_000 {
                 instrument.step(220.0, 48_000.0, false, None, p, 0.0, 0.0);
             }

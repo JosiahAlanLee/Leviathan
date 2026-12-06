@@ -77,7 +77,8 @@ pub fn draw_macro_styled(
 
 fn droid_macro_help(machine: MachineKind, slot: usize, value: f32) -> Option<String> {
     if matches!(machine, MachineKind::DroidResonator | MachineKind::DroidCoupledPhase
-        | MachineKind::DroidNeural | MachineKind::DroidRecurrent)
+        | MachineKind::DroidNeural | MachineKind::DroidRecurrent
+        | MachineKind::DroidGranular | MachineKind::DroidImprint)
     {
         return droid_graph_macro_help(machine, slot, value);
     }
@@ -107,7 +108,7 @@ fn droid_macro_help(machine: MachineKind, slot: usize, value: f32) -> Option<Str
 
 fn droid_graph_macro_help(machine: MachineKind, slot: usize, value: f32) -> Option<String> {
     use leviathan_dsp::droid_graph::{Filter, Shaper};
-    use MachineKind::{DroidCoupledPhase, DroidNeural, DroidRecurrent, DroidResonator};
+    use MachineKind::{DroidCoupledPhase, DroidNeural, DroidRecurrent, DroidResonator, DroidGranular, DroidImprint};
 
     let p = value.clamp(0.0, 1.0);
     let learned = matches!(machine, DroidNeural | DroidRecurrent);
@@ -116,12 +117,18 @@ fn droid_graph_macro_help(machine: MachineKind, slot: usize, value: f32) -> Opti
             let source = match machine {
                 DroidResonator => format!("Excitation at each note-phase wrap: {:.3}.", 0.35 + 0.65 * p),
                 DroidCoupledPhase => format!("Coupled-oscillator phase interaction: {:.3}.", 0.8 * p),
+                DroidGranular | DroidImprint => format!("Lookback through available captured history: {:.0}%. Zero reads the newest complete grain/window; one the oldest.", 100.0 * p),
                 _ => "First control of the factory spectral model.".to_owned(),
             };
             format!("{source} Also sets filter cutoff: {:.0} Hz before the cap at 40% of the sample rate.", 30.0 * 600.0_f32.powf(p))
         }
         1 => {
-            let source = if learned { "Second control of the factory spectral model. " } else { "" };
+            let source = match machine {
+                DroidGranular => format!("Grain duration: {:.1} ms, shortened to fit available history. ", 12.0 + 168.0 * p * p),
+                DroidImprint => format!("Harmonic tilt exponent: {:+.2}; higher brightens the eight-harmonic imprint. ", 1.5 * (p - 0.5)),
+                _ if learned => "Second control of the factory spectral model. ".to_owned(),
+                _ => String::new(),
+            };
             format!("{source}Shaper drive: {:.0}%. Sine-fold depth {:.2} cycles; ring wet mix {:.0}%; saturation gain {:.2}.",
                 100.0 * p, 0.25 + 1.75 * p, 100.0 * p, 1.0 + 12.0 * p)
         }
@@ -129,6 +136,8 @@ fn droid_graph_macro_help(machine: MachineKind, slot: usize, value: f32) -> Opti
             let source = match machine {
                 DroidResonator => format!("Resonator neighbor coupling: {:.3}.", 0.12 * p),
                 DroidCoupledPhase => format!("Secondary oscillator ratio: {:.2} times the note frequency.", 0.5 + 2.0 * p),
+                DroidGranular => format!("Grain pitch offset: {:+.1} semitones relative to the note (C4 is original speed), bounded to 1/8–4×.", 24.0 * (p - 0.5)),
+                DroidImprint => format!("Imprint phase offset: {:+.1} degrees.", 90.0 * (p - 0.5)),
                 _ => "Third control of the factory spectral model.".to_owned(),
             };
             format!("{source} Ring-modulator ratio: {:.2} times the note frequency, capped at high notes.", 1.0 + 3.0 * p)
@@ -137,6 +146,8 @@ fn droid_graph_macro_help(machine: MachineKind, slot: usize, value: f32) -> Opti
             let source = match machine {
                 DroidResonator => format!("Resonator damping per sample: {:.5}; larger values ring longer.", 0.985 + 0.0148 * p),
                 DroidCoupledPhase => format!("Secondary phase influence: {:.1} degrees.", 90.0 * p),
+                DroidGranular => format!("Position jitter: ±{:.0}% of lookback; new grain every {:.0}% of a grain's duration. At most two sine-squared windows overlap.", 18.0 * p, 100.0 * (1.0 - 0.5 * p)),
+                DroidImprint => format!("Imprint persistence: {:.0}%; each 256-sample ramp moves {:.0}% toward the new analysis.", 100.0 * p, 100.0 * (1.0 - 0.9 * p)),
                 _ => "Fourth control of the factory spectral model.".to_owned(),
             };
             format!("{source} Also sets filter resonance: {:.0}%.", 100.0 * p)
@@ -146,8 +157,10 @@ fn droid_graph_macro_help(machine: MachineKind, slot: usize, value: f32) -> Opti
         5 => format!("Filter: {}. Nearest setting: 0 = Bypass, 1/3 = Low pass, 2/3 = Band pass, 1 = High pass. X controls cutoff; W controls resonance.",
             Filter::from_index((3.0 * p + 0.5) as usize).label()),
         6 if learned => format!("Learned-spectrum wet mix: {:.0}%. Zero gives the source's sine fallback; full mix uses the factory harmonic model. Coefficients and mix interpolate over 32 samples.", 100.0 * p),
+        6 if matches!(machine, DroidGranular | DroidImprint) => format!("Read live memory bank {}. Nearest of eight banks; use Droid memory to choose a capture source and Record/Overdub. Empty banks are silent; captured audio is session-only.", (p * 7.0 + 0.5) as usize + 1),
         6 => format!("Attack time constant: {:.1} ms. Default: 4 ms.", 1.0 + 300.0 * p * p),
         7 if machine == DroidRecurrent => format!("Recurrent control depth: {:.0}%. The four-state model evolves at 100 Hz and retains history through retriggers and releases; zero depth uses the direct X/Y/Z/W controls.", 100.0 * p),
+        7 if machine == DroidGranular => format!("Grain direction: {}. Values below 0.5 play forward; 0.5 and above reverse newly spawned grains.", if p >= 0.5 { "Reverse" } else { "Forward" }),
         7 => format!("Release time constant: {:.1} ms. Default: 85 ms.", 5.0 + 2000.0 * p * p),
         _ => return None,
     })

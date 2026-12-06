@@ -274,7 +274,8 @@ fn is_droid_machine(machine: MachineKind) -> bool {
     matches!(machine, MachineKind::DroidFoldedPhase | MachineKind::DroidFm
         | MachineKind::DroidInharmonic | MachineKind::DroidPhaseFeedback
         | MachineKind::DroidResonator | MachineKind::DroidCoupledPhase
-        | MachineKind::DroidNeural | MachineKind::DroidRecurrent)
+        | MachineKind::DroidNeural | MachineKind::DroidRecurrent
+        | MachineKind::DroidGranular | MachineKind::DroidImprint)
 }
 
 fn validate_request(project: &Project, request: &HeavyRequest) -> io::Result<(String, String, LaunchTarget, [usize; NUM_LANES])> {
@@ -3763,7 +3764,9 @@ fn build_machine_voice(
         | MachineKind::DroidResonator
         | MachineKind::DroidCoupledPhase
         | MachineKind::DroidNeural
-        | MachineKind::DroidRecurrent => {
+        | MachineKind::DroidRecurrent
+        | MachineKind::DroidGranular
+        | MachineKind::DroidImprint => {
             unreachable!("Droid voices are rejected by Heavy preflight before generation")
         }
     }

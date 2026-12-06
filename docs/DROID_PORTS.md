@@ -4,7 +4,8 @@ This series brings the author's C++ Droid instruments into the Rust tracker.
 The source reference is
 [`Leviathan_Droid` at `455a9a3`](https://github.com/JosiahAlanLee/Leviathan_Droid/tree/455a9a300db925c5640ad34080f2a59b0a8a6970).
 Stage 1 adds four classic lane instruments. Stage 2 adds four dynamic sources
-as lane instruments and a reusable Patch Studio graph synth. The existing
+as lane instruments and a reusable Patch Studio graph synth. Stage 3 adds
+Granular memory, Spectral imprint and shared live capture banks. The existing
 Rust instruments keep their own implementations and rendering.
 
 ## Stage 1: four classic voices
@@ -241,7 +242,7 @@ intact; Trigger and Reset use the existing named action mechanism.
 
 | Control ID | Key | Range / interpretation |
 | --- | --- | --- |
-| `0xA00` | `droid_graph.source` | 0 Resonator, 1 Coupled phase, 2 Neural, 3 Recurrent |
+| `0xA00` | `droid_graph.source` | 0 Resonator, 1 Coupled phase, 2 Neural, 3 Recurrent; stage 3 appends 4 Granular, 5 Imprint |
 | `0xA01`–`0xA04` | `droid_graph.x`, `.y`, `.z`, `.w` | 0–1 each |
 | `0xA05` | `droid_graph.shaper` | 0 Bypass, 1 Sine fold, 2 Ring, 3 Saturate |
 | `0xA06` | `droid_graph.filter` | 0 Bypass, 1 Low pass, 2 Band pass, 3 High pass |
@@ -250,6 +251,8 @@ intact; Trigger and Reset use the existing named action mechanism.
 | `0xA09` | `droid_graph.attack` | 0.001–0.301 seconds |
 | `0xA0A` | `droid_graph.release` | 0.005–2.005 seconds |
 | `0xA0B` | `droid_graph.level` | 0–1 |
+| `0xA0C` | `droid_graph.memory_bank` | Stage 3: 0–7 selects displayed bank 1–8 |
+| `0xA0D` | `droid_graph.reverse` | Stage 3: 0 Forward, 1 Reverse; quantized after score/morph resolution |
 | `0xAFF` | `droid_graph.output_gain` | Additional named output gain, 0–2 |
 
 Project serialization retains the source, shaper/filter choices, all node
@@ -455,15 +458,252 @@ instructions describe the implemented menu, inspector and port behavior.
 Cross-platform Linux/macOS/Windows and Android verification runs in the
 repository CI; the PR records those results separately.
 
+## Stage 3: Granular memory and Spectral imprint
+
+These two sources use **live recorded audio**, shared by tracker lanes and
+Patch Studio nodes. Granular memory plays short overlapping grains at the
+note's pitch. Spectral imprint analyzes a short recording window and maps
+its eight complex coefficients onto harmonics of the played note. Neither
+source substitutes an existing REWORK or Séance algorithm.
+
+### Capture and playback
+
+1. Open **Droid memory…** in the workspace toolbar or lane inspector.
+2. Select a bank, choose its **Capture input**, and choose **Record**. Play
+   the source; the bank tabs display the available duration.
+3. Choose **Hold / freeze** to keep that audio. Recording and overdubbing
+   continue while transport is stopped, so Stop alone does not freeze a bank.
+4. Select **Droid Granular Memory** or **Droid Spectral Imprint** in Lane
+   Patch, or add that source through **+ Synths & Capture → Leviathan Droid
+   Graph**. Select the recorded **Read Bank** and play a note.
+
+All eight banks start empty and in Hold. Empty memory produces no source
+signal. A default memory instrument reads bank 1. The lane-inspector memory
+button opens the bank corresponding to that lane; it does not silently change
+the instrument's separate Read Bank control.
+
+| Setting | Behavior |
+| --- | --- |
+| Hold / freeze | Stops writing and freezes both the cursor and capture DC state |
+| Record | Writes new samples, replacing the oldest after the bank fills |
+| Overdub | Blends the new sample with the overwritten cell once the bank is full |
+| Capture input | Own lane, a specified lane 1–8, or Modular aux |
+| Overdub retention | Normalized 0–1; the actual old-sample weight is `0.85 * retention` |
+| Clear this bank | Immediately invalidates its history and resets shared imprint spectra; it does not change the capture mode |
+
+The host provides eight banks for Leviathan's eight lanes; Droid provides
+four for its four parts. Every lane and node can read any bank, and multiple
+readers share one recording. Each bank has exactly one selected writer.
+There is no node-order-dependent choice between competing writers.
+
+**Capture tap and stereo:** lane capture reads the final stereo source after
+source processing (including lane Sweep/Splice) and modular lane returns,
+before the lane effect strip, EQ/Drive, fader, mute and pan. Modular aux is
+captured before the master bus. Each recording explicitly uses `(L + R) / 2`.
+This changes only the bank's mono recording: it does not alter either channel
+of the source's playback, its pan, width, level or effects. Opposite-polarity
+left and right content can cancel in this mono recording. A muted lane can
+still supply a recording.
+
+Every tracker voice, release tail and graph node reads the existing history
+first. The rack writes the current frame to every armed bank only after all
+readers finish. Self-capture and loops between banks therefore use past audio;
+an empty self-capture loop remains silent. Capturing a graph return does not
+depend on which reader node runs first.
+
+### Tracker macros and node controls
+
+| Instrument | Badge / stable ID | Saved slug | P6 | P7 |
+| --- | --- | --- | --- | --- |
+| Droid Granular Memory | DGRN / 32 | `droid_granular` | Read bank; nearest of eight values from 0 to 1 | Forward below 0.5, Reverse at or above 0.5 |
+| Droid Spectral Imprint | DIMP / 33 | `droid_imprint` | Read bank; nearest of eight values from 0 to 1 | Release, `5 + 2000*p*p` ms; default 0.2 → 85 ms |
+
+P0–P3 are the source's X/Y/Z/W controls, retaining the 12 ms slew. P4 and P5
+are the existing Droid Shaper and Filter selectors. Both compact instruments
+have a 4 ms attack and Level 0.7; Granular also keeps an 85 ms release. The
+node exposes Attack, Release and Level independently, with Read bank for
+both sources and Reverse grains for Granular. Saved nodes retain these
+fields; older nodes default to bank 1 and Forward. Existing source enum
+values and all previous machine IDs/slugs keep their meanings.
+
+| Macro | Granular memory | Spectral imprint | Shared graph role |
+| --- | --- | --- | --- |
+| X | Lookback across the range where a complete grain fits | Lookback across complete 128-sample windows | Filter cutoff |
+| Y | Desired grain duration `12 + 168*Y*Y` ms | Harmonic tilt exponent `1.5*(Y - 0.5)` | Shaper drive |
+| Z | Pitch offset `24*(Z - 0.5)` semitones | Phase offset `90*(Z - 0.5)` degrees | Ring-modulator ratio |
+| W | Up to ±18% lookback jitter and increasing grain overlap | Spectrum persistence; each ramp moves `1 - 0.9*W` toward the target | Filter resonance |
+
+Lookback zero selects the newest complete grain/window; one selects the
+oldest. The graph's existing V/Oct, Gate, Velocity, XYZW CV, Amp CV and Reset
+ports remain available. Phase CV affects the Imprint read phase; Granular
+playback addresses come from its grains and ignore Phase CV. Reset restarts
+the node's synthesis and note-seed history but does not erase the shared
+banks. Use Clear this bank for that operation.
+
+### Preserved memory algorithms
+
+**Rolling capture** allocates `2 * clamp(sample_rate, 8000, 192000)` mono f32
+cells per bank before rendering. That is two seconds at ordinary supported
+rates; above 192 kHz the source's capacity cap gives less than two seconds.
+The capture DC coefficient still uses the actual stream rate. At 48 kHz,
+eight banks occupy 3,072,000 bytes of PCM, outside `SynthRack` and its voices.
+One 8 KiB imprint analyzer is also host-owned and shared.
+
+Recording removes DC with the source's 12 Hz one-pole estimate, applies
+`tanh(2 * clean_input)`, and then mixes the valid overwritten sample for
+Overdub. Retained history is used only after this generation fills the whole
+bank. Clear changes a generation and valid count in constant time; it does
+not zero millions of samples in the callback. Absolute sample addresses
+reject cleared, overwritten and future locations. Nonfinite input becomes
+silence. The Rust port additionally recovers its DC state if finite extreme
+inputs overflow, so a malformed sample cannot poison later valid capture.
+
+**Granular memory** preserves the original two grains per note, xorshift
+jitter, sine-squared windows and 0.5 weight per grain. It waits for at least
+64 recorded samples. Speed is the played-note frequency divided by
+261.625565 Hz, multiplied by `2^(2*(Z - 0.5))`, then clamped to 1/8–4×.
+C4 with Z=0.5 plays at the recorded speed. A grain is shortened to fit the
+available history and must still have at least eight samples. Direction
+applies when a grain spawns; already running grains keep their direction.
+Capture can overwrite old addresses while a grain is running, in which case
+those reads return silence. Bank or generation changes discard stale grains
+before another sample is read.
+
+**Spectral imprint** requires 128 recorded samples. Every 256 samples, an
+active part reads one Hann-windowed, 128-sample window and analyzes eight
+sine/cosine pairs. Harmonic h is weighted by `h^(1.5*(Y - 0.5))`; the sum of
+coefficient magnitudes is capped at 0.85. Sixteen coefficients interpolate
+over 256 samples, with W controlling persistence. That state advances once
+before every sounding voice reads it, including an overlapping release tail.
+Its harmonic reader retains the source's attenuation from 0.40 to 0.48 cycles
+per sample. The 128-sample window and 256-sample cadence remain sample counts,
+so their durations in seconds change with the stream rate.
+
+Clearing any bank immediately resets every active part/node's imprint, as
+the original clear event does; it does not wait for the next analysis tick.
+The next regular tick can analyze an uncleared bank again. A paused
+Composition node observes that clear on its first resumed sample. Ordinary
+notes retain the part's spectrum and clock. Granular notes retain independent
+grains while sharing the part's live XYZW, read bank and direction. After an
+engine change, a retired tail uses its saved part and last parameters.
+
+The source's granular seed hash is retained with default program seed 64.
+Leviathan supplies a per-part note counter and stable lane/node identity in
+place of Droid's global MIDI note age and four-part allocator. Resetting the
+part resets this counter. Consequently interleaving notes on unrelated
+lanes/nodes does not perturb another part's jitter sequence. It is a documented
+host allocation difference, not a claim that every Droid performance will
+choose identical random grain positions.
+
+The source, shaper, DC removal, continuously running SVF and note envelope use
+the same graph implementation as stage 2. Its bounded retrigger fade,
+stored-control initialization and local part clocks also apply here.
+
+**Capture gain:** Droid records its part sum after its fixed 0.10 voice trim.
+Leviathan's capture tap receives its normalized native source before the
+lane mixer and does not insert that Droid trim. The `tanh(2*x)` capture curve
+is preserved. Consequently recording an internally generated instrument at
+the same knob settings can drive this nonlinear capture differently from
+Droid. No compensating gain, pan or width adjustment is silently applied.
+
+### Saving, clearing and export
+
+Project files save `instruments.droid_memory`: mode, capture source and
+retention for each bank, plus the source voice/node read-bank controls.
+They do **not** serialize bank PCM. Missing settings in old projects use
+empty, held banks. Stop and transport Reset retain bank contents; a bank
+still in Record/Overdub continues to write, including silence. Loading or
+replacing a project and restarting the audio device erase the live banks.
+
+Native WAV/stem export constructs fresh empty banks, then captures the song's
+selected sources while replaying its saved settings through the same rack.
+This reproduces a session started empty with those settings. A bank manually
+recorded earlier and then saved in Hold is not present in a fresh offline
+render. For durable audio from that state, use the existing capture/take
+workflow. The new bank interface does not silently turn live recordings into
+stored samples.
+
+Heavy/Pure Data still has no implementation for either memory voice or the
+Droid graph node. Preflight rejects them before writing a bundle. This stage
+adds `AudioCommand::SetDroidMemory` and `AudioCommand::ClearDroidMemory` and
+reuses existing project replacement and keyboard shortcuts.
+
+The example voice renderer adds **07-droid-memory**, with default and swept
+passages for both sources. Its bank is explicitly filled with a two-second
+synthetic 220–880 Hz sine sweep through the normal capture processor, then
+held. It retains the existing Droid demo trim and whole-file normalization;
+the original 64-entry voice tour is unchanged.
+
+### Stage 3 reference verification
+
+The reference tools compile the pinned author's C++ implementation. They
+record actual source execution, rather than a second translation of its
+equations.
+
+| Fixture | Coverage |
+| --- | --- |
+| `droid_memory_455a9a3.bin` | Five rates from 8–192 kHz, 70 capture events and 30 half-second granular trajectories; wrap, Overdub, stale addresses, clear, bank/direction/control changes, grain state and PRNG |
+| `droid_imprint_455a9a3.bin` | 128 kernel impulse responses, 675 analyses at 8/48/192 kHz and 846 interpolation checkpoints from nine 1,075-frame traces |
+| `droid_memory_graph_455a9a3.bin` | 24 complete 3,072-frame voices at 44.1/48/96 kHz with 268 checkpoints each; continuous capture, four shaper/filter pairings, bank/direction/control changes, selected/unselected bank clears and note release |
+
+The isolated granular replay measured maximum observed audio error
+**5.96e-8** and grain-position error **7.28e-12**. Imprint coefficient analysis
+error was at most **5.96e-8**; the observed interpolation states were bit-equal
+and the maximum rendered imprint-sample error was **1.40e-9**.
+
+The complete voice replay measured a maximum normalized output error of
+**3.58e-7**, graph-state error **9.24e-7**, and shared-imprint probe error
+**1.83e-7**. Envelopes were bit-equal at every observed checkpoint. This
+comparison feeds identical external recordings into both implementations
+and removes only Droid's documented 0.10 output trim; it does not claim that
+the different native capture taps produce identical recordings. Before
+recording this fixture, six 4,096-frame public-event stereo traces with
+dual-part capture must be bit-identical between the original and instrumented
+C++ builds. All three stage 3 fixtures regenerate byte for byte.
+
+Regenerate with `tools/generate_droid_memory_reference.py`,
+`tools/generate_droid_imprint_reference.py`, and
+`tools/generate_droid_memory_graph_reference.py`, passing
+`--source /path/to/Leviathan_Droid --output /tmp/<fixture-name>` to each, then
+compare the emitted `.bin` against its checked-in file. The metadata records
+the pinned source hashes, compiler/flags and fixture hash. C++ remains a
+regeneration-only requirement.
+
+Host regressions cover capture ordering, shared readers, source stereo,
+pre-fader capture under mute, Clear/Hold/transport/project lifecycle,
+saved settings, native renders and Heavy rejection. The PR records the
+completed local and cross-platform gates.
+
+#### Stage 3 local validation
+
+All four repository gates passed on Linux with Rust 1.100.1 and the default
+development/test profiles, based on main `2379599` (including the merged
+stage 2 port and probe/Drive/sweep test additions):
+
+```sh
+cargo check -p leviathan-core --no-default-features
+cargo check -p leviathan-dsp --no-default-features
+cargo build --workspace --all-targets
+cargo test --workspace
+```
+
+Workspace result: **1,586 passed, 0 failed, 4 existing ignored tests, zero
+compiler warnings**. This stage adds 21 tests and extends existing
+registry, control, persistence and export coverage. The full live-versus-WAV
+comparison is sample-exact at 44.1/48/96 kHz after saved-project reload, with
+nonzero output from both compact and graph memory sources. The demo renderer
+also produced all four audible memory passages without clipping before its
+normal whole-file normalization.
+
+Native GUI interaction, physical audio latency and listening comparisons
+were not exercised. The PR records remote desktop and Android CI separately.
+
 ## Remaining stages
 
 | Stage | Scope | Main integration requirement |
 | --- | --- | --- |
-| 3 | Granular memory and Spectral imprint | Host-owned rolling capture buffers, explicit capture routing, causal reads, bank clear/version handling and note-pitched playback |
 | 4 | Droid ROM/Twin compatibility and complete programmable-source coverage | Compare Droid's tables, mip levels and Twin controls with existing OTIS/OT2, retaining distinct Droid behavior where necessary |
 
-Granular memory is live capture/playback, while Spectral imprint maps bins from
-a short recording window onto the played note's harmonics; neither is simply
-a rename of REWORK or Séance. These stages remain unimplemented. Custom model
-import and Droid's cross-part coupling also remain outside the implemented
-ports.
+ROM/Twin compatibility and remaining programmable sources are not implemented
+by these stages. Custom model import and Droid's cross-part coupling also
+remain outside the completed ports.
