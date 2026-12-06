@@ -157,4 +157,109 @@ mod tests {
         let s = voice.step(f32::NAN, f32::INFINITY, Some(f32::NAN), &nan_params, &mut rng);
         assert!(s.is_finite());
     }
+
+    #[test]
+    fn silent_when_never_triggered() {
+        let params = MachineKind::FmPercussion.spec().default_params();
+        let mut voice = Voice::default();
+        let mut rng = 11;
+        for _ in 0..256 {
+            assert_eq!(voice.step(160.0, 48_000.0, None, &params, &mut rng), 0.0);
+        }
+    }
+
+    #[test]
+    fn negative_velocity_trigger_is_silent() {
+        let params = MachineKind::FmPercussion.spec().default_params();
+        let mut voice = Voice::default();
+        let mut rng = 13;
+        for i in 0..64 {
+            assert_eq!(
+                voice.step(160.0, 48_000.0, (i == 0).then_some(-1.0), &params, &mut rng),
+                0.0
+            );
+        }
+    }
+
+    #[test]
+    fn out_of_range_params_stay_finite_and_bounded() {
+        let params = [2.0_f32, -1.0, 5.0, -3.0, 1.5, 0.0, 2.0, -0.5];
+        let mut voice = Voice::default();
+        let mut rng = 17;
+        for i in 0..256 {
+            let s = voice.step(160.0, 48_000.0, (i == 0).then_some(1.0), &params, &mut rng);
+            assert!(s.is_finite());
+            assert!(s.abs() <= 1.0);
+        }
+    }
+
+    #[test]
+    fn maximum_params_keep_output_bounded() {
+        let params = [1.0_f32; SOUND_PARAMS];
+        let mut voice = Voice::default();
+        let mut rng = 19;
+        for i in 0..1024 {
+            let s = voice.step(160.0, 48_000.0, (i == 0).then_some(1.0), &params, &mut rng);
+            assert!(s.is_finite());
+            assert!(s.abs() <= 1.0);
+        }
+    }
+
+    #[test]
+    fn zero_sample_rate_falls_back_to_48000() {
+        let params = MachineKind::FmPercussion.spec().default_params();
+        let run = |sr: f32| {
+            let mut voice = Voice::default();
+            let mut rng = 23;
+            (0..128)
+                .map(|i| voice.step(160.0, sr, (i == 0).then_some(0.8), &params, &mut rng))
+                .collect::<Vec<f32>>()
+        };
+        assert_eq!(run(0.0), run(48_000.0));
+    }
+
+    #[test]
+    fn extreme_hz_values_stay_finite_and_bounded() {
+        let params = MachineKind::FmPercussion.spec().default_params();
+        for hz in [-1.0_f32, 0.0, 0.001, 0.5, 1.0, 10000.0, 1e9] {
+            let mut voice = Voice::default();
+            let mut rng = 29;
+            for i in 0..64 {
+                let s = voice.step(hz, 48_000.0, (i == 0).then_some(0.9), &params, &mut rng);
+                assert!(s.is_finite(), "hz={hz}");
+                assert!(s.abs() <= 1.0, "hz={hz}");
+            }
+        }
+    }
+
+    #[test]
+    fn envelope_decays_to_silence() {
+        let params = MachineKind::FmPercussion.spec().default_params();
+        let mut voice = Voice::default();
+        let mut rng = 31;
+        let mut peak = 0.0_f32;
+        let mut last = 0.0_f32;
+        for i in 0..200_000 {
+            last = voice.step(160.0, 48_000.0, (i == 0).then_some(1.0), &params, &mut rng);
+            peak = peak.max(last.abs());
+        }
+        assert!(peak > 0.1);
+        assert!(last.abs() < 1e-3);
+    }
+
+    #[test]
+    fn retrigger_is_audible_after_full_decay() {
+        let params = MachineKind::FmPercussion.spec().default_params();
+        let mut voice = Voice::default();
+        let mut rng = 37;
+        // Trigger and let the envelopes decay to silence.
+        let _ = voice.step(160.0, 48_000.0, Some(1.0), &params, &mut rng);
+        for _ in 0..200_000 {
+            voice.step(160.0, 48_000.0, None, &params, &mut rng);
+        }
+        assert_eq!(voice.step(160.0, 48_000.0, None, &params, &mut rng), 0.0);
+        // A fresh trigger re-arms the voice and produces audible output.
+        let s = voice.step(160.0, 48_000.0, Some(1.0), &params, &mut rng);
+        assert!(s.abs() > 0.1);
+    }
 }
