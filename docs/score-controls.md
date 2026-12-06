@@ -1,10 +1,10 @@
 # Named score controls and instrument state
 
-The score has eight bounded control lanes alongside its six note lanes. A lane
+The score has eight bounded control lanes alongside its eight note lanes. A lane
 addresses one visual parameter, one patch node parameter, or one tracker voice
 parameter. Addresses use stable numeric parameter IDs and persistent node IDs;
-editor labels and array positions are never addresses. The existing eight-macro
-`SoundLock` and 336-byte SoundLink packet remain unchanged.
+editor labels and array positions are never addresses. Each note lane retains
+its eight-macro `SoundLock`.
 
 ## Timing and lifetime
 
@@ -86,7 +86,7 @@ free-running inputs reproducible.
 ## Format and real-time boundaries
 
 Legacy projects load with empty controls and Free node policies. Extended scores
-use a newer project version so older applications reject unsupported music data.
+use project version 5 on save. Versions 1–4 retain their saved control data.
 Known controls whose node was deleted remain saved and visibly unresolved; the
 editor never transfers them to a replacement node. Node allocation reserves a
 monotonic high-water mark, including orphaned IDs imported with score data.

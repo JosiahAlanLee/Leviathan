@@ -23,7 +23,7 @@ Normal setup runs on a 16 MiB helper stack and rendering on a 2 MiB worker stack
   triangular input. It consumes every returned lane and master AUX output.
 - **native:** `SongPlayer::step_sample` followed by
   `SynthRack::render_session_with_lan_word`, using the actual `PatchHost` trait
-  and `RefCell` access pattern. All six lanes play a repeating sixteen-step
+  and `RefCell` access pattern. All tracker lanes play a repeating sixteen-step
   pattern through OTIS, FM4, WEST, PERC, FS77, and K26 instruments, with unequal
   stereo pans and active delay/BEND sends. The normal lane mixer and master
   processing execute. The disabled graph provides an active-rack baseline.

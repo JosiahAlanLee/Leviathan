@@ -4,6 +4,10 @@ Read [AGENTS.md](AGENTS.md) before picking up a ticket for `#![no_std]`, lock-fr
 
 The [UI specification](docs/UI_SPEC.md) records the desktop workflow pass and the decisions to validate for future grid, sample, and performance controls.
 
+## Eight Tracker Lanes
+
+- **Implemented in `3f69e02`**. Project version 5 saves eight lanes, and versions 1–4 load with two empty lanes. `Tab` and `Shift+Tab` cycle through the new lanes, and `Alt+7` / `Alt+8` mute them. Add Shift to solo. Existing audio commands carry the expanded lane arrays and masks.
+
 ## Composition Control PR Series
 
 - **Named control runtime — implemented** in [`13111c8`](https://github.com/JosiahAlanLee/Leviathan/commit/13111c8874f2ac235b6b9ae7c06f726779bda807): eight bounded score lanes, stable targets, native parameter overlays, persistent node IDs and per-node Free/Composition policy. Reuses existing pattern/project commands; no new keyboard shortcuts. [Runtime semantics](docs/score-controls.md).
