@@ -1,0 +1,1036 @@
+{
+  "version": 5,
+  "bpm": 120,
+  "master_send": 0,
+  "voice_calibration": false,
+  "channels": [
+    {
+      "level": 0.68,
+      "pan": 0,
+      "delay_send": 0,
+      "fx_send": 0.24
+    },
+    {
+      "level": 0.65,
+      "pan": 0.08,
+      "delay_send": 0,
+      "fx_send": 0.64
+    },
+    {
+      "level": 0.45,
+      "pan": -0.08,
+      "delay_send": 0,
+      "fx_send": 0.13
+    },
+    {
+      "level": 0,
+      "pan": 0,
+      "delay_send": 0,
+      "fx_send": 0
+    },
+    {
+      "level": 0,
+      "pan": 0,
+      "delay_send": 0,
+      "fx_send": 0
+    },
+    {
+      "level": 0,
+      "pan": 0,
+      "delay_send": 0,
+      "fx_send": 0
+    },
+    {
+      "level": 0,
+      "pan": 0,
+      "delay_send": 0,
+      "fx_send": 0
+    },
+    {
+      "level": 0,
+      "pan": 0,
+      "delay_send": 0,
+      "fx_send": 0
+    }
+  ],
+  "patterns": [
+    {
+      "length": 32,
+      "rate": "OneX",
+      "lanes": [
+        [
+          {"active":true,"air":false,"midi":36,"velocity":91,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":true,"air":false,"midi":36,"velocity":91,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":true,"air":false,"midi":36,"velocity":91,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":true,"air":false,"midi":36,"velocity":91,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":true,"air":false,"midi":36,"velocity":91,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":true,"air":false,"midi":36,"velocity":91,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}}
+        ],
+        [
+          {"active":true,"air":false,"midi":48,"velocity":99,"gate_fraction":0.68,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":true,"air":false,"midi":55,"velocity":99,"gate_fraction":0.68,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":true,"air":false,"midi":52,"velocity":99,"gate_fraction":0.68,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":true,"air":false,"midi":59,"velocity":99,"gate_fraction":0.68,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":true,"air":false,"midi":48,"velocity":99,"gate_fraction":0.68,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":true,"air":false,"midi":55,"velocity":99,"gate_fraction":0.68,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":true,"air":false,"midi":60,"velocity":99,"gate_fraction":0.68,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":true,"air":false,"midi":55,"velocity":99,"gate_fraction":0.68,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}}
+        ],
+        [
+          {"active":true,"air":false,"midi":48,"velocity":94,"gate_fraction":1,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":true,"air":false,"midi":48,"velocity":94,"gate_fraction":1,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":true,"air":false,"midi":48,"velocity":94,"gate_fraction":1,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":true,"air":false,"midi":48,"velocity":94,"gate_fraction":1,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":true,"air":false,"midi":48,"velocity":94,"gate_fraction":1,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":true,"air":false,"midi":48,"velocity":94,"gate_fraction":1,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":true,"air":false,"midi":48,"velocity":94,"gate_fraction":1,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":true,"air":false,"midi":48,"velocity":94,"gate_fraction":1,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":true,"air":false,"midi":48,"velocity":94,"gate_fraction":1,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":true,"air":false,"midi":48,"velocity":94,"gate_fraction":1,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":true,"air":false,"midi":48,"velocity":94,"gate_fraction":1,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":true,"air":false,"midi":48,"velocity":94,"gate_fraction":1,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}}
+        ],
+        [
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":true,"air":false,"midi":60,"velocity":100,"gate_fraction":1,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":true,"air":false,"midi":60,"velocity":100,"gate_fraction":1,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":true,"air":false,"midi":60,"velocity":100,"gate_fraction":1,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":true,"air":false,"midi":60,"velocity":100,"gate_fraction":1,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":true,"air":false,"midi":60,"velocity":100,"gate_fraction":1,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":true,"air":false,"midi":60,"velocity":100,"gate_fraction":1,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":true,"air":false,"midi":60,"velocity":100,"gate_fraction":1,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":true,"air":false,"midi":60,"velocity":100,"gate_fraction":1,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}}
+        ],
+        [
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}}
+        ],
+        [
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}}
+        ],
+        [
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}}
+        ],
+        [
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}},
+          {"active":false,"air":false,"midi":60,"velocity":100,"gate_fraction":0.5,"probability":100,"fill":"Always","lock":{"machine":-1,"mask":0,"values":[0,0,0,0,0,0,0,0]}}
+        ]
+      ],
+      "automation": [
+        {"z":0.25,"roll":0,"feedback":0.35,"byte_word":0},
+        {"z":0.25,"roll":0,"feedback":0.35,"byte_word":0},
+        {"z":0.25,"roll":0,"feedback":0.35,"byte_word":0},
+        {"z":0.25,"roll":0,"feedback":0.35,"byte_word":0},
+        {"z":0.25,"roll":0,"feedback":0.35,"byte_word":0},
+        {"z":0.25,"roll":0,"feedback":0.35,"byte_word":0},
+        {"z":0.25,"roll":0,"feedback":0.35,"byte_word":0},
+        {"z":0.25,"roll":0,"feedback":0.35,"byte_word":0},
+        {"z":0.25,"roll":0,"feedback":0.35,"byte_word":0},
+        {"z":0.25,"roll":0,"feedback":0.35,"byte_word":0},
+        {"z":0.25,"roll":0,"feedback":0.35,"byte_word":0},
+        {"z":0.25,"roll":0,"feedback":0.35,"byte_word":0},
+        {"z":0.25,"roll":0,"feedback":0.35,"byte_word":0},
+        {"z":0.25,"roll":0,"feedback":0.35,"byte_word":0},
+        {"z":0.25,"roll":0,"feedback":0.35,"byte_word":0},
+        {"z":0.25,"roll":0,"feedback":0.35,"byte_word":0},
+        {"z":0.25,"roll":0,"feedback":0.35,"byte_word":0},
+        {"z":0.25,"roll":0,"feedback":0.35,"byte_word":0},
+        {"z":0.25,"roll":0,"feedback":0.35,"byte_word":0},
+        {"z":0.25,"roll":0,"feedback":0.35,"byte_word":0},
+        {"z":0.25,"roll":0,"feedback":0.35,"byte_word":0},
+        {"z":0.25,"roll":0,"feedback":0.35,"byte_word":0},
+        {"z":0.25,"roll":0,"feedback":0.35,"byte_word":0},
+        {"z":0.25,"roll":0,"feedback":0.35,"byte_word":0},
+        {"z":0.25,"roll":0,"feedback":0.35,"byte_word":0},
+        {"z":0.25,"roll":0,"feedback":0.35,"byte_word":0},
+        {"z":0.25,"roll":0,"feedback":0.35,"byte_word":0},
+        {"z":0.25,"roll":0,"feedback":0.35,"byte_word":0},
+        {"z":0.25,"roll":0,"feedback":0.35,"byte_word":0},
+        {"z":0.25,"roll":0,"feedback":0.35,"byte_word":0},
+        {"z":0.25,"roll":0,"feedback":0.35,"byte_word":0},
+        {"z":0.25,"roll":0,"feedback":0.35,"byte_word":0},
+        {"z":0.25,"roll":0,"feedback":0.35,"byte_word":0},
+        {"z":0.25,"roll":0,"feedback":0.35,"byte_word":0},
+        {"z":0.25,"roll":0,"feedback":0.35,"byte_word":0},
+        {"z":0.25,"roll":0,"feedback":0.35,"byte_word":0},
+        {"z":0.25,"roll":0,"feedback":0.35,"byte_word":0},
+        {"z":0.25,"roll":0,"feedback":0.35,"byte_word":0},
+        {"z":0.25,"roll":0,"feedback":0.35,"byte_word":0},
+        {"z":0.25,"roll":0,"feedback":0.35,"byte_word":0},
+        {"z":0.25,"roll":0,"feedback":0.35,"byte_word":0},
+        {"z":0.25,"roll":0,"feedback":0.35,"byte_word":0},
+        {"z":0.25,"roll":0,"feedback":0.35,"byte_word":0},
+        {"z":0.25,"roll":0,"feedback":0.35,"byte_word":0},
+        {"z":0.25,"roll":0,"feedback":0.35,"byte_word":0},
+        {"z":0.25,"roll":0,"feedback":0.35,"byte_word":0},
+        {"z":0.25,"roll":0,"feedback":0.35,"byte_word":0},
+        {"z":0.25,"roll":0,"feedback":0.35,"byte_word":0},
+        {"z":0.25,"roll":0,"feedback":0.35,"byte_word":0},
+        {"z":0.25,"roll":0,"feedback":0.35,"byte_word":0},
+        {"z":0.25,"roll":0,"feedback":0.35,"byte_word":0},
+        {"z":0.25,"roll":0,"feedback":0.35,"byte_word":0},
+        {"z":0.25,"roll":0,"feedback":0.35,"byte_word":0},
+        {"z":0.25,"roll":0,"feedback":0.35,"byte_word":0},
+        {"z":0.25,"roll":0,"feedback":0.35,"byte_word":0},
+        {"z":0.25,"roll":0,"feedback":0.35,"byte_word":0},
+        {"z":0.25,"roll":0,"feedback":0.35,"byte_word":0},
+        {"z":0.25,"roll":0,"feedback":0.35,"byte_word":0},
+        {"z":0.25,"roll":0,"feedback":0.35,"byte_word":0},
+        {"z":0.25,"roll":0,"feedback":0.35,"byte_word":0},
+        {"z":0.25,"roll":0,"feedback":0.35,"byte_word":0},
+        {"z":0.25,"roll":0,"feedback":0.35,"byte_word":0},
+        {"z":0.25,"roll":0,"feedback":0.35,"byte_word":0},
+        {"z":0.25,"roll":0,"feedback":0.35,"byte_word":0}
+      ]
+    }
+  ],
+  "selected_pattern": 0,
+  "chain": [
+    0
+  ],
+  "sample_banks": [
+    null,
+    null,
+    null,
+    null
+  ],
+  "instruments": {
+    "echo": {
+      "echo_mix": 0.57,
+      "space_mix": 0.12,
+      "time": 0.76,
+      "sync": "transport",
+      "ratio": 2,
+      "feedback": 0.51,
+      "tone": 0.3,
+      "spread": 0.6,
+      "shift_hz": 0.0,
+      "shift_in_loop": true,
+      "esp": "off",
+      "limit_64k": true
+    },
+    "mixer_drive": {
+      "lanes": [
+        {
+          "drive_db": 12,
+          "mix": 0.45,
+          "mode": "diode",
+          "auto_gain": true
+        },
+        {
+          "drive_db": 10,
+          "mix": 0.5,
+          "mode": "tape",
+          "auto_gain": true
+        },
+        {},
+        {},
+        {},
+        {},
+        {},
+        {}
+      ],
+      "master": {
+        "drive_db": 7,
+        "mode": "tape",
+        "mix": 0.25,
+        "auto_gain": true
+      },
+      "echo": {
+        "drive_db": 16,
+        "mode": "tube",
+        "mix": 0.62,
+        "bias": 0.2,
+        "tone": 0.6,
+        "auto_gain": true
+      }
+    },
+    "patch_studio": {
+      "layout": "right_split",
+      "aux_gain": 0.45,
+      "next_node_id": 9,
+      "lane_return_modes": [
+        "auto",
+        "sum",
+        "auto",
+        "auto",
+        "auto",
+        "auto",
+        "auto",
+        "auto"
+      ],
+      "nodes": [
+        {
+          "id": 1,
+          "pos": [
+            75,
+            90
+          ],
+          "module": {
+            "type": "seance",
+            "fft_size": 1024,
+            "seed": 11,
+            "mix": 1,
+            "release_ms": 50,
+            "slots": [
+              {
+                "slot": "off"
+              },
+              {
+                "slot": "off"
+              },
+              {
+                "slot": "off"
+              },
+              {
+                "slot": "off"
+              }
+            ]
+          }
+        },
+        {
+          "id": 2,
+          "pos": [
+            75,
+            300
+          ],
+          "module": {
+            "type": "bessel_membrane",
+            "base_hz": 43.65,
+            "params": {
+              "decay": 0.65,
+              "strike_radius": 0.15,
+              "strike_azimuth": 0.0,
+              "tension_glide": 0.35,
+              "snare_wire": 0.0,
+              "shell_mix": 0.15,
+              "shell_depth": 0.5,
+              "shell_reflect": 0.3,
+              "air_cavity": 0.4,
+              "beater_hardness": 0.25,
+              "rim_asymmetry": 0.0,
+              "sympathetic_gain": 0.0
+            }
+          }
+        },
+        {
+          "id": 3,
+          "pos": [
+            270,
+            300
+          ],
+          "module": {
+            "type": "vca",
+            "gain_db": -14,
+            "exponential": false
+          }
+        },
+        {
+          "id": 4,
+          "pos": [
+            480,
+            90
+          ],
+          "module": {
+            "type": "mixer",
+            "levels": [
+              0.72,
+              0.8,
+              0,
+              0
+            ],
+            "pans": [
+              -0.15,
+              0.15,
+              0,
+              0
+            ]
+          }
+        },
+        {
+          "id": 5,
+          "pos": [
+            480,
+            310
+          ],
+          "module": {
+            "type": "drive",
+            "params": {
+              "mode": "tube",
+              "drive_db": 6,
+              "mix": 0.55,
+              "bias": -0.15,
+              "auto_gain": true
+            }
+          }
+        },
+        {
+          "id": 6,
+          "pos": [
+            270,
+            90
+          ],
+          "module": {
+            "type": "probe",
+            "name": "seance_hold"
+          }
+        },
+        {
+          "id": 7,
+          "pos": [
+            310,
+            390
+          ],
+          "module": {
+            "type": "probe",
+            "name": "membrane_vca"
+          }
+        },
+        {
+          "id": 8,
+          "pos": [
+            650,
+            310
+          ],
+          "module": {
+            "type": "probe",
+            "name": "patch_drive"
+          }
+        }
+      ],
+      "cables": [
+        {
+          "source": {
+            "kind": "lane_audio",
+            "lane": 2
+          },
+          "dest": {
+            "kind": "node_in",
+            "node_id": 1,
+            "port": 0
+          }
+        },
+        {
+          "source": {
+            "kind": "lane_gate",
+            "lane": 3
+          },
+          "dest": {
+            "kind": "node_in",
+            "node_id": 1,
+            "port": 4
+          }
+        },
+        {
+          "source": {
+            "kind": "lane_gate",
+            "lane": 1
+          },
+          "dest": {
+            "kind": "node_in",
+            "node_id": 2,
+            "port": 1
+          }
+        },
+        {
+          "source": {
+            "kind": "lane_pitch",
+            "lane": 1
+          },
+          "dest": {
+            "kind": "node_in",
+            "node_id": 2,
+            "port": 2
+          }
+        },
+        {
+          "source": {
+            "kind": "node_out",
+            "node_id": 2,
+            "port": 0
+          },
+          "dest": {
+            "kind": "node_in",
+            "node_id": 3,
+            "port": 0
+          }
+        },
+        {
+          "source": {
+            "kind": "node_out",
+            "node_id": 1,
+            "port": 0
+          },
+          "dest": {
+            "kind": "node_in",
+            "node_id": 6,
+            "port": 0
+          }
+        },
+        {
+          "source": {
+            "kind": "node_out",
+            "node_id": 6,
+            "port": 0
+          },
+          "dest": {
+            "kind": "node_in",
+            "node_id": 4,
+            "port": 0
+          }
+        },
+        {
+          "source": {
+            "kind": "node_out",
+            "node_id": 7,
+            "port": 0
+          },
+          "dest": {
+            "kind": "node_in",
+            "node_id": 4,
+            "port": 1
+          }
+        },
+        {
+          "source": {
+            "kind": "node_out",
+            "node_id": 7,
+            "port": 0
+          },
+          "dest": {
+            "kind": "node_in",
+            "node_id": 5,
+            "port": 0
+          }
+        },
+        {
+          "source": {
+            "kind": "lane_vel",
+            "lane": 1
+          },
+          "dest": {
+            "kind": "node_in",
+            "node_id": 5,
+            "port": 1
+          }
+        },
+        {
+          "source": {
+            "kind": "node_out",
+            "node_id": 4,
+            "port": 0
+          },
+          "dest": {
+            "kind": "master_aux_return"
+          }
+        },
+        {
+          "source": {
+            "kind": "node_out",
+            "node_id": 8,
+            "port": 0
+          },
+          "dest": {
+            "kind": "lane_audio_return",
+            "lane": 1
+          }
+        },
+        {
+          "source": {
+            "kind": "node_out",
+            "node_id": 3,
+            "port": 0
+          },
+          "dest": {
+            "kind": "node_in",
+            "node_id": 7,
+            "port": 0
+          }
+        },
+        {
+          "source": {
+            "kind": "node_out",
+            "node_id": 5,
+            "port": 0
+          },
+          "dest": {
+            "kind": "node_in",
+            "node_id": 8,
+            "port": 0
+          }
+        }
+      ]
+    }
+  }
+}

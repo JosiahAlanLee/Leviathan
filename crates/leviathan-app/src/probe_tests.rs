@@ -106,7 +106,23 @@ fn probe_only_matches_the_json_written_with_a_wav() {
     let only = fs::read(only).unwrap();
     assert_eq!(only, fs::read(companion).unwrap());
     let json: Value = serde_json::from_slice(&only).unwrap();
-    assert!(json["taps"]["master"]["overall"]["integrated_lufs"].is_number());
+    assert_eq!(json["schema_version"], 2);
+    let overall = &json["taps"]["master"]["overall"];
+    assert!(overall["integrated_lufs"].is_number());
+    for old in ["momentary_lufs", "short_term_lufs", "vu_dbfs", "fast_peak_dbfs", "hold_dbfs"] {
+        assert!(overall.get(old).is_none(), "{old}");
+    }
+    let windows = json["time_series"].as_array().unwrap();
+    for metric in ["max_momentary_lufs", "max_short_term_lufs", "max_vu_dbfs"] {
+        let level = |reading: &Value| if metric == "max_vu_dbfs" {
+            reading[metric][0].as_f64()
+        } else {
+            reading[metric].as_f64()
+        };
+        let highest = windows.iter().filter_map(|w| level(&w["taps"]["master"])).reduce(f64::max);
+        assert!(highest.is_some(), "{metric}");
+        assert_eq!(level(overall), highest, "{metric}");
+    }
 }
 
 fn chain_windows(resolution: &str) -> Vec<Value> {
@@ -145,6 +161,8 @@ fn label(row: &Value, expected: (usize, usize, usize, usize, f64)) {
 fn beat_windows_follow_the_bar_and_restart_at_the_next_pattern() {
     let rows = chain_windows("beat");
     assert_eq!(rows.len(), 7);
+    assert!(rows[0]["taps"]["master"]["max_short_term_lufs"].is_null());
+    assert!(rows[6]["taps"]["master"]["max_short_term_lufs"].is_number());
     for (row, expected) in rows.iter().zip([
         (0, 1, 1, 1, 0.0),
         (0, 1, 1, 2, 0.5),

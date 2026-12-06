@@ -89,6 +89,7 @@ pub struct InstrumentSettings {
     pub lane_sweeps: [Option<LaneSweep>; NUM_LANES],
     pub lane_inserts: [LaneInsert; NUM_LANES],
     pub mixer_eq: leviathan_dsp::eq::MixerEq,
+    pub mixer_drive: leviathan_dsp::drive::MixerDrive,
     pub performance_morph: PerformanceMorphSettings,
     pub audio_reactive: bool,
     pub release_spillover: u8,
@@ -548,6 +549,10 @@ impl Project {
         if instruments.lane_inserts.iter().any(|insert| !insert.is_valid()) {
             return Err("Invalid lane FX insert settings".into());
         }
+        let drive = instruments.mixer_drive;
+        if !drive.master.is_valid() || !drive.echo.is_valid() || drive.lanes.iter().any(|params| !params.is_valid()) {
+            return Err("Invalid mixer Drive settings".into());
+        }
         if !instruments.mixer_eq.master.is_valid() || instruments.mixer_eq.lanes.iter().any(|eq| !eq.is_valid()) {
             return Err("Invalid mixer EQ frequency, gain or Q".into());
         }
@@ -689,6 +694,8 @@ struct InstrumentFile {
     lane_inserts: [StoredLaneInsert; NUM_LANES],
     #[serde(skip_serializing_if = "crate::eq_file::EqFile::is_default")]
     mixer_eq: crate::eq_file::EqFile,
+    #[serde(skip_serializing_if = "crate::drive_file::DriveFile::is_default")]
+    mixer_drive: crate::drive_file::DriveFile,
     #[serde(skip_serializing_if = "PerformanceMorphSettings::is_default")]
     performance_morph: PerformanceMorphSettings,
     #[serde(skip_serializing_if = "is_false")]
@@ -723,6 +730,7 @@ impl InstrumentFile {
             && lane_sweeps_empty(&self.lane_sweeps)
             && lane_inserts_default(&self.lane_inserts)
             && self.mixer_eq.is_default()
+            && self.mixer_drive.is_default()
             && self.performance_morph.is_default()
             && !self.audio_reactive
             && is_zero_mask(&self.release_spillover)
@@ -1281,6 +1289,7 @@ impl ProjectFile {
                 lane_sweeps,
                 lane_inserts,
                 mixer_eq: (&self.instruments.mixer_eq).into(),
+                mixer_drive: (&self.instruments.mixer_drive).into(),
                 performance_morph: self.instruments.performance_morph,
                 audio_reactive: self.instruments.audio_reactive,
                 release_spillover: self.instruments.release_spillover,
@@ -1468,6 +1477,7 @@ pub fn encode(project: Project) -> Result<Vec<u8>, String> {
             lane_sweeps: project.instruments.lane_sweeps.map(|slot| slot.map(StoredLaneSweep)),
             lane_inserts: project.instruments.lane_inserts.map(StoredLaneInsert),
             mixer_eq: project.instruments.mixer_eq.into(),
+            mixer_drive: project.instruments.mixer_drive.into(),
             performance_morph: project.instruments.performance_morph,
             audio_reactive: project.instruments.audio_reactive,
             release_spillover: project.instruments.release_spillover,

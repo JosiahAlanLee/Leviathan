@@ -11,6 +11,7 @@ use super::math::sqrt_f32;
 use super::*;
 
 const MAX_UNIT_COST: usize = 6;
+const GATE_SLOT: usize = MAX_ROW_EXPANDERS - 1;
 
 // Every supported FFT size is a power-of-two divisor of MAX_FFT_SIZE. Sampling
 // this immutable table at the corresponding stride gives exactly the former
@@ -58,6 +59,9 @@ pub(super) struct SpectralJob {
     phase: u8,
     freeze_slot: Option<usize>,
     freeze_capture: bool,
+    gate_freeze: bool,
+    gate_recapture: bool,
+    gate_release_ms: f32,
     accum: f32,
     maximum: f32,
     power_in: f32,
@@ -90,6 +94,17 @@ impl SeanceRow {
         let mut specs = [ExpanderSpec::Bypassed; MAX_ROW_EXPANDERS];
         let count = chain.len().min(MAX_ROW_EXPANDERS);
         specs[..count].copy_from_slice(&chain[..count]);
+        let gate = &mut self.freeze_gate;
+        let held = self.job.gate_freeze && self.freeze_owners.iter().zip(&self.freezes)
+            .any(|(owner, state)| *owner == Some(GATE_SLOT) && state.held_mix > 0.0);
+        let gate_freeze = count <= GATE_SLOT && (gate.connected || gate.capture_pending || held);
+        let gate_recapture = core::mem::take(&mut gate.capture_pending);
+        if gate_freeze {
+            specs[GATE_SLOT] = ExpanderSpec::Freeze {
+                active: gate.high || gate_recapture,
+                drift: gate.drift,
+            };
+        }
         let need_b = core.sidechain_connected
             && specs
                 .iter()
@@ -103,11 +118,11 @@ impl SeanceRow {
             + n / 2
             + n
             + n; // conjugate symmetry, inverse bit reversal, OLA
-        for spec in specs {
+        for (slot, spec) in specs.into_iter().enumerate() {
             work += bins
                 * match spec {
                     ExpanderSpec::Bypassed => 0,
-                    ExpanderSpec::Freeze { .. } => 6,
+                    ExpanderSpec::Freeze { .. } => if gate_freeze && slot == GATE_SLOT { 8 } else { 6 },
                     ExpanderSpec::Scramble { .. } => 12,
                     ExpanderSpec::Cross { .. } if need_b => 8,
                     ExpanderSpec::Cross { .. } => 0,
@@ -124,8 +139,11 @@ impl SeanceRow {
             sample_rate,
             seed: core.seed % 1000,
             need_b,
+            gate_freeze,
+            gate_recapture,
+            gate_release_ms: gate.release_ms,
             chain: specs,
-            work_per_sample: work.div_ceil(DEADLINE_SAMPLES) + MAX_UNIT_COST,
+            work_per_sample: work.div_ceil(DEADLINE_SAMPLES) + if gate_freeze { 8 } else { MAX_UNIT_COST },
             samples_left: DEADLINE_SAMPLES,
             ..SpectralJob::default()
         };
@@ -332,6 +350,7 @@ impl SeanceRow {
                 0
             }
             ExpanderSpec::Freeze { active, drift } => {
+                let gate = self.job.gate_freeze && slot == GATE_SLOT;
                 if self.job.cursor == 0 {
                     self.job.freeze_slot = self
                         .freeze_owners
@@ -343,24 +362,42 @@ impl SeanceRow {
                             state.invalidate();
                             state.size_bins = bins;
                         }
-                        self.job.freeze_capture = !state.was_active;
+                        self.job.freeze_capture = active && (!state.was_active || (gate && self.job.gate_recapture));
+                        // A static freeze at startup should latch audio instead of
+                        // the leading zero-filled analysis window.
+                        state.waiting_for_signal = self.job.freeze_capture
+                            && !gate
+                            && (!state.has_prev_live || state.waiting_for_signal)
+                            && self.samples_since_signal < self.size.samples() / 2;
+                        if active && !state.waiting_for_signal {
+                            state.held_mix = 1.0;
+                        } else {
+                            let release = if gate { self.job.gate_release_ms } else { 0.0 };
+                            let step = self.size.hop() as f32
+                                / (self.job.sample_rate * release * 0.001).max(1.0);
+                            state.held_mix = (state.held_mix - step).max(0.0);
+                        }
                     }
                 }
                 let Some(index) = self.job.freeze_slot else {
                     self.next_expander();
                     return 0;
                 };
-                const COST: usize = 6;
-                if budget < COST {
+                let cost = if gate { 8 } else { 6 };
+                if budget < cost {
                     return budget;
                 }
-                let end = (self.job.cursor + budget / COST).min(bins);
+                let end = (self.job.cursor + budget / cost).min(bins);
                 let state = &mut self.freezes[index];
                 let drift = drift.clamp(0.0, 1.0) * 0.5;
                 let expected = TAU * self.size.hop() as f32 / self.size.samples() as f32;
                 for k in self.job.cursor..end {
-                    if !active {
-                        state.prev_live_phase[k] = atan2_f32(self.fft_im_a[k], self.fft_re_a[k]);
+                    let live_re = self.fft_re_a[k];
+                    let live_im = self.fft_im_a[k];
+                    if !active || state.waiting_for_signal {
+                        state.prev_live_phase[k] = atan2_f32(live_im, live_re);
+                    }
+                    if state.held_mix == 0.0 {
                         continue;
                     }
                     if self.job.freeze_capture {
@@ -390,20 +427,23 @@ impl SeanceRow {
                         state.running_phase[k] =
                             wrap_rad(state.running_phase[k] + state.phase_advance[k] + noise);
                     }
-                    if k == 0 || k + 1 == bins {
-                        self.fft_re_a[k] = state.held_mag[k];
-                        self.fft_im_a[k] = 0.0;
+                    let (s, c) = sin_cos_turns(state.running_phase[k] * (1.0 / TAU));
+                    let endpoint = k == 0 || k + 1 == bins;
+                    let held_re = if endpoint && !gate { state.held_mag[k] } else { state.held_mag[k] * c };
+                    let held_im = if endpoint { 0.0 } else { state.held_mag[k] * s };
+                    if state.held_mix == 1.0 {
+                        self.fft_re_a[k] = held_re;
+                        self.fft_im_a[k] = held_im;
                     } else {
-                        let (s, c) = sin_cos_turns(state.running_phase[k] * (1.0 / TAU));
-                        self.fft_re_a[k] = state.held_mag[k] * c;
-                        self.fft_im_a[k] = state.held_mag[k] * s;
+                        self.fft_re_a[k] = live_re + (held_re - live_re) * state.held_mix;
+                        self.fft_im_a[k] = live_im + (held_im - live_im) * state.held_mix;
                     }
                 }
-                let spent = (end - self.job.cursor) * COST;
+                let spent = (end - self.job.cursor) * cost;
                 self.job.cursor = end;
                 if end == bins {
-                    state.was_active = active;
-                    if !active {
+                    state.was_active = active && !state.waiting_for_signal;
+                    if !state.was_active {
                         state.has_prev_live = true;
                     }
                     self.next_expander();

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: BSD-3-Clause
 use leviathan_core::{SongStatus, NUM_LANES};
-use leviathan_dsp::audio_analysis::{ProbeReading, StereoProbe, PROBE_BAND_HZ};
+use leviathan_dsp::audio_analysis::{BallisticMaxima, ProbeReading, StereoProbe, PROBE_BAND_HZ};
 use leviathan_dsp::eq::MixerEq;
 use leviathan_dsp::patchbay::{PatchGraph, PatchModule, MAX_PATCH_NODES};
 use leviathan_dsp::MixTaps;
@@ -57,6 +57,18 @@ pub(crate) fn reading_json(r: ProbeReading) -> Value {
             "high": r.band_shares[3], "air": r.band_shares[4],
         },
     })
+}
+
+fn offline_reading_json(reading: ProbeReading, maxima: BallisticMaxima) -> Value {
+    let mut json = reading_json(reading);
+    let fields = json.as_object_mut().expect("probe reading is an object");
+    for name in ["momentary_lufs", "short_term_lufs", "vu_dbfs", "fast_peak_dbfs", "hold_dbfs"] {
+        fields.remove(name);
+    }
+    fields.insert("max_momentary_lufs".into(), json!(maxima.momentary_lufs));
+    fields.insert("max_short_term_lufs".into(), json!(maxima.short_term_lufs));
+    fields.insert("max_vu_dbfs".into(), json!(maxima.vu_dbfs()));
+    json
 }
 
 pub(crate) fn eq_curves(eq: MixerEq, rate: u32) -> Value {
@@ -221,6 +233,7 @@ pub(crate) struct OfflineProbes {
     names: Vec<(u16, String)>,
     keys: Vec<String>,
     total: Vec<Box<StereoProbe>>,
+    maxima: Vec<BallisticMaxima>,
     segment: Vec<Box<StereoProbe>>,
     start: Option<WindowStart>,
     samples: u32,
@@ -243,6 +256,7 @@ impl OfflineProbes {
         Ok(Self {
             total: analyzers(),
             segment: analyzers(),
+            maxima: vec![BallisticMaxima::default(); keys.len()],
             json,
             rate,
             window: request.window,
@@ -328,10 +342,13 @@ impl OfflineProbes {
             .keys
             .iter()
             .zip(&mut self.segment)
-            .map(|(key, analyzer)| {
+            .zip(self.total.iter_mut().zip(&mut self.maxima))
+            .map(|((key, analyzer), (total, maxima))| {
+                let window_maxima = total.take_ballistic_maxima();
+                maxima.merge(window_maxima);
                 let reading = analyzer.finish();
                 analyzer.reset();
-                (key.clone(), reading_json(reading))
+                (key.clone(), offline_reading_json(reading, window_maxima))
             })
             .collect();
         let window = json!({
@@ -355,11 +372,11 @@ impl OfflineProbes {
         let taps: serde_json::Map<_, _> = self
             .keys
             .iter()
-            .zip(&mut self.total)
-            .map(|(key, analyzer)| {
+            .zip(self.total.iter_mut().zip(self.maxima))
+            .map(|(key, (analyzer, maxima))| {
                 (
                     key.clone(),
-                    json!({"overall": reading_json(analyzer.finish())}),
+                    json!({"overall": offline_reading_json(analyzer.finish(), maxima)}),
                 )
             })
             .collect();
@@ -369,7 +386,7 @@ impl OfflineProbes {
             .map(|(key, (id, name))| (key.clone(), json!({"id": id, "name": name})))
             .collect();
         let metadata = json!({
-            "schema_version": 1, "sample_rate": self.rate, "window": self.window.label(),
+            "schema_version": 2, "sample_rate": self.rate, "window": self.window.label(),
             "duration_seconds": seconds, "bands_hz": PROBE_BAND_HZ, "taps": taps,
             "probe_nodes": nodes, "eq_response_db": eq_curves(eq, self.rate),
         });

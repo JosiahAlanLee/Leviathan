@@ -68,6 +68,7 @@ pub enum AudioCommand {
     SetLaneChannels([LaneChannel; NUM_LANES]),
     SetLaneInsert { lane: usize, insert: LaneInsert },
     SetMixerEq(leviathan_dsp::eq::MixerEq),
+    SetMixerDrive(leviathan_dsp::drive::MixerDrive),
     SetLanePatch { lane: usize, patch: LanePatch },
     SetVoiceCalibration(bool),
     SetNoteGates(NoteGateSettings),
@@ -181,6 +182,7 @@ pub struct AudioProject {
     lane_sweeps: [Option<LaneSweep>; NUM_LANES],
     lane_inserts: [LaneInsert; NUM_LANES],
     mixer_eq: leviathan_dsp::eq::MixerEq,
+    mixer_drive: leviathan_dsp::drive::MixerDrive,
     release_spillover: u8,
     voice_calibration: bool,
     note_gates: NoteGateSettings,
@@ -226,6 +228,7 @@ impl AudioProject {
             lane_sweeps: project.instruments.lane_sweeps,
             lane_inserts: project.instruments.lane_inserts,
             mixer_eq: project.instruments.mixer_eq,
+            mixer_drive: project.instruments.mixer_drive,
             release_spillover: project.instruments.release_spillover,
             voice_calibration: project.voice_calibration,
             note_gates: project.instruments.note_gates,
@@ -750,6 +753,7 @@ impl RtAudioWorker {
                 }
                 AudioCommand::SetLaneChannels(channels) => self.synth.set_lane_channels(channels),
                 AudioCommand::SetMixerEq(eq) => self.synth.set_mixer_eq(eq),
+                AudioCommand::SetMixerDrive(drive) => self.synth.set_mixer_drive(drive),
                 AudioCommand::SetLaneInsert { lane, insert } => {
                     self.synth.set_lane_insert(lane, insert);
                 }
@@ -914,6 +918,7 @@ impl RtAudioWorker {
                     self.synth.set_lane_sweeps(project.lane_sweeps);
                     self.synth.set_lane_inserts(project.lane_inserts);
                     self.synth.set_mixer_eq(project.mixer_eq);
+                    self.synth.set_mixer_drive(project.mixer_drive);
                     self.synth.set_release_spillover(project.release_spillover);
                     self.synth.set_bbus_grit_lanes(project.bbus.grit_lanes());
                     self.synth.set_otis_warm_tables(project.otis.warm_tables);
@@ -2686,6 +2691,7 @@ mod tests {
             graph.nodes[0].id = 1;
             graph.nodes[0].module = PatchModule::Seance {
                 size: first_size, seed: 17, mix: 1.0,
+                release_ms: leviathan_dsp::patchbay::SEANCE_RELEASE_MS,
                 slots: [
                     SeanceSlotConfig::Freeze { active: true, drift: 0.02 },
                     SeanceSlotConfig::Scramble {
@@ -2698,6 +2704,7 @@ mod tests {
             graph.nodes[1].id = 2;
             graph.nodes[1].module = PatchModule::Seance {
                 size: second_size, seed: 93, mix: 1.0,
+                release_ms: leviathan_dsp::patchbay::SEANCE_RELEASE_MS,
                 slots: [
                     SeanceSlotConfig::Cross { mode: CrossMode::Morph, depth: 0.35, smooth: 0.2 },
                     SeanceSlotConfig::Scramble {

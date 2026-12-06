@@ -21,9 +21,9 @@ use leviathan_dsp::genesis_board::BoardModel;
 use leviathan_dsp::genesis_dac::PcmMode;
 use leviathan_dsp::k2000::K2000Preset;
 use leviathan_dsp::patchbay::{
-    OtisCaptureSource, PatchCable, PatchDest, PatchGraph, PatchModule, PatchNodeDef, PatchSource,
+    LaneReturnMode, OtisCaptureSource, PatchCable, PatchDest, PatchGraph, PatchModule, PatchNodeDef, PatchSource,
     PatchTelemetry, RuntimeError, SeanceSlotConfig, SignalKind, MAX_PATCH_CABLES, MAX_PATCH_NODES,
-    MAX_PATCH_POSITION,
+    MAX_PATCH_POSITION, SEANCE_RELEASE_MS,
 };
 use leviathan_dsp::seance::{CrossMode, FftSize, MAX_FREEZE_SLOTS};
 use serde::{Deserialize, Serialize};
@@ -76,6 +76,8 @@ pub struct PatchSettings {
     pub version: u8,
     pub enabled: bool,
     pub aux_gain: f32,
+    #[serde(deserialize_with = "leviathan_core::lane_serde::deserialize")]
+    pub lane_return_modes: [crate::drive_file::StoredReturnMode; NUM_LANES],
     pub layout: PatchLayoutMode,
     /// Monotonic allocation watermark. Zero identifies pre-control-lane files.
     #[serde(default)]
@@ -90,6 +92,7 @@ impl Default for PatchSettings {
             version: 1,
             enabled: true,
             aux_gain: 0.8,
+            lane_return_modes: Default::default(),
             layout: PatchLayoutMode::Off,
             next_node_id: 1,
             nodes: Vec::new(),
@@ -324,11 +327,16 @@ impl From<StoredSeanceSlot> for SeanceSlotConfig {
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum StoredModule {
     Probe { name: String },
+    Drive { params: crate::drive_file::StoredDrive },
+    Vca { gain_db: f32, #[serde(default)] exponential: bool },
+    Mixer { levels: [f32; 4], pans: [f32; 4] },
     Seance {
         fft_size: usize,
         seed: u16,
         mix: f32,
         slots: [StoredSeanceSlot; 4],
+        #[serde(default = "default_seance_release")]
+        release_ms: f32,
     },
     BbRegister {
         seed: u8,
@@ -563,20 +571,27 @@ fn dec_fmt(v: u8) -> ByteFormat {
     }
 }
 
+fn default_seance_release() -> f32 { SEANCE_RELEASE_MS }
+
 impl From<PatchModule> for StoredModule {
     fn from(m: PatchModule) -> Self {
         match m {
             PatchModule::Probe { name } => Self::Probe { name: name.as_str().to_owned() },
+            PatchModule::Drive { params } => Self::Drive { params: crate::drive_file::StoredDrive(params) },
+            PatchModule::Vca { gain_db, exponential } => Self::Vca { gain_db, exponential },
+            PatchModule::Mixer { levels, pans } => Self::Mixer { levels, pans },
             PatchModule::Seance {
                 size,
                 seed,
                 mix,
                 slots,
+                release_ms,
             } => Self::Seance {
                 fft_size: size.samples(),
                 seed,
                 mix,
                 slots: slots.map(StoredSeanceSlot::from),
+                release_ms,
             },
             PatchModule::BbRegister {
                 seed,
@@ -980,16 +995,21 @@ impl From<StoredModule> for PatchModule {
             StoredModule::Probe { name } => Self::Probe {
                 name: leviathan_dsp::patchbay::ProbeName::new(&name).unwrap_or_default(),
             },
+            StoredModule::Drive { params } => Self::Drive { params: params.0 },
+            StoredModule::Vca { gain_db, exponential } => Self::Vca { gain_db, exponential },
+            StoredModule::Mixer { levels, pans } => Self::Mixer { levels, pans },
             StoredModule::Seance {
                 fft_size,
                 seed,
                 mix,
                 slots,
+                release_ms,
             } => Self::Seance {
                 size: FftSize::nearest(fft_size),
                 seed: seed % 1000,
                 mix: mix.clamp(0.0, 1.0),
                 slots: slots.map(SeanceSlotConfig::from),
+                release_ms,
             },
             StoredModule::BbRegister {
                 seed,
@@ -1430,6 +1450,7 @@ impl PatchSettings {
         let mut g = PatchGraph {
             enabled: self.enabled,
             aux_gain: self.aux_gain.clamp(0.0, 1.5),
+            lane_return_modes: self.lane_return_modes.map(|mode| mode.0),
             ..PatchGraph::default()
         };
         let n = self.nodes.len().min(MAX_PATCH_NODES);
@@ -1462,6 +1483,7 @@ impl PatchSettings {
             version: 1,
             enabled: g.enabled,
             aux_gain: g.aux_gain,
+            lane_return_modes: g.lane_return_modes.map(crate::drive_file::StoredReturnMode),
             layout,
             next_node_id: next_id_after_graph(g),
             nodes: (0..n)
@@ -1542,6 +1564,7 @@ fn patch_change_label(before: &PatchGraph, after: &PatchGraph) -> String {
         return if after.enabled { "Activate patch" } else { "Disable patch" }.into();
     }
     if before.aux_gain != after.aux_gain { return "Patch auxiliary gain".into(); }
+    if before.lane_return_modes != after.lane_return_modes { return "Lane return mode".into(); }
     for (a, b) in old.iter().zip(new) {
         if a.run_mode != b.run_mode {
             return format!("{} #{}: {}", b.module.title(), b.id,
@@ -2300,6 +2323,18 @@ impl PatchStudioUi {
             {
                 actions.graph_changed = true;
             }
+            ui.menu_button("Lane returns", |ui| {
+                for (lane, mode) in self.graph.lane_return_modes.iter_mut().enumerate() {
+                    ui.horizontal(|ui| {
+                        ui.label(format!("Lane {}", lane + 1));
+                        for (choice, label) in [(LaneReturnMode::Auto, "Auto"),
+                            (LaneReturnMode::Sum, "Sum"), (LaneReturnMode::Replace, "Replace")]
+                        {
+                            actions.graph_changed |= ui.selectable_value(mode, choice, label).changed();
+                        }
+                    });
+                }
+            }).response.on_hover_text("Auto replaces when the lane's own audio is patched into the graph. Otherwise it adds the return.");
             if self.layout == PatchLayoutMode::RightWindow {
                 if ui.button("Dock").on_hover_text("Return to the tracker split").clicked() {
                     self.layout = PatchLayoutMode::RightSplit;
@@ -2332,6 +2367,18 @@ impl PatchStudioUi {
             if ui.small_button("+ Probe").clicked() {
                 actions.graph_changed |= self.add_module(PatchModule::Probe { name: Default::default() });
             }
+            ui.menu_button("+ Gain / FX", |ui| {
+                for module in [
+                    PatchModule::Vca { gain_db: 0.0, exponential: false },
+                    PatchModule::Mixer { levels: [1.0; 4], pans: [0.0; 4] },
+                    PatchModule::Drive { params: Default::default() },
+                ] {
+                    if ui.button(module.title()).clicked() {
+                        actions.graph_changed |= self.add_module(module);
+                        ui.close_menu();
+                    }
+                }
+            });
             ui.menu_button("+ Séance STFT", |ui| {
                 if ui
                     .button("Séance Core + 4 Expanders (Freeze/Scramble/Cross/Wipe/Bridge)")
@@ -2341,6 +2388,7 @@ impl PatchStudioUi {
                         size: FftSize::S2048,
                         seed: 42,
                         mix: 1.0,
+                        release_ms: leviathan_dsp::patchbay::SEANCE_RELEASE_MS,
                         slots: [
                             SeanceSlotConfig::Freeze {
                                 active: false,
@@ -4266,11 +4314,38 @@ impl PatchStudioUi {
                     .map(|(_, reading)| reading);
                 crate::probe_ui::meter(ui, reading, true);
             }
+            PatchModule::Drive { params } => {
+                let before = *params;
+                crate::drive_ui::draw(ui, params);
+                changed |= *params != before;
+            }
+            PatchModule::Vca { gain_db, exponential } => {
+                changed |= ui.add(egui::DragValue::new(gain_db).range(-60.0..=24.0)
+                    .speed(0.2).prefix("Gain ").custom_formatter(|v, _| {
+                        if v <= -60.0 { "Off".into() } else { format!("{v:.1} dB") }
+                    })
+                    .custom_parser(|text| {
+                        let text = text.trim();
+                        if text.eq_ignore_ascii_case("off") { Some(-60.0) }
+                        else { text.trim_end_matches("dB").trim().parse().ok() }
+                    })).changed();
+                changed |= ui.checkbox(exponential, "Exponential CV").changed();
+            }
+            PatchModule::Mixer { levels, pans } => {
+                for (index, (level, pan)) in levels.iter_mut().zip(pans).enumerate() {
+                    ui.horizontal(|ui| {
+                        ui.label(format!("Input {}", index + 1));
+                        changed |= ui.add(egui::DragValue::new(level).range(0.0..=1.0).speed(0.01).prefix("Level ")).changed();
+                        changed |= ui.add(egui::DragValue::new(pan).range(-1.0..=1.0).speed(0.01).prefix("Pan ")).changed();
+                    });
+                }
+            }
             PatchModule::Seance {
                 size,
                 seed,
                 mix,
                 slots,
+                release_ms,
             } => {
                 ui.horizontal_wrapped(|ui| {
                     egui::ComboBox::from_id_salt("seance_fft_sz")
@@ -4288,6 +4363,8 @@ impl PatchStudioUi {
                     changed |= Self::parameter_slider(ui, egui::Slider::new(mix, 0.0..=1.0).text("Dry/Wet"))
                         .changed();
                 });
+                changed |= ui.add(egui::DragValue::new(release_ms).range(5.0..=500.0)
+                    .speed(1.0).prefix("Freeze release ").suffix(" ms")).changed();
                 let latency = size.latency_samples();
                 if telemetry.sample_rate_hz.is_finite() && telemetry.sample_rate_hz > 0.0 {
                     ui.monospace(format!(
@@ -5400,6 +5477,7 @@ mod tests {
         studio.graph.nodes[0].pos = [260.0, 100.0];
         studio.graph.nodes[0].module = PatchModule::Seance {
             size: FftSize::S2048, seed: 0, mix: 1.0,
+            release_ms: leviathan_dsp::patchbay::SEANCE_RELEASE_MS,
             slots: [SeanceSlotConfig::Off; 4],
         };
         let size = egui::vec2(1280.0, 840.0);
@@ -5914,6 +5992,7 @@ mod tests {
                 size,
                 seed: 0,
                 mix: 1.0,
+                release_ms: leviathan_dsp::patchbay::SEANCE_RELEASE_MS,
                 slots: [SeanceSlotConfig::Off; 4],
             };
             let telemetry = PatchTelemetry {

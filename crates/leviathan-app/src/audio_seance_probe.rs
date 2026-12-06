@@ -95,6 +95,7 @@ fn graph(enabled: bool) -> PatchGraph {
                 size: FftSize::S4096,
                 seed: 42 + i as u16,
                 mix: 1.0,
+                release_ms: leviathan_dsp::patchbay::SEANCE_RELEASE_MS,
                 slots,
             },
         };

@@ -21,6 +21,8 @@ mod swarm_ui;
 mod patch_host;
 mod dual_av_osc_ui;
 mod eq_file;
+mod drive_file;
+mod drive_ui;
 mod export;
 mod export_ui;
 mod editing_history;
@@ -1218,7 +1220,8 @@ impl LeviathanApp {
 
     fn draw_mixer_deck(&mut self, ui: &mut egui::Ui) {
         let lane_meters = std::array::from_fn(|lane| self.probe_snapshot.mix[lane]);
-        mixer_ui::draw(ui, &mut self.lane_mix, &self.lane_patches, &lane_meters);
+        let drive_before = self.instruments.mixer_drive;
+        mixer_ui::draw(ui, &mut self.lane_mix, &self.lane_patches, &lane_meters, &mut self.instruments.mixer_drive.lanes);
         let lane = self.cursor.lane;
         ui.horizontal_wrapped(|ui| {
             for (tap, name) in [(probes::FX, "FX return"), (probes::AUX, "AUX return"), (probes::MASTER, "Master")] {
@@ -1240,6 +1243,7 @@ impl LeviathanApp {
         if probe_ui::spectrum_eq(ui, eq, self.probe_snapshot.mix[tap].as_ref(), if self.probe_snapshot.rate == 0 { 48_000 } else { self.probe_snapshot.rate }) {
             self.send_audio(AudioCommand::SetMixerEq(self.instruments.mixer_eq));
         }
+        ui.collapsing("Master Drive", |ui| drive_ui::draw(ui, &mut self.instruments.mixer_drive.master));
         ui.horizontal_wrapped(|ui| {
             ui.label(format!("Lane {} insert", lane + 1));
             self.splice_ui.button(ui, lane, &self.instruments.splice);
@@ -1278,6 +1282,7 @@ impl LeviathanApp {
                 if master_ui::draw_echo(&mut cols[1], &mut self.instruments.echo, self.echo_timing, self.bpm) {
                     self.send_audio(AudioCommand::SetEchoParams(self.instruments.echo));
                 }
+                cols[1].collapsing("Echo feedback Drive", |ui| drive_ui::draw(ui, &mut self.instruments.mixer_drive.echo));
             });
         } else {
             if master_ui::draw_bender(ui, &mut self.bender_params) {
@@ -1286,6 +1291,10 @@ impl LeviathanApp {
             if master_ui::draw_echo(ui, &mut self.instruments.echo, self.echo_timing, self.bpm) {
                 self.send_audio(AudioCommand::SetEchoParams(self.instruments.echo));
             }
+            ui.collapsing("Echo feedback Drive", |ui| drive_ui::draw(ui, &mut self.instruments.mixer_drive.echo));
+        }
+        if self.instruments.mixer_drive != drive_before {
+            self.send_audio(AudioCommand::SetMixerDrive(self.instruments.mixer_drive));
         }
     }
 
@@ -2959,6 +2968,7 @@ impl eframe::App for LeviathanApp {
                 lane_channels: self.lane_mix.dsp_channels(),
                 lane_inserts: &self.instruments.lane_inserts,
                 mixer_eq: self.instruments.mixer_eq,
+                mixer_drive: self.instruments.mixer_drive,
                 master_send: self.master_send,
                 bender_params: self.bender_params,
                 optical: self.instruments.optical_reader,
@@ -4569,6 +4579,7 @@ mod tests {
         graph.nodes[0].pos = [260.0, 100.0];
         graph.nodes[0].module = PatchModule::Seance {
             size: FftSize::S2048, seed: 0, mix: 1.0,
+            release_ms: leviathan_dsp::patchbay::SEANCE_RELEASE_MS,
             slots: [SeanceSlotConfig::Off; 4],
         };
         assert!(graph.compile());
