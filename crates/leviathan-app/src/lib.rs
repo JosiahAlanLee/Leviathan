@@ -2913,10 +2913,12 @@ impl eframe::App for LeviathanApp {
                 aquifer_shader_active: self.viewport.is_aquifer_swarm_shader(),
                 scope: self.latest_scope,
             });
+            let patch_bpm = self.midi.clock_bpm.filter(|_| self.midi.follow_clock)
+                .map_or(self.bpm, |bpm| f64::from(bpm).clamp(40.0, 240.0));
             let patch_actions = self.patch_studio_ui.show(
                 ctx,
                 self.playing,
-                self.bpm,
+                patch_bpm,
                 &self.latest_patch_tel,
                 &mut self.bytebus_studio,
             );

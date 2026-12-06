@@ -2,8 +2,8 @@
 
 This integration combines the supplied editor and runtime archives in one change.
 It retains the tracker on the left and a patching workspace on the right, with a
-shared graph runtime for live audio and native WAV export. The editor contains 26
-saved module variants; runtime admission explicitly limits which can execute.
+shared graph runtime for live audio and native WAV export. Runtime admission
+limits which saved modules can execute.
 This remains a review candidate, with the measured spectral callback budget and
 other open gates recorded in [the review](MODULAR_STUDIO_REVIEW.md).
 The subsequent [Séance processing review](SEANCE_PROCESSING_REVIEW.md) records
@@ -79,6 +79,49 @@ saved array does not reset it or change the selected feedback delay.
 A connected tracker ByteBus remains connected and holds its word while stopped,
 with its clock low. Auto clock selection does not fall back to an internal clock
 on stop. Explicit internal clocks continue independently.
+
+## Delay
+
+Patch stereo **In** (port 0) to the source and **Out** (port 0) to its destination.
+**Send CV** (input 1) scales what enters the line from 0 to 10 V. An unpatched
+jack passes the full input. A tracker lane's velocity or gate can control
+which hits feed the line, while existing repeats continue to ring.
+
+```json
+{"type":"delay","params":{"beats":0.333333333,"feedback":0.45,"tone":0.3}}
+```
+
+| Field | Range or choices | Default | Patch control |
+| --- | --- | --- | --- |
+| `time_mode` | `beats`, `ms` | `beats` | |
+| `beats` | 1/32–16 quarter-note beats | 0.75 | `0x890` |
+| `ms` | 1–4000 milliseconds | 250 | `0x891` |
+| `feedback` | 0–0.98 | 0.35 | `0x892` |
+| `tone` | 0–1 | 0.5 | `0x893` |
+| `low_cut_hz` | 20–2000 Hz | 20 | `0x894` |
+| `mix` | 0 dry to 1 wet | 1 | `0x895` |
+| `ping_pong` | Boolean | false | |
+
+An eighth-note triplet is 1/3 beat, a quarter-note triplet is 2/3, and a
+half-note triplet is 4/3. The division menu also includes dotted notes and a
+four-beat bar. The inspector shows the time in milliseconds. The runtime
+limits each line to four seconds, and the inspector, `--validate`, and
+`--inspect` report when the authored time exceeds that limit at the project
+tempo.
+
+A delay uses a fractional all-pass tap and crossfades stationary taps over 30 ms
+when the time changes. The first tap is at unity. Feedback applies to each
+subsequent pass through the line. Tone sets a logarithmic low-pass cutoff from
+about 300 Hz to 19.2 kHz and bypasses the filter at 1. Low cut bypasses the
+high-pass at 20 Hz. Both filters act on feedback. Ping-pong averages the two
+input channels into the left side and alternates the repeats. Stereo remains
+independent with ping-pong off.
+
+Up to four Delay nodes share the patch. Each owns its line across unrelated
+edits. Transport restart or Reset clears it, and an export tail lets it ring.
+The [triplet demo](../examples/delay-triplets-demo.leviathan.json) sends dark
+eighth-note triplets and ping-pong quarter-note triplets to AUX through
+separate Probe nodes.
 
 ## Engines, storage, and export
 

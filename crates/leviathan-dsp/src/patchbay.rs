@@ -16,6 +16,7 @@ use crate::dac::{ConverterProfile, CzRange};
 use crate::genesis_board::BoardModel;
 use crate::genesis_dac::PcmMode;
 use crate::k2000::K2000Preset;
+use crate::patch_delay::DelayParams;
 use crate::seance::{CrossMode, FftSize, MAX_FREEZE_SLOTS};
 use leviathan_core::NUM_LANES;
 
@@ -35,6 +36,8 @@ pub const MAX_KB3_SLOTS: usize = 2;
 pub const MAX_SWARM_SLOTS: usize = 2;
 /// Up to two synced overdub pickup loopers per patch.
 pub const MAX_PICKUP_SLOTS: usize = 2;
+/// Independent stereo delay lines, including bypassed nodes.
+pub const MAX_DELAY_SLOTS: usize = 4;
 /// Bounded editor coordinates keep saved layouts renderable on every host.
 pub const MAX_PATCH_POSITION: f32 = 1_000_000.0;
 /// Maximum frames recorded by `OtisCapture` on the host before slot commit (`8` beats at 120 BPM @ 48k = 192,000 frames).
@@ -370,6 +373,9 @@ pub enum PatchModule {
         beats: f32,
         gain: f32,
     },
+    Delay {
+        params: DelayParams,
+    },
 }
 
 impl PatchModule {
@@ -571,6 +577,7 @@ impl PatchModule {
                     && range(params.release, 0.005, 2.005)
                     && unit(params.level)
             }
+            Delay { params } => params.is_valid(),
             PickupLooper { feedback, beats, gain } => {
                 unit(feedback) && range(beats, 1.0, 16.0) && range(gain, 0.0, 2.0)
             }
@@ -615,6 +622,7 @@ impl PatchModule {
             Self::AquiferSwarm { .. } => "SWARM",
             Self::DroidGraph { .. } => "DROID",
             Self::PickupLooper { .. } => "LOOP",
+            Self::Delay { .. } => "DELAY",
         }
     }
 
@@ -656,6 +664,7 @@ impl PatchModule {
             Self::AquiferSwarm { .. } => "3D Aquifer Pulsar Swarm + Probes",
             Self::DroidGraph { .. } => "Leviathan Droid Graph Synth",
             Self::PickupLooper { .. } => "Pickup Looper",
+            Self::Delay { .. } => "Delay",
         }
     }
 
@@ -870,6 +879,7 @@ impl PatchModule {
                 ("Amp CV", SignalKind::Cv),
                 ("Reset", SignalKind::Gate),
             ],
+            Self::Delay { .. } => &[("In", SignalKind::Audio), ("Send CV", SignalKind::Cv)],
             Self::PickupLooper { .. } => &[
                 ("In", SignalKind::Audio),
                 ("Record", SignalKind::Gate),
@@ -995,6 +1005,7 @@ impl PatchModule {
                 ("Envelope", SignalKind::Cv),
             ],
             Self::PickupLooper { .. } => &[("Loop Out", SignalKind::Audio)],
+            Self::Delay { .. } => &[("Out", SignalKind::Audio)],
         }
     }
 }
@@ -1019,6 +1030,7 @@ pub enum GraphError {
     DuplicateCable,
     MultipleWriters,
     ProcessorCapacity,
+    DelayCapacity,
     CombinationalCycle,
 }
 
@@ -1159,7 +1171,11 @@ impl PatchGraph {
         for (i, cable) in self.cables[..c].iter().enumerate() {
             let src = self.source_kind(cable.source).ok_or(GraphError::Endpoint)?;
             let dst = self.dest_kind(cable.dest).ok_or(GraphError::Endpoint)?;
-            if src != dst {
+            let delay_send_gate = matches!(src, SignalKind::Gate)
+                && matches!(cable.dest, PatchDest::NodeIn { node_id, port: 1 }
+                    if self.node_index(node_id).is_some_and(|index|
+                        matches!(self.nodes[index].module, PatchModule::Delay { .. })));
+            if src != dst && !delay_send_gate {
                 return Err(GraphError::SignalType);
             }
             if self.cables[..i].contains(cable) {
@@ -1172,6 +1188,11 @@ impl PatchGraph {
             {
                 return Err(GraphError::MultipleWriters);
             }
+        }
+        if self.nodes[..n].iter().filter(|node| matches!(node.module, PatchModule::Delay { .. })).count()
+            > MAX_DELAY_SLOTS
+        {
+            return Err(GraphError::DelayCapacity);
         }
         // Heavy processor capacity is part of the contract, not a runtime surprise.
         for (kind, limit) in [

@@ -66,6 +66,7 @@ mod vast;
 mod vast_k26;
 pub mod seance;
 pub mod bytebus_lab;
+pub mod patch_delay;
 pub mod patchbay;
 pub mod k2000;
 pub mod k2600_kb3;

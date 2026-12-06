@@ -107,6 +107,9 @@ and BEND, `aux_return` for Patch Studio AUX, and `master` for the final mix.
   defaults to 1. It ranges from 0–2 and uses Patch target `0x3FF` (1023).
   FM Percussion Punch 0 removes the click and pitch chirp. VarSampler and
   SubBass cutoff 0 reaches about 20 Hz.
+- Add a wet-only triplet send in Patch Studio with `{"type":"delay","params":{"beats":0.333333333,"tone":0.3}}`.
+  Patch control IDs are `0x890` beats, `0x891` ms, `0x892` feedback, `0x893` tone,
+  `0x894` low cut in Hz, and `0x895` mix. [Delay example](examples/delay-triplets-demo.leviathan.json)
 - Keep the Patch Studio lane return on `auto` for normal use. A lane whose audio
   feeds its own patch path is replaced by the return. Otherwise Auto sums the
   return and tracker audio. `sum` and `replace` select that behavior explicitly.
