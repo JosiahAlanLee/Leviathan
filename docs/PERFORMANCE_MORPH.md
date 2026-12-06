@@ -43,7 +43,7 @@ Elektron code, terms, or sound data appear in code, UI, or saved projects.
 ### 1. Snapshots (`N = 8`, selectable A/B pair)
 
 - A project holds `MAX_MORPH_SNAPSHOTS = 8` fixed-capacity snapshots, each with:
-  - `name: String` (default `"S1"`..`"S8"`, max 32 bytes in JSON; UI-only).
+  - `name: String` (default `"S1"`..`"S8"`, max 32 Unicode characters; UI-only).
   - Up to `MAX_SNAPSHOT_TARGETS = 32` assigned entries `(target, value, depth)`.
 - Two snapshot indices are active at once: `active_a: u8` and `active_b: u8`
   (`0..8`). Any pair can be selected on the fly without re-authoring.
