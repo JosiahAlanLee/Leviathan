@@ -106,6 +106,7 @@ fn render_contract(project: &Project, has_droid: bool) -> HeavyRenderContract {
     if has_droid {
         limitations.push("Droid PCM parity requires C/C++ compiled by Leviathan. Standalone Pd and direct hvcc builds use a different sine evaluation.");
         limitations.push("Droid PCM parity covers the dry lane with authored note-time locks and ESP off. Enable Note Gates for adjacent held-step retriggers. Live morphs, gameplay scheduling, and the whole score mix are outside the comparison.");
+        limitations.push("The Droid timing comparison covers a single pass. Heavy rounds each tick down to whole samples, so loops at tempos with fractional tick periods can start earlier than in native playback.");
     }
     if project.instruments.echo.esp != leviathan_dsp::esp::Mode::Off {
         limitations.push("ESP rate conversion, fixed-point arithmetic and memory behavior are not reproduced.");

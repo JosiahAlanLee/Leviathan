@@ -35,8 +35,8 @@ sources** option for the verified implementation.
 The voice comparison uses static authored parameters, **48 kHz**, scalar
 Heavy processing, and ESP off. The tests render the exported Pd lane
 abstraction through hvcc and g++ and compare it to the native rack's dry
-lane output with the fixed test gain removed. Each case covers 72,000
-samples of a straight 120 BPM pattern. It plays a held note, retriggers on
+lane output with the fixed test gain removed. The two straight 120 BPM
+cases each cover 72,000 samples. It plays a held note, retriggers on
 the next row while the old note is sounding, and samples the release and
 return to silence. Both sequences change all eight parameters across notes,
 including X/Y targets that slew during the notes. They reach MIDI 127 to
@@ -55,11 +55,59 @@ The limits are max absolute error ≤ `2e-4` and relative RMS error ≤ `1e-4`.
 | DPFB | Low to high | 1.19209290e-7 | 9.19897727e-8 |
 | DPFB | High to low | 1.19209290e-7 | 9.16868574e-8 |
 
+### Off-grid and fractional-tempo timing
+
+The 120 BPM off-grid case uses swing, two nudged steps and a three-hit
+ratchet. Its first ratchet hit steals a sounding note at sample 7,416.
+At 133 BPM, the straight and swung cases each compare one pass. The
+straight case schedules a one-sample offset that exercises delays below the
+legacy 0.05 ms cutoff.
+
+| Voice | Case | Max absolute error | Relative RMS error |
+| --- | --- | ---: | ---: |
+| DFLD | 120 BPM off-grid | 5.96046448e-8 | 9.23547222e-8 |
+| DFLD | 133 BPM straight | 1.19209290e-7 | 9.30954678e-8 |
+| DFLD | 133 BPM swung | 5.96046448e-8 | 9.41579717e-8 |
+| DFM2 | 120 BPM off-grid | 5.96046448e-8 | 9.44602857e-8 |
+| DFM2 | 133 BPM straight | 1.19209290e-7 | 9.33954723e-8 |
+| DFM2 | 133 BPM swung | 5.96046448e-8 | 9.67511780e-8 |
+| DINH | 120 BPM off-grid | 5.96046448e-8 | 9.77809176e-8 |
+| DINH | 133 BPM straight | 5.96046448e-8 | 9.79168802e-8 |
+| DINH | 133 BPM swung | 5.96046448e-8 | 9.84669967e-8 |
+| DPFB | 120 BPM off-grid | 5.96046448e-8 | 9.15461007e-8 |
+| DPFB | 133 BPM straight | 1.19209290e-7 | 9.09098424e-8 |
+| DPFB | 133 BPM swung | 5.96046448e-8 | 9.35526058e-8 |
+
+At 133 BPM the score clock truncates each 5,413.534-sample tick to 5,413
+samples. The 12-tick loop takes 64,956 samples in Heavy, about 6.41 samples
+(0.133 ms) shorter than its native musical duration. The wrapped clock
+started 7, 13 and 20 samples early on the first three repeats in both the
+straight and swung probes. The manifest flags this repeated-loop limitation.
+
+### Stock hvcc sine measurement
+
+A separate scalar C++ build of the two straight 120 BPM cases used hvcc's
+stock sine. The values below measure the difference against the same native
+reference. Phase Feedback reached 2.15 peak absolute error as its one-sample
+recurrence amplified rounding differences. The exporter uses the native
+sine binding for all four voices.
+
+| Voice | Case | Max absolute error | Relative RMS error |
+| --- | --- | ---: | ---: |
+| DFLD | Low to high | 2.68220901e-7 | 1.00689485e-7 |
+| DFLD | High to low | 1.78813934e-7 | 1.01989721e-7 |
+| DFM2 | Low to high | 2.98023224e-7 | 1.10517243e-7 |
+| DFM2 | High to low | 2.98023224e-7 | 9.22748130e-8 |
+| DINH | Low to high | 5.96046448e-8 | 9.73840645e-8 |
+| DINH | High to low | 1.19209290e-7 | 9.39748136e-8 |
+| DPFB | Low to high | 1.13770592e0 | 1.02315783e0 |
+| DPFB | High to low | 2.15288115e0 | 9.49965558e-1 |
+
 The whole score mix, live morphs, score-control programs, probability and FILL
-changes, repeated loops, fractional-tempo drift, other sample rates, SIMD,
-ESP, and desktop Pd playback are outside this comparison. The manifest
-records the lane scope and the compiled host contract. See
-[Heavy processing parity](HEAVY_PARITY.md) for the mixer and effects scope.
+changes, other sample rates, SIMD, ESP, and desktop Pd playback are outside
+these comparisons. The manifest records the lane scope and the compiled host
+contract. See [Heavy processing parity](HEAVY_PARITY.md) for the mixer and
+effects scope.
 
 ## Native-only voices
 
