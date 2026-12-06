@@ -493,6 +493,100 @@ impl Instrument {
 const _: () = assert!(core::mem::size_of::<Instrument>() <= 384);
 
 #[cfg(test)]
+mod extra_graph_tests {
+    use super::*;
+
+    #[test]
+    fn sanitized_clamps_xyzw_and_falls_back_on_nan() {
+        let p = Params {
+            xyzw: [-1.0, 2.0, f32::NAN, f32::INFINITY],
+            ..Params::default()
+        };
+        let s = p.sanitized();
+        assert_eq!(s.xyzw[0], 0.0);
+        assert_eq!(s.xyzw[1], 1.0);
+        let d = Params::default();
+        assert_eq!(s.xyzw[2], d.xyzw[2]);
+        assert_eq!(s.xyzw[3], d.xyzw[3]);
+    }
+
+    #[test]
+    fn sanitized_bounds_attack_release_and_neural_mix() {
+        let p = Params {
+            attack: 0.0,
+            release: 100.0,
+            neural_mix: -5.0,
+            depth: 7.0,
+            level: 3.0,
+            ..Params::default()
+        };
+        let s = p.sanitized();
+        assert!(s.attack >= 0.001 && s.attack <= 0.301);
+        assert!(s.release >= 0.005 && s.release <= 2.005);
+        assert!(s.neural_mix >= 0.0 && s.neural_mix <= 1.0);
+        assert!(s.depth >= 0.0 && s.depth <= 1.0);
+        assert!(s.level.is_finite());
+    }
+
+    #[test]
+    fn from_index_round_trips_and_wraps() {
+        for i in 0..12usize {
+            assert_eq!(Source::from_index(i).index(), i % Source::ALL.len());
+            assert_eq!(Shaper::from_index(i).index(), i % Shaper::ALL.len());
+            assert_eq!(Filter::from_index(i).index(), i % Filter::ALL.len());
+        }
+        for s in Source::ALL { assert_eq!(Source::from_index(s.index()), s); }
+        for s in Shaper::ALL { assert_eq!(Shaper::from_index(s.index()), s); }
+        for f in Filter::ALL { assert_eq!(Filter::from_index(f.index()), f); }
+    }
+
+    #[test]
+    fn default_params_sanitize_to_themselves() {
+        let s = Params::default().sanitized();
+        assert_eq!(s.xyzw, Params::default().xyzw);
+        assert!((s.neural_mix - Params::default().neural_mix).abs() < 1e-7);
+    }
+
+    #[test]
+    fn step_is_finite_for_extreme_and_invalid_inputs() {
+        let mut inst = Instrument::default();
+        for (hz, sr) in [
+            (0.0, 48_000.0),
+            (f32::NAN, 48_000.0),
+            (440.0, 0.0),
+            (440.0, f32::NAN),
+            (1e9, 8_000.0),
+            (-10.0, 48_000.0),
+        ] {
+            let out = inst.step(hz, sr, true, Some(0.5), Params::default(), 0.0, 0.0);
+            assert!(out.is_finite(), "output not finite for hz={hz} sr={sr}");
+        }
+    }
+
+    #[test]
+    fn identical_instruments_are_deterministic() {
+        let params = Params::default();
+        let mut a = Instrument::default();
+        let mut b = Instrument::default();
+        for i in 0..64 {
+            let hz = 110.0 + (i as f32) * 7.0;
+            assert_eq!(
+                a.step(hz, 48_000.0, true, Some(0.8), params, 0.0, 0.0),
+                b.step(hz, 48_000.0, true, Some(0.8), params, 0.0, 0.0)
+            );
+        }
+    }
+
+    #[test]
+    fn idle_voice_reports_inactive_and_zero_output() {
+        let mut inst = Instrument::default();
+        let out = inst.step(440.0, 48_000.0, false, None, Params::default(), 0.0, 0.0);
+        assert_eq!(out, 0.0);
+        assert!(!inst.voice.active());
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
