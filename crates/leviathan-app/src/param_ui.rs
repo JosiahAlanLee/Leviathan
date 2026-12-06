@@ -76,6 +76,11 @@ pub fn draw_macro_styled(
 }
 
 fn droid_macro_help(machine: MachineKind, slot: usize, value: f32) -> Option<String> {
+    if matches!(machine, MachineKind::DroidResonator | MachineKind::DroidCoupledPhase
+        | MachineKind::DroidNeural | MachineKind::DroidRecurrent)
+    {
+        return droid_graph_macro_help(machine, slot, value);
+    }
     use MachineKind::{DroidFm, DroidFoldedPhase, DroidInharmonic, DroidPhaseFeedback};
     if !matches!(machine, DroidFoldedPhase | DroidFm | DroidInharmonic | DroidPhaseFeedback) {
         return None;
@@ -96,6 +101,54 @@ fn droid_macro_help(machine: MachineKind, slot: usize, value: f32) -> Option<Str
         (_, 5) => format!("Phase offset: {:+.1} degrees. Center (0.5) adds no offset.", 180.0 * p - 90.0),
         (_, 6) => format!("Amplitude multiplier: {:.2}. Center (0.5) is unity.", 0.5 + p),
         (_, 7) => format!("Voice level: {:.0}%, before the lane mixer.", 100.0 * p),
+        _ => return None,
+    })
+}
+
+fn droid_graph_macro_help(machine: MachineKind, slot: usize, value: f32) -> Option<String> {
+    use leviathan_dsp::droid_graph::{Filter, Shaper};
+    use MachineKind::{DroidCoupledPhase, DroidNeural, DroidRecurrent, DroidResonator};
+
+    let p = value.clamp(0.0, 1.0);
+    let learned = matches!(machine, DroidNeural | DroidRecurrent);
+    Some(match slot {
+        0 => {
+            let source = match machine {
+                DroidResonator => format!("Excitation at each note-phase wrap: {:.3}.", 0.35 + 0.65 * p),
+                DroidCoupledPhase => format!("Coupled-oscillator phase interaction: {:.3}.", 0.8 * p),
+                _ => "First control of the factory spectral model.".to_owned(),
+            };
+            format!("{source} Also sets filter cutoff: {:.0} Hz before the cap at 40% of the sample rate.", 30.0 * 600.0_f32.powf(p))
+        }
+        1 => {
+            let source = if learned { "Second control of the factory spectral model. " } else { "" };
+            format!("{source}Shaper drive: {:.0}%. Sine-fold depth {:.2} cycles; ring wet mix {:.0}%; saturation gain {:.2}.",
+                100.0 * p, 0.25 + 1.75 * p, 100.0 * p, 1.0 + 12.0 * p)
+        }
+        2 => {
+            let source = match machine {
+                DroidResonator => format!("Resonator neighbor coupling: {:.3}.", 0.12 * p),
+                DroidCoupledPhase => format!("Secondary oscillator ratio: {:.2} times the note frequency.", 0.5 + 2.0 * p),
+                _ => "Third control of the factory spectral model.".to_owned(),
+            };
+            format!("{source} Ring-modulator ratio: {:.2} times the note frequency, capped at high notes.", 1.0 + 3.0 * p)
+        }
+        3 => {
+            let source = match machine {
+                DroidResonator => format!("Resonator damping per sample: {:.5}; larger values ring longer.", 0.985 + 0.0148 * p),
+                DroidCoupledPhase => format!("Secondary phase influence: {:.1} degrees.", 90.0 * p),
+                _ => "Fourth control of the factory spectral model.".to_owned(),
+            };
+            format!("{source} Also sets filter resonance: {:.0}%.", 100.0 * p)
+        }
+        4 => format!("Shaper: {}. Nearest setting: 0 = Bypass, 1/3 = Sine fold, 2/3 = Ring, 1 = Saturate. Y controls drive; Z sets the ring-modulator ratio.",
+            Shaper::from_index((3.0 * p + 0.5) as usize).label()),
+        5 => format!("Filter: {}. Nearest setting: 0 = Bypass, 1/3 = Low pass, 2/3 = Band pass, 1 = High pass. X controls cutoff; W controls resonance.",
+            Filter::from_index((3.0 * p + 0.5) as usize).label()),
+        6 if learned => format!("Learned-spectrum wet mix: {:.0}%. Zero gives the source's sine fallback; full mix uses the factory harmonic model. Coefficients and mix interpolate over 32 samples.", 100.0 * p),
+        6 => format!("Attack time constant: {:.1} ms. Default: 4 ms.", 1.0 + 300.0 * p * p),
+        7 if machine == DroidRecurrent => format!("Recurrent control depth: {:.0}%. The four-state model evolves at 100 Hz and retains history through retriggers and releases; zero depth uses the direct X/Y/Z/W controls.", 100.0 * p),
+        7 => format!("Release time constant: {:.1} ms. Default: 85 ms.", 5.0 + 2000.0 * p * p),
         _ => return None,
     })
 }

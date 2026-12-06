@@ -1233,40 +1233,45 @@ mod tests {
     #[test]
     fn droid_voices_export_named_stereo_stems_and_saved_controls_change_audio() {
         let temp = StagingDirectory::new(&std::env::temp_dir().join("leviathan-test-droid")).unwrap();
-        let stems = temp.path.join("stems");
-        let mut snapshot = project();
-        let engines = [
-            MachineKind::DroidFoldedPhase,
-            MachineKind::DroidFm,
-            MachineKind::DroidInharmonic,
-            MachineKind::DroidPhaseFeedback,
+        let groups = [
+            [MachineKind::DroidFoldedPhase, MachineKind::DroidFm,
+                MachineKind::DroidInharmonic, MachineKind::DroidPhaseFeedback],
+            [MachineKind::DroidResonator, MachineKind::DroidCoupledPhase,
+                MachineKind::DroidNeural, MachineKind::DroidRecurrent],
         ];
-        for lane in 0..NUM_LANES {
-            let engine = engines[lane % engines.len()];
-            snapshot.lane_patches[lane] = LanePatch::for_machine(engine);
-            snapshot.lane_patches[lane].params[0] = if lane < 4 { 0.1 } else { 0.9 };
-            snapshot.patterns[0].lanes[lane][0] = NoteCell {
-                active: true,
-                midi: 60,
-                velocity: 100,
-                gate_fraction: 0.95,
-                ..NoteCell::default()
-            };
-        }
-        ExportJob::start(snapshot, false, ExportRequest {
-            settings: ExportSettings { stems: true, tail_seconds: 0.01, ..ExportSettings::default() },
-            destination: stems.clone(),
-        }).unwrap().finish().unwrap();
-        for (lane, engine) in engines.into_iter().enumerate() {
-            let first_name = stem_filename(lane, &LanePatch::for_machine(engine));
-            let other_name = stem_filename(lane + 4, &LanePatch::for_machine(engine));
-            let first = decode_wav_bytes(&first_name, &fs::read(stems.join(&first_name)).unwrap()).unwrap();
-            let other = decode_wav_bytes(&other_name, &fs::read(stems.join(&other_name)).unwrap()).unwrap();
-            assert_eq!(first.original_frames, 1230);
-            assert_eq!(other.original_frames, first.original_frames);
-            assert!(first.peaks.iter().any(|&peak| peak > 0.015), "{first_name}");
-            assert!(other.peaks.iter().any(|&peak| peak > 0.015), "{other_name}");
-            assert_ne!(first.samples, other.samples, "{engine:?} X control must affect the exported sound");
+        for (group, engines) in groups.into_iter().enumerate() {
+            let stems = temp.path.join(format!("stems-{group}"));
+            let mut snapshot = project();
+            for lane in 0..NUM_LANES {
+                let engine = engines[lane % engines.len()];
+                snapshot.lane_patches[lane] = LanePatch::for_machine(engine);
+                snapshot.lane_patches[lane].params[0] = if lane < 4 { 0.1 } else { 0.9 };
+                snapshot.patterns[0].lanes[lane][0] = NoteCell {
+                    active: true,
+                    midi: 60,
+                    velocity: 100,
+                    gate_fraction: 0.95,
+                    ..NoteCell::default()
+                };
+            }
+            ExportJob::start(snapshot, false, ExportRequest {
+                settings: ExportSettings { stems: true, tail_seconds: 0.01, ..ExportSettings::default() },
+                destination: stems.clone(),
+            }).unwrap().finish().unwrap();
+            for (lane, engine) in engines.into_iter().enumerate() {
+                let first_name = stem_filename(lane, &LanePatch::for_machine(engine));
+                let other_name = stem_filename(lane + 4, &LanePatch::for_machine(engine));
+                let first = decode_wav_bytes(&first_name, &fs::read(stems.join(&first_name)).unwrap()).unwrap();
+                let other = decode_wav_bytes(&other_name, &fs::read(stems.join(&other_name)).unwrap()).unwrap();
+                assert_eq!(first.original_frames, 1230);
+                assert_eq!(other.original_frames, first.original_frames);
+                // The resonator's weighted wrap impulses have a smaller
+                // source peak than the continuous oscillators.
+                let min_peak = if engine == MachineKind::DroidResonator { 0.001 } else { 0.015 };
+                assert!(first.peaks.iter().any(|&peak| peak > min_peak), "{first_name}: {:?}", first.peaks);
+                assert!(other.peaks.iter().any(|&peak| peak > min_peak), "{other_name}: {:?}", other.peaks);
+                assert_ne!(first.samples, other.samples, "{engine:?} X control must affect the exported sound");
+            }
         }
     }
 

@@ -126,7 +126,8 @@ impl Default for InputRouting {
 fn trigger_port(module: PatchModule) -> Option<u8> {
     match module {
         PatchModule::K2000Vast { .. } | PatchModule::PvxVoice { .. }
-        | PatchModule::BesselMembrane { .. } | PatchModule::K2600Kb3 { .. } => Some(1),
+        | PatchModule::BesselMembrane { .. } | PatchModule::K2600Kb3 { .. }
+        | PatchModule::DroidGraph { .. } => Some(1),
         PatchModule::BeaterImpulse { .. } => Some(0),
         PatchModule::PickupLooper { .. } => Some(2),
         _ => None,
@@ -266,6 +267,9 @@ struct NodeRuntime {
     beater_trig: SchmittGate,
     membrane_trig: SchmittGate,
     avosc: DualAvOsc,
+    droid: crate::droid_graph::Instrument,
+    droid_prev_gate: bool,
+    droid_reset: SchmittGate,
 }
 
 impl Default for NodeRuntime {
@@ -302,6 +306,9 @@ impl Default for NodeRuntime {
             beater_trig: SchmittGate::default(),
             membrane_trig: SchmittGate::default(),
             avosc: DualAvOsc::default(),
+            droid: crate::droid_graph::Instrument::default(),
+            droid_prev_gate: false,
+            droid_reset: SchmittGate::default(),
         }
     }
 }
@@ -1144,6 +1151,15 @@ impl PatchState {
                 continue;
             }
 
+            let droid_cv: [Option<f32>; 4] = if matches!(def.module, PatchModule::DroidGraph { .. }) {
+                core::array::from_fn(|index| {
+                    self.read_cv_input(
+                        ni, 6 + index as u8, cv, transport_clk_high, lane_audio, kit_audio,
+                    )
+                })
+            } else {
+                [None; 4]
+            };
             // A tracker note onset can retrigger while its gate stays high.
             // Carry that event separately for directly patched LaneGate rails;
             // node-generated gates retain their ordinary edge semantics.
@@ -1726,6 +1742,31 @@ impl PatchState {
                     ];
                     let s = rt.pvx.step(hz, sr, trig, &params, &mut rt.pvx_rng);
                     out.audio[0] = [s, s];
+                }
+                PatchModule::DroidGraph { mut params } => {
+                    let (_, reset) = rt.droid_reset.step(droid_cv[3].unwrap_or(0.0));
+                    if reset {
+                        rt.droid = crate::droid_graph::Instrument::default();
+                        rt.droid_prev_gate = false;
+                    }
+                    let gate = cv1.unwrap_or(0.0) >= 2.5;
+                    let velocity = (cv2.unwrap_or(10.0) * 0.1).clamp(0.0, 1.0);
+                    let trigger = (overlay.trigger || (gate && (!rt.droid_prev_gate || gate_retrigger)))
+                        .then_some(velocity);
+                    rt.droid_prev_gate = gate;
+                    // X/Y/Z/W add one normalized unit per 10 V. Phase and
+                    // amplitude modulation are bipolar: +/-5 V reaches +/-1.
+                    for (value, cv) in params.xyzw.iter_mut().zip([cv3, cv4, cv5, droid_cv[0]]) {
+                        *value = (*value + cv.unwrap_or(0.0) * 0.1).clamp(0.0, 1.0);
+                    }
+                    let phase_mod = (droid_cv[1].unwrap_or(0.0) * 0.2).clamp(-1.0, 1.0);
+                    let amp_mod = (droid_cv[2].unwrap_or(0.0) * 0.2).clamp(-1.0, 1.0);
+                    let sample = rt.droid.step(
+                        v_oct_to_hz(cv0.unwrap_or(0.0)), sr, gate, trigger,
+                        params, phase_mod, amp_mod,
+                    );
+                    out.audio[0] = [sample; 2];
+                    out.cv[1] = rt.droid.envelope() * 10.0;
                 }
                 PatchModule::GenesisPcmDac { mode } => {
                     rt.gendac.set_mode(mode);
@@ -3670,6 +3711,125 @@ mod runtime_tests {
 
     fn control_sample(state: &mut PatchState, rows: &mut [SeanceRow], cv: &CvFrame, bank: &SampleBank) -> [f32; 2] {
         state.step_frame(cv, 120.0, 48_000.0, &mut [[0.0; 2]; NUM_LANES], [0.0; 2], bank, None, rows)
+    }
+
+    #[test]
+    fn droid_ports_render_all_sources_with_retriggers_resets_and_envelope_cv() {
+        use crate::droid_graph::{Instrument, Params, Source};
+        use leviathan_core::control::{ControlAction, ControlTarget, ControlValue};
+        with_host(|state, rows| {
+            let bank = SampleBank::new();
+            for source in Source::ALL {
+                let params = Params { source, ..Default::default() };
+                let mut graph = percussion_graph(PatchModule::DroidGraph { params }, 1);
+                for (offset, (source, port)) in [
+                    (PatchSource::LanePitch(0), 0),
+                    (PatchSource::LaneVel(0), 2),
+                    (PatchSource::AutomationZ, 3),
+                    (PatchSource::AutomationRoll, 4),
+                    (PatchSource::AutomationFeedback, 5),
+                    (PatchSource::LanePitch(1), 6),
+                    (PatchSource::LanePitch(2), 7),
+                    (PatchSource::LanePitch(3), 8),
+                    (PatchSource::TransportReset, 9),
+                ].into_iter().enumerate() {
+                    graph.cables[offset + 2] = PatchCable {
+                        source, dest: PatchDest::NodeIn { node_id: 1, port },
+                    };
+                }
+                graph.cables[11] = PatchCable {
+                    source: PatchSource::NodeOut { node_id: 1, port: 1 },
+                    dest: PatchDest::LanePitchMod(7),
+                };
+                graph.cable_count = 12;
+                state.set_graph(graph, rows).unwrap();
+                state.reset_transport(rows);
+                let mut reference = Instrument::default();
+                let mut expected_params = params;
+                for (value, cv) in expected_params.xyzw.iter_mut().zip([1.5, -1.0, 2.0, -2.0]) {
+                    *value = (*value + cv * 0.1).clamp(0.0, 1.0);
+                }
+                let mut energy = 0.0;
+                for frame in 0..3072 {
+                    let gate = (128..2048).contains(&frame);
+                    let mut cv = CvFrame {
+                        run_v: 10.0,
+                        pitch_v: [0.25, -2.0, 2.5, -2.5, 0.0, 0.0, 0.0, 0.0],
+                        gate_v: [if gate { 10.0 } else { 0.0 }; NUM_LANES],
+                        velocity_v: [6.0; NUM_LANES],
+                        z_v: 1.5,
+                        roll_v: -1.0,
+                        feedback_v: 2.0,
+                        retrigger_mask: if frame == 512 { 1 } else { 0 },
+                        reset_v: if (768..832).contains(&frame) { 10.0 } else { 0.0 },
+                        ..Default::default()
+                    };
+                    if frame == 1280 || frame == 1792 || frame == 2304 {
+                        cv.controls.values[0] = ControlValue {
+                            target: ControlTarget::Patch { node: 1, parameter: 0 },
+                            action: if frame == 1280 { ControlAction::Reset } else { ControlAction::Trigger },
+                            ..Default::default()
+                        };
+                    }
+                    if frame == 768 || frame == 1280 { reference = Instrument::default(); }
+                    let trigger = matches!(frame, 128 | 512 | 768 | 1280 | 1792 | 2304).then_some(0.6);
+                    let expected = reference.step(v_oct_to_hz(0.25), 48_000.0, gate, trigger, expected_params, 0.5, -0.5);
+                    let actual = control_sample(state, rows, &cv, &bank);
+                    assert_eq!(actual, [expected; 2], "source {source:?}, frame {frame}");
+                    assert_eq!(state.pre_voice().pitch_add_voct[7], reference.envelope() * 10.0);
+                    assert!(actual[0].is_finite());
+                    if frame < 128 { assert_eq!(actual, [0.0; 2]); }
+                    energy += actual[0].abs();
+                }
+                assert!(energy > 0.001, "silent source {source:?}");
+                assert_eq!(state.graph.nodes[0].module, PatchModule::DroidGraph { params });
+            }
+        });
+    }
+
+    #[test]
+    fn droid_graph_edits_preserve_voice_state_and_composition_pause_freezes_it() {
+        use crate::droid_graph::{Instrument, Params, Source};
+        with_host(|state, rows| {
+            let bank = SampleBank::new();
+            let mut params = Params { source: Source::CoupledPhase, ..Default::default() };
+            let mut graph = percussion_graph(PatchModule::DroidGraph { params }, 1);
+            graph.nodes[0].run_mode = RunMode::Composition;
+            state.set_graph(graph, rows).unwrap();
+            let mut reference = Instrument::default();
+            let mut cv = CvFrame { run_v: 10.0, gate_v: [10.0; NUM_LANES], ..Default::default() };
+            for frame in 0..512 {
+                if frame == 128 {
+                    params.xyzw[1] = 0.8;
+                    params.level = 0.4;
+                    graph.nodes[1] = graph.nodes[0];
+                    graph.nodes[1].module = PatchModule::DroidGraph { params };
+                    graph.nodes[1].pos = [200.0, 100.0];
+                    graph.nodes[0] = PatchGraph::default().nodes[0];
+                    graph.nodes[0].id = 2;
+                    graph.node_count = 2;
+                    state.set_graph(graph, rows).unwrap();
+                }
+                let expected = reference.step(v_oct_to_hz(0.0), 48_000.0, true,
+                    (frame == 0).then_some(1.0), params, 0.0, 0.0);
+                assert_eq!(control_sample(state, rows, &cv, &bank), [expected; 2], "edit frame {frame}");
+            }
+            let index = state.graph.node_index(1).unwrap();
+            let envelope = state.nodes[index].droid.envelope();
+            cv.run_v = 0.0;
+            for frame in 0..512 {
+                let actual = control_sample(state, rows, &cv, &bank);
+                assert_eq!(state.nodes[index].droid.envelope(), envelope);
+                if frame >= 220 { assert_eq!(actual, [0.0; 2]); }
+            }
+            cv.run_v = 10.0;
+            for frame in 0..256 {
+                let expected = reference.step(v_oct_to_hz(0.0), 48_000.0, true, None, params, 0.0, 0.0);
+                let actual = control_sample(state, rows, &cv, &bank);
+                assert_eq!(state.cur_out[index].audio[0], [expected; 2], "resume frame {frame}");
+                if frame >= 220 { assert_eq!(actual, [expected; 2]); }
+            }
+        });
     }
 
     #[test]

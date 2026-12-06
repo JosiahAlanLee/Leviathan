@@ -17,6 +17,7 @@ use leviathan_dsp::bytebus_lab::{
 };
 use leviathan_dsp::crt_speaker::CrtModel;
 use leviathan_dsp::dac::{ConverterProfile, CzRange};
+use leviathan_dsp::droid_graph;
 use leviathan_dsp::genesis_board::BoardModel;
 use leviathan_dsp::genesis_dac::PcmMode;
 use leviathan_dsp::k2000::K2000Preset;
@@ -323,6 +324,120 @@ impl From<StoredSeanceSlot> for SeanceSlotConfig {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StoredDroidSource {
+    #[default]
+    Resonator,
+    CoupledPhase,
+    Neural,
+    Recurrent,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StoredDroidShaper {
+    #[default]
+    Bypass,
+    SineFold,
+    Ring,
+    Saturate,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StoredDroidFilter {
+    #[default]
+    Bypass,
+    LowPass,
+    BandPass,
+    HighPass,
+}
+
+/// Explicit saved fields keep the no_std DSP independent of serde. Missing
+/// fields use the instrument defaults; unknown enum names remain an error.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct StoredDroidGraph {
+    pub source: StoredDroidSource,
+    pub xyzw: [f32; 4],
+    pub shaper: StoredDroidShaper,
+    pub filter: StoredDroidFilter,
+    pub neural_mix: f32,
+    pub depth: f32,
+    pub attack: f32,
+    pub release: f32,
+    pub level: f32,
+}
+
+impl Default for StoredDroidGraph {
+    fn default() -> Self {
+        droid_graph::Params::default().into()
+    }
+}
+
+impl From<droid_graph::Params> for StoredDroidGraph {
+    fn from(params: droid_graph::Params) -> Self {
+        Self {
+            source: match params.source {
+                droid_graph::Source::Resonator => StoredDroidSource::Resonator,
+                droid_graph::Source::CoupledPhase => StoredDroidSource::CoupledPhase,
+                droid_graph::Source::Neural => StoredDroidSource::Neural,
+                droid_graph::Source::Recurrent => StoredDroidSource::Recurrent,
+            },
+            xyzw: params.xyzw,
+            shaper: match params.shaper {
+                droid_graph::Shaper::Bypass => StoredDroidShaper::Bypass,
+                droid_graph::Shaper::SineFold => StoredDroidShaper::SineFold,
+                droid_graph::Shaper::Ring => StoredDroidShaper::Ring,
+                droid_graph::Shaper::Saturate => StoredDroidShaper::Saturate,
+            },
+            filter: match params.filter {
+                droid_graph::Filter::Bypass => StoredDroidFilter::Bypass,
+                droid_graph::Filter::LowPass => StoredDroidFilter::LowPass,
+                droid_graph::Filter::BandPass => StoredDroidFilter::BandPass,
+                droid_graph::Filter::HighPass => StoredDroidFilter::HighPass,
+            },
+            neural_mix: params.neural_mix,
+            depth: params.depth,
+            attack: params.attack,
+            release: params.release,
+            level: params.level,
+        }
+    }
+}
+
+impl From<StoredDroidGraph> for droid_graph::Params {
+    fn from(params: StoredDroidGraph) -> Self {
+        Self {
+            source: match params.source {
+                StoredDroidSource::Resonator => droid_graph::Source::Resonator,
+                StoredDroidSource::CoupledPhase => droid_graph::Source::CoupledPhase,
+                StoredDroidSource::Neural => droid_graph::Source::Neural,
+                StoredDroidSource::Recurrent => droid_graph::Source::Recurrent,
+            },
+            xyzw: params.xyzw,
+            shaper: match params.shaper {
+                StoredDroidShaper::Bypass => droid_graph::Shaper::Bypass,
+                StoredDroidShaper::SineFold => droid_graph::Shaper::SineFold,
+                StoredDroidShaper::Ring => droid_graph::Shaper::Ring,
+                StoredDroidShaper::Saturate => droid_graph::Shaper::Saturate,
+            },
+            filter: match params.filter {
+                StoredDroidFilter::Bypass => droid_graph::Filter::Bypass,
+                StoredDroidFilter::LowPass => droid_graph::Filter::LowPass,
+                StoredDroidFilter::BandPass => droid_graph::Filter::BandPass,
+                StoredDroidFilter::HighPass => droid_graph::Filter::HighPass,
+            },
+            neural_mix: params.neural_mix,
+            depth: params.depth,
+            attack: params.attack,
+            release: params.release,
+            level: params.level,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum StoredModule {
@@ -528,6 +643,10 @@ pub enum StoredModule {
     },
     AquiferSwarm {
         params: StoredAquiferSwarm,
+    },
+    DroidGraph {
+        #[serde(default)]
+        params: StoredDroidGraph,
     },
     PickupLooper {
         feedback: f32,
@@ -976,6 +1095,9 @@ impl From<PatchModule> for StoredModule {
             PatchModule::AquiferSwarm { params } => Self::AquiferSwarm {
                 params: params.into(),
             },
+            PatchModule::DroidGraph { params } => Self::DroidGraph {
+                params: params.into(),
+            },
             PatchModule::PickupLooper {
                 feedback,
                 beats,
@@ -1407,6 +1529,9 @@ impl From<StoredModule> for PatchModule {
                 gain,
             },
             StoredModule::AquiferSwarm { params } => Self::AquiferSwarm {
+                params: params.into(),
+            },
+            StoredModule::DroidGraph { params } => Self::DroidGraph {
                 params: params.into(),
             },
             StoredModule::PickupLooper {
@@ -2575,6 +2700,16 @@ impl PatchStudioUi {
             });
 
             ui.menu_button("+ Synths & Capture", |ui| {
+                ui.menu_button("Leviathan Droid Graph", |ui| {
+                    for source in droid_graph::Source::ALL {
+                        if ui.button(source.label()).clicked() {
+                            actions.graph_changed |= self.add_module(PatchModule::DroidGraph {
+                                params: droid_graph::Params { source, ..Default::default() },
+                            });
+                            ui.close_menu();
+                        }
+                    }
+                });
                 if ui.button("K2000 31-Alg V.A.S.T. Voice").clicked() {
                     actions.graph_changed |= self.add_module(PatchModule::K2000Vast {
                         preset: K2000Preset::GrandAndStrings,
@@ -3635,6 +3770,15 @@ impl PatchStudioUi {
             PatchModule::AquiferSwarm { params } => {
                 paint_mini_swarm_oled(painter, rect, params, swarm_snapshot, time_secs);
             }
+            PatchModule::DroidGraph { params } => {
+                painter.text(
+                    egui::pos2(rect.left() + 7.0, rect.center().y),
+                    egui::Align2::LEFT_CENTER,
+                    params.source.label(),
+                    egui::FontId::monospace(9.5),
+                    crate::ui_style::ACCENT_CYAN,
+                );
+            }
             PatchModule::PickupLooper { feedback, beats, gain } => {
                 let cx = rect.left() + 14.0;
                 let cy = rect.center().y;
@@ -4265,6 +4409,10 @@ impl PatchStudioUi {
             }
             PatchModule::BeaterImpulse { .. } => {
                 ui.small("Drum Out and Click Spike are mono on both channels. Vel / Idx controls both strike velocity and algebra index.");
+            }
+            PatchModule::DroidGraph { .. } => {
+                ui.small("Gate holds the voice; tracker note events retrigger even while Gate stays high. Audio is mono on both channels; Envelope is 0–10 V.");
+                ui.small("X/Y/Z/W add CV / 10 V to each knob. Phase and Amp use ±5 V for full bipolar modulation. Pulse Reset to clear the voice.");
             }
             PatchModule::DualAvOsc { .. } => {
                 ui.small("Closed-loop 2D Chladni/Hydra optical plate inside the 48 kHz audio loop. Patch Field Bus from Tracker/GPU Probe to perturb modes & warp.");
@@ -5137,6 +5285,76 @@ impl PatchStudioUi {
                     changed = true;
                 }
             }
+            PatchModule::DroidGraph { params } => {
+                ui.horizontal_wrapped(|ui| {
+                    egui::ComboBox::from_id_salt(("droid_source", def.id))
+                        .selected_text(params.source.label())
+                        .show_ui(ui, |ui| {
+                            for source in droid_graph::Source::ALL {
+                                changed |= ui.selectable_value(&mut params.source, source, source.label()).changed();
+                            }
+                        });
+                    egui::ComboBox::from_id_salt(("droid_shaper", def.id))
+                        .selected_text(format!("Shaper: {}", params.shaper.label()))
+                        .show_ui(ui, |ui| {
+                            for shaper in droid_graph::Shaper::ALL {
+                                changed |= ui.selectable_value(&mut params.shaper, shaper, shaper.label()).changed();
+                            }
+                        });
+                    egui::ComboBox::from_id_salt(("droid_filter", def.id))
+                        .selected_text(format!("Filter: {}", params.filter.label()))
+                        .show_ui(ui, |ui| {
+                            for filter in droid_graph::Filter::ALL {
+                                changed |= ui.selectable_value(&mut params.filter, filter, filter.label()).changed();
+                            }
+                        });
+                });
+                let xyzw_help = match params.source {
+                    droid_graph::Source::Resonator => [
+                        "Resonator excitation strength and filter cutoff. Filter bypass retains 12 Hz DC removal.",
+                        "Shaper drive: sine fold amount, ring depth, or saturation.",
+                        "Coupling between resonators; also sets the ring shaper's modulation ratio.",
+                        "Resonator decay (higher holds longer) and filter resonance.",
+                    ],
+                    droid_graph::Source::CoupledPhase => [
+                        "Phase interaction strength and filter cutoff. Filter bypass retains 12 Hz DC removal.",
+                        "Shaper drive: sine fold amount, ring depth, or saturation.",
+                        "Secondary oscillator ratio; also sets the ring shaper's modulation ratio.",
+                        "Phase modulation depth and filter resonance.",
+                    ],
+                    droid_graph::Source::Neural => [
+                        "Spectrum coordinate X and filter cutoff. Filter bypass retains 12 Hz DC removal.",
+                        "Spectrum coordinate Y and shaper drive.",
+                        "Spectrum coordinate Z and the ring shaper's modulation ratio.",
+                        "Spectrum coordinate W and filter resonance.",
+                    ],
+                    droid_graph::Source::Recurrent => [
+                        "Recurrent input X and filter cutoff. Filter bypass retains 12 Hz DC removal.",
+                        "Recurrent input Y and shaper drive.",
+                        "Recurrent input Z and the ring shaper's modulation ratio.",
+                        "Recurrent input W and filter resonance.",
+                    ],
+                };
+                for ((value, label), help) in params.xyzw.iter_mut().zip(["X", "Y", "Z", "W"]).zip(xyzw_help) {
+                    changed |= Self::parameter_slider(ui, egui::Slider::new(value, 0.0..=1.0)
+                        .clamping(egui::SliderClamping::Edits).text(label))
+                        .on_hover_text(help).changed();
+                }
+                if matches!(params.source, droid_graph::Source::Neural | droid_graph::Source::Recurrent) {
+                    changed |= Self::parameter_slider(ui, egui::Slider::new(&mut params.neural_mix, 0.0..=1.0)
+                        .clamping(egui::SliderClamping::Edits).text("Neural mix")).changed();
+                }
+                if params.source == droid_graph::Source::Recurrent {
+                    changed |= Self::parameter_slider(ui, egui::Slider::new(&mut params.depth, 0.0..=1.0)
+                        .clamping(egui::SliderClamping::Edits).text("Recurrent depth")).changed();
+                }
+                changed |= Self::parameter_slider(ui, egui::Slider::new(&mut params.level, 0.0..=1.0)
+                    .clamping(egui::SliderClamping::Edits).text("Level")).changed();
+                changed |= Self::parameter_slider(ui, egui::Slider::new(&mut params.attack, 0.001..=0.301)
+                    .logarithmic(true).clamping(egui::SliderClamping::Edits).text("Attack (s)")).changed();
+                changed |= Self::parameter_slider(ui, egui::Slider::new(&mut params.release, 0.005..=2.005)
+                    .logarithmic(true).clamping(egui::SliderClamping::Edits).text("Release (s)")).changed();
+            }
             PatchModule::DualAvOsc { params } => {
                 let time = ui.input(|i| i.time);
                 if draw_dual_av_osc_editor(ui, params, telemetry.node_bus_words[ni], time) {
@@ -5267,6 +5485,58 @@ impl PatchStudioUi {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn droid_graph_json_preserves_every_source_shaper_filter_and_parameter() {
+        for source in droid_graph::Source::ALL {
+            for shaper in droid_graph::Shaper::ALL {
+                for filter in droid_graph::Filter::ALL {
+                    let params = droid_graph::Params {
+                        source, shaper, filter,
+                        xyzw: [0.125, 0.25, 0.5, 0.875],
+                        neural_mix: 0.625,
+                        depth: 0.375,
+                        attack: 0.125,
+                        release: 1.25,
+                        level: 0.75,
+                    };
+                    let mut graph = PatchGraph::default();
+                    graph.node_count = 1;
+                    graph.nodes[0].id = 1;
+                    graph.nodes[0].module = PatchModule::DroidGraph { params };
+                    let settings = PatchSettings::from_graph(&graph, PatchLayoutMode::RightSplit);
+                    assert!(settings.is_valid());
+                    let json = serde_json::to_string(&settings).unwrap();
+                    let restored: PatchSettings = serde_json::from_str(&json).unwrap();
+                    assert_eq!(restored, settings);
+                    assert_eq!(restored.to_graph().nodes[0].module, graph.nodes[0].module);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn droid_graph_json_defaults_missing_fields_and_rejects_unknown_or_invalid_values() {
+        for json in [r#"{"type":"droid_graph"}"#, r#"{"type":"droid_graph","params":{}}"#] {
+            let stored: StoredModule = serde_json::from_str(json).unwrap();
+            assert_eq!(PatchModule::from(stored), PatchModule::DroidGraph { params: Default::default() });
+        }
+        let stored: StoredModule = serde_json::from_str(
+            r#"{"type":"droid_graph","params":{"source":"recurrent"}}"#,
+        ).unwrap();
+        assert_eq!(PatchModule::from(stored), PatchModule::DroidGraph {
+            params: droid_graph::Params { source: droid_graph::Source::Recurrent, ..Default::default() },
+        });
+        assert!(serde_json::from_str::<StoredModule>(
+            r#"{"type":"droid_graph","params":{"source":"unknown"}}"#,
+        ).is_err());
+        let mut studio = PatchStudioUi::default();
+        assert!(studio.add_module(PatchModule::DroidGraph { params: Default::default() }));
+        let mut settings = studio.snapshot();
+        let StoredModule::DroidGraph { params } = &mut settings.nodes[0].module else { panic!("Droid node"); };
+        params.release = 3.0;
+        assert!(!settings.is_valid());
+    }
 
     #[test]
     fn removed_module_ids_are_not_reused_after_save_reload_or_undo() {
