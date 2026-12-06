@@ -18,7 +18,6 @@ jobs:
       RUSTFLAGS: -D warnings
       CXX: g++
       LEVIATHAN_REQUIRE_HEAVY_TESTS: "1"
-      LEVIATHAN_HEAVY_ARTIFACT_DIR: ${{ runner.temp }}/leviathan-heavy-parity
     steps:
       - uses: actions/checkout@v4
 
@@ -46,6 +45,8 @@ jobs:
           key: heavy-audio-parity
 
       - name: Compare native DSP and render complete generated scores
+        env:
+          LEVIATHAN_HEAVY_ARTIFACT_DIR: ${{ runner.temp }}/leviathan-heavy-parity
         run: cargo test -p leviathan-app --lib heavy:: -- --nocapture --test-threads=1
 
       - name: Preserve failed comparison inputs and outputs
