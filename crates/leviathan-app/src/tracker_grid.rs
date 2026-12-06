@@ -50,6 +50,7 @@ impl LeviathanApp {
             lane_patches: &self.lane_patches,
             lane_channels: self.lane_mix.dsp_channels(),
             lane_inserts: &self.instruments.lane_inserts,
+            mixer_eq: self.instruments.mixer_eq,
             master_send: self.master_send,
             bender_params: self.bender_params,
             optical: self.instruments.optical_reader,

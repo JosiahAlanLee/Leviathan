@@ -323,6 +323,7 @@ impl From<StoredSeanceSlot> for SeanceSlotConfig {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum StoredModule {
+    Probe { name: String },
     Seance {
         fft_size: usize,
         seed: u16,
@@ -565,6 +566,7 @@ fn dec_fmt(v: u8) -> ByteFormat {
 impl From<PatchModule> for StoredModule {
     fn from(m: PatchModule) -> Self {
         match m {
+            PatchModule::Probe { name } => Self::Probe { name: name.as_str().to_owned() },
             PatchModule::Seance {
                 size,
                 seed,
@@ -975,6 +977,9 @@ impl From<PatchModule> for StoredModule {
 impl From<StoredModule> for PatchModule {
     fn from(s: StoredModule) -> Self {
         match s {
+            StoredModule::Probe { name } => Self::Probe {
+                name: leviathan_dsp::patchbay::ProbeName::new(&name).unwrap_or_default(),
+            },
             StoredModule::Seance {
                 fft_size,
                 seed,
@@ -1609,6 +1614,7 @@ pub struct PatchStudioUi {
     view_scale: f32,
     inspector_height: f32,
     palette_menu_bar: Option<PaletteMenuBar>,
+    probe_readings: Vec<(u16, leviathan_dsp::audio_analysis::ProbeReading)>,
     av_state: AvPatchState,
     history: History<PatchEditState>,
     history_restored: bool,
@@ -1633,6 +1639,7 @@ impl Default for PatchStudioUi {
             view_scale: 1.0,
             inspector_height: 250.0,
             palette_menu_bar: None,
+            probe_readings: Vec::new(),
             av_state: AvPatchState::default(),
             history: History::default(),
             history_restored: false,
@@ -1846,6 +1853,11 @@ impl PatchStudioUi {
 
     /// Render the Modular Patch Studio in either `RightSplit` (docked right `SidePanel`) or
     /// `RightWindow` (native second OS viewport via `ctx.show_viewport_immediate`).
+    pub(crate) fn set_probe_readings(&mut self, readings: &[(u16, leviathan_dsp::audio_analysis::ProbeReading)]) {
+        self.probe_readings.clear();
+        self.probe_readings.extend_from_slice(readings);
+    }
+
     pub fn show(
         &mut self,
         ctx: &egui::Context,
@@ -2317,6 +2329,9 @@ impl PatchStudioUi {
                 egui::menu::BarState::default().store(ui.ctx(), bar.id);
             }
             self.palette_menu_bar = Some(bar);
+            if ui.small_button("+ Probe").clicked() {
+                actions.graph_changed |= self.add_module(PatchModule::Probe { name: Default::default() });
+            }
             ui.menu_button("+ Séance STFT", |ui| {
                 if ui
                     .button("Séance Core + 4 Expanders (Freeze/Scramble/Cross/Wipe/Bridge)")
@@ -3382,14 +3397,20 @@ impl PatchStudioUi {
                 egui::pos2(card_rect.right() - 8.0, card_rect.bottom() - 6.0),
             );
             let now_secs = ui.input(|i| i.time);
-            Self::paint_module_oled(
-                &painter,
-                oled_rect,
-                &def,
-                telemetry.node_bus_words[ni],
-                telemetry.swarm_snapshot,
-                now_secs,
-            );
+            if let PatchModule::Probe { name } = def.module {
+                painter.rect_filled(oled_rect, 2.0, crate::ui_style::BG_WELL);
+                let reading = self.probe_readings.iter().find(|(id, _)| *id == def.id)
+                    .map(|(_, reading)| crate::probe_ui::gain_readout(reading));
+                let oled = painter.with_clip_rect(oled_rect);
+                oled.text(oled_rect.center_top(), egui::Align2::CENTER_TOP, name.as_str(),
+                    egui::FontId::monospace(10.5), crate::ui_style::ACCENT_CYAN);
+                oled.text(oled_rect.center_bottom(), egui::Align2::CENTER_BOTTOM,
+                    reading.as_deref().unwrap_or("— dBFS  ·  — dBTP"),
+                    egui::FontId::monospace(9.5), crate::ui_style::TEXT_PRIMARY);
+            } else {
+                Self::paint_module_oled(&painter, oled_rect, &def, telemetry.node_bus_words[ni],
+                    telemetry.swarm_snapshot, now_secs);
+            }
         }
 
         if let Some(id) = to_delete {
@@ -4163,13 +4184,15 @@ impl PatchStudioUi {
         let mut changed = false;
         ui.horizontal_wrapped(|ui| {
             ui.strong(format!("Inspector · {} #{}", def.module.title(), def.id));
-            changed |= ui.checkbox(&mut def.bypassed, "Bypass").changed();
-            egui::ComboBox::from_id_salt(("module_run_mode", def.id))
-                .selected_text(match def.run_mode { RunMode::Free => "Free running", RunMode::Composition => "Follow composition" })
-                .show_ui(ui, |ui| {
-                    changed |= ui.selectable_value(&mut def.run_mode, RunMode::Free, "Free running").changed();
-                    changed |= ui.selectable_value(&mut def.run_mode, RunMode::Composition, "Follow composition").changed();
-                }).response.on_hover_text("Free running modules continue independently. Composition modules follow transport run/reset and sequenced controls.");
+            if !matches!(def.module, PatchModule::Probe { .. }) {
+                changed |= ui.checkbox(&mut def.bypassed, "Bypass").changed();
+                egui::ComboBox::from_id_salt(("module_run_mode", def.id))
+                    .selected_text(match def.run_mode { RunMode::Free => "Free running", RunMode::Composition => "Follow composition" })
+                    .show_ui(ui, |ui| {
+                        changed |= ui.selectable_value(&mut def.run_mode, RunMode::Free, "Free running").changed();
+                        changed |= ui.selectable_value(&mut def.run_mode, RunMode::Composition, "Follow composition").changed();
+                    }).response.on_hover_text("Free running modules continue independently. Composition modules follow transport run/reset and sequenced controls.");
+            }
             if let Some(w) = telemetry.node_bus_words[ni] {
                 ui.monospace(format!("Live Bus: 0x{w:02X} ({w:08b})"));
             }
@@ -4223,6 +4246,26 @@ impl PatchStudioUi {
             _ => {}
         }
         match &mut def.module {
+            PatchModule::Probe { name } => {
+                let id = ui.id().with(("probe_name", def.id));
+                let mut text = ui.data_mut(|data| data.get_temp::<String>(id))
+                    .unwrap_or_else(|| name.as_str().to_owned());
+                let response = ui.add(egui::TextEdit::singleline(&mut text).id(id));
+                if response.changed() {
+                    if let Some(next) = leviathan_dsp::patchbay::ProbeName::new(&text) {
+                        *name = next;
+                        changed = true;
+                    }
+                }
+                if response.has_focus() {
+                    ui.data_mut(|data| data.insert_temp(id, text));
+                } else {
+                    ui.data_mut(|data| data.remove::<String>(id));
+                }
+                let reading = self.probe_readings.iter().find(|(id, _)| *id == def.id)
+                    .map(|(_, reading)| reading);
+                crate::probe_ui::meter(ui, reading, true);
+            }
             PatchModule::Seance {
                 size,
                 seed,

@@ -121,6 +121,8 @@ impl StereoDelay {
 }
 
 pub(super) struct MasterBus {
+    pub(super) eq: crate::eq::EqSettings,
+    eq_processor: crate::eq::EqProcessor,
     delay: StereoDelay,
     bender: SpoonBenderBus,
     bender_params: BenderParams,
@@ -165,6 +167,8 @@ impl MasterBus {
             dc_pole,
             dc_gain: (1.0 + dc_pole) * 0.5,
             peaks: MasterPeaks::default(),
+            eq: Default::default(),
+            eq_processor: Default::default(),
         }
     }
 
@@ -255,6 +259,7 @@ impl MasterBus {
         self.dc_input = [0.0; 2];
         self.dc_output = [0.0; 2];
         self.peaks = MasterPeaks::default();
+        self.eq_processor = Default::default();
     }
 
     pub(super) fn next_send(&mut self) -> f32 {
@@ -317,8 +322,9 @@ impl MasterBus {
             };
             core::array::from_fn(|ch| echo[ch] * params.echo_mix * (1.0 - params.space_mix) + space[ch] * params.space_mix)
         };
-        for (channel, sample) in mix.into_iter().enumerate() {
-            let sample = sample + wet[channel];
+        let sum = [mix[0] + wet[0], mix[1] + wet[1]];
+        let sum = self.eq_processor.process(sum, self.eq, self.rate);
+        for (channel, sample) in sum.into_iter().enumerate() {
             self.dc_output[channel] = flush_tail(
                 (sample - self.dc_input[channel]) * self.dc_gain
                     + self.dc_pole * self.dc_output[channel],
@@ -358,7 +364,7 @@ fn finite_sample(sample: f32) -> f32 {
     }
 }
 
-fn flush_tail(sample: f32) -> f32 {
+pub(crate) fn flush_tail(sample: f32) -> f32 {
     if sample.abs() < 1e-20 {
         0.0
     } else {

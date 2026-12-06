@@ -115,6 +115,7 @@ pub struct LiveMorphSnapshot<'a> {
     pub lane_patches: &'a [LanePatch; NUM_LANES],
     pub lane_channels: [LaneChannel; NUM_LANES],
     pub lane_inserts: &'a [LaneInsert; NUM_LANES],
+    pub mixer_eq: leviathan_dsp::eq::MixerEq,
     pub master_send: f32,
     pub bender_params: BenderParams,
     pub optical: OpticalReaderSettings,
@@ -152,7 +153,8 @@ impl LiveMorphSnapshot<'_> {
                     MIXER_PAN => ch.pan,
                     MIXER_DELAY_SEND => ch.delay_send,
                     MIXER_FX_SEND => ch.fx_send,
-                    _ => 0.0,
+                    _ => self.mixer_eq.lanes.get(usize::from(lane))
+                        .and_then(|eq| eq.parameter(parameter)).unwrap_or(0.0),
                 }
             }
             ControlTarget::LaneInsert { lane, parameter } => {
@@ -175,7 +177,7 @@ impl LiveMorphSnapshot<'_> {
                 MASTER_BEND_FEEDBACK => self.bender_params.feedback,
                 MASTER_BEND_DECAY => self.bender_params.decay,
                 MASTER_BEND_FREEZE => if self.bender_params.freeze { 1.0 } else { 0.0 },
-                _ => 0.0,
+                _ => self.mixer_eq.master.parameter(parameter).unwrap_or(0.0),
             },
             ControlTarget::Optical { parameter } => match parameter {
                 OPTICAL_GAIN => self.optical.gain,
@@ -807,6 +809,7 @@ mod tests {
                 lane_patches: &patches,
                 lane_channels: crate::lane_mix::LaneMix::default().dsp_channels(),
                 lane_inserts: &inserts,
+            mixer_eq: Default::default(),
                 master_send: 0.0,
                 bender_params: BenderParams::default(),
                 optical: OpticalReaderSettings::default(),
@@ -837,6 +840,7 @@ mod tests {
                 fx_send: 0.0,
             }; NUM_LANES],
             lane_inserts: &inserts,
+            mixer_eq: Default::default(),
             master_send: 0.4,
             bender_params: BenderParams::default(),
             optical: OpticalReaderSettings::default(),

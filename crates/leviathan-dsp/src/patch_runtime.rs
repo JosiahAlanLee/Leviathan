@@ -478,6 +478,21 @@ fn compatible_node_state(old: PatchNodeDef, next: PatchNodeDef) -> bool {
 }
 
 impl PatchState {
+    /// Read this render pass's Probe outputs. A disabled graph reads as silence.
+    pub fn probe_frames(&self, frames: &mut [(u16, [f32; 2])]) -> usize {
+        if self.graph.is_empty() { return 0; }
+        let nodes = &self.graph.nodes[..usize::from(self.graph.node_count)];
+        let mut count = 0;
+        for (i, node) in nodes.iter().enumerate() {
+            if matches!(node.module, PatchModule::Probe { .. }) {
+                let Some(slot) = frames.get_mut(count) else { break; };
+                *slot = (node.id, self.cur_out[i].audio[0]);
+                count += 1;
+            }
+        }
+        count
+    }
+
     pub fn new(rate: f32) -> Self {
         let rate = if rate.is_finite() {
             rate.clamp(8000.0, 384000.0)
@@ -1034,6 +1049,9 @@ impl PatchState {
                 continue;
             }
             let mut def = self.graph.nodes[ni];
+            if matches!(def.module, PatchModule::Probe { .. }) {
+                def.run_mode = RunMode::Free;
+            }
             let overlay = crate::control::patch_overlay_with_morph(def.module, def.id, &cv.controls, morph);
             def.module = overlay.module;
             if overlay.reset { self.reset_node(ni, rows); }
@@ -1104,6 +1122,7 @@ impl PatchState {
             let control_excite = f32::from(rt.control_excitation) / 128.0;
             rt.control_excitation = rt.control_excitation.saturating_sub(1);
             match def.module {
+                PatchModule::Probe { .. } => out.audio[0] = in_a.unwrap_or([0.0; 2]),
                 PatchModule::Seance {
                     size,
                     seed,

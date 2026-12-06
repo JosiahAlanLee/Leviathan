@@ -128,9 +128,40 @@ impl Default for SeanceSlotConfig {
     }
 }
 
+/// UTF-8 label stored inline so graph changes remain allocation-free.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ProbeName {
+    bytes: [u8; 48],
+    len: u8,
+}
+
+impl ProbeName {
+    pub const MAX_BYTES: usize = 48;
+
+    pub fn new(name: &str) -> Option<Self> {
+        if name.len() > Self::MAX_BYTES || name.trim().is_empty() || name.chars().any(char::is_control) {
+            return None;
+        }
+        let mut bytes = [0; Self::MAX_BYTES];
+        bytes[..name.len()].copy_from_slice(name.as_bytes());
+        Some(Self { bytes, len: name.len() as u8 })
+    }
+
+    pub fn as_str(&self) -> &str {
+        core::str::from_utf8(&self.bytes[..usize::from(self.len)]).unwrap_or("Probe")
+    }
+}
+
+impl Default for ProbeName {
+    fn default() -> Self {
+        Self::new("Probe").expect("valid default probe name")
+    }
+}
+
 /// Saved module catalog, including variants that remain editable draft nodes.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum PatchModule {
+    Probe { name: ProbeName },
     // --- SeanceLab Spectral Suite (Core + 4 inline expander slots) ---
     Seance {
         size: FftSize,
@@ -332,6 +363,7 @@ impl PatchModule {
         let unit = |x| range(x, 0.0, 1.0);
         let clock = |hz| range(hz, 0.125, 2048.0);
         match *self {
+            Self::Probe { .. } => true,
             Seance {
                 seed, mix, slots, ..
             } => {
@@ -515,6 +547,7 @@ impl PatchModule {
     }
     pub const fn badge(&self) -> &'static str {
         match self {
+            Self::Probe { .. } => "PROBE",
             Self::Seance { .. } => "SEANCE",
             Self::BbRegister { .. } => "REG",
             Self::BbConverter { .. } => "CONV",
@@ -551,6 +584,7 @@ impl PatchModule {
 
     pub const fn title(&self) -> &'static str {
         match self {
+            Self::Probe { .. } => "Probe",
             Self::Seance { .. } => "Séance STFT + Expanders",
             Self::BbRegister { .. } => "Clocked Register",
             Self::BbConverter { .. } => "ADC / DAC Converter",
@@ -609,6 +643,7 @@ impl PatchModule {
 
     pub const fn input_ports(&self) -> &'static [(&'static str, SignalKind)] {
         match self {
+            Self::Probe { .. } => &[("Stereo in", SignalKind::Audio)],
             Self::Seance { .. } => &[
                 ("In A", SignalKind::Audio),
                 ("Ref B", SignalKind::Audio),
@@ -784,6 +819,7 @@ impl PatchModule {
 
     pub const fn output_ports(&self) -> &'static [(&'static str, SignalKind)] {
         match self {
+            Self::Probe { .. } => &[("Stereo out", SignalKind::Audio)],
             Self::Seance { .. } => &[
                 ("Audio", SignalKind::Audio),
                 ("Act Bus", SignalKind::ByteBus),

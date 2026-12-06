@@ -94,6 +94,7 @@ pub fn build_catalog(section: Option<&str>) -> Result<Value, String> {
                 0x820..=0x82F => "master",
                 0x830..=0x83F => "optical",
                 0x840..=0x84F => "performance",
+                0x850..=0x85B => "mixer_eq",
                 0x900..=0x9FF => "patch_pickup_looper",
                 _ => "other",
             };
@@ -648,12 +649,23 @@ pub fn inspect_project(project: &Project) -> Value {
             "legacy_banks_used": legacy_banks_used,
             "extended_banks": extended_banks,
         },
+        "eq_response_db": {
+            "sample_rate": settings.sample_rate,
+            "bands_hz": leviathan_dsp::audio_analysis::PROBE_BAND_HZ,
+            "taps": crate::probes::eq_curves(project.instruments.mixer_eq, settings.sample_rate),
+        },
         "warnings": collect_warnings(project),
     })
 }
 
 pub fn format_inspect_summary(inspect: &Value) -> String {
     let mut out = String::new();
+    if let Some(curves) = inspect["eq_response_db"]["taps"].as_object().filter(|curves| !curves.is_empty()) {
+        out.push_str(&format!("EQ bands (Hz): {}\n", inspect["eq_response_db"]["bands_hz"]));
+        for (tap, curve) in curves {
+            out.push_str(&format!("EQ {tap} (dB): {curve}\n"));
+        }
+    }
     let meta = &inspect["meta"];
     out.push_str(&format!(
         "BPM: {} | Duration: ~{}s | Delay: {} | Master Send: {:.2}\n",

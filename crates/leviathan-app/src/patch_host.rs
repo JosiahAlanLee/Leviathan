@@ -87,6 +87,9 @@ impl PatchHostBox {
     pub(crate) fn telemetry(&self) -> PatchTelemetry {
         self.storage.borrow().state.telemetry
     }
+    pub(crate) fn probe_frames(&self, frames: &mut [(u16, [f32; 2])]) -> usize {
+        self.storage.borrow().state.probe_frames(frames)
+    }
     pub(crate) fn is_active(&self) -> bool {
         !self.storage.borrow().state.graph().is_empty()
     }
