@@ -37,7 +37,7 @@ The [UI specification](docs/UI_SPEC.md) records the desktop workflow pass and th
 
 ## Project Authoring Shortfalls
 
-- BEND Space gain and trim landed in `8a7ad5b` and `a5845be`. FM Percussion Punch, the 20 Hz sampler/SubBass cutoff and the ANS fade are in `06a0f7b`, `e989f3d`, `2cf9b7d` and `b0f8ed1`. Fractional lane sweeps and score LFOs are in `a94f6dc` and `2e88ef6`. Short-array loading, tied-window warnings and one-line CLI errors are in `0e2b59c`, `68bf60b` and `e478e93`. The Mixer sends `AudioCommand::SetLaneSweeps` after a sweep edit. [Agent authoring workflow](README.md#writing-projects-as-an-agent).
+- BEND Space gain and trim landed in `8a7ad5b` and `a5845be`. FM Percussion Punch, the 20 Hz sampler/SubBass cutoff and the ANS fade are in `06a0f7b`, `e989f3d`, `2cf9b7d` and `b0f8ed1`. Fractional lane sweeps and score LFOs are in `a94f6dc` and `2e88ef6`. Short-array loading, tied-window warnings and one-line CLI errors are in `0e2b59c`, `68bf60b` and `e478e93`. The Mixer sends `AudioCommand::SetLaneSweeps` after a sweep edit. [Agent authoring workflow](docs/WRITING_PROJECTS.md#writing-projects-as-an-agent).
 
 ## Composition Control PR Series
 
@@ -484,13 +484,13 @@ The 16- and 12-pulse phrases realign after 48 pulses, three bars at 4 PPQN in 4/
 
 ### Rack loopback
 
-Run this alongside the first native route PR. Record a live take through a Rack receiver, then send its bounced CV WAV through the same receiver at the same sample rate. PR #44 measured exact `0`/`1` rails and 88 one-sample clocks at the 48 kHz PipeWire sink. Compare decoded words, clock width, and reset strobes on the receiving side after measuring the loopback latency. Include repeated words, `00`, pause, and transport wraps. Record missed pulses and test the intended physical interface separately. A direct physical mapping needs eight data lines, clock, and reset. [PipeWire measurement](https://github.com/JosiahAlanLee/Leviathan/pull/44) · [Playback setup](README.md#replay-the-return-in-rack)
+Run this alongside the first native route PR. Record a live take through a Rack receiver, then send its bounced CV WAV through the same receiver at the same sample rate. PR #44 measured exact `0`/`1` rails and 88 one-sample clocks at the 48 kHz PipeWire sink. Compare decoded words, clock width, and reset strobes on the receiving side after measuring the loopback latency. Include repeated words, `00`, pause, and transport wraps. Record missed pulses and test the intended physical interface separately. A direct physical mapping needs eight data lines, clock, and reset. [PipeWire measurement](https://github.com/JosiahAlanLee/Leviathan/pull/44) · [Playback setup](docs/REFERENCE.md#replay-the-return-in-rack)
 
 ### 2. Clocked modular input
 
 Give shader Lookup the first modular input source. Latch on the received clock and consume the held word on Leviathan's transport clock. Record accepted words and resets on the song timeline so the same OT2 addresses can be replayed from a saved project in WAV export. Validate the channel map and clock rate at stream setup, and keep input buffering bounded.
 
-Test valid `00`, repeated publications, a stopped source clock, stream loss, and a fresh connection. Define the coincident reset/publication case at the input boundary. The CV replay contract clears the receiver before latching a valid publication on that sample. Use Adapter or Converter profiles where the measured device needs format conversion, bit remapping, or voltage calibration. Gorgon's score mute and FILL input is a separate destination with its own timing rules. [CV replay contract](README.md#replay-the-return-in-rack) · [Adapter](https://github.com/JosiahAlanLee/DSP_Emulation/blob/a369a4a16898068be769622231241722dc674e0f/vcv/bytebus/docs/ADAPTER.md) · [Score bus input](https://github.com/JosiahAlanLee/Gorgon/blob/22b8d4f0d61e5955deae42f726d57a763b0d8968/spec/bus-io.md)
+Test valid `00`, repeated publications, a stopped source clock, stream loss, and a fresh connection. Define the coincident reset/publication case at the input boundary. The CV replay contract clears the receiver before latching a valid publication on that sample. Use Adapter or Converter profiles where the measured device needs format conversion, bit remapping, or voltage calibration. Gorgon's score mute and FILL input is a separate destination with its own timing rules. [CV replay contract](docs/REFERENCE.md#replay-the-return-in-rack) · [Adapter](https://github.com/JosiahAlanLee/DSP_Emulation/blob/a369a4a16898068be769622231241722dc674e0f/vcv/bytebus/docs/ADAPTER.md) · [Score bus input](https://github.com/JosiahAlanLee/Gorgon/blob/22b8d4f0d61e5955deae42f726d57a763b0d8968/spec/bus-io.md)
 
 ### 3. ByteBus processor ports
 
