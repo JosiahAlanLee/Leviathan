@@ -1,0 +1,11 @@
+{
+  "eq": {
+    "enabled": true,
+    "low_shelf": { "enabled": true, "hz": 110, "gain_db": 1.5 },
+    "peak_1": { "enabled": true, "hz": 850, "gain_db": -1.2, "q": 0.5 },
+    "high_shelf": { "enabled": true, "hz": 7200, "gain_db": 1.0, "q": 0.65 }
+  },
+  "saturation": { "enabled": true, "drive_db": 4, "bias": 0.15, "mix": 0.30 },
+  "clipper": { "enabled": true, "threshold_dbfs": -1, "softness": 0.35 },
+  "limiter": { "enabled": true, "ceiling_dbtp": -1, "release_ms": 120 }
+}

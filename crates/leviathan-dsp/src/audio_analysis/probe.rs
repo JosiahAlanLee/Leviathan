@@ -14,7 +14,7 @@ const BINS_PER_LU: f32 = 20.0;
 const ABSOLUTE_GATE: f32 = -70.0;
 
 // BS.1770-4, Annex 2. Phases 2 and 3 are reversed phases 1 and 0.
-const TRUE_PEAK: [[f32; 12]; 2] = [
+pub const TRUE_PEAK_PHASES: [[f32; 12]; 2] = [
     [
         14., 90., -161., 272., -487., 1125., 7964., -838., 390., -218., 122., -68.,
     ],
@@ -421,7 +421,7 @@ impl StereoProbe {
             }
             self.fir_remaining[ch] -= 1;
             let window = &history[i + 1..i + 13];
-            for phase in TRUE_PEAK {
+            for phase in TRUE_PEAK_PHASES {
                 let mut forward = 0.0;
                 let mut reverse = 0.0;
                 for j in 0..12 {

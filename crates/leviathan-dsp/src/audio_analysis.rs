@@ -10,7 +10,7 @@ use crate::voice::StateVariable;
 use core::f32::consts::{PI, SQRT_2};
 
 mod probe;
-pub use probe::{BallisticMaxima, ProbeReading, StereoProbe, PROBE_BANDS, PROBE_BAND_HZ};
+pub use probe::{BallisticMaxima, ProbeReading, StereoProbe, PROBE_BANDS, PROBE_BAND_HZ, TRUE_PEAK_PHASES};
 
 pub(crate) fn finite_stereo(frame: [f32; 2]) -> [f32; 2] {
     frame.map(|sample| if sample.is_finite() { sample } else { 0.0 })
