@@ -16,6 +16,10 @@ The [UI specification](docs/UI_SPEC.md) records the desktop workflow pass and th
 
 - **Implemented** in `e577bd9` and `c8dcf21`. Mixer and Patch Studio taps share stereo meters with WAV export, headless analysis and opt-in live JSON. Lane and master EQ start bypassed. Adds `AudioCommand::InstallProbeStream`, `AudioCommand::SetProbeSelection` and `AudioCommand::SetMixerEq`. [CLI and project format](docs/PROBES.md).
 
+## Drive and Patch Studio Mixing
+
+- **Implemented** in `c76a54d`. Drive is available on lane strips, the master, echo feedback and in Patch Studio. Patch Studio adds stereo gain and mixing, per-lane return modes and a Séance Freeze gate. Offline probe schema 2 reports rolling meter maxima. Adds `AudioCommand::SetMixerDrive`. Existing keyboard shortcuts apply. All four Linux gates passed with warnings denied and 1,476 tests passed, with four ignored. [Behavior and demo](docs/PROBES.md#drive-and-patch-studio).
+
 ## Composition Control PR Series
 
 - **Named control runtime — implemented** in [`13111c8`](https://github.com/JosiahAlanLee/Leviathan/commit/13111c8874f2ac235b6b9ae7c06f726779bda807): eight bounded score lanes, stable targets, native parameter overlays, persistent node IDs and per-node Free/Composition policy. Reuses existing pattern/project commands; no new keyboard shortcuts. [Runtime semantics](docs/score-controls.md).
