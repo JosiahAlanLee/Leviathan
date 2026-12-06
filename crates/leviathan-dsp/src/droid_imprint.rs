@@ -462,4 +462,108 @@ mod tests {
         memory.clear();
         assert_eq!(analyzer.analyze(memory.view(&storage), 0.5, 0.5), [0.0; 16]);
     }
+
+    #[test]
+    fn analyze_with_empty_memory_returns_zeros() {
+        let analyzer = ImprintAnalyzer::new();
+        assert_eq!(analyzer.analyze(MemoryView::empty(), 0.5, 0.5), [0.0; 16]);
+    }
+
+    #[test]
+    fn analyze_with_less_than_128_samples_returns_zeros() {
+        let analyzer = ImprintAnalyzer::new();
+        let mut storage = [0.0; 256];
+        let mut memory = AudioMemory::new(storage.len());
+        for _ in 0..100 {
+            memory.capture(&mut storage, 0.5, CaptureMode::Replace, 0.0, 0.0);
+        }
+        assert_eq!(memory.count(), 100);
+        assert_eq!(analyzer.analyze(memory.view(&storage), 0.5, 0.5), [0.0; 16]);
+    }
+
+    #[test]
+    fn analyze_output_is_capped_and_finite() {
+        let analyzer = ImprintAnalyzer::new();
+        let mut storage = [0.0; 256];
+        let mut memory = AudioMemory::new(storage.len());
+        for i in 0..256 {
+            memory.capture(&mut storage, ((i as f32) * 0.1).sin(), CaptureMode::Replace, 0.0, 0.0);
+        }
+        let view = memory.view(&storage);
+        for x in [0.0, 0.25, 0.5, 0.75, 1.0] {
+            for tilt in [0.0, 0.5, 1.0] {
+                let out = analyzer.analyze(view, x, tilt);
+                let norm: f32 = out.iter().map(|v| v.abs()).sum();
+                assert!(out.iter().all(|v| v.is_finite()));
+                assert!(norm <= 0.85 + 1.0e-6, "norm {norm}");
+            }
+        }
+    }
+
+    #[test]
+    fn analyze_is_deterministic_for_same_inputs() {
+        let analyzer = ImprintAnalyzer::new();
+        let mut storage = [0.0; 256];
+        let mut memory = AudioMemory::new(storage.len());
+        for i in 0..256 {
+            memory.capture(&mut storage, ((i as f32) * 0.37).cos(), CaptureMode::Replace, 0.0, 0.0);
+        }
+        let view = memory.view(&storage);
+        let a = analyzer.analyze(view, 0.5, 0.5);
+        let b = analyzer.analyze(view, 0.5, 0.5);
+        assert_eq!(a, b);
+    }
+
+    #[test]
+    fn analyze_after_clear_returns_zeros() {
+        let analyzer = ImprintAnalyzer::new();
+        let mut storage = [0.0; 256];
+        let mut memory = AudioMemory::new(storage.len());
+        for _ in 0..256 {
+            memory.capture(&mut storage, 0.5, CaptureMode::Replace, 0.0, 0.0);
+        }
+        memory.clear();
+        assert_eq!(analyzer.analyze(memory.view(&storage), 0.5, 0.5), [0.0; 16]);
+    }
+
+    #[test]
+    fn state_advances_toward_target() {
+        let mut state = ImprintState::new();
+        let mut coefficients = [0.0; 16];
+        coefficients[0] = 0.5;
+        state.target(coefficients, 0, 0, 0.0);
+        for _ in 0..INTERVAL {
+            state.advance();
+        }
+        assert!((state.value[0] - 0.5).abs() < 1.0e-3);
+    }
+
+    #[test]
+    fn state_resets_on_bank_change() {
+        let mut state = ImprintState::new();
+        let mut coefficients = [0.0; 16];
+        coefficients[0] = 0.5;
+        state.target(coefficients, 0, 0, 0.0);
+        for _ in 0..128 {
+            state.advance();
+        }
+        state.target([0.0; 16], 1, 0, 0.0);
+        assert_eq!(state.value, [0.0; 16]);
+    }
+
+    #[test]
+    fn state_sample_is_finite_and_deterministic() {
+        let mut state = ImprintState::new();
+        let mut coefficients = [0.0; 16];
+        coefficients[0] = 0.25;
+        coefficients[2] = 0.1;
+        state.target(coefficients, 0, 0, 0.5);
+        for _ in 0..10 {
+            state.advance();
+        }
+        let a = state.sample(0.5, 0.01);
+        let b = state.sample(0.5, 0.01);
+        assert!(a.is_finite());
+        assert_eq!(a, b);
+    }
 }
