@@ -41,11 +41,19 @@ the bounded scheduler, exact latency, bypass semantics and callback measurements
 
 ## Signal and audio behavior
 
-The tracker completes its existing lane pass first, including immediate lane-to-
-lane source taps. The graph then reads pre-fader stereo lane audio and can replace
-lane returns before mixer summation. Existing gain/pan smoothing is applied once.
-A graph return does not retroactively alter the source tap already consumed by a
-legacy downstream lane. Tests exercise that distinction.
+The tracker completes its lane source pass first, including immediate lane-to-lane
+source taps. The graph reads stereo lane audio before the lane insert and fader,
+and can replace the lane source. Each final lane stream then passes through its
+own stereo insert exactly once, followed by fader, pan, sends, capture, and stems.
+Existing gain/pan smoothing is applied once. The explicit AUX return enters the
+master directly and does not pass through a lane insert.
+
+Legacy immediate lane-to-lane taps retain their source fader/pan, but are now
+before the source lane's insert. A graph return does not retroactively alter a
+tap already consumed by a legacy downstream lane. Put an insert on the destination
+lane when that routed audio needs processing. This changes existing patches that
+relied on source-lane inserts coloring a patch or lane-to-lane tap; see
+[the DSP integrity corrections](DSP_INTEGRITY_REVIEW_FIXES.md).
 
 Graph audio paths preserve independent left and right samples. The exceptions are
 explicit processor choices, described in their inspectors:

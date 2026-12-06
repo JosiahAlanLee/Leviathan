@@ -49,6 +49,25 @@ impl LoopBuffer {
         self.write = 0;
     }
 
+    /// Retune an armed loop without restarting it. Both heads retain their
+    /// normalized positions, rounded to the nearest sample; explicit length
+    /// edits and retriggers can still use their separate restart operations.
+    pub fn resize_preserving_phase(&mut self, storage_len: usize, length: usize) {
+        let next = length.min(storage_len);
+        if self.length == 0 || next == 0 {
+            self.set_length(storage_len, next);
+        } else if self.length != next {
+            let previous = self.length;
+            let scale = next as f64 / previous as f64;
+            let rescale = |position: usize| {
+                (((position % previous) as f64 * scale + 0.5) as usize) % next
+            };
+            self.read = rescale(self.read);
+            self.write = rescale(self.write);
+            self.length = next;
+        }
+    }
+
     pub fn clear(&mut self, storage: &mut [[f32; 2]]) {
         for frame in storage.iter_mut() {
             *frame = [0.0, 0.0];
@@ -182,5 +201,24 @@ mod tests {
         buffer.record(&mut short, [0.8, 0.4], 1.0);
         let out = buffer.play(&short);
         assert!(out[0].is_finite() && out[1].is_finite());
+    }
+
+    #[test]
+    fn tempo_resize_preserves_both_head_phases_and_handles_disarmed_storage() {
+        let mut buffer = LoopBuffer::default();
+        let mut storage = [[0.0; 2]; 16];
+        buffer.set_length(16, 8);
+        for _ in 0..3 {
+            buffer.record(&mut storage, [0.5; 2], 1.0);
+            buffer.play(&storage);
+        }
+        buffer.resize_preserving_phase(16, 16);
+        assert_eq!((buffer.read_pos(), buffer.write_pos()), (6, 6));
+        buffer.resize_preserving_phase(16, 8);
+        assert_eq!((buffer.read_pos(), buffer.write_pos()), (3, 3));
+        buffer.resize_preserving_phase(0, 8);
+        assert_eq!((buffer.length(), buffer.read_pos(), buffer.write_pos()), (0, 0, 0));
+        buffer.resize_preserving_phase(16, 8);
+        assert_eq!((buffer.length(), buffer.read_pos(), buffer.write_pos()), (8, 0, 0));
     }
 }

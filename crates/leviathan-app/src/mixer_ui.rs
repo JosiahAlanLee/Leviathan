@@ -201,6 +201,8 @@ pub fn draw(ui: &mut egui::Ui, mix: &mut LaneMix, patches: &[LanePatch; NUM_LANE
 pub fn draw_lane_insert(ui: &mut egui::Ui, lane: usize, insert: &mut LaneInsert) -> bool {
     let previous = *insert;
     ui.horizontal_wrapped(|ui| {
+        ui.label(egui::RichText::new("Stereo insert").small().color(crate::ui_style::TEXT_MUTED))
+            .on_hover_text("Independent left/right processing. Mix 0% preserves dry audio. Processes the final lane source, including modular returns, before the fader and sends.");
         egui::ComboBox::from_id_salt(("lane_fx_insert", lane))
             .width(76.0)
             .selected_text(insert.kind.label())

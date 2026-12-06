@@ -391,6 +391,7 @@ pub fn validate_runtime(graph: &PatchGraph) -> Result<(), RuntimeError> {
 #[derive(Clone, Debug, Default)]
 struct PickupSlotState {
     buffer: LoopBuffer,
+    length_beats: f32,
     prev_rec: bool,
     prev_trig: bool,
     needs_clear: bool,
@@ -399,6 +400,7 @@ struct PickupSlotState {
 impl PickupSlotState {
     fn mark_reset(&mut self) {
         self.buffer = LoopBuffer::default();
+        self.length_beats = 0.0;
         self.prev_rec = false;
         self.prev_trig = false;
         self.needs_clear = true;
@@ -1889,8 +1891,14 @@ impl PatchState {
                             1
                         })
                         .min(slice.len());
-                        if state.buffer.length() != target_len {
+                        if state.length_beats != eff_beats as f32 || state.buffer.length() == 0 {
+                            // An explicit musical-length edit re-anchors the loop.
                             state.buffer.set_length(slice.len(), target_len);
+                            state.length_beats = eff_beats as f32;
+                        } else if state.buffer.length() != target_len {
+                            // MIDI clock tracking continuously corrects BPM. Keep
+                            // loop phase instead of replaying frame zero each tick.
+                            state.buffer.resize_preserving_phase(slice.len(), target_len);
                         }
                         let rec_high = cv1.unwrap_or(0.0) >= 1.0_f32;
                         let trig_high = cv2.unwrap_or(0.0) >= 1.0_f32;
@@ -1899,6 +1907,7 @@ impl PatchState {
                             || overlay.trigger
                         {
                             state.buffer.retrigger();
+                            if rec_high { state.buffer.sync_write_to_read(); }
                         }
                         if !state.prev_rec && rec_high {
                             state.buffer.sync_write_to_read();
@@ -3756,6 +3765,92 @@ mod runtime_tests {
         graph.node_count = (MAX_PICKUP_SLOTS + 1) as u8;
         assert!(!graph.compile());
         assert_eq!(graph.compile_error, Some(GraphError::ProcessorCapacity));
+    }
+
+    fn pickup_test_graph() -> PatchGraph {
+        let mut graph = PatchGraph::default();
+        graph.aux_gain = 1.0;
+        graph.nodes[0] = PatchNodeDef {
+            id: 71, pos: [0.0; 2], bypassed: false, run_mode: RunMode::Free,
+            module: PatchModule::PickupLooper { feedback: 1.0, beats: 1.0, gain: 1.0 },
+        };
+        graph.node_count = 1;
+        graph.cables[0] = PatchCable { source: PatchSource::LaneAudio(0), dest: PatchDest::NodeIn { node_id: 71, port: 0 } };
+        graph.cables[1] = PatchCable { source: PatchSource::LaneGate(0), dest: PatchDest::NodeIn { node_id: 71, port: 1 } };
+        graph.cables[2] = PatchCable { source: PatchSource::LaneGate(1), dest: PatchDest::NodeIn { node_id: 71, port: 2 } };
+        graph.cables[3] = PatchCable { source: PatchSource::NodeOut { node_id: 71, port: 0 }, dest: PatchDest::MasterAuxReturn };
+        graph.cable_count = 4;
+        graph
+    }
+
+    #[test]
+    fn pickup_tempo_corrections_preserve_phase_and_explicit_beat_edits_restart() {
+        with_host(|state, rows| {
+            let mut graph = pickup_test_graph();
+            state.set_graph(graph, rows).unwrap();
+            let bank = SampleBank::new();
+            let mut storage = vec![[0.0; 2]; MAX_PICKUP_SLOTS * 8000];
+            let mut cv = CvFrame { bpm: 120.0, run_v: 10.0, ..Default::default() };
+            cv.gate_v[0] = 5.0;
+            let mut lanes = [[0.0; 2]; NUM_LANES];
+            for frame in 0..4000 {
+                lanes[0] = [0.05 + frame as f32 * 0.0001; 2];
+                state.step_frame_with_loop(&cv, cv.bpm, 8000.0, &mut lanes, [0.0; 2], &bank, None, rows, &mut storage);
+            }
+            cv.gate_v[0] = 0.0;
+            for _ in 0..1000 {
+                state.step_frame_with_loop(&cv, cv.bpm, 8000.0, &mut lanes, [0.0; 2], &bank, None, rows, &mut storage);
+            }
+            // Each correction is smaller than 0.1 BPM, like clock/phase tracking.
+            for frame in 0..100 {
+                cv.bpm = if frame % 2 == 0 { 120.1 } else { 120.0 };
+                let out = state.step_frame_with_loop(&cv, cv.bpm, 8000.0, &mut lanes, [0.0; 2], &bank, None, rows, &mut storage);
+                let expected = 0.15 + frame as f32 * 0.0001;
+                assert!((out[0] - expected).abs() < 0.00025, "clock correction restarted or walked loop phase: {out:?}");
+            }
+            graph.nodes[0].module = PatchModule::PickupLooper { feedback: 1.0, beats: 2.0, gain: 1.0 };
+            state.set_graph(graph, rows).unwrap();
+            let out = state.step_frame_with_loop(&cv, cv.bpm, 8000.0, &mut lanes, [0.0; 2], &bank, None, rows, &mut storage);
+            assert!((out[0] - 0.05).abs() < 1e-6, "explicit beat-length edit must still re-anchor");
+        });
+    }
+
+    #[test]
+    fn pickup_all_retrigger_routes_keep_held_overdub_in_phase() {
+        use leviathan_core::control::{ControlAction, ControlTarget, ControlValue};
+        for route in 0..3 {
+            with_host(move |state, rows| {
+                state.set_graph(pickup_test_graph(), rows).unwrap();
+                let bank = SampleBank::new();
+                let mut storage = [[0.0; 2]; MAX_PICKUP_SLOTS * 4];
+                let mut cv = CvFrame { bpm: 120.0, run_v: 10.0, ..Default::default() };
+                cv.gate_v[0] = 5.0;
+                // Route 1 exercises a note onset while the trigger gate stays high.
+                if route == 1 { cv.gate_v[1] = 5.0; }
+                let mut lanes = [[0.0; 2]; NUM_LANES];
+                for value in [0.1, 0.2, 0.3, 0.4, 0.5] {
+                    lanes[0] = [value, -value];
+                    state.step_frame_with_loop(&cv, cv.bpm, 8000.0, &mut lanes, [0.0; 2], &bank, None, rows, &mut storage);
+                }
+                match route {
+                    0 => cv.gate_v[1] = 5.0,
+                    1 => cv.retrigger_mask = 1 << 1,
+                    _ => cv.controls.values[0] = ControlValue {
+                        target: ControlTarget::Patch { node: 71, parameter: 0 },
+                        action: ControlAction::Trigger, ..Default::default()
+                    },
+                }
+                lanes[0] = [0.9, -0.9];
+                let out = state.step_frame_with_loop(&cv, cv.bpm, 8000.0, &mut lanes, [0.0; 2], &bank, None, rows, &mut storage);
+                assert_eq!(out, [0.9, -0.9], "route {route} separated read/write heads");
+                assert_eq!(storage[0], out);
+                cv.retrigger_mask = 0;
+                cv.controls = Default::default();
+                lanes[0] = [0.8, -0.8];
+                let next = state.step_frame_with_loop(&cv, cv.bpm, 8000.0, &mut lanes, [0.0; 2], &bank, None, rows, &mut storage);
+                assert_eq!(next, [0.8, -0.8], "route {route} did not retain overdub alignment");
+            });
+        }
     }
 
 }

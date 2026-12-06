@@ -1399,9 +1399,9 @@ pub struct SynthRack {
 
 // Leave stack headroom for worker initialization and Windows test threads.
 // Rate-scaled compact membrane delay storage brings the rack to 262,256 bytes
-// on 64-bit targets; the per-lane insert effects add their short chorus delay
-// pool on top. Keep a bounded 266 KiB budget instead of reducing its rate range.
-const _: () = assert!(core::mem::size_of::<SynthRack>() < 272_384);
+// on 64-bit targets; stereo lane inserts add independent short delay/history
+// pools. Keep a bounded 270 KiB budget instead of reducing their stereo image.
+const _: () = assert!(core::mem::size_of::<SynthRack>() < 276_480);
 
 impl SynthRack {
     pub fn new(sample_rate: f32) -> Self {
@@ -2101,8 +2101,6 @@ impl SynthRack {
             self.master.next_send()
         };
         let mut lane_dry = [[0.0; 2]; NUM_LANES];
-        let mut lane_send = [[0.0; 2]; NUM_LANES];
-        let mut lane_fx = [0.0; NUM_LANES];
         let mut tails = samples.release_tails.filter(|_| self.spill_lanes != 0).map(|storage| storage.borrow_mut());
         if let Some(tails) = tails.as_deref_mut() {
             if tails.epoch != self.spill_epoch {
@@ -2268,17 +2266,8 @@ impl SynthRack {
                 }
             }
 
-            let insert_morph = active_morph.filter(|(bank, _)| bank.affects(leviathan_core::control::ControlTarget::LaneInsert { lane: lane as u8, parameter: 0 }));
-            let insert = if insert_morph.is_some() || !cv_for_lanes.controls.is_empty() {
-                let (bank, m) = match insert_morph {
-                    Some((bank, m)) => (Some(bank), m),
-                    None => (None, 0.0),
-                };
-                control::resolve_lane_insert(self.lane_inserts[lane], lane, &cv_for_lanes.controls, bank, m)
-            } else {
-                self.lane_inserts[lane]
-            };
-            voice = self.insert_fx[lane].step(voice, insert, self.sample_rate);
+            // The patch graph selects the lane's final source before its insert.
+            // Its source taps therefore carry pre-insert stereo audio.
             lane_pre_fader[lane] = voice;
 
             // Keep the voice running under the mute so it resumes at the same phase.
@@ -2301,44 +2290,44 @@ impl SynthRack {
             let [pan_l, pan_r] = stereo_pan(v.channel.pan);
             let signal = voice.map(|sample| sample * v.output_gain * v.channel.level * 0.45);
             let dry = [signal[0] * pan_l, signal[1] * pan_r];
-            // The master send raises the baseline for every channel. The lane
-            // send uses the remaining range so the total stays bounded.
-            let send_gain = master_send + v.channel.delay_send * (MAX_SEND - master_send);
-            let send = dry.map(|sample| sample * send_gain);
-            // Leave headroom for several lanes exciting the shared tank.
-            let fx_gain = v.channel.fx_send * 0.5;
+            // Legacy immediate lane-to-lane inputs retain the source fader/pan,
+            // with inserts applied once later to each final destination stream.
             lane_dry[lane] = dry;
-            lane_send[lane] = send;
-            lane_fx[lane] = fx_gain;
         }
-        // Legacy lane-to-lane sources above see the original immediate dry
-        // tap. Patch audio runs after the lane pass and before summation;
-        // returns are pre-fader replacements, never a second slew.
+        // Graph lane returns replace the source before inserts, faders and sends.
+        // A return cannot retroactively change an earlier legacy source tap.
         let mut patch_aux = [0.0; 2];
         if let Some(host) = samples.patch_host {
-            let original = lane_pre_fader;
             let aux = host.process_frame_with_morph(cv,cv.bpm,self.sample_rate,&mut lane_pre_fader,kit_sum,&self.sample_bank,samples.extended_sampler,active_morph);
             patch_aux = aux;
-            for lane in self.render_order {
-                if lane_pre_fader[lane] == original[lane] { continue; }
-                let v=&self.voices[lane];
-                let [pan_l,pan_r]=stereo_pan(v.channel.pan);
-                let signal=lane_pre_fader[lane].map(|sample|sample*v.output_gain*v.channel.level*0.45);
-                let dry=[signal[0]*pan_l,signal[1]*pan_r];
-                let send_gain=master_send+v.channel.delay_send*(MAX_SEND-master_send);
-                lane_dry[lane]=dry;
-                lane_send[lane]=dry.map(|sample|sample*send_gain);
-            }
             dry_mix[0]+=aux[0];dry_mix[1]+=aux[1];
         }
         // Sum in lane order even when a source had to be rendered before its destination.
         for lane in 0..NUM_LANES {
-            let dry = lane_dry[lane];
-            let send = lane_send[lane];
+            let insert_morph = active_morph.filter(|(bank, _)| bank.affects(leviathan_core::control::ControlTarget::LaneInsert { lane: lane as u8, parameter: 0 }));
+            let insert = if insert_morph.is_some() || !cv_for_lanes.controls.is_empty() {
+                let (bank, m) = match insert_morph {
+                    Some((bank, m)) => (Some(bank), m),
+                    None => (None, 0.0),
+                };
+                control::resolve_lane_insert(self.lane_inserts[lane], lane, &cv_for_lanes.controls, bank, m)
+            } else {
+                self.lane_inserts[lane]
+            };
+            let voice = self.insert_fx[lane].step(lane_pre_fader[lane], insert, self.sample_rate);
+            let v = &self.voices[lane];
+            let [pan_l, pan_r] = stereo_pan(v.channel.pan);
+            let signal = voice.map(|sample| sample * v.output_gain * v.channel.level * 0.45);
+            let dry = [signal[0] * pan_l, signal[1] * pan_r];
+            lane_dry[lane] = dry;
+            // Reuse the already-slewed channel once for dry audio and all sends.
+            let send_gain = master_send + v.channel.delay_send * (MAX_SEND - master_send);
+            let send = dry.map(|sample| sample * send_gain);
+            let fx_gain = v.channel.fx_send * 0.5;
             for channel in 0..2 {
                 dry_mix[channel] += dry[channel];
                 delay_mix[channel] += send[channel];
-                fx_mix[channel] += dry[channel] * lane_fx[lane];
+                fx_mix[channel] += dry[channel] * fx_gain;
             }
             if let Some(stems) = &mut stems {
                 stems[lane] = if let Some(delays) = &mut stem_delays {
@@ -2374,6 +2363,96 @@ fn lane_target(audible_mask: u8, lane: usize) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn final_lane_sources_process_inserts_once_and_match_capture_and_stems() {
+        use crate::patchbay::{PatchHost, PreVoiceOverrides};
+        use core::cell::Cell;
+        struct Host { replace: bool, observed: Cell<[f32; 2]> }
+        impl Host {
+            fn source(frame: u64) -> [f32; 2] {
+                [0.35 * (frame as f32 * 0.17).sin(), -0.2 * (frame as f32 * 0.11).cos()]
+            }
+        }
+        impl PatchHost for Host {
+            fn pre_voice(&self) -> PreVoiceOverrides { Default::default() }
+            fn process_frame(
+                &self, cv: &CvFrame, _: f64, _: f32, lanes: &mut [[f32; 2]; NUM_LANES],
+                _: [f32; 2], _: &sampler::SampleBank, _: Option<&dyn sampler::ExtendedMemory>,
+            ) -> [f32; 2] {
+                self.observed.set(lanes[0]);
+                if self.replace { lanes[0] = Self::source(cv.sample_position); }
+                [0.0; 2]
+            }
+        }
+        std::thread::Builder::new().stack_size(4 * 1024 * 1024).spawn(|| {
+            for replace in [false, true] {
+                for kind in InsertKind::ALL {
+                    let host = Host { replace, observed: Cell::new([0.0; 2]) };
+                    let samples = CaptureSamples { patch_host: Some(&host), ..Default::default() };
+                    let mut rack = SynthRack::new(48_000.0);
+                    let mut stems_rack = SynthRack::new(48_000.0);
+                    let insert = LaneInsert { kind, mix: 0.7, ..Default::default() };
+                    let mut channels = [LaneChannel { level: 0.0, pan: 0.0, delay_send: 0.0, fx_send: 0.0 }; NUM_LANES];
+                    channels[0].level = 1.0;
+                    for synth in [&mut rack, &mut stems_rack] {
+                        synth.set_lane_channels(channels);
+                        synth.set_lane_insert(0, insert);
+                        synth.set_master_send(0.0);
+                        synth.reset_voices();
+                    }
+                    let mut expected_fx = lane_fx::InsertFx::default();
+                    let mut cv = CvFrame::default();
+                    cv.gate_v[0] = 10.0;
+                    cv.velocity_v[0] = 8.0;
+                    for frame in 0..512 {
+                        cv.sample_position = frame;
+                        let (master, tap) = rack.render_session(&cv, &samples, Some(CaptureTap::Lane(0)));
+                        let source = if replace { Host::source(frame) } else { host.observed.get() };
+                        let expected = expected_fx.step(source, insert, 48_000.0)
+                            .map(|sample| sample * 0.45 * FRAC_1_SQRT_2);
+                        assert_eq!(tap, expected, "{kind:?}, replace={replace}, frame={frame}: insert order/count");
+                        let mut stems = [[0.0; 2]; NUM_LANES];
+                        let (stem_master, _, _) = stems_rack.render_mix(
+                            &cv, Some(&mut stems), None, None, &samples, None, &mut [], None,
+                        );
+                        assert_eq!(stem_master, master);
+                        assert_eq!(stems[0], tap, "lane capture and export stem must hear the same insert");
+                    }
+                }
+            }
+        }).unwrap().join().unwrap();
+    }
+
+    #[test]
+    fn modular_source_taps_are_before_lane_inserts() {
+        use crate::patchbay::{PatchHost, PreVoiceOverrides};
+        use core::cell::Cell;
+        struct Tap(Cell<[f32; 2]>);
+        impl PatchHost for Tap {
+            fn pre_voice(&self) -> PreVoiceOverrides { Default::default() }
+            fn process_frame(
+                &self, _: &CvFrame, _: f64, _: f32, lanes: &mut [[f32; 2]; NUM_LANES],
+                _: [f32; 2], _: &sampler::SampleBank, _: Option<&dyn sampler::ExtendedMemory>,
+            ) -> [f32; 2] { self.0.set(lanes[0]); [0.0; 2] }
+        }
+        let dry_tap = Tap(Cell::new([0.0; 2]));
+        let wet_tap = Tap(Cell::new([0.0; 2]));
+        let mut dry = SynthRack::new(48_000.0);
+        let mut wet = SynthRack::new(48_000.0);
+        wet.set_lane_insert(0, LaneInsert { kind: InsertKind::RingMod, mix: 1.0, ..Default::default() });
+        let mut cv = CvFrame::default();
+        cv.gate_v[0] = 10.0;
+        cv.velocity_v[0] = 8.0;
+        let mut changed = false;
+        for _ in 0..256 {
+            let a = dry.render_session(&cv, &CaptureSamples { patch_host: Some(&dry_tap), ..Default::default() }, Some(CaptureTap::Lane(0))).1;
+            let b = wet.render_session(&cv, &CaptureSamples { patch_host: Some(&wet_tap), ..Default::default() }, Some(CaptureTap::Lane(0))).1;
+            assert_eq!(dry_tap.0.get(), wet_tap.0.get());
+            changed |= a != b;
+        }
+        assert!(changed, "the destination lane still needs its insert after the source tap");
+    }
 
     #[test]
     fn master_and_modular_capture_taps_preserve_stereo_and_do_not_change_the_mix() {

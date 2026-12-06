@@ -16,18 +16,25 @@ A small, fixed set computed once per audio block from the master pair:
 
 | Field | Meaning | Range |
 | --- | --- | --- |
-| `level` | smoothed RMS of the master | `0..1` |
+| `level` | smoothed stereo RMS, `sqrt(mean((L² + R²) / 2))` | `0..1` |
 | `low` / `mid` / `high` | three-band Butterworth SVF energy (250 Hz / 4 kHz) | `0..1` |
 | `onset` | transient trigger (rising energy above slow envelope) | `0..1` |
 
 ## Where it is computed
 
-A `#![no_std]` analyzer in `leviathan-dsp` (`audio_analysis.rs`): two-stage
+A `#![no_std]` analyzer in `leviathan-dsp` (`audio_analysis.rs`): independent left/right two-stage
 Butterworth (`Q = 0.707`, `damping = sqrt(2)`) state-variable split with
 Nyquist-safe Padé `tan`, `seance::sqrt_f32` RMS, fast/slow one-pole followers,
 and strict `0..=1` finite clamping (`size_of::<AudioAnalyzer>() <= 128` bytes).
 The audio worker runs it on the master output block when `audio_reactive` is
 enabled and publishes `AudioAnalysis` in `AudioTelemetry`.
+
+Level and band powers are averaged after separate channel filtering. Equal
+opposite-polarity stereo content therefore registers the same energy as matching
+channels. A signal in only one channel contributes half the stereo power. Invalid
+samples are sanitized per channel; valid audio in the other channel still counts.
+This corrects the previous mono-sum cancellation and can increase visual response
+for stereo material. It does not change the audio samples sent to the output.
 
 ## Delivery to the shader
 
