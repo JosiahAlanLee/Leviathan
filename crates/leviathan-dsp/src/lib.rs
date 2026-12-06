@@ -87,7 +87,7 @@ pub use sweep::LaneSweep;
 pub use bbus::{ByteBusReceiver, ByteBusSource};
 pub use audio_analysis::{AudioAnalysis, AudioAnalyzer};
 pub use loop_buffer::{pickup_loop_capacity, LoopBuffer, PICKUP_MAX_SECONDS};
-pub use bender::{BenderParams, BENDER_MAX_SHIFT_HZ};
+pub use bender::{BenderParams, SpoonBenderBus, BENDER_MAX_SHIFT_HZ};
 pub use lane_fx::{InsertKind, LaneInsert};
 pub use captured::{CaptureSample, CaptureSamples, CaptureTap};
 pub use master::{DelayMode, MasterPeaks, StereoDelay};

@@ -11,6 +11,13 @@ pub const EQ_NAMES: [&str; EQ_BANDS] =
     ["HPF", "Low shelf", "Peak 1", "Peak 2", "High shelf", "LPF"];
 pub const EQ_PARAMETER_BASE: u16 = 0x850;
 
+/// A normalized second-order section: numerator `b`, denominator `[1, a[0], a[1]]`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct EqCoefficients {
+    pub b: [f32; 3],
+    pub a: [f32; 2],
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct EqBand {
     pub enabled: bool,
@@ -42,6 +49,11 @@ impl Default for EqSettings {
 }
 
 impl EqSettings {
+    /// The same ordered sections used by the native processor and offline exports.
+    pub fn coefficients(self, rate: f32) -> [Option<EqCoefficients>; 8] {
+        design(self, rate).map(|filter| filter.map(|filter| EqCoefficients { b: filter.b, a: filter.a }))
+    }
+
     pub fn is_valid(self) -> bool {
         self.bands.iter().all(|band| {
             (10.0..=22000.0).contains(&band.hz)
@@ -93,14 +105,14 @@ pub struct MixerEq {
 }
 
 #[derive(Default)]
-pub(crate) struct EqProcessor {
+pub struct EqProcessor {
     settings: Option<EqSettings>,
     rate: f32,
     filters: [Option<Biquad>; 8],
 }
 
 impl EqProcessor {
-    pub(crate) fn process(&mut self, frame: [f32; 2], settings: EqSettings, rate: f32) -> [f32; 2] {
+    pub fn process(&mut self, frame: [f32; 2], settings: EqSettings, rate: f32) -> [f32; 2] {
         if !settings.enabled {
             self.settings = None;
             return frame;
