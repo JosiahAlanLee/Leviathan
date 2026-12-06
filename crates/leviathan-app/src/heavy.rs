@@ -22,6 +22,7 @@ use serde::Serialize;
 use crate::export::ExportSource;
 use crate::project::Project;
 
+mod droid;
 mod processing;
 mod space;
 #[cfg(test)]
@@ -97,11 +98,16 @@ pub struct HeavyRenderContract {
     pub limitations: Vec<&'static str>,
 }
 
-fn render_contract(project: &Project) -> HeavyRenderContract {
+fn render_contract(project: &Project, has_droid: bool) -> HeavyRenderContract {
     let mut limitations = vec![
         "Voice models, lane inserts and gameplay score behavior are not covered by processor parity.",
         "Effect parameters are static; named score-control programs remain unsupported.",
     ];
+    if has_droid {
+        limitations.push("Droid PCM parity requires C/C++ compiled by Leviathan. Standalone Pd and direct hvcc builds use a different sine evaluation.");
+        limitations.push("Droid PCM parity covers the dry lane with authored note-time locks and ESP off. Enable Note Gates for adjacent held-step retriggers. Live morphs, gameplay scheduling, and the whole score mix are outside the comparison.");
+        limitations.push("The Droid timing comparison covers a single pass. Heavy rounds each tick down to whole samples, so loops at tempos with fractional tick periods can start earlier than in native playback.");
+    }
     if project.instruments.echo.esp != leviathan_dsp::esp::Mode::Off {
         limitations.push("ESP rate conversion, fixed-point arithmetic and memory behavior are not reproduced.");
     }
@@ -270,17 +276,15 @@ fn require_new_folder(path: &Path) -> io::Result<()> {
     Ok(())
 }
 
-fn is_droid_machine(machine: MachineKind) -> bool {
-    matches!(machine, MachineKind::DroidFoldedPhase | MachineKind::DroidFm
-        | MachineKind::DroidInharmonic | MachineKind::DroidPhaseFeedback
-        | MachineKind::DroidResonator | MachineKind::DroidCoupledPhase
+fn is_native_only_droid(machine: MachineKind) -> bool {
+    matches!(machine, MachineKind::DroidResonator | MachineKind::DroidCoupledPhase
         | MachineKind::DroidNeural | MachineKind::DroidRecurrent
         | MachineKind::DroidGranular | MachineKind::DroidImprint)
 }
 
 #[cfg(test)]
 fn is_native_only_machine(machine: MachineKind) -> bool {
-    is_droid_machine(machine) || machine == MachineKind::Esq1Hybrid
+    is_native_only_droid(machine) || machine == MachineKind::Esq1Hybrid
 }
 
 fn validate_request(project: &Project, request: &HeavyRequest) -> io::Result<(String, String, LaunchTarget, [usize; NUM_LANES])> {
@@ -339,8 +343,8 @@ fn validate_request(project: &Project, request: &HeavyRequest) -> io::Result<(St
             LaunchTarget::Chain => project.chain.as_slice().iter()
                 .any(|&index| unsupported_in_pattern(&project.patterns[usize::from(index)], predicate)),
         };
-    if uses_machine(is_droid_machine) {
-        return Err(invalid("Heavy/hvcc does not yet implement the Droid synth voices. Use native WAV/stem export or choose a supported machine for the Heavy target."));
+    if uses_machine(is_native_only_droid) {
+        return Err(invalid("Heavy/hvcc does not yet implement these Stage 2 and 3 Droid synth voices. Use native WAV/stem export or choose a supported machine for the Heavy target."));
     }
     if uses_machine(|machine| machine == MachineKind::Esq1Hybrid) {
         return Err(invalid("Heavy/hvcc does not yet implement ESQ-1 Hybrid. Use native WAV/stem export for this voice."));
@@ -361,6 +365,33 @@ fn validate_request(project: &Project, request: &HeavyRequest) -> io::Result<(St
         };
     if native_cz {
         return Err(invalid("Heavy/hvcc does not yet implement native CZ tones or the CZ-5000 layer/chorus. Use native WAV/stem export, or explicitly use legacy CZPD with the extension disabled."));
+    }
+    if uses_machine(droid::is_stage1) {
+        let patterns: Vec<_> = match target {
+            LaunchTarget::Pattern(i) => vec![&project.patterns[i]],
+            LaunchTarget::Chain => project.chain.as_slice().iter()
+                .map(|&i| &project.patterns[usize::from(i)]).collect(),
+        };
+        for (lane, patch) in project.lane_patches.iter().enumerate() {
+            let mut first_machine = None;
+            let mut plays_droid = false;
+            let mut mixed = false;
+            let cells = patterns.iter()
+                .flat_map(|pattern| pattern.lanes[lane].iter().take(pattern.length));
+            for cell in cells.filter(|cell| cell.active && cell.probability > 0 && cell.velocity > 0) {
+                let machine = MachineKind::from_patch_and_lock(patch, &cell.lock);
+                mixed |= *first_machine.get_or_insert(machine) != machine;
+                plays_droid |= droid::is_stage1(machine);
+            }
+            if plays_droid && mixed {
+                return Err(invalid("Heavy Droid export requires one machine per playing lane. Use another lane for a different machine or export native WAV/stems."));
+            }
+            if plays_droid && project.instruments.release_spillover & (1 << lane) != 0
+                && project.instruments.routing.inputs[lane] == LaneInput::Instrument
+            {
+                return Err(invalid("Heavy Droid export requires release spillover off on Droid lanes. Disable spillover or export native WAV/stems."));
+            }
+        }
     }
     // The current Pure Data generator implements the old float FM4, not
     // the integer OPM chip. Do not silently substitute it for a native voice.
@@ -580,6 +611,9 @@ fn extract_timeline(
     let ticks_per_beat = choose_ticks_per_beat(loop_beats);
     let loop_ticks = ((loop_beats * f64::from(ticks_per_beat)).round() as u32).max(1);
     let tick_ms = 60_000.0 / (project.bpm * f64::from(ticks_per_beat));
+    // Use the same f32 millisecond value and integer period as Heavy's metro.
+    let heavy_tick_ms = format!("{tick_ms:.6}").parse::<f32>().expect("positive tick period");
+    let heavy_tick_frames = (heavy_tick_ms * (EXPORT_SAMPLE_RATE as f32 / 1000.0)) as usize;
 
     // Build deterministic shadow patterns with probability=100 and FillCondition::Always
     // so every authored step is captured with SongPlayer's exact swung/nudged/ratcheted timing,
@@ -706,7 +740,12 @@ fn extract_timeline(
                 if let Some((ev_idx, start_sample)) = open_event[lane].take() {
                     let held_ms =
                         ((sample.saturating_sub(start_sample)) as f64 * 1000.0 / rate) as f32;
-                    lanes[lane][ev_idx].gate_ms = if project.instruments.heavy_calibration { held_ms } else { held_ms.max(8.0) };
+                    let event = &mut lanes[lane][ev_idx];
+                    event.gate_ms = if project.instruments.heavy_calibration || droid::is_stage1(event.machine) {
+                        held_ms
+                    } else {
+                        held_ms.max(8.0)
+                    };
                 }
             }
             if attack {
@@ -722,7 +761,18 @@ fn extract_timeline(
                         }
                     }
                 }
-                let hz = pitch_to_hz(cv.pitch_v[lane]);
+                let droid = droid::is_stage1(machine);
+                let hz = pitch_to_hz(cv.pitch_v[lane], droid);
+                let (tick, sub_delay_ms) = if droid {
+                    let tick = tick.min((sample / heavy_tick_frames) as u32);
+                    let offset = sample - tick as usize * heavy_tick_frames;
+                    // A fractional sample keeps the decimal round trip above
+                    // Heavy's truncation boundary.
+                    let delay = if offset == 0 { 0.0 } else { (offset as f64 + 0.125) * 1000.0 / rate };
+                    (tick, delay as f32)
+                } else {
+                    (tick, sub_delay_ms)
+                };
                 let vel = compute_velocity(
                     project,
                     lane,
@@ -778,7 +828,7 @@ fn extract_timeline(
         if let Some((ev_idx, start_sample)) = open_event[lane].take() {
             let held_ms =
                 ((total_frames.saturating_sub(start_sample)) as f64 * 1000.0 / rate) as f32;
-            if project.instruments.heavy_calibration {
+            if project.instruments.heavy_calibration || droid::is_stage1(lanes[lane][ev_idx].machine) {
                 lanes[lane][ev_idx].gate_ms = held_ms;
             } else if release_mask & (1 << lane) != 0 {
                 lanes[lane][ev_idx].gate_ms = held_ms.max(12.0);
@@ -855,17 +905,20 @@ fn sanitize_params(mut values: [f32; SOUND_PARAMS], machine: MachineKind) -> [f3
     values
 }
 
-fn pitch_to_hz(pitch_v: f32) -> f32 {
+fn pitch_to_hz(pitch_v: f32, droid: bool) -> f32 {
     let p = if pitch_v.is_finite() { pitch_v } else { 0.0 };
     let hz = if p > 5.0 {
         v_oct_to_hz(p - 1.0) * 2.0
     } else {
         v_oct_to_hz(p)
     };
-    hz.clamp(24.0, 12_000.0)
+    if droid { hz } else { hz.clamp(24.0, 12_000.0) }
 }
 
 fn compute_velocity(project: &Project, lane: usize, machine: MachineKind, raw_vel: f32) -> f32 {
+    if droid::is_stage1(machine) {
+        return raw_vel;
+    }
     if machine != MachineKind::OtisKit {
         return raw_vel.clamp(0.05, 1.0);
     }
@@ -1063,8 +1116,9 @@ impl PdPatch {
         let id = self.nodes.len();
         let contents = child.finish();
         let (_, body) = contents.split_once('\n').expect("Pd canvas header");
+        let canvas_name = name.split_whitespace().next().unwrap_or("subpatch");
         self.nodes.push(format!(
-            "#N canvas 0 0 1600 1200 {name} 0;\n{body}#X restore {x} {y} pd {name};"
+            "#N canvas 0 0 1600 1200 {canvas_name} 0;\n{body}#X restore {x} {y} pd {name};"
         ));
         NodeId(id)
     }
@@ -1902,6 +1956,10 @@ fn build_machine_voice(
     lb_bang: NodeId,
     kit_right: &mut Option<NodeId>,
 ) -> (NodeId, NodeId, Option<NodeId>) {
+    if droid::is_stage1(machine) {
+        let (unpack, voice) = droid::build(patch, x, y, machine);
+        return (unpack, voice, None);
+    }
     // Unpack: 0=hz 1=vel 2=gate_ms 3..=10=p0..p7
     let use_window = machine == MachineKind::VarSampler && project.instruments.sampler_window != SamplerWindow::Off;
     let expanded_kit = machine == MachineKind::OtisKit && project.instruments.kit.expanded;
@@ -3785,8 +3843,8 @@ fn build_machine_voice(
         MachineKind::DroidFoldedPhase
         | MachineKind::DroidFm
         | MachineKind::DroidInharmonic
-        | MachineKind::DroidPhaseFeedback
-        | MachineKind::DroidResonator
+        | MachineKind::DroidPhaseFeedback => unreachable!("classic Droid voices are dispatched above"),
+        MachineKind::DroidResonator
         | MachineKind::DroidCoupledPhase
         | MachineKind::DroidNeural
         | MachineKind::DroidRecurrent
@@ -3810,6 +3868,7 @@ fn build_lane_abstraction(
     let base_machine = project.lane_patches[lane].machine;
     let machines = active_lane_machines(base_machine, events);
     let mut patch = PdPatch::new(1480, 1280);
+    patch.scope = format!("nr_lane{lane}");
 
     patch.text(
         24,
@@ -3966,8 +4025,14 @@ fn build_lane_abstraction(
                         let mut trig_src = sel;
                         let mut trig_out = outlet_idx;
 
-                        if ev.sub_delay_ms >= 0.05 {
-                            let d = patch.obj(ex, ey, &format!("del {:.3}", ev.sub_delay_ms));
+                        let droid = droid::is_stage1(ev.machine);
+                        let delay = if droid {
+                            (ev.sub_delay_ms > 0.0).then(|| format!("del {:.6}", ev.sub_delay_ms))
+                        } else {
+                            (ev.sub_delay_ms >= 0.05).then(|| format!("del {:.3}", ev.sub_delay_ms))
+                        };
+                        if let Some(delay) = delay {
+                            let d = patch.obj(ex, ey, &delay);
                             patch.connect(trig_src, trig_out, d, 0);
                             trig_src = d;
                             trig_out = 0;
@@ -4008,20 +4073,24 @@ fn build_lane_abstraction(
                             trig_out = 0;
                         }
 
-                        let mut msg_str = format!(
-                            "{:.4} {:.4} {:.2} {:.4} {:.4} {:.4} {:.4} {:.4} {:.4} {:.4} {:.4}",
-                            ev.hz,
-                            ev.vel,
-                            ev.gate_ms,
-                            ev.params[0],
-                            ev.params[1],
-                            ev.params[2],
-                            ev.params[3],
-                            ev.params[4],
-                            ev.params[5],
-                            ev.params[6],
-                            ev.params[7],
-                        );
+                        let mut msg_str = if droid {
+                            droid::note_message(ev)
+                        } else {
+                            format!(
+                                "{:.4} {:.4} {:.2} {:.4} {:.4} {:.4} {:.4} {:.4} {:.4} {:.4} {:.4}",
+                                ev.hz,
+                                ev.vel,
+                                ev.gate_ms,
+                                ev.params[0],
+                                ev.params[1],
+                                ev.params[2],
+                                ev.params[3],
+                                ev.params[4],
+                                ev.params[5],
+                                ev.params[6],
+                                ev.params[7],
+                            )
+                        };
                         if let Some((start, end)) = ev.sampler_window {
                             msg_str.push_str(&format!(" {start} {end}"));
                         }
@@ -4908,6 +4977,12 @@ fn enforce_generated_contract(out_dir: &Path, namespace: &str) -> io::Result<()>
         #if defined(__FAST_MATH__)\n\
         #error \"Leviathan processing requires -fno-fast-math -ffp-contract=off\"\n\
         #endif\n"), 1);
+    // Only the classic Droid graph emits Heavy's radians sine primitive.
+    if source.contains("__hv_sin_f(") {
+        source = source.replace("__hv_sin_f(", "leviathan_droid_sine(");
+        let after_include = source.find(&include).expect("validated hvcc include") + include.len();
+        source.insert_str(after_include, &format!("\n{}", include_str!("heavy/droid_sine.hpp")));
+    }
     for suffix in ["new", "new_with_options"] {
         let signature = format!("HV_EXPORT HeavyContextInterface *hv_{namespace}_{suffix}(");
         let start = source.find(&signature)
@@ -4935,6 +5010,7 @@ fn export_with_progress(
     let audible_mask = project.lane_mix.audible_mask();
 
     let mut lane_summaries = Vec::with_capacity(NUM_LANES);
+    let mut has_droid = false;
     for lane in 0..NUM_LANES {
         let base_machine = project.lane_patches[lane].machine;
         let file_stem = lane_patch_name(lane, base_machine);
@@ -4946,6 +5022,7 @@ fn export_with_progress(
             &kit_profiles,
             &bank_bright,
         );
+        has_droid |= active_machines.iter().copied().any(droid::is_stage1);
         write_text_file(&stage.path.join(&file_name), &pd_source)?;
         let routed_from_lane = match project.instruments.routing.inputs[lane] {
             LaneInput::Lane(src) => Some(usize::from(src)),
@@ -5014,7 +5091,7 @@ fn export_with_progress(
         loop_ticks: timeline.loop_ticks,
         compiled_c: request.settings.compile_c,
         c_output_dir,
-        render_contract: render_contract(project),
+        render_contract: render_contract(project, has_droid),
         receivers: receiver_specs(),
         lanes: lane_summaries,
     };
@@ -5263,7 +5340,7 @@ mod tests {
         let order = core::array::from_fn(|lane| lane);
         let master = build_master_score_patch(&project, "levels", "nr_levels", &order, &timeline);
         assert!(master.contains("Native 8 Hz stereo DC blocker"));
-        assert_eq!(render_contract(&project).mix_profile, "native_calibration");
+        assert_eq!(render_contract(&project, false).mix_profile, "native_calibration");
         let (voice, _) = build_lane_abstraction(&project, 1, &timeline.lanes[1], &kit_slot_profiles(&project), &[0.0; 4]);
         assert!(voice.contains("*~ -250;"));
         project.instruments.heavy_calibration = false;
@@ -5292,7 +5369,7 @@ mod tests {
         assert!(rms[3] > 0.03 && rms[4] < rms[3] * 0.05);
     }
 
-    fn sample_project() -> Project {
+    pub(super) fn sample_project() -> Project {
         let mut pat0 = Pattern {
             length: 8,
             rate: PlaybackRate::OneX,
@@ -5594,7 +5671,7 @@ mod tests {
     #[test]
     fn heavy_rejects_droid_lane_and_exported_step_voices_before_writing() {
         let stage = StagingDirectory::new(&std::env::temp_dir().join("leviathan-heavy-droid")).unwrap();
-        for engine in MachineKind::ALL.into_iter().filter(|&machine| is_droid_machine(machine)) {
+        for engine in MachineKind::ALL.into_iter().filter(|&machine| is_native_only_droid(machine)) {
             for step_lock in [false, true] {
                 let mut project = sample_project();
                 if step_lock {
