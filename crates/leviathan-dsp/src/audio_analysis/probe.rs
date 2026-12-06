@@ -266,6 +266,7 @@ pub struct StereoProbe {
     hold_until: [u64; 2],
     fir: [[f32; 24]; 2],
     fir_index: usize,
+    fir_remaining: [u8; 2],
     decay: f32,
     k_filters: [Biquad; 2],
     vu: [f32; 2],
@@ -297,8 +298,9 @@ impl StereoProbe {
             hold_until: [0; 2],
             fir: [[0.; 24]; 2],
             fir_index: 0,
+            fir_remaining: [0; 2],
             // At audio rates this matches exp(-ln(10)/rate) to second
-            // order without subtractive precision loss in the portable exp.
+            // order and avoids the portable exp approximation error near 1.
             decay: {
                 let step = core::f32::consts::LN_10 / rate as f32;
                 1.0 - step + 0.5 * step * step
@@ -343,6 +345,7 @@ impl StereoProbe {
         self.hold_until = [0; 2];
         self.fir = [[0.; 24]; 2];
         self.fir_index = 0;
+        self.fir_remaining = [0; 2];
         for filter in &mut self.k_filters {
             filter.clear();
         }
@@ -363,14 +366,21 @@ impl StereoProbe {
             let history = &mut self.fir[ch];
             history[i] = value;
             history[i + 12] = value;
-            let window = &history[i + 1..i + 13];
-            let mut peak = value.abs().max(self.true_peak[ch]);
-            // The largest phase coefficient sum is less than 2.024. Skip
-            // windows that provably cannot raise the running true peak.
-            if window.iter().fold(0.0_f32, |max, x| max.max(x.abs())) * 2.024 <= peak {
+            let amplitude = value.abs();
+            let mut peak = amplitude.max(self.true_peak[ch]);
+            // The largest absolute coefficient sum of any phase is <2.024.
+            // Once a sample falls below that bound, it stays below it as
+            // the running peak grows. Track only how long a recent sample
+            // could still raise the peak, without rescanning the FIR history.
+            if amplitude * 2.024 > peak {
+                self.fir_remaining[ch] = 12;
+            }
+            if self.fir_remaining[ch] == 0 {
                 self.true_peak[ch] = peak;
                 continue;
             }
+            self.fir_remaining[ch] -= 1;
+            let window = &history[i + 1..i + 13];
             for phase in TRUE_PEAK {
                 let mut forward = 0.0;
                 let mut reverse = 0.0;
@@ -540,6 +550,29 @@ mod tests {
     use super::*;
 
     #[test]
+    fn fast_peak_attacks_in_one_sample_and_releases_at_twenty_db_per_second() {
+        for rate in [44_100, 48_000, 96_000] {
+            let mut probe = StereoProbe::new(rate);
+            probe.set_spectrum_enabled(false);
+            probe.push([1.0, 0.5]);
+            let attack = probe.live().fast_peak_dbfs;
+            assert_eq!(attack[0], 0.0);
+            assert!((attack[1] + 6.0206).abs() < 0.001);
+            for _ in 0..rate {
+                probe.push([0.0; 2]);
+            }
+            let released = probe.live().fast_peak_dbfs;
+            for ch in 0..2 {
+                let decay = attack[ch] - released[ch];
+                assert!(
+                    (decay - 20.0).abs() < 0.03,
+                    "{rate} Hz, channel {ch}: {decay} dB/s"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn reference_997_hz_stereo_tone_measures_minus_23_lufs() {
         let mut probe = StereoProbe::new(48_000);
         probe.set_spectrum_enabled(false);
@@ -570,6 +603,33 @@ mod tests {
         let result = probe.finish();
         assert!(result.true_peak_dbtp[0] > result.peak_dbfs[0] + 2.5);
         assert!(result.true_peak_dbtp[0].abs() < 0.5);
+    }
+
+    #[test]
+    fn skipping_quiet_fir_history_matches_continuous_oversampling() {
+        let mut probe = StereoProbe::new(48_000);
+        let mut reference = StereoProbe::new(48_000);
+        // Interleave active and quiet runs, with a different onset on L/R
+        // and an incomplete FIR window at the end.
+        let tone = [0.707_106_77, 0.707_106_77, -0.707_106_77, -0.707_106_77];
+        let pair = |i: usize, channel: usize| {
+            if i >= 132 {
+                return 0.0;
+            }
+            let envelope = match (i + channel * 19) % 51 {
+                0..=11 => 0.35,
+                12..=36 => 0.002,
+                _ => 1.0,
+            };
+            tone[(i + channel) % tone.len()] * envelope
+        };
+        for i in 0..143 {
+            let frame = [pair(i, 0), pair(i, 1)];
+            probe.oversample(frame);
+            reference.fir_remaining = [12; 2];
+            reference.oversample(frame);
+            assert_eq!(probe.true_peak, reference.true_peak, "frame {i}");
+        }
     }
 
     #[test]
