@@ -38,6 +38,7 @@ mod oversample;
 mod otis_twin;
 mod analog_drum;
 mod digital_wave;
+mod droid;
 mod fm_perc;
 mod ensemble;
 mod bass;
@@ -91,7 +92,7 @@ pub use spec::{
     DEFAULT_LANE_PATCHES, MACHINE_SPECS,
 };
 
-pub const MACHINE_COUNT: usize = 24;
+pub const MACHINE_COUNT: usize = 28;
 pub const ALL_LANES_AUDIBLE: u8 = leviathan_core::LANE_MASK;
 const NOTE_RELEASE_SECONDS: f32 = 0.004;
 
@@ -191,6 +192,10 @@ pub enum MachineKind {
     Ensemble = 21,
     Bass = 22,
     Sid = 23,
+    DroidFoldedPhase = 24,
+    DroidFm = 25,
+    DroidInharmonic = 26,
+    DroidPhaseFeedback = 27,
 }
 
 impl MachineKind {
@@ -231,6 +236,10 @@ impl MachineKind {
         Self::Ensemble,
         Self::Bass,
         Self::Sid,
+        Self::DroidFoldedPhase,
+        Self::DroidFm,
+        Self::DroidInharmonic,
+        Self::DroidPhaseFeedback,
     ];
 
     pub const fn from_id(id: usize) -> Self {
@@ -265,6 +274,10 @@ impl MachineKind {
                 | Self::Ensemble
                 | Self::Bass
                 | Self::Sid
+                | Self::DroidFoldedPhase
+                | Self::DroidFm
+                | Self::DroidInharmonic
+                | Self::DroidPhaseFeedback
         )
     }
 
@@ -717,6 +730,7 @@ struct VoiceState {
     ensemble: ensemble::Voice,
     bass: bass::Voice,
     sid: sid::Voice,
+    droid: droid::Voice,
     active_machine: Option<MachineKind>,
     note_pitch: f32,
     note_lock: SoundLock,
@@ -769,6 +783,7 @@ impl Default for VoiceState {
             ensemble: ensemble::Voice::default(),
             bass: bass::Voice::default(),
             sid: sid::Voice::default(),
+            droid: droid::Voice::default(),
             active_machine: None,
             note_pitch: 0.0,
             note_lock: SoundLock::default(),
@@ -807,6 +822,7 @@ impl VoiceState {
         self.ensemble = ensemble::Voice::default();
         self.bass = bass::Voice::default();
         self.sid = sid::Voice::default();
+        self.droid = droid::Voice::default();
         self.active_machine = None;
     }
 
@@ -962,6 +978,18 @@ impl VoiceState {
                 }
                 MachineKind::Sid => {
                     self.sid.step(hz, sample_rate, gate, trigger, &params, &mut self.rng)
+                }
+                MachineKind::DroidFoldedPhase => {
+                    self.droid.step(droid::Mode::FoldedPhase, hz, sample_rate, gate, trigger, &params)
+                }
+                MachineKind::DroidFm => {
+                    self.droid.step(droid::Mode::Fm, hz, sample_rate, gate, trigger, &params)
+                }
+                MachineKind::DroidInharmonic => {
+                    self.droid.step(droid::Mode::Inharmonic, hz, sample_rate, gate, trigger, &params)
+                }
+                MachineKind::DroidPhaseFeedback => {
+                    self.droid.step(droid::Mode::PhaseFeedback, hz, sample_rate, gate, trigger, &params)
                 }
                 _ => 0.0,
             };
@@ -2166,7 +2194,20 @@ impl SynthRack {
                         tail.cv.locks[lane] = tail.primary_cv.locks[lane];
                         tail.controls[lane] = tail.primary_controls[lane];
                         tail.mask |= bit;
+                        // Droid's X/Y slew belongs to the lane. Retire the old
+                        // note without restarting those controls on the new one.
+                        // Keep its machine identity so render() does not mistake
+                        // this note reset for a fresh engine assignment; a real
+                        // machine change still takes the normal full-reset path.
+                        let droid = v.active_machine.filter(|machine| matches!(machine,
+                            MachineKind::DroidFoldedPhase | MachineKind::DroidFm
+                                | MachineKind::DroidInharmonic | MachineKind::DroidPhaseFeedback
+                        )).map(|machine| (machine, v.droid.fresh_note()));
                         v.reset_synthesis();
+                        if let Some((machine, voice)) = droid {
+                            v.active_machine = Some(machine);
+                            v.droid = voice;
+                        }
                         v.prev_gate = false;
                     }
                 }
@@ -3169,6 +3210,16 @@ mod tests {
             (MachineKind::Fs77FormantFm, 15, "fs77", "FS77"),
             (MachineKind::VastTriple, 16, "k26", "K26"),
             (MachineKind::OtisKit, 17, "okit", "OKIT"),
+            (MachineKind::AnalogDrum, 18, "anadrum", "ANDR"),
+            (MachineKind::DigitalWave, 19, "digiwave", "DGWV"),
+            (MachineKind::FmPercussion, 20, "fmperc", "FMPC"),
+            (MachineKind::Ensemble, 21, "ens", "ENS"),
+            (MachineKind::Bass, 22, "bass", "BASS"),
+            (MachineKind::Sid, 23, "sid", "SID"),
+            (MachineKind::DroidFoldedPhase, 24, "droid_fold", "DFLD"),
+            (MachineKind::DroidFm, 25, "droid_fm", "DFM2"),
+            (MachineKind::DroidInharmonic, 26, "droid_inharm", "DINH"),
+            (MachineKind::DroidPhaseFeedback, 27, "droid_feedback", "DPFB"),
         ] {
             assert_eq!((kind.spec().id, kind.slug(), kind.short_name()), (id, slug, badge));
         }
@@ -3289,6 +3340,222 @@ mod tests {
             rack.voices[2].active_machine,
             Some(MachineKind::VastFunSynth)
         );
+    }
+
+    const DROID_MACHINES: [MachineKind; 4] = [
+        MachineKind::DroidFoldedPhase,
+        MachineKind::DroidFm,
+        MachineKind::DroidInharmonic,
+        MachineKind::DroidPhaseFeedback,
+    ];
+
+    #[test]
+    fn droid_lanes_keep_release_until_a_new_gate_and_reset_shared_state() {
+        let mut rack = SynthRack::new(48_000.0);
+        for (lane, machine) in DROID_MACHINES.into_iter().enumerate() {
+            rack.set_lane_patch(lane, LanePatch::for_machine(machine));
+        }
+        let mut cv = CvFrame::default();
+        let mut stems = [[0.0_f32; 2]; NUM_LANES];
+        rack.render_stereo_with_stems(&cv, &mut stems);
+        assert_eq!(stems, [[0.0; 2]; NUM_LANES]);
+        for lane in 0..DROID_MACHINES.len() {
+            cv.gate_v[lane] = 10.0;
+            cv.velocity_v[lane] = 10.0;
+        }
+        let mut energy = [0.0_f32; 4];
+        let mut difference = [0.0_f32; 3];
+        for _ in 0..1024 {
+            rack.render_stereo_with_stems(&cv, &mut stems);
+            for lane in 0..4 {
+                assert!(stems[lane].iter().all(|sample| sample.is_finite()));
+                assert_eq!(stems[lane][0], stems[lane][1], "centered lane {lane}");
+                energy[lane] += stems[lane][0].abs();
+                if lane > 0 {
+                    difference[lane - 1] += (stems[lane][0] - stems[0][0]).abs();
+                }
+            }
+        }
+        assert!(energy.into_iter().all(|sum| sum > 0.1));
+        assert!(difference.into_iter().all(|sum| sum > 0.1));
+
+        // A future step's machine selection cannot replace the releasing note.
+        cv.gate_v[0] = 0.0;
+        cv.locks[0].machine = MachineKind::DroidFm as i16;
+        let mut tail_energy = 0.0_f32;
+        for _ in 0..128 {
+            rack.render_stereo_with_stems(&cv, &mut stems);
+            assert_eq!(rack.voices[0].active_machine, Some(MachineKind::DroidFoldedPhase));
+            tail_energy += stems[0][0].abs();
+        }
+        assert!(tail_energy > 0.01);
+        cv.gate_v[0] = 10.0;
+        rack.render_stereo_with_stems(&cv, &mut stems);
+        assert_eq!(rack.voices[0].active_machine, Some(MachineKind::DroidFm));
+
+        // An explicit patch change clears the shared Droid state immediately.
+        rack.set_lane_patch(0, LanePatch::for_machine(MachineKind::DroidInharmonic));
+        cv.gate_v[0] = 0.0;
+        cv.locks[0] = SoundLock::default();
+        rack.render_stereo_with_stems(&cv, &mut stems);
+        assert_eq!(stems[0], [0.0; 2]);
+        assert_eq!(rack.voices[0].active_machine, None);
+        assert_eq!(rack.voices[3].active_machine, Some(MachineKind::DroidPhaseFeedback));
+
+        rack.reset_voices();
+        cv.gate_v = [0.0; NUM_LANES];
+        rack.render_stereo_with_stems(&cv, &mut stems);
+        assert_eq!(stems, [[0.0; 2]; NUM_LANES]);
+    }
+
+    #[test]
+    fn droid_macro_controls_match_base_patch_edits_with_masked_step_locks() {
+        use leviathan_core::control::{ControlTarget, ControlValue};
+
+        for machine in DROID_MACHINES {
+            let mut rack = SynthRack::new(48_000.0);
+            let base = LanePatch::for_machine(machine);
+            for lane in 0..3 { rack.set_lane_patch(lane, base); }
+            let mut cv = CvFrame::default();
+            for lane in 0..3 {
+                cv.gate_v[lane] = 10.0;
+                cv.velocity_v[lane] = 10.0;
+            }
+            let mut stems = [[0.0_f32; 2]; NUM_LANES];
+            let mut difference = 0.0_f32;
+            for frame in 0..1536 {
+                if frame == 256 {
+                    cv.controls.values[0] = ControlValue {
+                        target: ControlTarget::Voice { lane: 0, parameter: control::VOICE_MACRO_BASE },
+                        base_mix: 0.0, offset: 0.85, ..Default::default()
+                    };
+                    let mut equivalent = base;
+                    equivalent.params[0] = 0.85;
+                    rack.set_lane_patch(1, equivalent);
+                }
+                if frame == 768 {
+                    for lane in 0..3 {
+                        cv.locks[lane].mask = 1 << 1;
+                        cv.locks[lane].values[1] = 0.9;
+                    }
+                }
+                if frame == 1024 { cv.gate_v = [0.0; NUM_LANES]; }
+                rack.render_stereo_with_stems(&cv, &mut stems);
+                assert_eq!(stems[0], stems[1], "{machine:?} frame {frame}");
+                if frame >= 256 { difference += (stems[0][0] - stems[2][0]).abs(); }
+            }
+            assert!(difference > 0.1, "{machine:?} must respond without retriggering");
+            assert_eq!(rack.lane_patch(0), base, "score controls must preserve the saved base");
+        }
+    }
+
+    #[test]
+    fn droid_retrigger_and_control_reset_reach_the_running_voice() {
+        use leviathan_core::control::{ControlAction, ControlTarget, ControlValue};
+
+        let bank = SampleBank::new();
+        for machine in DROID_MACHINES {
+            let patch = LanePatch::for_machine(machine);
+            let mut voice = VoiceState::default();
+            let mut cv = CvFrame::default();
+            cv.gate_v[0] = 10.0;
+            cv.velocity_v[0] = 10.0;
+            for _ in 0..512 { raw_control_voice(&mut voice, &patch, &cv, &bank); }
+            let mut untriggered = voice.clone();
+            let mut difference = 0.0_f32;
+            for frame in 0..256 {
+                let expected = raw_control_voice(&mut untriggered, &patch, &cv, &bank);
+                let mut retriggered = cv;
+                if frame == 0 { retriggered.retrigger_mask = 1; }
+                let actual = raw_control_voice(&mut voice, &patch, &retriggered, &bank);
+                difference += (actual - expected).abs();
+            }
+            assert!(difference > 0.1, "{machine:?} must honor a retrigger with gate held high");
+
+            cv.gate_v[0] = 0.0;
+            cv.controls.values[0] = ControlValue {
+                target: ControlTarget::Voice { lane: 0, parameter: 0 },
+                action: ControlAction::Reset, ..Default::default()
+            };
+            assert_eq!(raw_control_voice(&mut voice, &patch, &cv, &bank), 0.0);
+            cv.controls = Default::default();
+            cv.gate_v[0] = 10.0;
+            let mut fresh = VoiceState::default();
+            for _ in 0..128 {
+                assert_eq!(raw_control_voice(&mut voice, &patch, &cv, &bank),
+                    raw_control_voice(&mut fresh, &patch, &cv, &bank), "{machine:?} clean restart");
+            }
+        }
+    }
+
+    #[test]
+    fn droid_spillover_keeps_primary_xy_slew_but_engine_changes_and_reset_clear_it() {
+        use leviathan_core::control::{ControlTarget, ControlValue};
+
+        std::thread::Builder::new().stack_size(4 * 1024 * 1024).spawn(|| {
+            for (index, machine) in DROID_MACHINES.into_iter().enumerate() {
+                let tails = core::cell::RefCell::new(ReleaseTails::default());
+                let inputs = CaptureSamples { release_tails: Some(&tails), ..Default::default() };
+                let mut rack = SynthRack::new(48_000.0);
+                for lane in 0..2 { rack.set_lane_patch(lane, LanePatch::for_machine(machine)); }
+                rack.set_release_spillover(1);
+                let mut cv = CvFrame::default();
+                for lane in 0..2 {
+                    cv.gate_v[lane] = 10.0;
+                    cv.velocity_v[lane] = 10.0;
+                }
+                let set_xy = |cv: &mut CvFrame, xy: [f32; 2]| {
+                    for lane in 0..2 {
+                        for (slot, value) in xy.into_iter().enumerate() {
+                            cv.controls.values[lane * 2 + slot] = ControlValue {
+                                target: ControlTarget::Voice {
+                                    lane: lane as u8,
+                                    parameter: control::VOICE_MACRO_BASE + slot as u16,
+                                },
+                                base_mix: 0.0, offset: value, ..Default::default()
+                            };
+                        }
+                    }
+                };
+                for frame in 0..768 {
+                    cv.retrigger_mask = 0;
+                    if frame == 256 || frame == 384 {
+                        set_xy(&mut cv, if frame == 256 { [0.95, 0.05] } else { [0.1, 0.9] });
+                        cv.retrigger_mask = 3;
+                        cv.pitch_v[0] += 0.25;
+                        cv.pitch_v[1] += 0.25;
+                    }
+                    rack.render_session(&cv, &inputs, None);
+                    assert_eq!(rack.voices[0].droid.xy(), rack.voices[1].droid.xy(),
+                        "{machine:?} frame {frame}: spillover must not change primary control slew");
+                    if frame == 256 {
+                        assert!(rack.voices[0].droid.xy()[0] < 0.3, "new X target must slew");
+                        assert!(rack.voices[0].droid.xy()[1] > 0.3, "new Y target must slew");
+                        assert_eq!(tails.borrow().mask & 1, 1);
+                    }
+                }
+
+                // A different engine starts at its authored controls even when
+                // a release tail from the old engine is retained.
+                let next = DROID_MACHINES[(index + 1) % DROID_MACHINES.len()];
+                for lane in 0..2 { cv.locks[lane].machine = next as i16; }
+                cv.retrigger_mask = 3;
+                set_xy(&mut cv, [0.65, 0.15]);
+                rack.render_session(&cv, &inputs, None);
+                for lane in 0..2 {
+                    assert_eq!(rack.voices[lane].active_machine, Some(next));
+                    assert_eq!(rack.voices[lane].droid.xy(), [0.65, 0.15]);
+                }
+
+                // Global reset must also discard the carried controls and tail.
+                rack.reset_voices();
+                cv.retrigger_mask = 0;
+                set_xy(&mut cv, [0.8, 0.2]);
+                rack.render_session(&cv, &inputs, None);
+                for lane in 0..2 { assert_eq!(rack.voices[lane].droid.xy(), [0.8, 0.2]); }
+                assert_eq!(tails.borrow().mask & 1, 0);
+            }
+        }).unwrap().join().unwrap();
     }
 
     #[test]

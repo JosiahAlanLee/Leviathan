@@ -2098,6 +2098,53 @@ mod tests {
     }
 
     #[test]
+    fn droid_patches_and_numeric_step_locks_round_trip() {
+        let path = std::env::temp_dir()
+            .join(format!("leviathan-droid-voices-{}.json", std::process::id()));
+        let engines = [
+            MachineKind::DroidFoldedPhase,
+            MachineKind::DroidFm,
+            MachineKind::DroidInharmonic,
+            MachineKind::DroidPhaseFeedback,
+        ];
+        let mut patches = default_lane_patches();
+        let mut pattern = Pattern::default();
+        for (lane, engine) in engines.into_iter().enumerate() {
+            patches[lane] = LanePatch::for_machine(engine);
+            patches[lane].params[0] = 0.1 + lane as f32 * 0.2;
+            patches[lane].params[3] = 0.65;
+            pattern.lanes[lane][0].lock.machine = engines[(lane + 1) % engines.len()] as i16;
+            pattern.lanes[lane][0].lock.mask = (1 << 1) | (1 << 5);
+            pattern.lanes[lane][0].lock.values[1] = 0.91;
+            pattern.lanes[lane][0].lock.values[5] = 0.25;
+        }
+        save(&path, Project {
+            bpm: 137.0,
+            master_send: 0.0,
+            delay_mode: Default::default(),
+            bender_params: Default::default(),
+            lane_patches: patches,
+            lane_mix: LaneMix::default(),
+            patterns: vec![pattern.clone()],
+            selected_pattern: 0,
+            chain: PatternChain::default(),
+            samples: core::array::from_fn(|_| None),
+            sample_regions: Default::default(),
+            custom_shader: None,
+            voice_calibration: false,
+            instruments: Default::default(),
+        }).unwrap();
+        let stored = fs::read_to_string(&path).unwrap();
+        for engine in engines {
+            assert!(stored.contains(&format!("\"machine\":\"{}\"", engine.spec().slug)));
+        }
+        let restored = load(&path).unwrap();
+        fs::remove_file(path).unwrap();
+        assert_eq!(restored.lane_patches, patches);
+        assert_eq!(restored.patterns[0].lanes, pattern.lanes);
+    }
+
+    #[test]
     fn older_projects_without_channels_default_to_straight_timing_and_centered_mix() {
         let project = ProjectFile {
             version: 2,
