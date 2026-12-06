@@ -74,11 +74,11 @@ cargo build --workspace --all-targets
 cargo test --workspace
 ```
 
-The full workspace result was **1,424 passed, 0 failed, 4 existing ignored**. This includes **55 new MIDI regressions**, of which 33 exercise the sender. The tests cover:
+The full workspace result was **1,427 passed, 0 failed, 4 existing ignored**. This includes **58 new MIDI regressions**, of which 36 exercise the sender. The tests cover:
 
 - Clock counts, playback timestamps, transport positioning, pause/resume, and continuous pattern-loop clocking.
 - Evaluated note lifetimes, probability/FILL/ratchets, mute/solo, pitch replacement, shared keys, and exclusion of audition/preview notes.
-- Stale epochs, queue overflow, event-free audio heartbeat loss, device send failures, and best-effort cleanup after a failed release.
+- Stale epochs, queue overflow, event-free audio heartbeat loss, device send failures, and best-effort cleanup after a failed release. Newest-generation events survive resets during a slow cleanup and arm publication races; the two cleanup regressions fail against the original implementation.
 - Signed offsets, including a negative advance capped once per callback while preserving sample event spacing within the block.
 - Delayed backend sends: Start/Continue lead and clock spacing are measured after the send call completes, and overdue events are rejected instead of replayed.
 - Session-only defaults, output-enable preconditions, project-load disarm, and incoming-clock/transport ownership races.

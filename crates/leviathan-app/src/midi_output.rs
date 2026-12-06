@@ -525,9 +525,16 @@ fn check_audio_liveness(shared: &Shared, now: Instant) {
     }
 }
 
-fn next_current(queue: &mut Consumer<Packet>, pending: &mut Option<Packet>, generation: u64, armed: bool) {
+fn next_current(queue: &mut Consumer<Packet>, pending: &mut Option<Packet>, generation: u64, shared: &Shared) {
     for _ in 0..QUEUE_CAPACITY {
         if pending.is_none() { *pending = queue.pop().ok(); }
+        // A newer epoch can arrive while a backend cleanup is in flight, or
+        // while this queue is being drained. Leave its first packet pending
+        // until the sender has acknowledged that epoch; it is not stale work.
+        if shared.generation.load(Ordering::Acquire) != generation { return; }
+        // Arm publication stores the final epoch before setting armed=true.
+        // A packet acquired after that publication must use its current state.
+        let armed = shared.armed.load(Ordering::Acquire);
         match *pending {
             Some(packet) if !armed || packet.generation != generation => { *pending = None; }
             _ => break,
@@ -557,11 +564,12 @@ fn deliver<S: Sink>(
                 *dispatch = None;
             }
         }
-        *pending = None;
         *generation = current;
     }
-    let armed = shared.armed.load(Ordering::Acquire);
-    next_current(queue, pending, *generation, armed);
+    next_current(queue, pending, *generation, shared);
+    if shared.generation.load(Ordering::Acquire) != *generation {
+        return Duration::ZERO;
+    }
     let mut wait = POLL_INTERVAL;
     if let (Some(output), Some(packet)) = (dispatch.as_mut(), *pending) {
         // Cleanup may itself call a slow backend. Recheck time afterwards.

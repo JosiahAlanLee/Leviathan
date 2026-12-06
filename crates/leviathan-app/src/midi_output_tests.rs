@@ -57,6 +57,26 @@ impl Sink for AdvancingSink {
     }
 }
 
+struct RestartingCleanupSink {
+    record: RecordedSink,
+    producer: Producer,
+    restart_at: Instant,
+    restart_on_release: bool,
+}
+
+impl Sink for RestartingCleanupSink {
+    fn send(&mut self, bytes: &[u8]) -> Result<(), String> {
+        let result = self.record.send(bytes);
+        if result.is_ok() && self.restart_on_release && bytes == [0x80, 60, 0] {
+            self.restart_on_release = false;
+            let generation = self.producer.invalidate();
+            assert!(self.producer.send(generation, self.restart_at, &[0xfa]));
+            assert!(self.producer.send(generation, self.restart_at, &[0x90, 64, 100]));
+        }
+        result
+    }
+}
+
 fn recorded_dispatch(fail_attempt: Option<usize>) -> (Option<Dispatch<RecordedSink>>, Arc<Mutex<FakeSink>>) {
     let record = Arc::new(Mutex::new(FakeSink { fail_attempt, ..FakeSink::default() }));
     (Some(Dispatch::new(RecordedSink(Arc::clone(&record)))), record)
@@ -326,7 +346,7 @@ fn sender_discards_stale_pending_and_queued_epochs_before_delivering_current_wor
     controller.arm(notes_config()).unwrap();
     let current = producer.snapshot().generation;
     assert!(producer.send(current, at, &[0x90, 62, 100]));
-    next_current(controller.idle.as_mut().unwrap(), &mut pending, current, true);
+    next_current(controller.idle.as_mut().unwrap(), &mut pending, current, &controller.shared);
     let ready = pending.take().unwrap();
     assert_eq!(ready.generation, current);
     let mut dispatch = Dispatch::new(FakeSink::default());
@@ -343,9 +363,41 @@ fn disarmed_sender_discards_even_matching_epoch_events() {
     assert!(producer.send(generation, at, &[0x90, 60, 100]));
     assert!(producer.send(generation, at, &[0xf8]));
     let mut pending = controller.idle.as_mut().unwrap().pop().ok();
-    next_current(controller.idle.as_mut().unwrap(), &mut pending, generation, false);
+    // Disarm publishes armed=false before it advances the generation.
+    controller.shared.armed.store(false, Ordering::Release);
+    next_current(controller.idle.as_mut().unwrap(), &mut pending, generation, &controller.shared);
     assert!(pending.is_none());
     assert!(controller.idle.as_ref().unwrap().is_empty());
+}
+
+#[test]
+fn sender_same_generation_arm_activation_keeps_the_new_start_and_note() {
+    let (mut controller, mut producer) = connected(Config { clock: true, ..notes_config() });
+    let now = Instant::now();
+    producer.begin_block(now, Some(now));
+    // Arming publishes the final generation before armed=true. A sender can
+    // observe this intermediate state, then receive the first newly armed events.
+    controller.shared.armed.store(false, Ordering::Release);
+    let before_activation = producer.snapshot();
+    assert!(before_activation.config.is_none());
+    controller.shared.armed.store(true, Ordering::Release);
+    assert!(producer.send(before_activation.generation, now, &[0xfa]));
+    assert!(producer.send(before_activation.generation, now, &[0x90, 64, 100]));
+
+    let mut pending = None;
+    next_current(controller.idle.as_mut().unwrap(), &mut pending, before_activation.generation, &controller.shared);
+    assert_eq!(pending.expect("activation must not discard the first Start").message(), &[0xfa]);
+    let (mut dispatch, record) = recorded_dispatch(None);
+    let mut generation = before_activation.generation;
+    for _ in 0..2 {
+        pump(&mut controller, &mut dispatch, &mut pending, &mut generation, now);
+    }
+    assert_eq!(record.lock().unwrap().messages, vec![vec![0xfa], vec![0x90, 64, 100]]);
+    assert_eq!(generation, before_activation.generation);
+    assert!(pending.is_none());
+    assert!(controller.idle.as_ref().unwrap().is_empty());
+    assert!(controller.status().armed);
+    assert_eq!(controller.status().fault, None);
 }
 
 #[test]
@@ -359,7 +411,7 @@ fn full_stale_queue_is_drained_after_overflow_without_sending_old_notes() {
     assert!(!producer.send(generation, at, &[0x80, 60, 0]));
     let snapshot = producer.snapshot();
     let mut pending = None;
-    next_current(controller.idle.as_mut().unwrap(), &mut pending, snapshot.generation, snapshot.config.is_some());
+    next_current(controller.idle.as_mut().unwrap(), &mut pending, snapshot.generation, &controller.shared);
     assert!(pending.is_none());
     assert!(controller.idle.as_ref().unwrap().is_empty());
 }
@@ -516,6 +568,77 @@ fn delivery_epoch_change_cancels_a_future_pending_note_and_keeps_new_events() {
     assert!(controller.status().armed);
     assert_eq!(controller.status().fault, None);
     assert_eq!(generation, current);
+}
+
+#[test]
+fn delivery_restart_during_generation_cleanup_preserves_the_new_start_and_note() {
+    let (mut controller, mut producer) = connected(Config { clock: true, ..notes_config() });
+    let now = Instant::now();
+    let restart_at = now + Duration::from_millis(5);
+    producer.begin_block(now, Some(now));
+    let mut generation = producer.snapshot().generation;
+    assert!(producer.send(generation, now, &[0x90, 60, 100]));
+    let record = Arc::new(Mutex::new(FakeSink::default()));
+    let mut dispatch = Some(Dispatch::new(RestartingCleanupSink {
+        record: RecordedSink(Arc::clone(&record)),
+        producer,
+        restart_at,
+        restart_on_release: true,
+    }));
+    let mut pending = None;
+    deliver(controller.idle.as_mut().unwrap(), &mut dispatch, &mut pending, &mut generation, &controller.shared, || now);
+    assert_eq!(record.lock().unwrap().messages, vec![vec![0x90, 60, 100]]);
+
+    // The sender observes B before cleanup. The sink advances B to C while
+    // releasing A's held note, exactly where a backend write can yield to audio.
+    let intermediate = dispatch.as_mut().unwrap().sink.producer.invalidate();
+    let wait = deliver(controller.idle.as_mut().unwrap(), &mut dispatch, &mut pending, &mut generation, &controller.shared, || restart_at);
+    let current = dispatch.as_ref().unwrap().sink.producer.snapshot().generation;
+    assert_ne!(current, intermediate);
+    assert_eq!(wait, Duration::ZERO, "a cleanup-time restart must be reconsidered immediately");
+    for _ in 0..2 {
+        deliver(controller.idle.as_mut().unwrap(), &mut dispatch, &mut pending, &mut generation, &controller.shared, || restart_at);
+    }
+    assert_eq!(record.lock().unwrap().messages, vec![
+        vec![0x90, 60, 100], vec![0x80, 60, 0], vec![0xfa], vec![0x90, 64, 100],
+    ]);
+    assert_eq!(generation, current);
+    assert!(pending.is_none());
+    assert!(controller.idle.as_ref().unwrap().is_empty());
+    assert!(controller.status().armed);
+    assert_eq!(controller.status().fault, None);
+}
+
+#[test]
+fn delivery_generation_cleanup_preserves_a_current_future_pending_note() {
+    let (mut controller, mut producer) = connected(notes_config());
+    let now = Instant::now();
+    let due = now + Duration::from_millis(20);
+    producer.begin_block(now, Some(now));
+    let mut generation = producer.snapshot().generation;
+    let (mut dispatch, record) = recorded_dispatch(None);
+    let mut pending = None;
+    assert!(producer.send(generation, now, &[0x90, 60, 100]));
+    pump(&mut controller, &mut dispatch, &mut pending, &mut generation, now);
+
+    let current = producer.invalidate();
+    assert!(producer.send(current, due, &[0x90, 64, 100]));
+    // A generation change can be detected just after the sender pops a packet.
+    // That prefetched current packet must survive the subsequent old-note cleanup.
+    pending = controller.idle.as_mut().unwrap().pop().ok();
+    assert_eq!(pending.unwrap().generation, current);
+    pump(&mut controller, &mut dispatch, &mut pending, &mut generation, now + Duration::from_millis(5));
+    let retained = pending.expect("cleanup must retain a future packet from the current generation");
+    assert_eq!(retained.generation, current);
+    assert_eq!(retained.at, due);
+    assert_eq!(retained.message(), &[0x90, 64, 100]);
+    assert_eq!(record.lock().unwrap().messages, vec![vec![0x90, 60, 100], vec![0x80, 60, 0]]);
+    pump(&mut controller, &mut dispatch, &mut pending, &mut generation, due);
+    assert_eq!(record.lock().unwrap().messages, vec![vec![0x90, 60, 100], vec![0x80, 60, 0], vec![0x90, 64, 100]]);
+    assert!(pending.is_none());
+    assert_eq!(generation, current);
+    assert!(controller.status().armed);
+    assert_eq!(controller.status().fault, None);
 }
 
 #[test]
