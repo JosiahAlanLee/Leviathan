@@ -1385,17 +1385,71 @@ pub(crate) fn validate_pattern(pattern: &Pattern) -> Result<(), &'static str> {
 }
 
 pub fn load(path: &Path) -> Result<Project, String> {
-    load_with_lane_count(path).map(|(project, _)| project)
+    decode_file(&read_project_bytes(path)?)?.into_project()
 }
 
-pub fn load_with_lane_count(path: &Path) -> Result<(Project, usize), String> {
+#[cfg(not(target_os = "android"))]
+pub struct PaddedArray {
+    pub path: String,
+    pub actual: usize,
+    pub full: usize,
+}
+
+#[cfg(not(target_os = "android"))]
+pub fn load_for_validation(path: &Path) -> Result<(Project, usize, Vec<PaddedArray>), String> {
+    let bytes = read_project_bytes(path)?;
+    let file = decode_file(&bytes)?;
+    let lane_count = if file.version < PROJECT_VERSION { LEGACY_NUM_LANES } else { NUM_LANES };
+    let project = file.into_project()?;
+    Ok((project, lane_count, padded_arrays(&bytes)?))
+}
+
+fn read_project_bytes(path: &Path) -> Result<Vec<u8>, String> {
     let mut bytes = Vec::new();
     File::open(path)
         .and_then(|file| file.take(project_bytes(PATTERN_BANK_CAPACITY, true) + 1).read_to_end(&mut bytes))
         .map_err(|error| error.to_string())?;
-    let file = decode_file(&bytes)?;
-    let lane_count = if file.version < PROJECT_VERSION { LEGACY_NUM_LANES } else { NUM_LANES };
-    Ok((file.into_project()?, lane_count))
+    Ok(bytes)
+}
+
+#[cfg(not(target_os = "android"))]
+fn padded_arrays(bytes: &[u8]) -> Result<Vec<PaddedArray>, String> {
+    use leviathan_core::control::MAX_CONTROL_LANES;
+    use serde::de::IgnoredAny;
+
+    // Revisit only the authored lengths for diagnostics. The project loader
+    // keeps no metadata about implicit defaults in its runtime arrays.
+    #[derive(Deserialize)]
+    struct Layout { patterns: Vec<PatternLayout> }
+    #[derive(Deserialize)]
+    struct PatternLayout { automation: Vec<IgnoredAny>, controls: Option<ControlsLayout> }
+    #[derive(Deserialize)]
+    struct ControlsLayout { lanes: Option<Vec<ColumnLayout>> }
+    #[derive(Deserialize)]
+    struct ColumnLayout { cells: Option<Vec<IgnoredAny>> }
+
+    let layout: Layout = serde_json::from_slice(bytes).map_err(|error| error.to_string())?;
+    let mut padded = Vec::new();
+    for (index, pattern) in layout.patterns.into_iter().enumerate() {
+        let actual = pattern.automation.len();
+        if actual < ROWS_PER_PATTERN {
+            padded.push(PaddedArray { path: format!("patterns[{index}].automation"), actual, full: ROWS_PER_PATTERN });
+        }
+        if let Some(lanes) = pattern.controls.and_then(|controls| controls.lanes) {
+            if lanes.len() < MAX_CONTROL_LANES {
+                padded.push(PaddedArray { path: format!("patterns[{index}].controls.lanes"), actual: lanes.len(), full: MAX_CONTROL_LANES });
+            }
+            for (column, lane) in lanes.into_iter().enumerate() {
+                if let Some(cells) = lane.cells.filter(|cells| cells.len() < ROWS_PER_PATTERN) {
+                    padded.push(PaddedArray {
+                        path: format!("patterns[{index}].controls.lanes[{column}].cells"),
+                        actual: cells.len(), full: ROWS_PER_PATTERN,
+                    });
+                }
+            }
+        }
+    }
+    Ok(padded)
 }
 
 #[cfg(test)]

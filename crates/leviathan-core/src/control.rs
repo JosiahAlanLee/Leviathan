@@ -164,7 +164,10 @@ impl Default for ControlLane {
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "serde", serde(default, deny_unknown_fields))]
-pub struct ControlProgram { pub lanes: [ControlLane; MAX_CONTROL_LANES] }
+pub struct ControlProgram {
+    #[cfg_attr(feature = "serde", serde(deserialize_with = "crate::pattern_serde::controls::deserialize_lanes"))]
+    pub lanes: [ControlLane; MAX_CONTROL_LANES],
+}
 
 impl ControlProgram {
     pub fn is_empty(&self) -> bool { self.lanes.iter().all(|lane| *lane == ControlLane::default()) }

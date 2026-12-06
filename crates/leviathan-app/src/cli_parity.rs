@@ -36,6 +36,7 @@ pub struct ValidationReport {
     pub ok: bool,
     pub errors: Vec<Diagnostic>,
     pub warnings: Vec<Diagnostic>,
+    pub infos: Vec<Diagnostic>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -388,8 +389,8 @@ pub fn validate_project_file(path: &Path) -> Result<ValidationReport, String> {
     if !path.exists() {
         return Err(format!("Project file not found: {}", path.display()));
     }
-    match project::load_with_lane_count(path) {
-        Ok((proj, lane_count)) => {
+    match project::load_for_validation(path) {
+        Ok((proj, lane_count, padded)) => {
             let mut errors = Vec::new();
             let graph = proj.instruments.patch_studio.to_graph();
             if !graph.is_empty() {
@@ -406,6 +407,11 @@ pub fn validate_project_file(path: &Path) -> Result<ValidationReport, String> {
                 ok: errors.is_empty(),
                 errors,
                 warnings,
+                infos: padded.into_iter().map(|array| Diagnostic {
+                    path: array.path,
+                    code: "padded_array",
+                    message: format!("Padded {} entries to {}", array.actual, array.full),
+                }).collect(),
             })
         }
         Err(message) => Ok(ValidationReport {
@@ -416,6 +422,7 @@ pub fn validate_project_file(path: &Path) -> Result<ValidationReport, String> {
                 message,
             }],
             warnings: Vec::new(),
+            infos: Vec::new(),
         }),
     }
 }
@@ -879,6 +886,33 @@ mod tests {
         let rendered_json = serde_json::to_string(&inspected).unwrap();
         assert!(rendered_json.len() < 4096, "inspect JSON too large: {}", rendered_json.len());
         assert!(format_inspect_summary(&inspected).contains("BPM:"));
+
+        let mut short: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        let pattern = &mut short["patterns"][0];
+        pattern["automation"].as_array_mut().unwrap().truncate(10);
+        pattern["controls"] = json!({ "lanes": [{ "cells": [{ "op": "set", "value": 0.5 }] }] });
+        fs::write(&path, serde_json::to_vec(&short).unwrap()).unwrap();
+        let report = validate_project_file(&path).unwrap();
+        assert!(report.ok);
+        let paths: Vec<_> = report.infos.iter().map(|entry| entry.path.as_str()).collect();
+        assert_eq!(paths, ["patterns[0].automation", "patterns[0].controls.lanes", "patterns[0].controls.lanes[0].cells"]);
+        let loaded = project::load(&path).unwrap();
+        assert_eq!(loaded.patterns[0].automation[10], leviathan_core::AutomationRow::default());
+        assert_eq!(loaded.patterns[0].controls.lanes[1], leviathan_core::control::ControlLane::default());
+        assert_eq!(loaded.patterns[0].controls.lanes[0].cells[1], leviathan_core::control::ControlCell::default());
+
+        let mut too_many = short.clone();
+        let row = too_many["patterns"][0]["automation"][0].clone();
+        too_many["patterns"][0]["automation"] = json!(vec![row; 65]);
+        let error = project::decode(&serde_json::to_vec(&too_many).unwrap()).err().expect("oversize array");
+        assert!(error.contains("automation with at most 64"), "{error}");
+        let mut too_many = short.clone();
+        too_many["patterns"][0]["controls"]["lanes"] = json!(vec![json!({}); 9]);
+        let error = project::decode(&serde_json::to_vec(&too_many).unwrap()).err().expect("oversize array");
+        assert!(error.contains("controls.lanes with at most 8"), "{error}");
+        short["patterns"][0]["controls"]["lanes"][0]["cells"] = json!(vec![json!({}); 65]);
+        let error = project::decode(&serde_json::to_vec(&short).unwrap()).err().expect("oversize array");
+        assert!(error.contains("controls.lanes[].cells with at most 64"), "{error}");
 
         // Invalid JSON produces ok=false with structured error.
         fs::write(&path, b"{ not valid json").unwrap();

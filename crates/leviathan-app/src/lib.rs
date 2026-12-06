@@ -3399,17 +3399,18 @@ fn run_validate_cli(rest: &[String]) -> cli_parity::CliOutcome {
         Ok(report) => {
             if as_json {
                 println!("{}", serde_json::to_string(&report).unwrap_or_default());
-            } else if report.ok {
-                for w in &report.warnings {
-                    println!("WARN {}: {}", w.path, w.message);
-                }
-                println!("OK ({} warnings)", report.warnings.len());
             } else {
-                for e in &report.errors {
-                    println!("ERROR {}: {}", e.path, e.message);
+                for info in &report.infos {
+                    println!("INFO {}: {}", info.path, info.message);
+                }
+                for error in &report.errors {
+                    println!("ERROR {}: {}", error.path, error.message);
                 }
                 for w in &report.warnings {
                     println!("WARN {}: {}", w.path, w.message);
+                }
+                if report.ok {
+                    println!("OK ({} warnings)", report.warnings.len());
                 }
             }
             cli_parity::CliOutcome::Exit(if report.ok { 0 } else { 1 })

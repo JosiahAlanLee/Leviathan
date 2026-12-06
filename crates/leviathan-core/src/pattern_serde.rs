@@ -1,12 +1,10 @@
-use core::fmt;
+use core::{fmt, marker::PhantomData};
 
 use serde::de::{DeserializeSeed, Error, IgnoredAny, SeqAccess, Visitor};
 use serde::ser::SerializeTuple;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use crate::{AutomationRow, NoteCell, LEGACY_NUM_LANES, NUM_LANES, ROWS_PER_PATTERN};
-
-struct Rows<T>([T; ROWS_PER_PATTERN]);
 
 struct ReadRows<'a, T>(&'a mut [T; ROWS_PER_PATTERN]);
 
@@ -38,18 +36,36 @@ impl<'de, T: Deserialize<'de>> Visitor<'de> for ReadRows<'_, T> {
     }
 }
 
-impl<T: Serialize> Serialize for Rows<T> {
-    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        self.0.as_slice().serialize(serializer)
-    }
-}
+fn read_padded<'de, D, T, const N: usize>(
+    deserializer: D, field: &'static str,
+) -> Result<[T; N], D::Error>
+where
+    D: Deserializer<'de>,
+    T: Default + Deserialize<'de>,
+{
+    struct Padded<T, const N: usize>(&'static str, PhantomData<T>);
 
-impl<'de, T: Copy + Default + Deserialize<'de>> Deserialize<'de> for Rows<T> {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let mut rows = [T::default(); ROWS_PER_PATTERN];
-        ReadRows(&mut rows).deserialize(deserializer)?;
-        Ok(Rows(rows))
+    impl<'de, T: Default + Deserialize<'de>, const N: usize> Visitor<'de> for Padded<T, N> {
+        type Value = [T; N];
+
+        fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+            write!(formatter, "{} with at most {N} entries", self.0)
+        }
+
+        fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+            let mut values = core::array::from_fn(|_| T::default());
+            for value in &mut values {
+                let Some(next) = seq.next_element()? else { return Ok(values); };
+                *value = next;
+            }
+            if seq.next_element::<IgnoredAny>()?.is_some() {
+                return Err(A::Error::invalid_length(N + 1, &self));
+            }
+            Ok(values)
+        }
     }
+
+    deserializer.deserialize_tuple(N, Padded(field, PhantomData))
 }
 
 pub(super) mod lanes {
@@ -107,23 +123,30 @@ pub(super) mod automation {
         rows: &[AutomationRow; ROWS_PER_PATTERN],
         serializer: S,
     ) -> Result<S::Ok, S::Error> {
-        Rows(*rows).serialize(serializer)
+        rows.as_slice().serialize(serializer)
     }
 
     pub fn deserialize<'de, D: Deserializer<'de>>(
         deserializer: D,
     ) -> Result<[AutomationRow; ROWS_PER_PATTERN], D::Error> {
-        Rows::deserialize(deserializer).map(|rows| rows.0)
+        read_padded(deserializer, "automation")
     }
 }
 
 pub(crate) mod controls {
     use super::*;
-    use crate::control::ControlCell;
+    use crate::control::{ControlCell, ControlLane, MAX_CONTROL_LANES};
     pub fn serialize<S: Serializer>(rows: &[ControlCell; ROWS_PER_PATTERN], serializer: S) -> Result<S::Ok, S::Error> {
-        Rows(*rows).serialize(serializer)
+        rows.as_slice().serialize(serializer)
     }
     pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<[ControlCell; ROWS_PER_PATTERN], D::Error> {
-        Rows::deserialize(deserializer).map(|rows| rows.0)
+        read_padded(deserializer, "controls.lanes[].cells")
     }
+
+    pub fn deserialize_lanes<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<[ControlLane; MAX_CONTROL_LANES], D::Error> {
+        read_padded(deserializer, "controls.lanes")
+    }
+
 }
