@@ -15,7 +15,7 @@ use leviathan_core::{
 };
 use leviathan_dsp::{
     echo, machine_spec, otis_kit, v_oct_to_hz, ByteBusReceiver, ByteBusSource, CaptureSamples,
-    DelayMode, LaneChannel, LaneSweep, MachineKind, SynthRack, MACHINE_COUNT,
+    DelayMode, LaneChannel, LaneSweep, MachineKind, MACHINE_COUNT,
 };
 use serde::Serialize;
 
@@ -891,8 +891,8 @@ fn measure_reference_loudness(
     player.evaluator.fill_active = fill;
     player.evaluator.playing = true;
 
-    let mut rack = SynthRack::new(sample_rate);
-    rack.sample_bank = project.sample_bank();
+    let mut rack = crate::boxed_rack(sample_rate);
+    project.load_sample_bank(&mut rack.sample_bank);
     rack.set_lane_audible_mask(project.lane_mix.audible_mask());
     rack.set_lane_channels(project.lane_mix.dsp_channels());
     rack.set_mixer_eq(project.instruments.mixer_eq);
@@ -5013,6 +5013,7 @@ fn export_with_progress(
 
 #[cfg(test)]
 mod tests {
+    use leviathan_dsp::SynthRack;
     use super::*;
     use crate::lane_mix::LaneMix;
     use leviathan_core::{AutomationRow, NoteCell, PatternChain, PlaybackRate};

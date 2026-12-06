@@ -72,12 +72,29 @@ pub struct MultiChannelPool<const N: usize = 24> {
 }
 impl<const N: usize> MultiChannelPool<N> {
     pub fn new(rate: f32) -> Self {
-        Self {
-            slots: core::array::from_fn(|_| None),
-            channels: core::array::from_fn(|_| Channel::default()),
+        let mut pool = core::mem::MaybeUninit::uninit();
+        Self::init(&mut pool, rate);
+        // SAFETY: init has initialized the entire voice pool.
+        unsafe { pool.assume_init() }
+    }
+
+    pub(crate) fn init(slot: &mut core::mem::MaybeUninit<Self>, rate: f32) -> &mut Self {
+        init_fields!(slot, Self {
+            slots => |slot| crate::init::array(slot, |_| None),
+            channels => |slot| crate::init::array(slot, |_| Channel::default()),
             rate: if rate.is_finite() { rate.clamp(8_000.0, 384_000.0) } else { 48_000.0 },
             age: 0,
+        })
+    }
+
+    pub(crate) fn reset(&mut self) {
+        for slot in &mut self.slots {
+            *slot = None;
         }
+        for channel in &mut self.channels {
+            *channel = Channel::default();
+        }
+        self.age = 0;
     }
     fn check_channel(channel: usize) -> Result<(), ChannelError> {
         if channel < MIDI_CHANNELS { Ok(()) } else { Err(ChannelError::InvalidChannel) }

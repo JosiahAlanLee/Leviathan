@@ -111,7 +111,7 @@ const OFFLINE_CLOCK_HZ: f64 = 60.0;
 
 fn starter_pattern_bank() -> Vec<Pattern> {
     let mut patterns = Vec::with_capacity(1);
-    patterns.resize_with(1, Pattern::default);
+    project::push_blank_pattern(&mut patterns);
     let pat = &mut patterns[0];
     let bass_notes: [u8; 8] = [42, 42, 45, 42, 49, 47, 45, 43];
 
@@ -302,13 +302,13 @@ struct LeviathanApp {
     cursor: TrackerCursor,
     tracker_focus: tracker_focus::TrackerFocus,
     sampler_ui: SamplerBankUi,
-    instruments: project::InstrumentSettings,
+    instruments: Box<project::InstrumentSettings>,
     cz_ui: cz_ui::CzUi,
     opm_ui: opm_ui::OpmUi,
     jungle_ui: jungle_ui::JungleUi,
     splice_ui: splice_ui::SpliceUi,
     perc_ui: perc_ui::PercUi,
-    patch_studio_ui: patch_studio_ui::PatchStudioUi,
+    patch_studio_ui: Box<patch_studio_ui::PatchStudioUi>,
     droid_memory_ui: droid_memory_host::MemoryUi,
     esq1_ui: esq1_ui::Esq1Ui,
     droid_memory_seconds: [f32; NUM_LANES],
@@ -378,7 +378,7 @@ impl LeviathanApp {
     fn with_audio(
         cc: &eframe::CreationContext<'_>,
         start_audio: impl FnOnce(
-            Pattern,
+            &Pattern,
             rtrb::Consumer<AudioCommand>,
             rtrb::Producer<AudioTelemetry>,
             MidiReceiver,
@@ -396,7 +396,7 @@ impl LeviathanApp {
         let (capture_port, recorder) = Recorder::channel();
 
         let (_audio_stream, offline_player, audio_status) = match start_audio(
-            patterns[0].clone(),
+            &patterns[0],
             cmd_rx,
             tel_tx,
             midi_events,
@@ -478,7 +478,7 @@ impl LeviathanApp {
             cursor,
             tracker_focus: tracker_focus::TrackerFocus::default(),
             sampler_ui: SamplerBankUi::default(),
-            instruments: project::InstrumentSettings {
+            instruments: Box::new(project::InstrumentSettings {
                 note_gates: project::NoteGateSettings {
                     enabled: true,
                     ..Default::default()
@@ -490,13 +490,13 @@ impl LeviathanApp {
                 otis: project::OtisSettings { warm_tables: true },
                 oversample: project::OversampleSettings { enabled: true, ..Default::default() },
                 ..Default::default()
-            },
+            }),
             cz_ui: cz_ui::CzUi::default(),
             opm_ui: opm_ui::OpmUi::default(),
             jungle_ui: jungle_ui::JungleUi::default(),
             splice_ui: splice_ui::SpliceUi::default(),
             perc_ui: perc_ui::PercUi::default(),
-            patch_studio_ui: patch_studio_ui::PatchStudioUi::default(),
+            patch_studio_ui: Box::default(),
             droid_memory_ui: droid_memory_host::MemoryUi::default(),
             esq1_ui: esq1_ui::Esq1Ui::default(),
             droid_memory_seconds: [0.0; NUM_LANES],
@@ -565,7 +565,7 @@ impl LeviathanApp {
         let (tel_tx, tel_rx) = rtrb::RingBuffer::new(256);
         let (capture_port, recorder) = Recorder::channel();
         let (_, midi_events) = MidiControls::new();
-        match try_start_audio(self.patterns[0].clone(), cmd_rx, tel_tx, midi_events, recorder) {
+        match try_start_audio(&self.patterns[0], cmd_rx, tel_tx, midi_events, recorder) {
             Ok((stream, label)) => {
                 self._audio_stream = Some(stream);
                 self.audio = AudioControl::new(cmd_tx);
@@ -2145,7 +2145,7 @@ impl LeviathanApp {
     }
 
     fn project_snapshot(&self) -> project::Project {
-        let mut instruments = self.instruments.clone();
+        let mut instruments = self.instruments.as_ref().clone();
         instruments.extended_sampler.clone_from(&self.sampler_ui.extended);
         instruments.sampler_window = self.sampler_ui.window;
         instruments.patch_studio = self.patch_studio_ui.snapshot();
@@ -2206,7 +2206,7 @@ impl LeviathanApp {
         self.lane_mix = project.lane_mix;
         self.lane_patches = project.lane_patches;
         self.voice_calibration = project.voice_calibration;
-        self.instruments = project.instruments;
+        *self.instruments = project.instruments;
         self.cz_ui.reset();
         self.opm_ui.reset();
         self.jungle_ui.reset();
@@ -2989,7 +2989,7 @@ impl eframe::App for LeviathanApp {
                 self.instruments.patch_studio = self.patch_studio_ui.snapshot();
             }
             if patch_actions.graph_changed {
-                self.send_audio(AudioCommand::SetPatchGraph(self.patch_studio_ui.graph));
+                self.send_audio(AudioCommand::SetPatchGraph(Arc::new(self.patch_studio_ui.graph)));
             }
             if patch_actions.toggle_play {
                 self.toggle_playing();
@@ -3916,6 +3916,24 @@ fn calibrated_lane_patches() -> [LanePatch; NUM_LANES] {
     default_lane_patches().map(|patch| LanePatch::for_machine_with_calibration(patch.machine))
 }
 
+fn init_box<T>(
+    init: impl FnOnce(&mut std::mem::MaybeUninit<T>) -> &mut T,
+) -> Box<T> {
+    let mut value = Box::<T>::new_uninit();
+    let dest = value.as_mut_ptr();
+    assert!(std::ptr::eq(dest, init(&mut value)));
+    // SAFETY: init returned an initialized T at the box's address.
+    unsafe { value.assume_init() }
+}
+
+fn boxed_rack(sample_rate: f32) -> Box<leviathan_dsp::SynthRack> {
+    init_box(|slot| leviathan_dsp::SynthRack::init(slot, sample_rate))
+}
+
+// Leave 128 KiB below the smaller 512 KiB platform stack budget.
+#[cfg(test)]
+const SMALL_STACK_BYTES: usize = 384 * 1024;
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -4010,7 +4028,8 @@ mod tests {
         project::save(&input, source).unwrap();
 
         std::thread::Builder::new()
-            .stack_size(512 * 1024)
+            .name("small-stack-project-roundtrip".into())
+            .stack_size(SMALL_STACK_BYTES)
             .spawn(move || {
                 let mut app = offline_app(&egui::Context::default());
                 app.install_project(project::load(&input).unwrap());

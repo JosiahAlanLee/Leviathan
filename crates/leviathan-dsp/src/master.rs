@@ -62,14 +62,22 @@ const _: () = assert!(core::mem::size_of::<StereoDelay>() <= 65_600);
 
 impl StereoDelay {
     pub fn new(sample_rate: f32) -> Self {
+        let mut delay = core::mem::MaybeUninit::uninit();
+        Self::init(&mut delay, sample_rate);
+        // SAFETY: init has initialized the entire delay.
+        unsafe { delay.assume_init() }
+    }
+
+    /// Build a delay directly in its caller-owned storage.
+    pub fn init(slot: &mut core::mem::MaybeUninit<Self>, sample_rate: f32) -> &mut Self {
         let mode = DelayMode::default();
-        Self {
-            delay: [0; DELAY_WORDS],
+        init_fields!(slot, Self {
+            delay => |slot| crate::init::copy(slot, &[0; DELAY_WORDS]),
             offsets: mode.offsets(sample_rate),
             cursor: 0,
-            sample_rate,
-            mode,
-        }
+            sample_rate: sample_rate,
+            mode: mode,
+        })
     }
 
     pub fn set_mode(&mut self, mode: DelayMode) {
@@ -149,10 +157,18 @@ pub(super) struct MasterBus {
 }
 
 impl MasterBus {
-    pub(super) fn new(sample_rate: f32) -> Self {
+    #[cfg(test)]
+    fn new(sample_rate: f32) -> Self {
+        let mut bus = core::mem::MaybeUninit::uninit();
+        Self::init(&mut bus, sample_rate);
+        // SAFETY: init has initialized the entire bus.
+        unsafe { bus.assume_init() }
+    }
+
+    pub(super) fn init(slot: &mut core::mem::MaybeUninit<Self>, sample_rate: f32) -> &mut Self {
         let dc_pole = 1.0 / (1.0 + core::f32::consts::TAU * 8.0 / sample_rate);
-        Self {
-            delay: StereoDelay::new(sample_rate),
+        init_fields!(slot, Self {
+            delay => |slot| StereoDelay::init(slot, sample_rate),
             bender: SpoonBenderBus::new(sample_rate),
             bender_params: BenderParams::default(),
             echo: echo::Echo::new(sample_rate),
@@ -169,7 +185,7 @@ impl MasterBus {
             send_step: 1.0 / (1.0 + sample_rate * 0.01),
             dc_input: [0.0; 2],
             dc_output: [0.0; 2],
-            dc_pole,
+            dc_pole: dc_pole,
             dc_gain: (1.0 + dc_pole) * 0.5,
             peaks: MasterPeaks::default(),
             eq: Default::default(),
@@ -177,7 +193,7 @@ impl MasterBus {
             drive_settings: Default::default(),
             echo_drive_settings: Default::default(),
             drive: Default::default(),
-        }
+        })
     }
 
     pub(super) fn base_send(&self) -> f32 {

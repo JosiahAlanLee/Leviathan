@@ -605,14 +605,26 @@ impl Project {
 
     pub fn sample_bank(&self) -> SampleBank {
         let mut bank = SampleBank::new();
+        self.load_sample_bank(&mut bank);
+        bank
+    }
+
+    pub fn load_sample_bank(&self, bank: &mut SampleBank) {
         for (index, sample) in self.samples.iter().enumerate() {
             if let Some(sample) = sample {
                 bank.load_pcm_with_rate(index, &sample.samples, sample.c4_rate_hz);
             }
             bank.set_region(index, self.sample_regions[index]);
         }
-        bank
     }
+}
+
+pub(crate) fn push_blank_pattern(patterns: &mut Vec<Pattern>) {
+    let len = patterns.len();
+    patterns.reserve(1);
+    Pattern::init(&mut patterns.spare_capacity_mut()[0]);
+    // SAFETY: reserve made room and init wrote the next element.
+    unsafe { patterns.set_len(len + 1) };
 }
 
 // Each score occupies a slot in the project's heap allocation while Serde
@@ -643,7 +655,7 @@ fn read_project_patterns<'de, D: serde::Deserializer<'de>>(deserializer: D) -> R
         fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Vec<Pattern>, A::Error> {
             let mut patterns = Vec::new();
             for index in 0..PATTERN_BANK_CAPACITY {
-                patterns.resize_with(index + 1, Pattern::default);
+                push_blank_pattern(&mut patterns);
                 if seq.next_element_seed(PatternSlot(&mut patterns[index]))?.is_none() {
                     patterns.truncate(index);
                     return Ok(patterns);
@@ -685,8 +697,9 @@ struct ProjectFile {
     custom_shader: Option<CustomShader>,
     #[serde(default)]
     voice_calibration: bool,
+    // Serde keeps this field live while decoding the rest of the project.
     #[serde(default, skip_serializing_if = "InstrumentFile::is_default")]
-    instruments: InstrumentFile,
+    instruments: Box<InstrumentFile>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -725,9 +738,9 @@ struct InstrumentFile {
     #[serde(skip_serializing_if = "OversampleSettings::is_default")]
     oversample: OversampleSettings,
     #[serde(skip_serializing_if = "crate::cz_ui::CzSettings::is_default")]
-    cz: crate::cz_ui::CzSettings,
+    cz: Box<crate::cz_ui::CzSettings>,
     #[serde(skip_serializing_if = "crate::opm_ui::OpmSettings::is_default")]
-    opm: crate::opm_ui::OpmSettings,
+    opm: Box<crate::opm_ui::OpmSettings>,
     #[serde(skip_serializing_if = "crate::esq1_ui::Settings::is_default")]
     esq1: crate::esq1_ui::Settings,
     #[serde(skip_serializing_if = "crate::jungle_ui::JungleSettings::is_default")]
@@ -735,7 +748,7 @@ struct InstrumentFile {
     #[serde(skip_serializing_if = "crate::splice_ui::SpliceSettings::is_default")]
     splice: crate::splice_ui::SpliceSettings,
     #[serde(skip_serializing_if = "crate::perc_ui::PercSettings::is_default")]
-    perc: crate::perc_ui::PercSettings,
+    perc: Box<crate::perc_ui::PercSettings>,
     #[serde(skip_serializing_if = "crate::patch_studio_ui::PatchSettings::is_default")]
     patch_studio: crate::patch_studio_ui::PatchSettings,
     #[serde(skip_serializing_if = "crate::droid_memory_host::Settings::is_default")]
@@ -753,7 +766,7 @@ struct InstrumentFile {
     #[serde(skip_serializing_if = "lane_inserts_default", deserialize_with = "leviathan_core::lane_serde::deserialize")]
     lane_inserts: [StoredLaneInsert; NUM_LANES],
     #[serde(skip_serializing_if = "crate::eq_file::EqFile::is_default")]
-    mixer_eq: crate::eq_file::EqFile,
+    mixer_eq: Box<crate::eq_file::EqFile>,
     #[serde(skip_serializing_if = "crate::drive_file::DriveFile::is_default")]
     mixer_drive: crate::drive_file::DriveFile,
     #[serde(skip_serializing_if = "PerformanceMorphSettings::is_default")]
@@ -1346,12 +1359,12 @@ impl ProjectFile {
                 bbus: self.instruments.bbus,
                 otis: self.instruments.otis,
                 oversample: self.instruments.oversample,
-                cz: self.instruments.cz,
-                opm: self.instruments.opm,
+                cz: *self.instruments.cz,
+                opm: *self.instruments.opm,
                 esq1: self.instruments.esq1,
                 jungle: self.instruments.jungle,
                 splice: self.instruments.splice,
-                perc: self.instruments.perc,
+                perc: *self.instruments.perc,
                 patch_studio: self.instruments.patch_studio,
                 droid_memory: self.instruments.droid_memory,
                 shader_bus: self.instruments.shader_bus,
@@ -1360,7 +1373,7 @@ impl ProjectFile {
                 sampler_window: self.instruments.sampler_window,
                 lane_sweeps,
                 lane_inserts,
-                mixer_eq: (&self.instruments.mixer_eq).into(),
+                mixer_eq: self.instruments.mixer_eq.as_ref().into(),
                 mixer_drive: (&self.instruments.mixer_drive).into(),
                 performance_morph: self.instruments.performance_morph,
                 audio_reactive: self.instruments.audio_reactive,
@@ -1565,7 +1578,7 @@ pub fn encode(project: Project) -> Result<Vec<u8>, String> {
         sample_regions: project.sample_regions.map(StoredSampleRegion),
         custom_shader: project.custom_shader,
         voice_calibration: project.voice_calibration,
-        instruments: InstrumentFile {
+        instruments: Box::new(InstrumentFile {
             visual_mode: project.instruments.visual_mode,
             routing: project.instruments.routing,
             take: project.instruments.take.as_deref().map(|take| CaptureFile::Compact {
@@ -1579,12 +1592,12 @@ pub fn encode(project: Project) -> Result<Vec<u8>, String> {
             bbus: project.instruments.bbus,
             otis: project.instruments.otis,
             oversample: project.instruments.oversample,
-            cz: project.instruments.cz,
-            opm: project.instruments.opm,
+            cz: Box::new(project.instruments.cz),
+            opm: Box::new(project.instruments.opm),
             esq1: project.instruments.esq1,
             jungle: project.instruments.jungle,
             splice: project.instruments.splice,
-            perc: project.instruments.perc,
+            perc: Box::new(project.instruments.perc),
             patch_studio: project.instruments.patch_studio,
             droid_memory: project.instruments.droid_memory,
             shader_bus: project.instruments.shader_bus,
@@ -1593,13 +1606,13 @@ pub fn encode(project: Project) -> Result<Vec<u8>, String> {
             sampler_window: project.instruments.sampler_window,
             lane_sweeps: project.instruments.lane_sweeps.map(|slot| slot.map(StoredLaneSweep)),
             lane_inserts: project.instruments.lane_inserts.map(StoredLaneInsert),
-            mixer_eq: project.instruments.mixer_eq.into(),
+            mixer_eq: Box::new(project.instruments.mixer_eq.into()),
             mixer_drive: project.instruments.mixer_drive.into(),
             performance_morph: project.instruments.performance_morph,
             audio_reactive: project.instruments.audio_reactive,
             release_spillover: project.instruments.release_spillover,
             heavy_calibration: project.instruments.heavy_calibration,
-        },
+        }),
     };
     let mut bytes = serde_json::to_vec(&project).map_err(|error| error.to_string())?;
     bytes.push(b'\n');
@@ -1971,7 +1984,7 @@ mod tests {
             sample_regions,
             custom_shader: None,
             voice_calibration: false,
-            instruments,
+            instruments: Box::new(instruments),
         };
         fs::write(&path, serde_json::to_vec(&legacy).unwrap()).unwrap();
         let project = load(&path).unwrap();

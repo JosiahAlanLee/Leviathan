@@ -1,7 +1,7 @@
 use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::env::VarError;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::Instant;
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
@@ -16,6 +16,7 @@ use leviathan_core::{
 use leviathan_dsp::{
     lane_fx::LaneInsert,
     optical_reader::{OpticalParams, OpticalReaderSynth, OpticalWaveFrame},
+    patchbay::PatchGraph,
     sampler::{SampleBank, SampleRegion, SamplerWindow},
     echo, otis_kit, AudioAnalysis, AudioAnalyzer, BenderParams, DelayMode, LaneChannel, LanePatch,
     LaneSweep, MasterPeaks, SynthRack,
@@ -82,7 +83,7 @@ pub enum AudioCommand {
     SetJungle(crate::jungle_ui::JungleSettings),
     SetSplice(crate::splice_ui::SpliceSettings),
     SetPerc(crate::perc_ui::PercSettings),
-    SetPatchGraph(leviathan_dsp::patchbay::PatchGraph),
+    SetPatchGraph(Arc<PatchGraph>),
     SetDroidMemory(leviathan_dsp::droid_memory_bank::Settings),
     ClearDroidMemory(u8),
     SetRackRouting(RackRouting),
@@ -199,7 +200,7 @@ pub struct AudioProject {
     jungle: crate::jungle_ui::JungleSettings,
     splice: crate::splice_ui::SpliceSettings,
     perc: crate::perc_ui::PercSettings,
-    patch_graph: leviathan_dsp::patchbay::PatchGraph,
+    patch_graph: PatchGraph,
     droid_memory: leviathan_dsp::droid_memory_bank::Settings,
     routing: RackRouting,
     shader_route: shader_bus::Route,
@@ -215,6 +216,8 @@ pub struct AudioProject {
 
 impl AudioProject {
     pub fn prepare(project: &Project, generation: u64) -> Self {
+        let mut sample_bank = crate::init_box(SampleBank::init);
+        project.load_sample_bank(&mut sample_bank);
         Self {
             generation,
             visual_mode: project.instruments.visual_mode,
@@ -228,7 +231,7 @@ impl AudioProject {
             patterns: project.patterns.clone(),
             selected_pattern: project.selected_pattern,
             chain: project.chain,
-            sample_bank: Box::new(project.sample_bank()),
+            sample_bank,
             extended_sampler: project.instruments.extended_sampler.clone(),
             sampler_window: project.instruments.sampler_window,
             lane_sweeps: project.instruments.lane_sweeps,
@@ -284,6 +287,7 @@ impl AudioProject {
 enum RetainedSnapshot {
     Pattern(Arc<Pattern>),
     Project(Arc<AudioProject>),
+    PatchGraph(Arc<PatchGraph>),
     Sample(Arc<[i16]>),
     ExtendedSampler(Arc<ExtendedSampler>),
     Take(Arc<Take>),
@@ -299,6 +303,7 @@ impl RetainedSnapshot {
         match self {
             Self::Pattern(pattern) => Arc::strong_count(pattern) > 1,
             Self::Project(project) => Arc::strong_count(project) > 1,
+            Self::PatchGraph(graph) => Arc::strong_count(graph) > 1,
             Self::Sample(sample) => Arc::strong_count(sample) > 1,
             Self::ExtendedSampler(sampler) => Arc::strong_count(sampler) > 1,
             Self::Take(take) => Arc::strong_count(take) > 1,
@@ -410,6 +415,7 @@ impl AudioControl {
                 Some(RetainedSnapshot::Pattern(Arc::clone(pattern)))
             }
             AudioCommand::SetKit(kit) => Some(RetainedSnapshot::Kit(Arc::clone(kit))),
+            AudioCommand::SetPatchGraph(graph) => Some(RetainedSnapshot::PatchGraph(Arc::clone(graph))),
             AudioCommand::Audition(request) => Some(RetainedSnapshot::Audition(Arc::clone(request))),
             AudioCommand::RecordShaderTake(take) => Some(RetainedSnapshot::ShaderTake(Arc::clone(take))),
             AudioCommand::SetMorphBank(bank) => Some(RetainedSnapshot::MorphBank(Arc::clone(bank))),
@@ -606,18 +612,19 @@ impl MidiClock {
 
 impl RtAudioWorker {
     fn new(
-        initial_pattern: Pattern,
+        initial_pattern: &Pattern,
         sample_rate: f64,
         cmd_rx: rtrb::Consumer<AudioCommand>,
         tel_tx: rtrb::Producer<AudioTelemetry>,
         midi_events: Option<MidiReceiver>,
     ) -> Self {
-        let mut patterns: Box<[Pattern]> = std::iter::repeat_with(Pattern::default)
-            .take(PATTERN_BANK_CAPACITY)
-            .collect();
-        patterns[0] = initial_pattern;
+        let mut patterns = Vec::with_capacity(PATTERN_BANK_CAPACITY);
+        for _ in 0..PATTERN_BANK_CAPACITY {
+            crate::project::push_blank_pattern(&mut patterns);
+        }
+        patterns[0].clone_from(initial_pattern);
         Self {
-            patterns,
+            patterns: patterns.into_boxed_slice(),
             visual_mode: RunMode::Free,
             visual_stream: None,
             probe_stream: None,
@@ -633,7 +640,7 @@ impl RtAudioWorker {
                 ..EngineConfig::default()
             }),
             // Allocate once during setup, before the worker reaches the callback.
-            synth: Box::new(SynthRack::new(sample_rate as f32)),
+            synth: crate::boxed_rack(sample_rate as f32),
             scope_tap: AudioScopeTap::new(sample_rate as f32),
             cmd_rx,
             tel_tx,
@@ -785,7 +792,7 @@ impl RtAudioWorker {
                 AudioCommand::SetJungle(settings) => settings.apply(&mut self.synth),
                 AudioCommand::SetSplice(settings) => settings.apply(&mut self.synth),
                 AudioCommand::SetPerc(settings) => settings.apply(&mut self.synth),
-                AudioCommand::SetPatchGraph(graph) => { let _ = self.patch_host.set_graph(graph); }
+                AudioCommand::SetPatchGraph(graph) => { let _ = self.patch_host.set_graph(&graph); }
                 AudioCommand::SetDroidMemory(settings) => self.droid_memory.set_settings(settings),
                 AudioCommand::ClearDroidMemory(bank) => self.droid_memory.clear(bank),
                 AudioCommand::SetLanWord(word) => {
@@ -921,7 +928,7 @@ impl RtAudioWorker {
                         dest.clone_from(source);
                     }
                     self.pattern_count = project.patterns.len().min(self.patterns.len());
-                    self.synth.sample_bank.clone_from(&project.sample_bank);
+                    self.synth.sample_bank.copy_from(&project.sample_bank);
                     self.extended_sampler.clone_from(&project.extended_sampler);
                     self.sampler_window = project.sampler_window;
                     self.synth.set_lane_audible_mask(project.audible_mask);
@@ -945,7 +952,7 @@ impl RtAudioWorker {
                     project.splice.apply(&mut self.synth);
                     project.perc.apply(&mut self.synth);
                     self.patch_host.reset_transport();
-                    let _ = self.patch_host.set_graph(project.patch_graph);
+                    let _ = self.patch_host.set_graph(&project.patch_graph);
                     self.droid_memory.clear_all();
                     self.droid_memory.set_settings(project.droid_memory);
                     self.synth.set_routing(project.routing);
@@ -1643,15 +1650,14 @@ fn summarize_outputs(names: &[String]) -> String {
 fn build_stream<T: cpal::SizedSample + Send + 'static>(
     device: &cpal::Device,
     config: &cpal::StreamConfig,
-    slot: &Arc<Mutex<Option<RtAudioWorker>>>,
     shader_cv: bool,
     convert: fn(f32) -> T,
     silence: T,
-) -> Result<cpal::Stream, String> {
-    let slot = Arc::clone(slot);
+) -> Result<(cpal::Stream, rtrb::Producer<Box<RtAudioWorker>>), String> {
+    let (worker_tx, mut worker_rx) = rtrb::RingBuffer::new(1);
     let channels = usize::from(config.channels).max(1);
-    let mut worker: Option<RtAudioWorker> = None;
-    device
+    let mut worker: Option<Box<RtAudioWorker>> = None;
+    let stream = device
         .build_output_stream(
             config,
             move |data: &mut [T], info| {
@@ -1660,7 +1666,7 @@ fn build_stream<T: cpal::SizedSample + Send + 'static>(
                 let playback_at = timestamp.playback.duration_since(&timestamp.callback)
                     .and_then(|latency| started.checked_add(latency));
                 if worker.is_none() {
-                    worker = slot.try_lock().ok().and_then(|mut held| held.take());
+                    worker = worker_rx.pop().ok();
                 }
                 let Some(worker) = worker.as_mut() else {
                     data.fill(silence);
@@ -1671,7 +1677,8 @@ fn build_stream<T: cpal::SizedSample + Send + 'static>(
             |err| eprintln!("leviathan audio stream error: {err}"),
             None,
         )
-        .map_err(|e| format!("Stream init failed: {e}"))
+        .map_err(|e| format!("Stream init failed: {e}"))?;
+    Ok((stream, worker_tx))
 }
 
 fn shader_cv_config(
@@ -1738,7 +1745,7 @@ fn select_shader_cv_output(
 }
 
 pub fn try_start_audio(
-    initial_pattern: Pattern,
+    initial_pattern: &Pattern,
     cmd_rx: rtrb::Consumer<AudioCommand>,
     tel_tx: rtrb::Producer<AudioTelemetry>,
     midi_events: MidiReceiver,
@@ -1772,34 +1779,22 @@ pub fn try_start_audio(
     let sample_rate = config.sample_rate as f64;
     let channels = (config.channels as usize).max(1);
 
-    let mut worker = RtAudioWorker::new(
-        initial_pattern,
-        sample_rate,
-        cmd_rx,
-        tel_tx,
-        Some(midi_events),
-    );
-    worker.recorder = Some(recorder);
-    // The callback takes the worker on its first run, so a stream that fails
-    // to build leaves it here for the fallback attempt.
-    let slot = Arc::new(Mutex::new(Some(worker)));
-
-    let build = |config: &cpal::StreamConfig| -> Result<cpal::Stream, String> {
+    let build = |config: &cpal::StreamConfig| {
         match sample_format {
-            cpal::SampleFormat::F32 => build_stream(&device, config, &slot, shader_cv, |v| v, 0.0f32),
+            cpal::SampleFormat::F32 => build_stream(&device, config, shader_cv, |v| v, 0.0f32),
             cpal::SampleFormat::I16 => build_stream(
-                &device, config, &slot, shader_cv,
+                &device, config, shader_cv,
                 |v| (v.clamp(-1.0, 1.0) * i16::MAX as f32) as i16, 0i16,
             ),
             cpal::SampleFormat::U16 => build_stream(
-                &device, config, &slot, shader_cv,
+                &device, config, shader_cv,
                 |v| ((v.clamp(-1.0, 1.0) * 0.5 + 0.5) * u16::MAX as f32) as u16, u16::MAX / 2,
             ),
             other => Err(format!("Unsupported sample format: {other:?}")),
         }
     };
     let mut block = "device-default buffer".to_string();
-    let stream = match fixed {
+    let (stream, mut worker_tx) = match fixed {
         Some(frames) => {
             config.buffer_size = cpal::BufferSize::Fixed(frames);
             match build(&config) {
@@ -1816,6 +1811,11 @@ pub fn try_start_audio(
         None => build(&config)?,
     };
 
+    // The callback receives one pointer before playback starts. Device setup
+    // and fallback can finish before any of the worker's storage is allocated.
+    let mut worker = Box::new(RtAudioWorker::new(initial_pattern, sample_rate, cmd_rx, tel_tx, Some(midi_events)));
+    worker.recorder = Some(recorder);
+    worker_tx.push(worker).map_err(|_| "Audio worker handoff failed".to_string())?;
     stream
         .play()
         .map_err(|e| format!("Audio play failed: {e}"))?;
@@ -1844,7 +1844,7 @@ mod tests {
         let (tx, rx) = rtrb::RingBuffer::new(16);
         let (tel_tx, _tel_rx) = rtrb::RingBuffer::new(16);
         let mut audio = AudioControl::new(tx);
-        let mut worker = RtAudioWorker::new(pattern, sample_rate, rx, tel_tx, None);
+        let mut worker = RtAudioWorker::new(&pattern, sample_rate, rx, tel_tx, None);
         audio.send(AudioCommand::InstallMidiOutput(producer));
         worker.begin_block(0, Instant::now());
         (controller, audio, worker)
@@ -2040,7 +2040,7 @@ mod tests {
             let (mut output, mut audio, mut worker) = midi_output_worker(pattern.clone());
             let (_tx, rx) = rtrb::RingBuffer::new(1);
             let (tel_tx, _tel_rx) = rtrb::RingBuffer::new(1);
-            let mut baseline = RtAudioWorker::new(pattern, 48_000.0, rx, tel_tx, None);
+            let mut baseline = RtAudioWorker::new(&pattern, 48_000.0, rx, tel_tx, None);
             baseline.player.evaluator.playing = true;
             if armed {
                 output.test_connect();
@@ -2133,7 +2133,7 @@ mod tests {
                 let (tel_tx, mut telemetry) = rtrb::RingBuffer::new(8);
                 let (mut port, recorder) = Recorder::channel();
                 let mut audio = AudioControl::new(tx);
-                let mut worker = RtAudioWorker::new(Pattern::default(), f64::from(rate), rx, tel_tx, None);
+                let mut worker = RtAudioWorker::new(&Pattern::default(), f64::from(rate), rx, tel_tx, None);
                 worker.recorder = Some(recorder);
                 audio.send(AudioCommand::SetBpm(120.0));
                 audio.send(AudioCommand::SetPlaying { playing: true, request: 1 });
@@ -2195,7 +2195,7 @@ mod tests {
         let (tel_tx, _tel_rx) = rtrb::RingBuffer::new(8);
         let (mut port, recorder) = Recorder::channel();
         let mut control = AudioControl::new(tx);
-        let mut worker = RtAudioWorker::new(Pattern::default(), 48_000.0, rx, tel_tx, None);
+        let mut worker = RtAudioWorker::new(&Pattern::default(), 48_000.0, rx, tel_tx, None);
         worker.recorder = Some(recorder);
         control.send(AudioCommand::ReplaceProject(Arc::new(
             AudioProject::prepare(&project, 3),
@@ -2544,7 +2544,7 @@ mod tests {
         let (tx, rx) = rtrb::RingBuffer::new(8);
         let (tel_tx, _tel_rx) = rtrb::RingBuffer::new(16);
         let mut audio = AudioControl::new(tx);
-        let mut worker = RtAudioWorker::new(Pattern::default(), rate, rx, tel_tx, None);
+        let mut worker = RtAudioWorker::new(&Pattern::default(), rate, rx, tel_tx, None);
         audio.send(AudioCommand::ReplaceProject(Arc::new(AudioProject::prepare(
             project, 1,
         ))));
@@ -2666,7 +2666,7 @@ mod tests {
         let (tel_tx, _tel_rx) = rtrb::RingBuffer::new(16);
         let (mut port, recorder) = Recorder::channel();
         let mut audio = AudioControl::new(tx);
-        let mut worker = RtAudioWorker::new(Pattern::default(), f64::from(rate), rx, tel_tx, None);
+        let mut worker = RtAudioWorker::new(&Pattern::default(), f64::from(rate), rx, tel_tx, None);
         worker.recorder = Some(recorder);
         audio.send(AudioCommand::ReplaceProject(Arc::new(AudioProject::prepare(&project, 1))));
         audio.send(AudioCommand::SetPlaying { playing: true, request: 1 });
@@ -2749,7 +2749,7 @@ mod tests {
         let (tx, rx) = rtrb::RingBuffer::new(8);
         let (tel_tx, _tel_rx) = rtrb::RingBuffer::new(16);
         let mut audio = AudioControl::new(tx);
-        let mut worker = RtAudioWorker::new(Pattern::default(), 48_000.0, rx, tel_tx, None);
+        let mut worker = RtAudioWorker::new(&Pattern::default(), 48_000.0, rx, tel_tx, None);
         audio.send(AudioCommand::ReplaceProject(Arc::new(AudioProject::prepare(&project, 1))));
         audio.send(AudioCommand::SetEsq1(settings));
         let mut invalid = settings;
@@ -2829,7 +2829,7 @@ mod tests {
         let (tx, rx) = rtrb::RingBuffer::new(16);
         let (tel_tx, _tel_rx) = rtrb::RingBuffer::new(16);
         let mut audio = AudioControl::new(tx);
-        let mut worker = RtAudioWorker::new(Pattern::default(), 8_000.0, rx, tel_tx, None);
+        let mut worker = RtAudioWorker::new(&Pattern::default(), 8_000.0, rx, tel_tx, None);
         audio.send(AudioCommand::ReplaceProject(Arc::new(AudioProject::prepare(&project, 1))));
         audio.send(AudioCommand::SetPlaying { playing: true, request: 1 });
         worker.drain_commands();
@@ -3224,7 +3224,7 @@ mod tests {
             let (tx, rx) = rtrb::RingBuffer::new(16);
             let (tel_tx, _tel_rx) = rtrb::RingBuffer::new(32);
             let mut audio = AudioControl::new(tx);
-            let mut worker = RtAudioWorker::new(Pattern::default(), 48_000.0, rx, tel_tx, None);
+            let mut worker = RtAudioWorker::new(&Pattern::default(), 48_000.0, rx, tel_tx, None);
             let recording = Arc::new(shader_bus::Recorder::new(LaunchTarget::Chain, 0));
             audio.send(AudioCommand::ReplaceProject(Arc::new(
                 AudioProject::prepare(&song, 1),
@@ -3342,7 +3342,7 @@ mod tests {
         let (tx, rx) = rtrb::RingBuffer::new(8);
         let (tel_tx, _tel_rx) = rtrb::RingBuffer::new(8);
         let mut audio = AudioControl::new(tx);
-        let mut worker = RtAudioWorker::new(Pattern::default(), 48_000.0, rx, tel_tx, None);
+        let mut worker = RtAudioWorker::new(&Pattern::default(), 48_000.0, rx, tel_tx, None);
         audio.send(AudioCommand::SetShaderRoute(shader_bus::Route {
             lane: Some(0),
             feedback: false,
@@ -3609,7 +3609,7 @@ mod tests {
         let (tx, rx) = rtrb::RingBuffer::new(8);
         let (tel_tx, _tel_rx) = rtrb::RingBuffer::new(32);
         let mut audio = AudioControl::new(tx);
-        let mut worker = RtAudioWorker::new(Pattern::default(), 48_000.0, rx, tel_tx, None);
+        let mut worker = RtAudioWorker::new(&Pattern::default(), 48_000.0, rx, tel_tx, None);
         let mut pattern = Pattern {
             length: 2,
             rate: PlaybackRate::EightX,
@@ -3810,7 +3810,7 @@ mod tests {
         let (tx, rx) = rtrb::RingBuffer::new(8);
         let (tel_tx, _tel_rx) = rtrb::RingBuffer::new(32);
         let mut audio = AudioControl::new(tx);
-        let mut worker = RtAudioWorker::new(pattern, 48_000.0, rx, tel_tx, None);
+        let mut worker = RtAudioWorker::new(&pattern, 48_000.0, rx, tel_tx, None);
         audio.send(AudioCommand::ReplaceProject(Arc::new(AudioProject::prepare(&project, 1))));
         audio.send(AudioCommand::SetPlaying { playing: true, request: 1 });
         worker.drain_commands();
@@ -3871,7 +3871,7 @@ mod tests {
         let (tx, rx) = rtrb::RingBuffer::new(8);
         let (tel_tx, _tel_rx) = rtrb::RingBuffer::new(16);
         let mut audio = AudioControl::new(tx);
-        let mut worker = RtAudioWorker::new(Pattern::default(), 8_000.0, rx, tel_tx, Some(receiver));
+        let mut worker = RtAudioWorker::new(&Pattern::default(), 8_000.0, rx, tel_tx, Some(receiver));
         let mut channels = leviathan_dsp::DEFAULT_LANE_CHANNELS;
         channels[1].fx_send = 1.0;
         audio.send(AudioCommand::SetLaneChannels(channels));
@@ -3943,7 +3943,7 @@ mod tests {
         let (tx, rx) = rtrb::RingBuffer::new(8);
         let (tel_tx, mut tel_rx) = rtrb::RingBuffer::new(16);
         let mut audio = AudioControl::new(tx);
-        let mut worker = RtAudioWorker::new(Pattern::default(), 8_000.0, rx, tel_tx, None);
+        let mut worker = RtAudioWorker::new(&Pattern::default(), 8_000.0, rx, tel_tx, None);
 
         let first = Pattern {
             length: 1,
@@ -4035,7 +4035,7 @@ mod tests {
         let (tx, rx) = rtrb::RingBuffer::new(8);
         let (tel_tx, _tel_rx) = rtrb::RingBuffer::new(16);
         let mut audio = AudioControl::new(tx);
-        let mut worker = RtAudioWorker::new(Pattern::default(), 100.0, rx, tel_tx, None);
+        let mut worker = RtAudioWorker::new(&Pattern::default(), 100.0, rx, tel_tx, None);
 
         let oversized = Project {
             bpm: 120.0,
@@ -4094,7 +4094,7 @@ mod tests {
     fn master_peaks_survive_a_full_telemetry_ring() {
         let (_tx, rx) = rtrb::RingBuffer::new(1);
         let (tel_tx, mut tel_rx) = rtrb::RingBuffer::new(1);
-        let mut worker = RtAudioWorker::new(Pattern::default(), 48_000.0, rx, tel_tx, None);
+        let mut worker = RtAudioWorker::new(&Pattern::default(), 48_000.0, rx, tel_tx, None);
         assert!(worker.tel_tx.push(AudioTelemetry::default()).is_ok());
 
         let lock = leviathan_core::SoundLock {
@@ -4132,7 +4132,7 @@ mod tests {
     fn render_health_counts_complete_frames_and_survives_telemetry_backpressure() {
         let (_tx, rx) = rtrb::RingBuffer::new(1);
         let (tel_tx, mut tel_rx) = rtrb::RingBuffer::new(1);
-        let mut worker = RtAudioWorker::new(Pattern::default(), 48_000.0, rx, tel_tx, None);
+        let mut worker = RtAudioWorker::new(&Pattern::default(), 48_000.0, rx, tel_tx, None);
         assert!(worker.tel_tx.push(AudioTelemetry { generation: 90, ..Default::default() }).is_ok());
         // Three device channels and one incomplete frame distinguish observed
         // audio frames from both the sample count and the requested block size.
@@ -4169,7 +4169,7 @@ mod tests {
             let mut pattern = Pattern { length: 4, ..Pattern::default() };
             pattern.lanes[0][0] = NoteCell { active: true, midi: 48, velocity: 110, ..NoteCell::default() };
             pattern.lanes[1][1] = NoteCell { active: true, midi: 55, velocity: 96, ..NoteCell::default() };
-            let worker = RtAudioWorker::new(pattern, 48_000.0, rx, tel_tx, None);
+            let worker = RtAudioWorker::new(&pattern, 48_000.0, rx, tel_tx, None);
             assert!(tx.push(AudioCommand::SetBpm(240.0)).is_ok());
             assert!(tx.push(AudioCommand::SetPlaying { playing: true, request: 17 }).is_ok());
             assert!(tx.push(AudioCommand::SetShaderRoute(shader_bus::Route {
@@ -4239,7 +4239,7 @@ mod tests {
         let (tx, rx) = rtrb::RingBuffer::new(8);
         let (tel_tx, mut tel_rx) = rtrb::RingBuffer::new(16);
         let mut audio = AudioControl::new(tx);
-        let mut worker = RtAudioWorker::new(Pattern::default(), 100.0, rx, tel_tx, None);
+        let mut worker = RtAudioWorker::new(&Pattern::default(), 100.0, rx, tel_tx, None);
 
         audio.send(AudioCommand::SetAutomation {
             pattern: 0,
@@ -4273,7 +4273,7 @@ mod tests {
         let (mut tx, rx) = rtrb::RingBuffer::new(8);
         let (tel_tx, mut telemetry) = rtrb::RingBuffer::new(128);
         let lane = 2;
-        let mut worker = RtAudioWorker::new(Pattern::default(), 48_000.0, rx, tel_tx, None);
+        let mut worker = RtAudioWorker::new(&Pattern::default(), 48_000.0, rx, tel_tx, None);
         let mut output = [0.0f32; 512];
         worker.render_output(&mut output, 2, false, |v| v, 0.0);
         assert!(output.iter().all(|&v| v == 0.0));
@@ -4315,7 +4315,7 @@ mod tests {
             midi: 48,
             ..NoteCell::default()
         };
-        let mut worker = RtAudioWorker::new(pattern, 48_000.0, rx, tel_tx, Some(receiver));
+        let mut worker = RtAudioWorker::new(&pattern, 48_000.0, rx, tel_tx, Some(receiver));
         assert!(tx
             .push(AudioCommand::SetMidiTarget(MidiTarget {
                 pattern: 0,
@@ -4358,7 +4358,7 @@ mod tests {
         let (tx, rx) = rtrb::RingBuffer::new(8);
         let (tel_tx, _tel_rx) = rtrb::RingBuffer::new(16);
         let mut audio = AudioControl::new(tx);
-        let mut worker = RtAudioWorker::new(Pattern::default(), 8_000.0, rx, tel_tx, Some(receiver));
+        let mut worker = RtAudioWorker::new(&Pattern::default(), 8_000.0, rx, tel_tx, Some(receiver));
         let lane = 5;
         audio.send(AudioCommand::SetLanePatch {
             lane,
@@ -4419,7 +4419,7 @@ mod tests {
         let (tx, rx) = rtrb::RingBuffer::new(8);
         let (tel_tx, _tel_rx) = rtrb::RingBuffer::new(16);
         let mut audio = AudioControl::new(tx);
-        let mut worker = RtAudioWorker::new(Pattern::default(), 8_000.0, rx, tel_tx, Some(receiver));
+        let mut worker = RtAudioWorker::new(&Pattern::default(), 8_000.0, rx, tel_tx, Some(receiver));
         let key = MidiKey {
             channel: 0,
             note: 72,
@@ -4488,7 +4488,7 @@ mod tests {
         let (_tx, rx) = rtrb::RingBuffer::new(8);
         let (tel_tx, _tel_rx) = rtrb::RingBuffer::new(16);
         let mut worker =
-            RtAudioWorker::new(Pattern::default(), 48_000.0, rx, tel_tx, Some(receiver));
+            RtAudioWorker::new(&Pattern::default(), 48_000.0, rx, tel_tx, Some(receiver));
         let key = MidiKey {
             channel: 0,
             note: 60,
@@ -4512,7 +4512,7 @@ mod tests {
         let (mut tx, rx) = rtrb::RingBuffer::new(8);
         let (tel_tx, mut tel_rx) = rtrb::RingBuffer::new(16);
         let mut worker =
-            RtAudioWorker::new(Pattern::default(), 48_000.0, rx, tel_tx, Some(receiver));
+            RtAudioWorker::new(&Pattern::default(), 48_000.0, rx, tel_tx, Some(receiver));
         assert!(tx
             .push(AudioCommand::SetPlaying {
                 playing: true,
@@ -4557,7 +4557,7 @@ mod tests {
         let (tel_tx, mut tel_rx) = rtrb::RingBuffer::new(8);
         let (mut port, recorder) = Recorder::channel();
         let mut audio = AudioControl::new(tx);
-        let mut worker = RtAudioWorker::new(Pattern::default(), 48_000.0, rx, tel_tx, None);
+        let mut worker = RtAudioWorker::new(&Pattern::default(), 48_000.0, rx, tel_tx, None);
         worker.recorder = Some(recorder);
         assert!(port.request(0, leviathan_dsp::CaptureTap::Bend, 4, CaptureTiming::new(48_000, EngineConfig::default().bpm)));
         audio.send(AudioCommand::ArmCapture);
@@ -4769,7 +4769,7 @@ mod tests {
         let (midi, events) = MidiControls::new();
         let (_tx, rx) = rtrb::RingBuffer::new(8);
         let (tel_tx, _tel_rx) = rtrb::RingBuffer::new(4);
-        (RtAudioWorker::new(Pattern::default(), 48_000.0, rx, tel_tx, Some(events)), midi)
+        (RtAudioWorker::new(&Pattern::default(), 48_000.0, rx, tel_tx, Some(events)), midi)
     }
 
     #[test]
@@ -4974,7 +4974,7 @@ mod tests {
             let (tel_tx, _tel_rx) = rtrb::RingBuffer::new(8);
             let (mut port, recorder) = Recorder::channel();
             let mut audio = AudioControl::new(tx);
-            let mut worker = RtAudioWorker::new(Pattern::default(), 48_000.0, rx, tel_tx, None);
+            let mut worker = RtAudioWorker::new(&Pattern::default(), 48_000.0, rx, tel_tx, None);
             worker.recorder = Some(recorder);
             audio.send(AudioCommand::SetBpm(120.0));
             audio.send(AudioCommand::SetOpticalReader(OpticalParams {
@@ -5042,7 +5042,7 @@ mod tests {
             lane.target = ControlTarget::Optical { parameter };
             lane.cells[0] = ControlCell { op: ControlOp::Set, value, ..Default::default() };
         }
-        let mut worker = RtAudioWorker::new(pattern, 48_000.0, rx, tel_tx, None);
+        let mut worker = RtAudioWorker::new(&pattern, 48_000.0, rx, tel_tx, None);
         let base = OpticalParams { enabled: true, ..Default::default() };
         audio.send(AudioCommand::SetOpticalReader(base));
         audio.send(AudioCommand::PlayFromRow { pattern: 0, row: 0, request: 1 });
@@ -5078,7 +5078,7 @@ mod tests {
         let (cmd_tx, cmd_rx) = rtrb::RingBuffer::new(32);
         let (tel_tx, _tel_rx) = rtrb::RingBuffer::new(16);
         let mut control = AudioControl::new(cmd_tx);
-        let mut worker = RtAudioWorker::new(Pattern::default(), 48_000.0, cmd_rx, tel_tx, None);
+        let mut worker = RtAudioWorker::new(&Pattern::default(), 48_000.0, cmd_rx, tel_tx, None);
 
         control.send(AudioCommand::SetOpticalReader(OpticalParams {
             enabled: true,
@@ -5133,7 +5133,7 @@ mod tests {
         let (tel_tx, mut tel_rx) = rtrb::RingBuffer::new(32);
         let mut control = AudioControl::new(cmd_tx);
         let (mut midi, midi_rx) = MidiControls::new();
-        let mut worker = RtAudioWorker::new(Pattern::default(), 48_000.0, cmd_rx, tel_tx, Some(midi_rx));
+        let mut worker = RtAudioWorker::new(&Pattern::default(), 48_000.0, cmd_rx, tel_tx, Some(midi_rx));
         let mut bank = MorphBank { active_a: 0, active_b: 1, ..Default::default() };
         bank.snapshots[1].entries[0] = MorphEntry {
             target: ControlTarget::Mixer { lane: 0, parameter: leviathan_dsp::control::MIXER_LEVEL },
@@ -5211,7 +5211,7 @@ mod tests {
         let (tx, rx) = rtrb::RingBuffer::new(8);
         let (tel_tx, _tel_rx) = rtrb::RingBuffer::new(16);
         let mut audio = AudioControl::new(tx);
-        let mut worker = RtAudioWorker::new(Pattern::default(), 48_000.0, rx, tel_tx, None);
+        let mut worker = RtAudioWorker::new(&Pattern::default(), 48_000.0, rx, tel_tx, None);
         audio.send(AudioCommand::ReplaceProject(Arc::new(AudioProject::prepare(&project, 1))));
         worker.drain_commands();
         assert!(worker.compiled_morph.affects(ControlTarget::Patch { node: 1, parameter: 0 }));
@@ -5285,7 +5285,7 @@ mod tests {
         let mut control = AudioControl::new(cmd_tx);
         let mut pat = Pattern::default();
         pat.lanes[0][0] = NoteCell { active: true, midi: 48, velocity: 120, ..Default::default() };
-        let mut worker = RtAudioWorker::new(pat, 48_000.0, cmd_rx, tel_tx, None);
+        let mut worker = RtAudioWorker::new(&pat, 48_000.0, cmd_rx, tel_tx, None);
 
         // Default off: analysis stays zero even when playing audio.
         control.send(AudioCommand::PlayFromRow { pattern: 0, row: 0, request: 1 });

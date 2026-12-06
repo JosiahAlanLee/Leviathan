@@ -447,7 +447,7 @@ mod tests {
                     ];
                     graph.cable_count = cables.len() as u8;
                     graph.cables[..cables.len()].copy_from_slice(&cables);
-                    patch.set_graph(graph).unwrap();
+                    patch.set_graph(&graph).unwrap();
                     let mut cv = CvFrame::default();
                     cv.gate_v[0] = 10.0;
                     cv.gate_v[1] = 10.0;

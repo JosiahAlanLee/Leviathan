@@ -1,5 +1,7 @@
 #![cfg_attr(not(any(feature = "std", test)), no_std)]
 
+#[macro_use]
+mod init;
 mod bbus;
 pub mod audio_analysis;
 pub mod eq;
@@ -1583,16 +1585,26 @@ impl SynthRack {
     }
 
     pub fn new(sample_rate: f32) -> Self {
+        let mut rack = core::mem::MaybeUninit::uninit();
+        Self::init(&mut rack, sample_rate);
+        // SAFETY: init has initialized the entire rack.
+        unsafe { rack.assume_init() }
+    }
+
+    /// Build the rack in caller-owned storage, which may be on the heap.
+    pub fn init(slot: &mut core::mem::MaybeUninit<Self>, sample_rate: f32) -> &mut Self {
         let sample_rate = sample_rate.max(8_000.0);
-        Self {
-            sample_rate,
-            voices: Self::fresh_voices(ALL_LANES_AUDIBLE, DEFAULT_LANE_CHANNELS),
+        init_fields!(slot, Self {
+            sample_rate: sample_rate,
+            voices => |slot| init::array(slot, |lane| {
+                Self::fresh_voice(lane, ALL_LANES_AUDIBLE, DEFAULT_LANE_CHANNELS[lane])
+            }),
             droid_parts: Default::default(),
             audible_mask: ALL_LANES_AUDIBLE,
             channels: DEFAULT_LANE_CHANNELS,
             lane_slew: 1.0 / (1.0 + sample_rate * 0.004),
-            master: MasterBus::new(sample_rate),
-            sample_bank: SampleBank::new(),
+            master => |slot| MasterBus::init(slot, sample_rate),
+            sample_bank => SampleBank::init,
             counter: ByteBusCounter::default(),
             lane_patches: DEFAULT_LANE_PATCHES,
             voice_calibration: false,
@@ -1626,7 +1638,7 @@ impl SynthRack {
             lane_drive: Default::default(),
             mix_taps: None,
             insert_fx: Default::default(),
-        }
+        })
     }
     pub fn lane_patches(&self) -> &[LanePatch; NUM_LANES] {
         &self.lane_patches
@@ -1669,38 +1681,37 @@ impl SynthRack {
         &self.lane_inserts
     }
 
-    fn fresh_voices(
-        audible_mask: u8,
-        channels: [LaneChannel; NUM_LANES],
-    ) -> [VoiceState; NUM_LANES] {
-        let mut voices = core::array::from_fn(|_| VoiceState::default());
-        for (i, v) in voices.iter_mut().enumerate() {
-            v.rng ^= (i as u32 + 1).wrapping_mul(0x85eb_ca6b);
-            v.output_gain = lane_target(audible_mask, i);
-            v.channel = channels[i];
-        }
-        voices
+    fn fresh_voice(lane: usize, audible_mask: u8, channel: LaneChannel) -> VoiceState {
+        let mut voice = VoiceState::default();
+        voice.rng ^= (lane as u32 + 1).wrapping_mul(0x85eb_ca6b);
+        voice.output_gain = lane_target(audible_mask, lane);
+        voice.channel = channel;
+        voice
     }
 
     pub fn reset_voices(&mut self) {
         self.lane_eq = Default::default();
         self.lane_drive = Default::default();
-        let configs = self.voices.each_ref().map(|v| (v.cz_chip_voice.tone(),v.cz_chip_voice.opm_patch(),v.jungle,v.opz_patch,v.perc_mode));
-        let esq1_configs = self.voices.each_ref().map(|v| (v.esq1_patch, v.esq1_macro_depth, v.esq1_performance));
-        self.voices = Self::fresh_voices(self.audible_mask, self.channels);
         self.droid_parts = Default::default();
-        for (voice,(tone,opm,jungle,opz,perc_mode)) in self.voices.iter_mut().zip(configs) {
+        for (lane, voice) in self.voices.iter_mut().enumerate() {
+            let tone = voice.cz_chip_voice.tone();
+            let opm = voice.cz_chip_voice.opm_patch();
+            let jungle = voice.jungle;
+            let opz = voice.opz_patch;
+            let perc_mode = voice.perc_mode;
+            let esq1_patch = voice.esq1_patch;
+            let esq1_macro_depth = voice.esq1_macro_depth;
+            let esq1_performance = voice.esq1_performance;
+            *voice = Self::fresh_voice(lane, self.audible_mask, self.channels[lane]);
+            voice.cz_chip_voice.set_tone(tone);
+            voice.cz_chip_voice.set_opm_patch(opm);
             voice.jungle = jungle;
             voice.opz_patch = opz;
             voice.perc_mode = perc_mode;
             voice.perc.reset_for_mode(perc_mode);
-            voice.cz_chip_voice.set_tone(tone);
-            voice.cz_chip_voice.set_opm_patch(opm);
-        }
-        for (voice, (patch, depth, performance)) in self.voices.iter_mut().zip(esq1_configs) {
-            voice.esq1_patch = patch;
-            voice.esq1_macro_depth = depth;
-            voice.esq1_performance = performance;
+            voice.esq1_patch = esq1_patch;
+            voice.esq1_macro_depth = esq1_macro_depth;
+            voice.esq1_performance = esq1_performance;
         }
         self.apply_lane_flags();
         self.counter = ByteBusCounter::default();

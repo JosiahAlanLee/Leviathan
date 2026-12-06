@@ -248,7 +248,7 @@ impl OfflineProbes {
         let keys = tap_keys(&names);
         let analyzers = || {
             keys.iter()
-                .map(|_| Box::new(StereoProbe::new(rate)))
+                .map(|_| crate::init_box(|slot| StereoProbe::init(slot, rate)))
                 .collect()
         };
         let mut json = AtomicJson::new(&request.path)?;

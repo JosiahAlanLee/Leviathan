@@ -162,16 +162,31 @@ impl ExtendedMemory for SampleBank {
 
 impl SampleBank {
     pub fn new() -> Self {
-        let mut bank = Self {
-            waves: [[0i16; MAX_WAVE_LEN]; NUM_BANKS],
+        let mut bank = core::mem::MaybeUninit::uninit();
+        Self::init(&mut bank);
+        // SAFETY: init has initialized the entire bank.
+        unsafe { bank.assume_init() }
+    }
+
+    /// Build the ROM bank in caller-owned storage.
+    pub fn init(slot: &mut core::mem::MaybeUninit<Self>) -> &mut Self {
+        let bank = init_fields!(slot, Self {
+            waves => |slot| crate::init::copy(slot, &[[0i16; MAX_WAVE_LEN]; NUM_BANKS]),
             lengths: [ROM_WAVE_LEN; NUM_BANKS],
             c4_rates: [C4_HZ * 128.0; NUM_BANKS],
             regions: [SampleRegion::default(); NUM_BANKS],
-        };
+        });
         for b in 0..NUM_BANKS {
             bank.reset_rom_bank(b);
         }
         bank
+    }
+
+    pub fn copy_from(&mut self, source: &Self) {
+        self.waves.copy_from_slice(&source.waves);
+        self.lengths = source.lengths;
+        self.c4_rates = source.c4_rates;
+        self.regions = source.regions;
     }
 
     pub fn reset_rom_bank(&mut self, bank_idx: usize) {

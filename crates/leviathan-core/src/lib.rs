@@ -264,18 +264,34 @@ pub struct Pattern {
 
 impl Default for Pattern {
     fn default() -> Self {
-        Self {
-            length: ROWS_PER_PATTERN,
-            rate: PlaybackRate::OneX,
-            swing: straight_swing(),
-            lanes: [[NoteCell::default(); ROWS_PER_PATTERN]; NUM_LANES],
-            automation: [AutomationRow::default(); ROWS_PER_PATTERN],
-            controls: control::ControlProgram::default(),
-        }
+        let mut pattern = core::mem::MaybeUninit::uninit();
+        Self::init(&mut pattern);
+        // SAFETY: init has initialized the entire pattern.
+        unsafe { pattern.assume_init() }
     }
 }
 
 impl Pattern {
+    /// Initialize a default score directly in its bank slot.
+    pub fn init(slot: &mut core::mem::MaybeUninit<Self>) -> &mut Self {
+        let _: fn(Self) = |Self { length: _, rate: _, swing: _, lanes: _, automation: _, controls: _ }| {};
+        let pattern = slot.as_mut_ptr();
+        // SAFETY: pattern points to aligned, writable storage. The exhaustive
+        // field list above covers the fields written here before assuming init.
+        unsafe {
+            (&raw mut (*pattern).length).write(ROWS_PER_PATTERN);
+            (&raw mut (*pattern).rate).write(PlaybackRate::OneX);
+            (&raw mut (*pattern).swing).write(straight_swing());
+            let lanes = (&raw mut (*pattern).lanes).cast::<[NoteCell; ROWS_PER_PATTERN]>();
+            for lane in 0..NUM_LANES {
+                lanes.add(lane).write([NoteCell::default(); ROWS_PER_PATTERN]);
+            }
+            (&raw mut (*pattern).automation).write([AutomationRow::default(); ROWS_PER_PATTERN]);
+            (&raw mut (*pattern).controls).write(control::ControlProgram::default());
+            slot.assume_init_mut()
+        }
+    }
+
     pub fn duration_beats(&self) -> f64 {
         self.timing().duration_beats()
     }

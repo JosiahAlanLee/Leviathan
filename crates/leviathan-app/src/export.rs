@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 
 use leviathan_core::{EngineConfig, LaunchTarget, SongPlayer, NUM_LANES};
-use leviathan_dsp::{echo, CaptureSamples, LanePatch, StereoDelay, SynthRack};
+use leviathan_dsp::{echo, CaptureSamples, LanePatch, StereoDelay};
 
 use crate::project::Project;
 use crate::probes::{NodeFrames, OfflineProbes, ProbePosition, ProbeRequest};
@@ -258,7 +258,7 @@ pub(crate) fn render_with_probes(
         return Err(invalid(LIVE_OPTICAL_EXPORT_MESSAGE));
     }
     let plan = RenderPlan::new(&project, settings)?;
-    thread::Builder::new().name("leviathan-probe-export".into()).stack_size(8 * 1024 * 1024)
+    thread::Builder::new().name("leviathan-probe-export".into())
         .spawn(move || {
             let progress = AtomicU32::new(0);
             if let Some(destination) = wav {
@@ -290,8 +290,8 @@ fn render_observed(
     player.evaluator.fill_active = fill;
     player.evaluator.playing = true;
 
-    let mut rack = SynthRack::new(plan.settings.sample_rate as f32);
-    rack.sample_bank = project.sample_bank();
+    let mut rack = crate::boxed_rack(plan.settings.sample_rate as f32);
+    project.load_sample_bank(&mut rack.sample_bank);
     rack.set_lane_audible_mask(project.lane_mix.audible_mask());
     rack.set_lane_channels(project.lane_mix.dsp_channels());
     rack.set_lane_patches(project.lane_patches);
@@ -327,7 +327,7 @@ fn render_observed(
     rack.enable_mix_taps(probes.is_some() || plan.settings.stems);
     let patch_host = if graph.is_empty() { None } else {
         let host = crate::patch_host::PatchHostBox::new(plan.settings.sample_rate as f32);
-        host.set_graph(graph).map_err(|error| io::Error::new(io::ErrorKind::InvalidInput,
+        host.set_graph(&graph).map_err(|error| io::Error::new(io::ErrorKind::InvalidInput,
             format!("Modular graph not runnable: {}", crate::patch_studio_ui::describe_runtime_error(&graph, &error))))?;
         Some(host)
     };
@@ -360,17 +360,13 @@ fn render_observed(
     };
     let mut stems = [[0.0; 2]; NUM_LANES];
     let mut stem_delays: Option<Box<[StereoDelay; NUM_LANES]>> = plan.settings.stems.then(|| {
-        std::iter::repeat_with(|| {
-            let mut delay = StereoDelay::new(plan.settings.sample_rate as f32);
-            delay.set_mode(project.delay_mode);
-            delay
-        })
-            .take(NUM_LANES)
-            .collect::<Vec<_>>()
-            .into_boxed_slice()
-            .try_into()
-            .ok()
-            .unwrap()
+        let mut delays = Box::<[StereoDelay]>::new_uninit_slice(NUM_LANES);
+        for slot in &mut delays {
+            StereoDelay::init(slot, plan.settings.sample_rate as f32).set_mode(project.delay_mode);
+        }
+        // SAFETY: every delay in the allocation was initialized.
+        let delays = unsafe { delays.assume_init() };
+        delays.try_into().ok().unwrap()
     });
     use leviathan_core::morph_compiled::{CompiledMorph, MorphInput, MorphLookup};
     let morph_bank = Box::new(CompiledMorph::new(&project.instruments.performance_morph.to_bank()));
