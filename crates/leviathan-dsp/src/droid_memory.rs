@@ -366,6 +366,177 @@ impl GranularVoice {
 mod tests {
     use super::*;
 
+    #[test]
+    fn capacity_for_rate_clamps_and_handles_nonfinite() {
+        assert_eq!(capacity_for_rate(0.0), 16_000);
+        assert_eq!(capacity_for_rate(1_000.0), 16_000);
+        assert_eq!(capacity_for_rate(48_000.0), 96_000);
+        assert_eq!(capacity_for_rate(1_000_000.0), 384_000);
+        assert_eq!(capacity_for_rate(f32::NAN), 96_000);
+        assert_eq!(capacity_for_rate(f32::INFINITY), 96_000);
+        assert_eq!(capacity_for_rate(-5.0), 16_000);
+    }
+
+    #[test]
+    fn capture_counts_and_rolls_end_without_overwriting_full_bank() {
+        let mut state = AudioMemory::new(4);
+        let mut storage = [0.0f32; 4];
+        for i in 0..6 {
+            state.capture(
+                &mut storage,
+                (i as f32) * 0.1,
+                CaptureMode::Replace,
+                0.0,
+                0.01,
+            );
+        }
+        assert_eq!(state.count(), 4);
+        assert_eq!(state.end(), 6);
+        assert_eq!(state.begin(), 2);
+        let view = state.view(&storage);
+        assert_eq!(view.count(), 4);
+        assert_eq!(view.begin(), 2);
+        assert_eq!(view.end(), 6);
+    }
+
+    #[test]
+    fn view_read_interpolates_and_rejects_out_of_range() {
+        let mut state = AudioMemory::new(4);
+        let mut storage = [0.0f32; 4];
+        for _ in 0..4 {
+            state.capture(&mut storage, 1.0, CaptureMode::Replace, 0.0, 0.0);
+        }
+        let view = state.view(&storage);
+        let expected = tanh(2.0);
+        let mid = view.read(1.5);
+        assert!((mid - expected).abs() < 1e-6, "mid {mid}");
+        assert_eq!(view.read(4.0), 0.0);
+        assert_eq!(view.read(-1.0), 0.0);
+        assert_eq!(view.read(f64::NAN), 0.0);
+        assert_eq!(view.read(f64::INFINITY), 0.0);
+    }
+
+    #[test]
+    fn off_mode_capture_is_a_no_op() {
+        let mut state = AudioMemory::new(4);
+        let mut storage = [0.0f32; 4];
+        state.capture(&mut storage, 1.0, CaptureMode::Off, 0.0, 0.01);
+        assert_eq!(state.count(), 0);
+        assert_eq!(state.end(), 0);
+        assert_eq!(storage, [0.0f32; 4]);
+    }
+
+    #[test]
+    fn nonfinite_input_stores_finite_value() {
+        let mut state = AudioMemory::new(4);
+        let mut storage = [0.0f32; 4];
+        state.capture(&mut storage, f32::NAN, CaptureMode::Replace, 0.0, 0.01);
+        state.capture(&mut storage, f32::INFINITY, CaptureMode::Replace, 0.0, 0.01);
+        assert!(storage[0].is_finite());
+        assert!(storage[1].is_finite());
+        assert_eq!(state.count(), 2);
+    }
+
+    #[test]
+    fn clear_resets_count_and_bumps_generation() {
+        let mut state = AudioMemory::new(4);
+        let mut storage = [0.0f32; 4];
+        for _ in 0..2 {
+            state.capture(&mut storage, 0.5, CaptureMode::Replace, 0.0, 0.01);
+        }
+        let before = state.version();
+        state.clear();
+        assert_eq!(state.count(), 0);
+        assert_eq!(state.begin(), state.end());
+        assert_ne!(state.version(), before);
+        let view = state.view(&storage);
+        assert_eq!(view.count(), 0);
+        assert_eq!(view.read(0.0), 0.0);
+    }
+
+    #[test]
+    fn view_with_too_small_storage_is_empty() {
+        let mut state = AudioMemory::new(4);
+        let mut storage = [0.0f32; 4];
+        state.capture(&mut storage, 0.5, CaptureMode::Replace, 0.0, 0.0);
+        let small = [0.0f32; 2];
+        let view = state.view(&small);
+        assert_eq!(view.count(), 0);
+        assert_eq!(view.read(0.0), 0.0);
+    }
+
+    #[test]
+    fn overdub_capture_keeps_storage_bounded_and_finite() {
+        let mut state = AudioMemory::new(8);
+        let mut storage = [0.0f32; 8];
+        for i in 0..64 {
+            state.capture(
+                &mut storage,
+                (i as f32 - 32.0) * 0.05,
+                CaptureMode::Overdub,
+                0.85,
+                0.1,
+            );
+        }
+        assert_eq!(state.count(), 8);
+        for &v in storage.iter() {
+            assert!(v.is_finite());
+            assert!((-1.0..=1.0).contains(&v));
+        }
+    }
+
+    #[test]
+    fn location_rejects_bad_span_and_stays_in_history() {
+        let mut state = AudioMemory::new(8);
+        let mut storage = [0.0f32; 8];
+        for _ in 0..8 {
+            state.capture(&mut storage, 0.25, CaptureMode::Replace, 0.0, 0.0);
+        }
+        let view = state.view(&storage);
+        assert_eq!(view.location(0.5, 100.0, false), -1.0);
+        assert_eq!(view.location(0.5, f64::NAN, false), -1.0);
+        assert_eq!(view.location(0.5, -1.0, false), -1.0);
+        let pos = view.location(0.5, 4.0, false);
+        assert!(pos >= view.begin() as f64 && pos <= (view.end() - 1) as f64);
+        let pos_rev = view.location(0.5, 4.0, true);
+        assert!(pos_rev >= view.begin() as f64 && pos_rev <= (view.end() - 1) as f64);
+    }
+
+    #[test]
+    fn granular_voice_silences_history_under_threshold() {
+        let mut voice = GranularVoice::default();
+        let mut state = AudioMemory::new(4);
+        let mut storage = [0.0f32; 4];
+        for _ in 0..4 {
+            state.capture(&mut storage, 0.5, CaptureMode::Replace, 0.0, 0.0);
+        }
+        let view = state.view(&storage);
+        assert_eq!(voice.sample(view, 0, 48_000.0, 1.0, [0.0; 4], false), 0.0);
+    }
+
+    #[test]
+    fn same_sequence_is_deterministic() {
+        fn run() -> ([f32; 16], u32) {
+            let mut state = AudioMemory::new(16);
+            let mut storage = [0.0f32; 16];
+            for i in 0..16 {
+                state.capture(
+                    &mut storage,
+                    (i as f32 - 8.0) * 0.1,
+                    CaptureMode::Overdub,
+                    0.5,
+                    0.1,
+                );
+            }
+            let version = state.version();
+            (storage, version)
+        }
+        let (a, av) = run();
+        let (b, bv) = run();
+        assert_eq!(a, b);
+        assert_eq!(av, bv);
+    }
+
     struct Reader {
         bytes: &'static [u8],
         cursor: usize,
