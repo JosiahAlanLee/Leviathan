@@ -4,14 +4,15 @@ use std::time::Instant;
 
 use eframe::egui;
 use leviathan_core::{
-    CvFrame, SoundLane, SoundLinkPacket, NUM_LANES, SOUND_LINK_MAGIC, SOUND_LINK_VERSION,
+    CvFrame, SoundLane, SoundLinkPacket, LEGACY_NUM_LANES, LEGACY_SOUND_LINK_BYTES, NUM_LANES,
+    SOUND_LINK_MAGIC, SOUND_LINK_VERSION,
     SOUND_PARAMS,
 };
 
 const PACKET_BYTES: usize = core::mem::size_of::<SoundLinkPacket>();
 const DEFAULT_PORT: u16 = 9477;
 
-const _: () = assert!(PACKET_BYTES == 336);
+const _: () = assert!(PACKET_BYTES == 432);
 
 fn build_packet(cv: &CvFrame, playing: bool, sequence: u64, timestamp_ns: u64) -> SoundLinkPacket {
     let mut lanes = [SoundLane::default(); NUM_LANES];
@@ -62,79 +63,30 @@ fn encode_packet(pkt: &SoundLinkPacket) -> [u8; PACKET_BYTES] {
     buf
 }
 
-#[cfg(test)]
-fn decode_packet(buf: &[u8]) -> Result<SoundLinkPacket, &'static str> {
-    if buf.len() != PACKET_BYTES {
-        return Err("Invalid SoundLinkPacket byte length");
-    }
-    let magic = u64::from_le_bytes(buf[0..8].try_into().unwrap());
-    if magic != SOUND_LINK_MAGIC {
-        return Err("Invalid SoundLinkPacket magic header");
-    }
-    let version = u32::from_le_bytes(buf[8..12].try_into().unwrap());
-    if version != SOUND_LINK_VERSION {
-        return Err("Unsupported SoundLinkPacket version");
-    }
-    let bytes = u32::from_le_bytes(buf[12..16].try_into().unwrap());
-    if bytes != PACKET_BYTES as u32 {
-        return Err("Invalid SoundLinkPacket size header");
-    }
-    let sequence = u64::from_le_bytes(buf[16..24].try_into().unwrap());
-    let timestamp_ns = u64::from_le_bytes(buf[24..32].try_into().unwrap());
-    let playing = buf[32];
-    if playing > 1 {
-        return Err("Invalid SoundLinkPacket playing flag");
-    }
-    let mut pad = [0u8; 7];
-    pad.copy_from_slice(&buf[33..40]);
-    if pad != [0u8; 7] {
-        return Err("Non-zero SoundLinkPacket header padding");
-    }
-    let beat = f64::from_le_bytes(buf[40..48].try_into().unwrap());
-
-    let mut lanes = [SoundLane::default(); NUM_LANES];
-    for (idx, lane) in lanes.iter_mut().enumerate() {
-        let base = 48 + idx * 48;
-        let machine = i16::from_le_bytes(buf[base..base + 2].try_into().unwrap());
-        let mask = u16::from_le_bytes(buf[base + 2..base + 4].try_into().unwrap());
-        let mut values = [0.0f32; SOUND_PARAMS];
-        for (slot, val) in values.iter_mut().enumerate() {
-            let off = base + 4 + slot * 4;
-            *val = f32::from_le_bytes(buf[off..off + 4].try_into().unwrap());
-        }
-        let gate = f32::from_le_bytes(buf[base + 36..base + 40].try_into().unwrap());
-        let velocity = f32::from_le_bytes(buf[base + 40..base + 44].try_into().unwrap());
-        let pitch = f32::from_le_bytes(buf[base + 44..base + 48].try_into().unwrap());
-        *lane = SoundLane {
-            sound: leviathan_core::SoundLock {
-                machine,
-                mask,
-                values,
-            },
-            gate,
-            velocity,
-            pitch,
-        };
-    }
-
-    Ok(SoundLinkPacket {
-        magic,
-        version,
-        bytes,
-        sequence,
-        timestamp_ns,
-        playing,
-        pad,
-        beat,
-        lanes,
-    })
+fn encode_legacy_v2(mut packet: SoundLinkPacket) -> [u8; LEGACY_SOUND_LINK_BYTES] {
+    packet.version = 2;
+    packet.bytes = LEGACY_SOUND_LINK_BYTES as u32;
+    encode_packet(&packet)[..LEGACY_SOUND_LINK_BYTES].try_into().unwrap()
 }
 
 #[derive(Clone,Copy,Debug,Default,PartialEq,Eq)]
 enum WireMode {
     #[default]
+    NativeV3,
     LegacyV2,
     SnapshotV1,
+}
+
+impl WireMode {
+    const ALL: [Self; 3] = [Self::NativeV3, Self::LegacyV2, Self::SnapshotV1];
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::NativeV3 => "Native UDP v3 (8 lanes)",
+            Self::LegacyV2 => "Legacy UDP v2 (6 lanes)",
+            Self::SnapshotV1 => "GORGLNK2 v1 (6 lanes)",
+        }
+    }
 }
 
 // Gorgon spec/soundlink-udp-v1.md. The app constructs both its live and
@@ -142,12 +94,12 @@ enum WireMode {
 // Explicit arguments allow callers with alternate CV origins to convert
 // correctly rather than infer units from sample magnitude.
 fn encode_snapshot_v1(cv:&CvFrame,playing:bool,sequence:u64,timestamp_ns:u64,
-    pitch_zero:i32,v_high:f32)->Result<[u8;PACKET_BYTES], &'static str>{
+    pitch_zero:i32,v_high:f32)->Result<[u8; LEGACY_SOUND_LINK_BYTES], &'static str>{
     if !cv.beat.is_finite()||cv.beat<0.0||!(v_high==5.0||v_high==10.0){
         return Err("invalid snapshot transport or CV scale");
     }
     let mut pkt=build_packet(cv,playing,sequence,timestamp_ns);
-    for lane in &mut pkt.lanes {
+    for lane in &mut pkt.lanes[..LEGACY_NUM_LANES] {
         if !(-1..=191).contains(&lane.sound.machine)||lane.sound.mask>255 {
             return Err("invalid snapshot machine or mask");
         }
@@ -167,7 +119,7 @@ fn encode_snapshot_v1(cv:&CvFrame,playing:bool,sequence:u64,timestamp_ns:u64,
         if pitch_zero!=60 {lane.pitch+=(f64::from(pitch_zero)-60.0) as f32/12.0;}
         if !lane.pitch.is_finite(){return Err("invalid converted pitch");}
     }
-    let mut wire=encode_packet(&pkt);
+    let mut wire = encode_legacy_v2(pkt);
     wire[..8].copy_from_slice(b"GORGLNK2");
     wire[8..12].copy_from_slice(&1u32.to_le_bytes());
     Ok(wire)
@@ -188,7 +140,7 @@ impl Default for SoundLinkBridge {
     fn default() -> Self {
         Self {
             enabled: false,
-            mode: WireMode::LegacyV2,
+            mode: WireMode::default(),
             port: DEFAULT_PORT,
             socket: None,
             sequence: 0,
@@ -233,24 +185,39 @@ impl SoundLinkBridge {
         };
         self.sequence = self.sequence.wrapping_add(1);
         let timestamp_ns = self.start_instant.elapsed().as_nanos() as u64;
-        let wire=match self.mode{
-            WireMode::LegacyV2=>encode_packet(&build_packet(cv,playing,self.sequence,timestamp_ns)),
-            WireMode::SnapshotV1=>{
-                let config=leviathan_core::EngineConfig::default();
-                match encode_snapshot_v1(cv,playing,self.sequence,timestamp_ns,config.pitch_zero,config.v_high){
-                    Ok(wire)=>wire,
-                    Err(err)=>{self.last_error=Some(err.into());return;}
-                }
+        let native;
+        let legacy;
+        let wire: &[u8] = match self.mode {
+            WireMode::NativeV3 => {
+                native = encode_packet(&build_packet(cv, playing, self.sequence, timestamp_ns));
+                &native
+            }
+            WireMode::LegacyV2 => {
+                legacy = encode_legacy_v2(build_packet(cv, playing, self.sequence, timestamp_ns));
+                &legacy
+            }
+            WireMode::SnapshotV1 => {
+                let config = leviathan_core::EngineConfig::default();
+                legacy = match encode_snapshot_v1(
+                    cv, playing, self.sequence, timestamp_ns, config.pitch_zero, config.v_high,
+                ) {
+                    Ok(wire) => wire,
+                    Err(err) => {
+                        self.last_error = Some(err.into());
+                        return;
+                    }
+                };
+                &legacy
             }
         };
         let target = SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::LOCALHOST, self.port));
-        match sock.send_to(&wire, target) {
-            Ok(sent) if sent == PACKET_BYTES => {
+        match sock.send_to(wire, target) {
+            Ok(sent) if sent == wire.len() => {
                 self.tx_packets = self.tx_packets.wrapping_add(1);
                 self.last_error = None;
             }
             Ok(sent) => {
-                self.last_error = Some(format!("Short UDP datagram ({sent}/{PACKET_BYTES} B)"));
+                self.last_error = Some(format!("Short UDP datagram ({sent}/{} B)", wire.len()));
             }
             Err(err) if err.kind() == io::ErrorKind::WouldBlock => {}
             Err(err) => {
@@ -273,8 +240,8 @@ impl SoundLinkBridge {
         let hover = match &self.last_error {
             Some(err) => format!("SoundLink UDP error: {err}"),
             None => format!(
-                "Broadcast 336-byte SoundLinkPacket over loopback UDP (sent: {})",
-                self.tx_packets
+                "Broadcast {} over loopback (sent: {})",
+                self.mode.label(), self.tx_packets
             ),
         };
         if ui
@@ -291,10 +258,11 @@ impl SoundLinkBridge {
         // same endpoint. Require the user to turn LINK off first.
         ui.add_enabled_ui(!self.enabled,|ui|{
             egui::ComboBox::from_id_salt("soundlink-wire-mode")
-                .selected_text(match self.mode{WireMode::LegacyV2=>"Legacy UDP v2",WireMode::SnapshotV1=>"GORGLNK2 v1"})
-                .show_ui(ui,|ui|{
-                    ui.selectable_value(&mut self.mode,WireMode::LegacyV2,"Legacy UDP v2");
-                    ui.selectable_value(&mut self.mode,WireMode::SnapshotV1,"GORGLNK2 v1");
+                .selected_text(self.mode.label())
+                .show_ui(ui, |ui| {
+                    for mode in WireMode::ALL {
+                        ui.selectable_value(&mut self.mode, mode, mode.label());
+                    }
                 });
         });
         let mut port_val = self.port;
@@ -317,7 +285,7 @@ mod tests {
     use std::time::Duration;
 
     #[test]
-    fn sound_link_packet_round_trips_336_bytes_and_rejects_bad_headers() {
+    fn sound_link_packet_round_trips_eight_lanes_and_rejects_bad_headers() {
         let mut cv = CvFrame::default();
         cv.beat = 12.75;
         cv.gate_v[0] = 10.0;
@@ -328,25 +296,31 @@ mod tests {
             mask: 0b0101,
             values: [0.25, 0.0, 0.75, 0.0, 0.5, 0.0, 0.0, 1.0],
         };
+        cv.gate_v[6] = 10.0;
+        cv.pitch_v[7] = 2.0;
 
         let pkt = build_packet(&cv, true, 77, 123_456_789);
         let mut wire = encode_packet(&pkt);
-        assert_eq!(wire.len(), 336);
-        let decoded = decode_packet(&wire).unwrap();
+        assert_eq!(wire.len(), PACKET_BYTES);
+        let decoded = SoundLinkPacket::from_le_bytes(&wire).unwrap();
         assert_eq!(decoded, pkt);
+        let legacy_wire = encode_legacy_v2(pkt);
+        let legacy = SoundLinkPacket::from_le_bytes(&legacy_wire).unwrap();
+        assert_eq!(legacy.lanes[..LEGACY_NUM_LANES], pkt.lanes[..LEGACY_NUM_LANES]);
+        assert_eq!(legacy.lanes[LEGACY_NUM_LANES..], [SoundLane::default(); 2]);
 
-        assert!(decode_packet(&wire[..335]).is_err());
+        assert!(SoundLinkPacket::from_le_bytes(&wire[..PACKET_BYTES - 1]).is_err());
 
         wire[8] = 99;
-        assert!(decode_packet(&wire).unwrap_err().contains("version"));
+        assert!(SoundLinkPacket::from_le_bytes(&wire).unwrap_err().contains("version"));
 
         wire[8..12].copy_from_slice(&SOUND_LINK_VERSION.to_le_bytes());
         wire[0] ^= 0xFF;
-        assert!(decode_packet(&wire).unwrap_err().contains("magic"));
+        assert!(SoundLinkPacket::from_le_bytes(&wire).unwrap_err().contains("magic"));
     }
 
     #[test]
-    fn non_blocking_loopback_udp_bridge_transmits_valid_336_byte_datagram() {
+    fn non_blocking_loopback_udp_bridge_transmits_valid_eight_lane_datagram() {
         let bind_addr = SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0));
         let rx_sock = UdpSocket::bind(bind_addr).unwrap();
         rx_sock
@@ -371,12 +345,12 @@ mod tests {
 
         let mut recv_buf = [0u8; 512];
         let (len, _) = rx_sock.recv_from(&mut recv_buf).unwrap();
-        assert_eq!(len, 336);
+        assert_eq!(len, PACKET_BYTES);
 
-        let pkt = decode_packet(&recv_buf[..len]).unwrap();
+        let pkt = SoundLinkPacket::from_le_bytes(&recv_buf[..len]).unwrap();
         assert_eq!(pkt.magic, SOUND_LINK_MAGIC);
         assert_eq!(pkt.version, SOUND_LINK_VERSION);
-        assert_eq!(pkt.bytes, 336);
+        assert_eq!(pkt.bytes, PACKET_BYTES as u32);
         assert_eq!(pkt.sequence, 1);
         assert_eq!(pkt.playing, 1);
         assert!((pkt.beat - 3.5).abs() < 1e-12);
@@ -391,7 +365,7 @@ mod tests {
         let golden=fixture.lines().find(|l|l.starts_with("active ")).unwrap().split_whitespace().nth(2).unwrap();
         let expected:Vec<u8>=(0..golden.len()).step_by(2).map(|i|u8::from_str_radix(&golden[i..i+2],16).unwrap()).collect();
         let mut cv=CvFrame::default();cv.beat=12.75;
-        for i in 0..NUM_LANES{
+        for i in 0..LEGACY_NUM_LANES{
             cv.locks[i].machine=if i==0{-1}else if i==5{191}else{(i*7) as i16};
             cv.locks[i].mask=(1<<i)|128;
             cv.locks[i].values=[123.0;8]; // absent values canonicalized
@@ -403,7 +377,9 @@ mod tests {
         }
         let wire=encode_snapshot_v1(&cv,true,0x0102030405060708,0x1112131415161718,60,10.0).unwrap();
         assert_eq!(wire.as_slice(),expected.as_slice());
-        for i in 0..NUM_LANES{cv.gate_v[i]*=0.5;cv.velocity_v[i]*=0.5;cv.pitch_v[i]+=1.0;}
+        let decoded = SoundLinkPacket::from_le_bytes(&wire).unwrap();
+        assert_eq!(decoded.lanes[LEGACY_NUM_LANES..], [SoundLane::default(); 2]);
+        for i in 0..LEGACY_NUM_LANES{cv.gate_v[i]*=0.5;cv.velocity_v[i]*=0.5;cv.pitch_v[i]+=1.0;}
         assert_eq!(encode_snapshot_v1(&cv,true,0x0102030405060708,0x1112131415161718,48,5.0).unwrap(),wire);
         cv.locks[0].values[0]=127.0;
         assert!(encode_snapshot_v1(&cv,true,1,0,48,5.0).is_err());
@@ -413,7 +389,7 @@ mod tests {
         let rx=UdpSocket::bind("127.0.0.1:0").unwrap();
         rx.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
         let mut bridge=SoundLinkBridge::default();
-        assert_eq!(bridge.mode,WireMode::LegacyV2);
+        assert_eq!(bridge.mode,WireMode::NativeV3);
         bridge.mode=WireMode::SnapshotV1;
         bridge.set_port(rx.local_addr().unwrap().port());
         bridge.set_enabled(true).unwrap();

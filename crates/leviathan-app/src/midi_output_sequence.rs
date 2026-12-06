@@ -1,7 +1,7 @@
 //! Audio-owned sequencer MIDI decisions. Device I/O stays in `midi_output`.
 //!
 //! This observes evaluated score gates, before MIDI audition, step preview or
-//! modular voice overrides. All state and event work is bounded by six lanes.
+//! modular voice overrides. All state and event work is bounded by the eight tracker lanes.
 
 use std::time::{Duration, Instant};
 
@@ -378,6 +378,21 @@ mod tests {
         // Beat 12/480 is preserved when changing tempo; the remaining 8/480
         // to tick 1 now takes 16 samples. No pulse is repeated on resume.
         assert_eq!(pulses, [16]);
+    }
+
+    #[test]
+    fn the_seventh_and_eighth_lanes_send_notes_on_their_own_channels() {
+        let mut config = config(false);
+        config.channels = [None; NUM_LANES];
+        config.channels[6] = Some(6);
+        config.channels[7] = Some(7);
+        let mut sequence = Sequence::default();
+        let mut cv = frame(0, 0.0);
+        cv.gate_v[6..].fill(10.0);
+        cv.velocity_v[6..].fill(10.0);
+        assert_eq!(observe(&mut sequence, config, cv, false, 0xff), [vec![0x96, 60, 127], vec![0x97, 60, 127]]);
+        cv.sample_position += 1;
+        assert_eq!(observe(&mut sequence, config, cv, false, 0x7f), [vec![0x87, 60, 0]], "muting lane 8 releases its note");
     }
 
     #[test]

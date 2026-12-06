@@ -1,5 +1,6 @@
 //! Shared hardware-studio presentation for the tracker, inspectors, and native patch window.
 use eframe::egui::{self, Color32, CornerRadius, FontId, Margin, Stroke, TextStyle};
+use leviathan_core::NUM_LANES;
 #[cfg(not(target_os = "android"))]
 use eframe::egui::{FontData, FontDefinitions, FontFamily};
 
@@ -23,14 +24,16 @@ pub const ACCENT_EMERALD: Color32 = Color32::from_rgb(64, 212, 142);
 pub const ACCENT_EMERALD_BG: Color32 = Color32::from_rgb(20, 74, 52);
 pub const ACCENT_RED: Color32 = Color32::from_rgb(242, 92, 92);
 
-/// Subtle per-lane identity colors (Kick, FM4, Sub, Air, Smpl, Acid).
-pub const LANE_COLORS: [Color32; 6] = [
+/// Per-lane identity colors.
+pub const LANE_COLORS: [Color32; NUM_LANES] = [
     Color32::from_rgb(236, 126, 86),  // L1 KICK  - warm rust/coral
     Color32::from_rgb(76, 204, 232),  // L2 FM4   - cyan
     Color32::from_rgb(126, 152, 242), // L3 SUB   - indigo
     Color32::from_rgb(96, 214, 178),  // L4 AIR   - seafoam
     Color32::from_rgb(240, 186, 78),  // L5 SMPL  - amber gold
     Color32::from_rgb(164, 222, 92),  // L6 ACID  - acid lime
+    Color32::from_rgb(226, 136, 193), // L7      - rose
+    Color32::from_rgb(166, 145, 234), // L8      - violet
 ];
 
 pub fn lane_color(lane: usize) -> Color32 {

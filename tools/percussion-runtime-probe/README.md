@@ -45,10 +45,10 @@ The measured loop includes CV construction, `black_box`, a checksum, peak/finite
 ## Cases
 
 - `rack_classic6_idle`: six PERC lanes, no notes, Classic backends.
-- `rack_bessel6_dormant`: six Bessel configurations, no lane has played a note.
-- `rack_bessel6_settled` / `rack_beater6_settled`: a real strike on all six lanes followed by 20 seconds of rendered release, then silent measurement. This exercises active lane bookkeeping and retired voices instead of only uninitialized lanes.
-- `rack_bessel6_musical` / `rack_beater6_musical`: six active lanes, one of each authored preset, four strikes per second per lane with staggered timing and 10 ms gates.
-- `rack_bessel6_dense` / `rack_beater6_dense`: the same presets, all gates alternate high and low on successive DSP samples. This intentionally extreme case triggers at half the DSP sample rate.
+- `rack_bessel8_dormant`: six Bessel configurations, no lane has played a note.
+- `rack_bessel8_settled` / `rack_beater8_settled`: a real strike on all eight lanes followed by 20 seconds of rendered release, then silent measurement. This exercises active lane bookkeeping and retired voices instead of only uninitialized lanes.
+- `rack_bessel8_musical` / `rack_beater8_musical`: six active lanes, one of each authored preset, four strikes per second per lane with staggered timing and 10 ms gates.
+- `rack_bessel8_dense` / `rack_beater8_dense`: the same presets, all gates alternate high and low on successive DSP samples. This intentionally extreme case triggers at half the DSP sample rate.
 - `patch_membrane4_idle`: four admitted, unbypassed full membrane modules with no excitation or previous strikes.
 - `patch_membrane4_settled`: the same graph after a strike and 20 seconds of rendered release.
 - `patch_membrane4_musical` / `patch_membrane4_dense`: four full membranes, using the first four authored membrane presets and the corresponding trigger scheme.

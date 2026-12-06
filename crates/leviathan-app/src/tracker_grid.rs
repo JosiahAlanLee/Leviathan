@@ -80,21 +80,16 @@ impl LeviathanApp {
         let font = egui::TextStyle::Monospace.resolve(ui.style());
         let glyph_width = ui.fonts(|fonts| fonts.glyph_width(&font, '0'));
         let row_width = (glyph_width * 4.0 + 4.0).ceil();
-        let column_gap = if portrait {
-            4.0
-        } else {
-            ui.spacing().item_spacing.x
-        };
+        let column_gap = 4.0;
+        let cell_padding = 2.0;
         let lane_width = if portrait {
             ((ui.available_width() - row_width - column_gap * NUM_LANES as f32) / NUM_LANES as f32)
                 .floor()
-                .max(36.0)
+                .max((glyph_width * 5.0 + cell_padding * 2.0).ceil())
         } else {
             // Five note/marker characters (including octave -1), two velocity
             // characters, and the two selectable labels' horizontal padding.
-            (glyph_width * 7.0 + ui.spacing().button_padding.x * 4.0 + 2.0)
-                .ceil()
-                .max(80.0)
+            (glyph_width * 7.0 + cell_padding * 4.0 + 2.0).ceil()
         };
         let control_width = if portrait { 116.0 } else { 136.0 };
         let total_width = row_width + (lane_width + column_gap) * NUM_LANES as f32
@@ -134,6 +129,7 @@ impl LeviathanApp {
                                         )
                                         .truncate()
                                         .selected(lane == cur_lane);
+                                        ui.spacing_mut().button_padding.x = cell_padding;
                                         if ui
                                             .add_sized([lane_width, 28.0], button)
                                             .on_hover_text(&name)
@@ -286,6 +282,7 @@ impl LeviathanApp {
                                                     format!("---{mark}")
                                                 };
                                                 if portrait {
+                                                    ui.spacing_mut().button_padding.x = cell_padding;
                                                     let here = !controls_selected && cur_lane == lane && cur_row == row;
                                                     let tone = if row >= pat_len || !cell.active {
                                                         egui::Color32::from_rgb(125, 130, 140)
@@ -395,6 +392,7 @@ impl LeviathanApp {
 
                                                 ui.horizontal(|ui| {
                                                     ui.spacing_mut().item_spacing.x = 2.0_f32;
+                                                    ui.spacing_mut().button_padding.x = cell_padding;
                                                     let shift_held =
                                                         ui.input(|i| i.modifiers.shift);
                                                     let r_note = ui.add_enabled(
@@ -624,17 +622,17 @@ mod tests {
         let _ = frame(&ctx, &mut app, 610.0, vec![]);
         let initial = frame(&ctx, &mut app, 610.0, vec![]);
         let first_header = bounds(&initial, "1 KICK");
-        let last_header = bounds(&initial, "6 ACID");
+        let last_header = bounds(&initial, "8 KICK");
         assert!(
             last_header.right() < 610.0,
-            "All six lanes fit at laptop split width"
+            "All eight lanes fit at laptop split width"
         );
         let first_row = bounds(&initial, "  00");
         assert!(first_header.bottom() < first_row.top());
 
         let output = scroll(&ctx, &mut app, 610.0, egui::vec2(0.0, -750.0));
         assert_eq!(bounds(&output, "1 KICK"), first_header);
-        assert_eq!(bounds(&output, "6 ACID"), last_header);
+        assert_eq!(bounds(&output, "8 KICK"), last_header);
         assert!(
             visible_text(&output, "  00").is_empty(),
             "Pattern rows actually scrolled"
@@ -707,7 +705,7 @@ mod tests {
     fn cursor_navigation_reveals_lower_rows_and_the_selected_lane() {
         let ctx = egui::Context::default();
         let mut app = app(&ctx);
-        let cell = &mut app.patterns[0].lanes[5][60];
+        let cell = &mut app.patterns[0].lanes[7][60];
         cell.active = true;
         cell.midi = 126;
         cell.lock = SoundLock::default();
@@ -717,20 +715,20 @@ mod tests {
             inspector_ui::step_marker(cell)
         );
         let _ = frame(&ctx, &mut app, 330.0, vec![]);
-        app.cursor.select(5, 60, SubColumn::Note, false);
+        app.cursor.select(7, 60, SubColumn::Note, false);
         app.cursor.moved_this_frame = true; // Keyboard navigation requests reveal; pointer selection does not.
         let mut output = frame(&ctx, &mut app, 330.0, vec![]);
         for _ in 0..30 {
             output = frame(&ctx, &mut app, 330.0, vec![]);
         }
-        let header = bounds(&output, "6 ACID");
+        let header = bounds(&output, "8 KICK");
         let note = bounds(&output, &label);
         assert!(header.bottom() < note.top());
         assert!(
             (header.left() - note.left()).abs() < 10.0,
             "Selected lane header and note must share the horizontal offset"
         );
-        assert_eq!((app.cursor.lane, app.cursor.row), (5, 60));
+        assert_eq!((app.cursor.lane, app.cursor.row), (7, 60));
     }
 
     #[test]

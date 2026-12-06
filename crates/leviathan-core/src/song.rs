@@ -11,7 +11,7 @@ pub struct ChainOverrides {
 
 impl ChainOverrides {
     pub fn is_valid(self) -> bool {
-        self.mute_mask & !((1 << crate::NUM_LANES) - 1) == 0 && (-48..=48).contains(&self.transpose)
+        (-48..=48).contains(&self.transpose)
     }
 }
 

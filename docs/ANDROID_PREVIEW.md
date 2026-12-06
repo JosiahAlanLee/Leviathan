@@ -32,7 +32,7 @@ for the item the user selects; it does not need broad storage access.
 ## Device smoke test
 
 1. Open **Leviathan Portrait**, tap **Enable audio**, then **Play**. Check the
-   built-in pattern, portrait transport, six lanes, note keys, and Android
+   built-in pattern, portrait transport, eight lanes, note keys, and Android
    status/navigation bars. Try the tablet both ways up if supported.
 2. Open **Samples → Waveform → Open WAV from Files**. Cancel once, then choose
    a 16-bit mono break with clearly spaced hits. Check both a local document

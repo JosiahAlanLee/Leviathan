@@ -32,7 +32,7 @@ fn connected(config: Config) -> (Controller, Producer) {
 }
 
 fn notes_config() -> Config {
-    Config { channels: [Some(0), None, None, None, None, None], ..Config::default() }
+    Config { channels: [Some(0), None, None, None, None, None, None, None], ..Config::default() }
 }
 
 struct RecordedSink(Arc<Mutex<FakeSink>>);
@@ -103,19 +103,19 @@ fn startup_is_disarmed_and_requires_a_connected_configured_destination() {
     assert!(controller.arm(Config::default()).is_err());
     assert!(controller.arm(Config { offset_ms: 101, ..notes_config() }).is_err());
     assert!(controller.arm(Config {
-        channels: [Some(16), None, None, None, None, None],
+        channels: [Some(16), None, None, None, None, None, None, None],
         ..Config::default()
     }).is_err());
     assert!(producer.snapshot().config.is_none());
 }
 
 #[test]
-fn config_preserves_all_six_routes_and_signed_offset_boundaries() {
+fn config_preserves_all_eight_routes_and_signed_offset_boundaries() {
     for offset_ms in [-100, -1, 0, 1, 100] {
         for clock in [false, true] {
             let config = Config {
                 clock,
-                channels: [None, Some(0), Some(15), Some(7), Some(1), Some(14)],
+                channels: [None, Some(0), Some(15), Some(7), Some(1), Some(14), Some(8), Some(2)],
                 offset_ms,
             };
             assert!(config.valid());

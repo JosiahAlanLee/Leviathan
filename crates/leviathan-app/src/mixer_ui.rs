@@ -1,7 +1,7 @@
 use eframe::egui;
 use leviathan_core::NUM_LANES;
 use leviathan_dsp::lane_fx::{InsertKind, LaneInsert};
-use leviathan_dsp::LanePatch;
+use leviathan_dsp::{LanePatch, DEFAULT_LANE_CHANNELS};
 
 use crate::lane_mix::LaneMix;
 
@@ -187,6 +187,12 @@ pub fn draw(ui: &mut egui::Ui, mix: &mut LaneMix, patches: &[LanePatch; NUM_LANE
                                     ui.label(egui::RichText::new("BND").small().color(crate::ui_style::TEXT_MUTED));
                                     percent_control(ui, &mut channel.fx_send, 1.0)
                                         .on_hover_text("BEND send · percentage of the lane sent to BEND. Append x to enter the exact 0–1 value.");
+                                    if ui.small_button("Reset")
+                                        .on_hover_text("Reset channel level, pan, and sends")
+                                        .clicked()
+                                    {
+                                        *channel = DEFAULT_LANE_CHANNELS[lane];
+                                    }
                                 });
                             });
                     }

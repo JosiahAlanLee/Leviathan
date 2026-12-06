@@ -7,7 +7,7 @@ routing, mixer levels, pan, effects, or the live output.
 
 | Source | Recorded signal |
 | --- | --- |
-| Lane 1–6 | Lane after its gain and pan, before the master bus |
+| Lane 1–8 | Lane after its gain and pan, before the master bus |
 | BEND return | Stereo BEND return before the master limiter |
 | Master mix | Complete stereo master after effects and limiter, excluding monitor audition |
 | Modular aux | Stereo patch aux at the graph's current aux gain, before master effects and limiter |

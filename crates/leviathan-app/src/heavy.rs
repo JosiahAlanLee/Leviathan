@@ -5041,7 +5041,7 @@ mod tests {
         let project = crate::project::decode(example).unwrap();
         let timeline = extract_timeline(&project, false, LaunchTarget::Chain, &AtomicU32::new(0));
         assert_eq!(timeline.lanes[0].len(), 1);
-        let pd = build_master_score_patch(&project, "sweep", "nr_sweep", &[0, 1, 2, 3, 4, 5], &timeline);
+        let pd = build_master_score_patch(&project, "sweep", "nr_sweep", &core::array::from_fn(|lane| lane), &timeline);
         assert!(pd.contains("rpole~;"));
         assert!(pd.contains("phasor~ 0.500000000;"));
 
@@ -5075,9 +5075,9 @@ mod tests {
         assert_eq!(events[1].mix.pan, Some(1.0));
         let (pd, _) = build_lane_abstraction(&project, 0, events, &kit_slot_profiles(&project), &[0.0; 4]);
         assert!(pd.contains("mod 2;"));
-        assert!(pd.contains("nr_l6_extended15"));
+        assert!(pd.contains(&format!("nr_l{NUM_LANES}_extended15")));
         assert!(pd.contains("s nr_lmix0;"));
-        let master = build_master_score_patch(&project, "release", "nr_release", &[0, 1, 2, 3, 4, 5], &timeline);
+        let master = build_master_score_patch(&project, "release", "nr_release", &core::array::from_fn(|lane| lane), &timeline);
         assert!(master.contains("r nr_lmix0;"));
 
         let energy = |spillover| {
@@ -5164,7 +5164,7 @@ mod tests {
         let timeline = extract_timeline(&project, false, LaunchTarget::Chain, &AtomicU32::new(0));
         assert!((timeline.lanes[1][0].gate_ms - 400.0).abs() < 0.04);
         assert_eq!((timeline.recommended_gain, timeline.out_trim), (1.0, 1.0));
-        let order = [0, 1, 2, 3, 4, 5];
+        let order = core::array::from_fn(|lane| lane);
         let master = build_master_score_patch(&project, "levels", "nr_levels", &order, &timeline);
         assert!(master.contains("hip~ 8;"));
         let (voice, _) = build_lane_abstraction(&project, 1, &timeline.lanes[1], &kit_slot_profiles(&project), &[0.0; 4]);

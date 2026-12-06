@@ -8,7 +8,7 @@ This is live output from the audio transport. Standard MIDI File import/export a
 
 1. Start Leviathan with a working audio output and pause its transport. MIDI output cannot be enabled in the silent fallback or while playback is running.
 2. Open the transport's **MIDI** menu. In **Output**, use **Refresh outputs** if needed, then select the destination. **Off** disconnects it.
-3. Enable **Clock + transport**, assign one or more **Lane 1–6** routes to **Channel 1–16**, or use both. A lane set to **Off** sends no notes. At least one clock or lane route must be selected.
+3. Enable **Clock + transport**, assign one or more **Lane 1–8** routes to **Channel 1–16**, or use both. A lane set to **Off** sends no notes. At least one clock or lane route must be selected.
 4. If sending **Clock + transport**, turn off incoming **Follow MIDI clock**. Leviathan is the clock master in this mode.
 5. Set **Timing offset (ms)** if the receiving hardware needs an adjustment, then select **Enable output** and start playback.
 
@@ -25,7 +25,7 @@ No new keyboard shortcuts are introduced.
 | Continue (`FB`) | Resumes the receiver from its current or explicitly positioned location. |
 | Stop (`FC`) | Stops the receiving transport. Leviathan also releases notes it owns. |
 | Song Position Pointer (`F2`, two data bytes) | Positions the receiver in sixteenth-note units before a nonzero-position start or seek. Fractional sixteenths are rounded down. |
-| Note On / Note Off | The six sequencer lanes can each use one MIDI channel, including their evaluated note velocity. |
+| Note On / Note Off | The eight sequencer lanes can each use one MIDI channel, including their evaluated note velocity. |
 
 These wire meanings follow the [MIDI Association's MIDI 1.0 message summary](https://midi.org/summary-of-midi-1-0-messages). The UI displays channels **1–16**; the MIDI status nibble and internal route representation use **0–15**.
 

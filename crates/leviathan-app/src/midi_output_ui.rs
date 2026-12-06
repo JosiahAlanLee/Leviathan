@@ -377,7 +377,7 @@ mod tests {
         controls.poll(&ctx, true, true);
         assert!(!controls.test_armed());
 
-        controls.test_arm(Config { channels: [Some(0), None, None, None, None, None], ..Default::default() });
+        controls.test_arm(Config { channels: [Some(0), None, None, None, None, None, None, None], ..Default::default() });
         controls.poll(&ctx, false, false);
         assert!(!controls.test_armed());
     }

@@ -669,7 +669,8 @@ mod tests {
             ..Pattern::default()
         };
         pattern.lanes[2][0] = note(0, 127);
-        pattern.lanes[5][1] = note(127, 1);
+        pattern.lanes[6][0] = note(72, 104);
+        pattern.lanes[7][1] = note(127, 1);
         pattern.lanes[2][12] = NoteCell {
             air: true,
             ..note(60, 0)
@@ -677,7 +678,7 @@ mod tests {
         let bpm = 132.123_456_789;
         for (format, header) in [
             (Format::SingleTrack, [0, 0, 0, 1]),
-            (Format::MultiTrack, [0, 1, 0, 7]),
+            (Format::MultiTrack, [0, 1, 0, (NUM_LANES + 1) as u8]),
         ] {
             let bytes = encode(&[&pattern], bpm, format).unwrap();
             assert_eq!(bytes[8..12], header);
@@ -780,14 +781,14 @@ mod tests {
     #[test]
     fn reports_chords_that_exceed_the_available_lanes() {
         let mut track = vec![0, 0x90, 60, 100];
-        for pitch in 61..=66 {
+        for pitch in 61..=60 + NUM_LANES as u8 {
             track.extend([0, pitch, 100]);
         }
         track.extend([1, 0xff, 0x2f, 0]);
         let bytes = fixture(0, 96, &[&track]);
         let import = decode(&bytes, PlaybackRate::OneX, Scope::Pattern).unwrap();
         assert_eq!(import.dropped_notes, 1);
-        for (lane, pitch) in (60..66).enumerate() {
+        for (lane, pitch) in (60..60 + NUM_LANES as u8).enumerate() {
             assert_eq!(import.patterns[0].lanes[lane][0].midi, pitch);
             assert!(import.patterns[0].lanes[lane][0].active);
         }

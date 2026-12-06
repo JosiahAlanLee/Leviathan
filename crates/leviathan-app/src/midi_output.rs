@@ -33,25 +33,31 @@ impl Config {
             && (self.clock || self.channels.iter().any(Option::is_some))
     }
 
+    // Five bits per lane route, then the clock flag, then the eight-bit offset.
+    const CLOCK_BIT: u32 = 5 * NUM_LANES as u32;
+    const OFFSET_SHIFT: u32 = Self::CLOCK_BIT + 1;
+
     fn packed(self) -> u64 {
-        let mut bits = u64::from(self.clock) << 30;
+        let mut bits = u64::from(self.clock) << Self::CLOCK_BIT;
         for (lane, channel) in self.channels.iter().enumerate() {
             bits |= channel.map_or(0, |channel| u64::from(channel) + 1) << (5 * lane);
         }
-        bits | (((self.offset_ms + 100) as u64) << 31)
+        bits | (((self.offset_ms + 100) as u64) << Self::OFFSET_SHIFT)
     }
 
     fn unpack(bits: u64) -> Self {
         Self {
-            clock: bits & (1 << 30) != 0,
+            clock: bits & (1 << Self::CLOCK_BIT) != 0,
             channels: std::array::from_fn(|lane| {
                 let value = ((bits >> (5 * lane)) & 31) as u8;
                 (1..=16).contains(&value).then(|| value - 1)
             }),
-            offset_ms: ((bits >> 31) & 255) as i16 - 100,
+            offset_ms: ((bits >> Self::OFFSET_SHIFT) & 255) as i16 - 100,
         }
     }
 }
+
+const _: () = assert!(Config::OFFSET_SHIFT + 8 <= u64::BITS);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]

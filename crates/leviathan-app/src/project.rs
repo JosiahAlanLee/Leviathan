@@ -8,8 +8,8 @@ use leviathan_core::rack_routing::RackRouting;
 use leviathan_core::control::{ControlOp, ControlTarget, RunMode};
 use leviathan_core::morph::{MorphBank, MorphEntry, MAX_MORPH_SNAPSHOTS, MAX_SNAPSHOT_TARGETS};
 use leviathan_core::{
-    ChainOverrides, Pattern, PatternChain, MAX_CHAIN_ENTRIES, MAX_NUDGE, MAX_RETRIG, MAX_SWING, NUM_LANES,
-    ROWS_PER_PATTERN, SOUND_PARAMS,
+    ChainOverrides, Pattern, PatternChain, LANE_MASK, LEGACY_NUM_LANES, MAX_CHAIN_ENTRIES,
+    MAX_NUDGE, MAX_RETRIG, MAX_SWING, NUM_LANES, ROWS_PER_PATTERN, SOUND_PARAMS,
 };
 use leviathan_dsp::sampler::{ExtendedMemory, ExtendedSample, SampleBank, SampleRegion, SamplerWindow, EXTENDED_BANKS, EXTENDED_FRAMES, MAX_WAVE_LEN, NUM_BANKS};
 use leviathan_dsp::otis_kit::{
@@ -31,8 +31,7 @@ use crate::wav::{sample_peaks, DecodedWav};
 
 pub const PATTERN_BANK_CAPACITY: usize = 64;
 pub const MAX_SNAPSHOT_NAME_CHARS: usize = 32;
-const PROJECT_VERSION: u32 = 4;
-const CONTROL_PROJECT_VERSION: u32 = 3;
+const PROJECT_VERSION: u32 = 5;
 const MAX_PROJECT_BYTES: u64 = 8 * 1024 * 1024;
 const EXTENDED_PCM_BYTES: u64 = (EXTENDED_BANKS * ((EXTENDED_FRAMES * 2).div_ceil(3) * 4 + 256)) as u64;
 const LEGACY_PATTERN_CAPACITY: usize = 16;
@@ -132,13 +131,14 @@ impl ExtendedMemory for ExtendedSampler {
 #[serde(default)]
 pub struct OversampleSettings {
     pub enabled: bool,
+    #[serde(deserialize_with = "leviathan_core::lane_serde::deserialize")]
     pub grit: [bool; NUM_LANES],
 }
 
 impl OversampleSettings {
     pub fn grit_lanes(self) -> u8 {
         if !self.enabled {
-            return (1 << NUM_LANES) - 1;
+            return LANE_MASK;
         }
         self.grit
             .into_iter()
@@ -175,13 +175,14 @@ impl OtisSettings {
 #[serde(default)]
 pub struct BbusSettings {
     pub cycle_lock: bool,
+    #[serde(deserialize_with = "leviathan_core::lane_serde::deserialize")]
     pub grit: [bool; NUM_LANES],
 }
 
 impl BbusSettings {
     pub fn grit_lanes(self) -> u8 {
         if !self.cycle_lock {
-            return (1 << NUM_LANES) - 1;
+            return LANE_MASK;
         }
         self.grit
             .into_iter()
@@ -200,6 +201,7 @@ impl BbusSettings {
 #[serde(default)]
 pub struct NoteGateSettings {
     pub enabled: bool,
+    #[serde(deserialize_with = "leviathan_core::lane_serde::deserialize")]
     pub one_shot: [bool; NUM_LANES],
 }
 
@@ -495,7 +497,7 @@ impl Project {
             return Err("BEND shift, feedback and decay must be between 0 and 1".into());
         }
         if !self.lane_mix.is_valid() {
-            return Err("Invalid lane mute or solo mask or mixer settings".into());
+            return Err("Invalid lane mixer settings".into());
         }
         if !(1..=PATTERN_BANK_CAPACITY).contains(&self.patterns.len())
             || self.selected_pattern >= self.patterns.len()
@@ -539,7 +541,6 @@ impl Project {
         }) {
             return Err("Invalid capture sample".into());
         }
-        validate_spillover(instruments.release_spillover)?;
         if instruments.lane_sweeps.iter().flatten().any(|sweep| !sweep.is_valid()) {
             return Err("Invalid lane sweep period, cutoff or level".into());
         }
@@ -608,7 +609,7 @@ struct ProjectFile {
     lane_mix: LaneMix,
     /// Per-lane instrument patches; absent in projects saved before `T15`.
     #[serde(default)]
-    lane_patches: Option<[StoredLanePatch; NUM_LANES]>,
+    lane_patches: Option<StoredLanePatches>,
     patterns: Vec<Pattern>,
     selected_pattern: usize,
     chain: Vec<ChainEntryFile>,
@@ -678,9 +679,9 @@ struct InstrumentFile {
     extended_sampler: Option<ExtendedSamplerFile>,
     #[serde(with = "SamplerWindowDef", skip_serializing_if = "sampler_window_off")]
     sampler_window: SamplerWindow,
-    #[serde(skip_serializing_if = "lane_sweeps_empty")]
+    #[serde(skip_serializing_if = "lane_sweeps_empty", deserialize_with = "leviathan_core::lane_serde::deserialize")]
     lane_sweeps: [Option<StoredLaneSweep>; NUM_LANES],
-    #[serde(skip_serializing_if = "lane_inserts_default")]
+    #[serde(skip_serializing_if = "lane_inserts_default", deserialize_with = "leviathan_core::lane_serde::deserialize")]
     lane_inserts: [StoredLaneInsert; NUM_LANES],
     #[serde(skip_serializing_if = "PerformanceMorphSettings::is_default")]
     performance_morph: PerformanceMorphSettings,
@@ -774,11 +775,6 @@ fn lane_inserts_default(inserts: &[StoredLaneInsert; NUM_LANES]) -> bool {
 
 fn is_zero_mask(mask: &u8) -> bool { *mask == 0 }
 
-fn validate_spillover(mask: u8) -> Result<(), String> {
-    if mask >= (1 << NUM_LANES) { return Err("Invalid release spillover lane mask".into()); }
-    Ok(())
-}
-
 #[derive(Serialize)]
 #[serde(untagged)]
 enum CaptureFile {
@@ -865,6 +861,7 @@ impl CaptureFile {
 struct KitFile {
     samples: Vec<Option<KitSampleFile>>,
     params: Vec<StoredSlot>,
+    #[serde(deserialize_with = "leviathan_core::lane_serde::deserialize")]
     lanes: [StoredKitLane; NUM_LANES],
     #[serde(default, skip_serializing_if = "is_false")]
     expanded: bool,
@@ -937,7 +934,7 @@ fn is_chip_curve(curve: &VelocityCurve) -> bool {
 #[serde(transparent)]
 struct StoredSlot(#[serde(with = "KitSlotDef")] KitSlot);
 
-#[derive(Serialize, Deserialize)]
+#[derive(Default, Serialize, Deserialize)]
 #[serde(transparent)]
 struct StoredKitLane(#[serde(with = "KitLaneDef")] KitLane);
 
@@ -1047,6 +1044,19 @@ struct BenderParamsDef {
 struct StoredLanePatch {
     machine: String,
     params: [f32; SOUND_PARAMS],
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(transparent)]
+struct StoredLanePatches(
+    #[serde(deserialize_with = "leviathan_core::lane_serde::deserialize")]
+    [StoredLanePatch; NUM_LANES],
+);
+
+impl Default for StoredLanePatch {
+    fn default() -> Self {
+        Self::from(&LanePatch::default())
+    }
 }
 
 impl From<&LanePatch> for StoredLanePatch {
@@ -1197,7 +1207,7 @@ impl ProjectFile {
         let lane_inserts = self.instruments.lane_inserts.map(|stored| stored.0);
         let mut lane_patches = default_lane_patches();
         if let Some(stored) = &self.lane_patches {
-            for (patch, stored) in lane_patches.iter_mut().zip(stored) {
+            for (patch, stored) in lane_patches.iter_mut().zip(&stored.0) {
                 *patch = stored.decode()?;
             }
         }
@@ -1350,22 +1360,44 @@ pub(crate) fn validate_pattern(pattern: &Pattern) -> Result<(), &'static str> {
 }
 
 pub fn load(path: &Path) -> Result<Project, String> {
+    load_with_lane_count(path).map(|(project, _)| project)
+}
+
+pub fn load_with_lane_count(path: &Path) -> Result<(Project, usize), String> {
     let mut bytes = Vec::new();
     File::open(path)
         .and_then(|file| file.take(project_bytes(PATTERN_BANK_CAPACITY, true) + 1).read_to_end(&mut bytes))
         .map_err(|error| error.to_string())?;
-    decode(&bytes)
+    let file = decode_file(&bytes)?;
+    let lane_count = if file.version < PROJECT_VERSION { LEGACY_NUM_LANES } else { NUM_LANES };
+    Ok((file.into_project()?, lane_count))
 }
 
+#[cfg(test)]
 pub fn decode(bytes: &[u8]) -> Result<Project, String> {
+    decode_file(bytes)?.into_project()
+}
+
+fn decode_file(bytes: &[u8]) -> Result<ProjectFile, String> {
     if bytes.len() as u64 > project_bytes(PATTERN_BANK_CAPACITY, true) {
         return Err("Project exceeds the maximum size limit".into());
     }
-    let file: ProjectFile = serde_json::from_slice(bytes).map_err(|error| error.to_string())?;
+    // Deserializing the fixed-size score and patch data needs stack space
+    // independent of the host thread that opens the project.
+    let file: ProjectFile = std::thread::scope(|scope| {
+        std::thread::Builder::new()
+            .name("leviathan-project-decode".into())
+            .stack_size(4 * 1024 * 1024)
+            .spawn_scoped(scope, || serde_json::from_slice(bytes))
+            .map_err(|error| error.to_string())?
+            .join()
+            .map_err(|_| "Project decoder stopped unexpectedly".to_string())?
+            .map_err(|error| error.to_string())
+    })?;
     if bytes.len() as u64 > project_bytes(file.patterns.len(), file.instruments.extended_sampler.is_some()) {
         return Err("Project exceeds its size limit".into());
     }
-    file.into_project()
+    Ok(file)
 }
 
 pub fn save(path: &Path, project: Project) -> Result<(), String> {
@@ -1375,25 +1407,16 @@ pub fn save(path: &Path, project: Project) -> Result<(), String> {
 
 pub fn encode(project: Project) -> Result<Vec<u8>, String> {
     project.validate()?;
-    let graph = project.instruments.patch_studio.to_graph();
-    let needs_control_version = project.patterns.iter().any(|pattern| !pattern.controls.is_empty())
-        || graph.nodes[..usize::from(graph.node_count)].iter().any(|node| node.run_mode != RunMode::Free);
-    let needs_visual_version = project.instruments.visual_mode != RunMode::Free
-        || project.patterns.iter().any(|pattern| pattern.controls.lanes.iter().any(|lane| {
-            matches!(lane.target, ControlTarget::Visual { .. })
-                && lane.cells.iter().any(|cell| cell.op == ControlOp::Reset)
-        }));
     let project = ProjectFile {
-        version: if needs_visual_version { PROJECT_VERSION }
-            else if needs_control_version { CONTROL_PROJECT_VERSION } else { 2 },
+        version: PROJECT_VERSION,
         bpm: project.bpm,
         master_send: project.master_send,
         delay_mode: project.delay_mode,
         bender_params: project.bender_params,
         lane_mix: project.lane_mix,
-        lane_patches: Some(core::array::from_fn(|lane| {
-            StoredLanePatch::from(&project.lane_patches[lane])
-        })),
+        lane_patches: Some(StoredLanePatches(
+            project.lane_patches.each_ref().map(StoredLanePatch::from),
+        )),
         patterns: project.patterns,
         selected_pattern: project.selected_pattern,
         chain: project.chain.as_slice().iter().enumerate().map(|(index, &pattern)| {
@@ -1584,7 +1607,7 @@ mod tests {
     fn control_scores_round_trip_with_version_guard_and_preserve_orphan_targets() {
         use leviathan_core::control::{ControlCell, ControlSource};
         let legacy = encode(control_project()).unwrap();
-        assert_eq!(serde_json::from_slice::<serde_json::Value>(&legacy).unwrap()["version"], 2);
+        assert_eq!(serde_json::from_slice::<serde_json::Value>(&legacy).unwrap()["version"], PROJECT_VERSION);
         let mut project = decode(&legacy).unwrap();
         assert_eq!(project.instruments.visual_mode, RunMode::Free);
         assert!(project.patterns[0].controls.is_empty());
@@ -1597,14 +1620,14 @@ mod tests {
         lane.cells[6].op = ControlOp::Return;
         let expected = project.patterns[0].controls;
         let bytes = encode(project).unwrap();
-        assert_eq!(serde_json::from_slice::<serde_json::Value>(&bytes).unwrap()["version"], 4);
+        assert_eq!(serde_json::from_slice::<serde_json::Value>(&bytes).unwrap()["version"], PROJECT_VERSION);
         let loaded = decode(&bytes).unwrap();
         assert_eq!(loaded.instruments.visual_mode, RunMode::Composition);
         assert_eq!(loaded.patterns[0].controls, expected);
         assert!(loaded.instruments.patch_studio.nodes.is_empty());
         let mut without_visual_clock = loaded;
         without_visual_clock.instruments.visual_mode = RunMode::Free;
-        assert_eq!(serde_json::from_slice::<serde_json::Value>(&encode(without_visual_clock).unwrap()).unwrap()["version"], 3);
+        assert_eq!(serde_json::from_slice::<serde_json::Value>(&encode(without_visual_clock).unwrap()).unwrap()["version"], PROJECT_VERSION);
     }
 
     #[test]
@@ -1628,14 +1651,14 @@ mod tests {
     }
 
     #[test]
-    fn visual_reset_requires_version_four_even_with_a_free_visual_clock() {
+    fn visual_reset_round_trips_with_a_free_visual_clock() {
         let mut project = control_project();
         let lane = &mut project.patterns[0].controls.lanes[0];
         lane.enabled = true;
         lane.target = ControlTarget::Visual { parameter: 0 };
         lane.cells[0].op = ControlOp::Reset;
         let bytes = encode(project).unwrap();
-        assert_eq!(serde_json::from_slice::<serde_json::Value>(&bytes).unwrap()["version"], 4);
+        assert_eq!(serde_json::from_slice::<serde_json::Value>(&bytes).unwrap()["version"], PROJECT_VERSION);
         let loaded = decode(&bytes).unwrap();
         assert_eq!(loaded.instruments.visual_mode, RunMode::Free);
         assert_eq!(loaded.patterns[0].controls.lanes[0].cells[0].op, ControlOp::Reset);
@@ -1859,7 +1882,7 @@ mod tests {
     fn bbus_settings_keep_old_projects_free_running_and_round_trip() {
         let legacy: InstrumentFile = serde_json::from_str(r#"{"routing":{}}"#).unwrap_or_default();
         assert_eq!(legacy.bbus, BbusSettings::default());
-        assert_eq!(BbusSettings::default().grit_lanes(), 0b11_1111);
+        assert_eq!(BbusSettings::default().grit_lanes(), u8::MAX);
         let mut locked = BbusSettings { cycle_lock: true, ..BbusSettings::default() };
         assert_eq!(locked.grit_lanes(), 0);
         locked.grit[2] = true;
@@ -1869,7 +1892,7 @@ mod tests {
         let file = InstrumentFile { bbus: BbusSettings::default(), ..InstrumentFile::default() };
         assert!(!serde_json::to_string(&file).unwrap().contains("bbus"));
         assert!(!legacy.otis.warm_tables);
-        assert_eq!(legacy.oversample.grit_lanes(), 0b11_1111);
+        assert_eq!(legacy.oversample.grit_lanes(), u8::MAX);
         let mut oversample = OversampleSettings { enabled: true, ..OversampleSettings::default() };
         assert_eq!(oversample.grit_lanes(), 0);
         oversample.grit[4] = true;
@@ -2075,9 +2098,9 @@ mod tests {
     }
 
     #[test]
-    fn older_projects_default_to_straight_timing_and_the_original_mix() {
+    fn older_projects_without_channels_default_to_straight_timing_and_centered_mix() {
         let project = ProjectFile {
-            version: PROJECT_VERSION,
+            version: 2,
             bpm: 120.0,
             master_send: 0.5,
             delay_mode: Default::default(),
@@ -2116,7 +2139,9 @@ mod tests {
         }
         let pattern = json["patterns"][0].as_object_mut().unwrap();
         pattern.remove("swing");
-        for lane in pattern.get_mut("lanes").unwrap().as_array_mut().unwrap() {
+        let lanes = pattern.get_mut("lanes").unwrap().as_array_mut().unwrap();
+        lanes.truncate(LEGACY_NUM_LANES);
+        for lane in lanes {
             for cell in lane.as_array_mut().unwrap() {
                 let cell = cell.as_object_mut().unwrap();
                 cell.remove("micro_offset");
@@ -2174,8 +2199,8 @@ mod tests {
         ]);
         assert!(project_error(&json).contains("invalid sample trim"));
         json.as_object_mut().unwrap().remove("sample_regions");
-        json["solo_mask"] = serde_json::json!(0x80);
-        assert!(project_error(&json).contains("mute or solo mask"));
+        json["solo_mask"] = serde_json::json!(0x100);
+        assert!(project_error(&json).contains("expected u8"));
         json["solo_mask"] = serde_json::json!(0);
         json["bender_params"] = serde_json::json!({
             "shift_norm": 0.5, "decay": 0.4, "feedback": 1.1, "freeze": false

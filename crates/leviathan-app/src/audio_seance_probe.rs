@@ -135,7 +135,7 @@ fn project(enabled: bool) -> Project {
         for row in 0..16 {
             pattern.lanes[lane][row] = NoteCell {
                 active: true,
-                midi: [48, 60, 55, 42, 67, 60][lane] + [0, 3, 7, 5][row % 4],
+                midi: [48, 60, 55, 42, 67, 60, 45, 72][lane] + [0, 3, 7, 5][row % 4],
                 velocity: 90 + (lane * 4) as u8,
                 gate_fraction: 0.85,
                 ..NoteCell::default()
@@ -155,6 +155,8 @@ fn project(enabled: bool) -> Project {
             MachineKind::ElectroPerc,
             MachineKind::Fs77FormantFm,
             MachineKind::VastTriple,
+            MachineKind::SubBass,
+            MachineKind::AcidLead,
         ]
         .map(LanePatch::for_machine),
         patterns: vec![pattern],
@@ -169,7 +171,7 @@ fn project(enabled: bool) -> Project {
     for lane in 0..NUM_LANES {
         project.lane_mix.channels[lane].0 = LaneChannel {
             level: 0.65,
-            pan: [-0.6, -0.35, -0.1, 0.1, 0.35, 0.6][lane],
+            pan: 0.0,
             delay_send: 0.15,
             fx_send: 0.2,
         };

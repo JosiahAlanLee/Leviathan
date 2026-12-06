@@ -966,7 +966,7 @@ impl LeviathanApp {
         }
         if import.dropped_notes > 0 {
             message.push_str(&format!(
-                " · {} notes exceeded six lanes",
+                " · {} notes exceeded {NUM_LANES} lanes",
                 import.dropped_notes
             ));
         }
@@ -2954,6 +2954,7 @@ impl eframe::App for LeviathanApp {
             let drawer = !touch_layout
                 && (self.patch_studio_ui.layout == patch_studio_ui::PatchLayoutMode::RightSplit
                     || workspace.width() < 950.0);
+            let mixer_deck = self.deck == Deck::Mixer;
             let draw_deck = |ui: &mut egui::Ui| {
                 if self.deck != Deck::Song {
                     editing_history::mark_interaction(ui, editing_history::Scope::Pattern);
@@ -3015,12 +3016,14 @@ impl eframe::App for LeviathanApp {
                     .height_range(100.0..=max_height)
                     .show(ctx, draw_deck);
             } else {
-                let width = if screen.width() >= 1200.0 {
+                let width = if screen.width() >= 1200.0 && mixer_deck {
+                    (screen.width() * 0.44).clamp(520.0, 600.0)
+                } else if screen.width() >= 1200.0 {
                     (screen.width() * 0.40).clamp(440.0, 560.0)
                 } else {
                     (screen.width() * 0.35).clamp(320.0, 420.0)
                 };
-                egui::SidePanel::right("workflow_deck")
+                egui::SidePanel::right(if mixer_deck { "mixer_deck" } else { "workflow_deck" })
                     .resizable(true)
                     .default_width(width)
                     .width_range(320.0..=640.0)
@@ -3753,12 +3756,50 @@ mod tests {
     }
 
     #[test]
+    fn default_project_centers_mono_audio_on_every_lane() {
+        use leviathan_dsp::{LaneChannel, SynthRack};
+
+        let project = offline_app(&egui::Context::default()).project_snapshot();
+        let channels = project.lane_mix.dsp_channels();
+        assert_eq!(channels, [LaneChannel {
+            level: 0.7642,
+            pan: 0.0,
+            delay_send: 0.0,
+            fx_send: 0.0,
+        }; NUM_LANES]);
+        assert_eq!(project.master_send, 0.0);
+        assert_eq!(project.instruments.echo.echo_mix, 0.0);
+        assert_eq!(project.instruments.echo.spread, 0.0);
+
+        let mut rack = SynthRack::new(48_000.0);
+        rack.set_lane_channels(channels);
+        rack.set_lane_patches([LanePatch::for_machine(MachineKind::KickDrum); NUM_LANES]);
+        rack.reset_master(project.master_send);
+        let cv = CvFrame {
+            gate_v: [10.0; NUM_LANES],
+            velocity_v: [10.0; NUM_LANES],
+            ..CvFrame::default()
+        };
+        let mut stems = [[0.0; 2]; NUM_LANES];
+        let mut audible = [false; NUM_LANES];
+        for _ in 0..256 {
+            let (left, right) = rack.render_stereo_with_stems(&cv, &mut stems);
+            assert_eq!(left, right);
+            for (lane, [left, right]) in stems.into_iter().enumerate() {
+                assert_eq!(left, right, "lane {}", lane + 1);
+                audible[lane] |= left != 0.0;
+            }
+        }
+        assert!(audible.into_iter().all(|on| on));
+    }
+
+    #[test]
     fn midi_output_successful_project_open_disarms_without_saving_device_settings() {
         let ctx = egui::Context::default();
         let mut app = offline_app(&ctx);
         let config = midi_output::Config {
             clock: true,
-            channels: [Some(0), Some(1), None, None, None, None],
+            channels: [Some(0), Some(1), None, None, None, None, None, None],
             offset_ms: 17,
         };
         app.midi_output.test_arm(config);
@@ -3847,7 +3888,7 @@ mod tests {
         for step in 0..4 {
             let now = step as f64 / 60.0;
             let cv = CvFrame {
-                gate_v: [10.0, 10.0, 0.0, 10.0, 0.0, 0.0],
+                gate_v: [10.0, 10.0, 0.0, 10.0, 0.0, 0.0, 0.0, 0.0],
                 feedback_v: 7.5, z_v: 6.0, beat: now, ..Default::default()
             };
             assert!(tel_tx.push(audio::AudioTelemetry {
@@ -4400,7 +4441,7 @@ mod tests {
                     }).unwrap_or_else(|| panic!("Missing {label} at {size:?}, {deck:?}"))
                 };
                 let first = visible_text(&format!("1 {}", app.lane_patches[0].machine.short_name()));
-                let last = visible_text(&format!("6 {}", app.lane_patches[5].machine.short_name()));
+                let last = visible_text(&format!("{NUM_LANES} {}", app.lane_patches[NUM_LANES - 1].machine.short_name()));
                 let inspector = visible_text(inspector_label);
                 assert!(first.right() < last.left());
                 assert!((first.top() - last.top()).abs() < 1.0);
@@ -4595,7 +4636,7 @@ mod tests {
     }
 
     #[test]
-    fn portrait_keeps_six_lanes_and_the_note_keyboard_in_view() {
+    fn portrait_keeps_eight_lanes_and_the_note_keyboard_in_view() {
         let ctx = egui::Context::default();
         let mut app = offline_app(&ctx);
         app.deck = Deck::Grid;
@@ -4622,7 +4663,7 @@ mod tests {
         }
 
         let output = frame_at(&ctx, &mut app, size, Vec::new());
-        let last_lane = format!("6 {}", app.lane_patches[5].machine.short_name());
+        let last_lane = format!("{NUM_LANES} {}", app.lane_patches[NUM_LANES - 1].machine.short_name());
         let first_lane = format!("1 {}", app.lane_patches[0].machine.short_name());
         let first = bounds(&output, &first_lane);
         let last = bounds(&output, &last_lane);

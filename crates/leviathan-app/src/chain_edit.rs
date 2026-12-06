@@ -88,6 +88,6 @@ mod tests {
         assert!(Edit::Duplicate(0).apply(full).is_none());
         assert!(Edit::Insert { at: 0, pattern: 1 }.apply(full).is_none());
         assert!(Edit::Move { from: 0, to: MAX_CHAIN_ENTRIES }.apply(full).is_none());
-        assert!(Edit::Overrides(0, ChainOverrides { mute_mask: 255, transpose: 0 }).apply(full).is_none());
+        assert!(Edit::Overrides(0, ChainOverrides { mute_mask: 255, transpose: 49 }).apply(full).is_none());
     }
 }

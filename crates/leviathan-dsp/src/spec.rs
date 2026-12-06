@@ -542,16 +542,19 @@ pub const DEFAULT_LANE_MACHINES: [MachineKind; NUM_LANES] = [
     MachineKind::NoiseWash,
     MachineKind::VarSampler,
     MachineKind::AcidLead,
+    MachineKind::KickDrum,
+    MachineKind::KickDrum,
 ];
 
-pub const DEFAULT_LANE_PATCHES: [LanePatch; NUM_LANES] = [
-    LanePatch::for_machine(DEFAULT_LANE_MACHINES[0]),
-    LanePatch::for_machine(DEFAULT_LANE_MACHINES[1]),
-    LanePatch::for_machine(DEFAULT_LANE_MACHINES[2]),
-    LanePatch::for_machine(DEFAULT_LANE_MACHINES[3]),
-    LanePatch::for_machine(DEFAULT_LANE_MACHINES[4]),
-    LanePatch::for_machine(DEFAULT_LANE_MACHINES[5]),
-];
+pub const DEFAULT_LANE_PATCHES: [LanePatch; NUM_LANES] = {
+    let mut patches = [LanePatch::for_machine(MachineKind::KickDrum); NUM_LANES];
+    let mut lane = 0;
+    while lane < NUM_LANES {
+        patches[lane] = LanePatch::for_machine(DEFAULT_LANE_MACHINES[lane]);
+        lane += 1;
+    }
+    patches
+};
 
 #[inline]
 pub const fn default_lane_patches() -> [LanePatch; NUM_LANES] {

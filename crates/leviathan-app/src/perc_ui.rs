@@ -220,6 +220,7 @@ impl LanePercSettings {
 #[serde(default)]
 pub struct PercSettings {
     pub version: u8,
+    #[serde(deserialize_with = "leviathan_core::lane_serde::deserialize")]
     pub lanes: [LanePercSettings; NUM_LANES],
 }
 

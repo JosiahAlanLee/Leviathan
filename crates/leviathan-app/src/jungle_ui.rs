@@ -51,7 +51,11 @@ impl LaneSettings{
 }
 #[derive(Clone,Copy,Debug,PartialEq,Serialize,Deserialize)]
 #[serde(default)]
-pub struct JungleSettings{version:u8,lanes:[LaneSettings;NUM_LANES]}
+pub struct JungleSettings {
+    version: u8,
+    #[serde(deserialize_with = "leviathan_core::lane_serde::deserialize")]
+    lanes: [LaneSettings; NUM_LANES],
+}
 impl Default for JungleSettings{fn default()->Self{Self{version:1,lanes:[LaneSettings::default();NUM_LANES]}}}
 impl JungleSettings{
     pub fn is_default(&self)->bool{*self==Self::default()}

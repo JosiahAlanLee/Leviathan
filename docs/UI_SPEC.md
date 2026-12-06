@@ -34,7 +34,7 @@ the stored values and stereo pan law are unchanged.
 |---|---|---|
 | F1 | Grid | Closes the side pane |
 | F2 | Voice / Trig | **Lane Patch** edits the lane's base machine and macros. **Step Lock** shows the effective machine, inherited values and explicit overrides, probability, gate, FILL, nudge and retrigs |
-| F3 | Mixer | Six lane levels, pans and sends, master delay and BEND Space, Echo and ESP |
+| F3 | Mixer | Eight lane levels, pans and sends, master delay and BEND Space, Echo and ESP |
 | F4 | Routing | Input for the selected lane, take trim and looping, transwave frame size and ByteBus clocking, Register and Lookup |
 | F5 | Samples | Beat-synced lane or BEND capture, the four VarSampler banks, the eight-slot OtisKit editor and REWORK |
 | F6 | Scene | Live feedback, existing WGSL load and hot reload, audio scope and row automation for Z, Roll, Feedback and ByteBus |
@@ -61,7 +61,12 @@ Ctrl/Cmd+C and Ctrl/Cmd+X publish a versioned Leviathan tracker block to the sys
 clipboard. Ctrl/Cmd+V imports a valid block and ignores unrelated text. The toolbar
 Paste button retains the app's internal block clipboard.
 
-The app uses six lanes, up to 64 rows per pattern, a 16-pattern bank, and a 64-entry chain. Each entry references a pattern. A chain entry's duration is its active rows divided by its rate in rows per beat, including with swing. Feedback submits at most one pass per 60 Hz slot and skips missed slots. This caps feedback updates independently of redraw frequency. Display presentation still depends on the window backend.
+The app uses eight lanes, up to 64 rows per pattern, a 64-pattern bank, and a 64-entry chain. Each entry references a pattern. A chain entry's duration is its active rows divided by its rate in rows per beat, including with swing. Feedback submits at most one pass per 60 Hz slot and skips missed slots. This caps feedback updates independently of redraw frequency. Display presentation still depends on the window backend.
+
+The default desktop grid fits all eight note columns. The grid and its headers
+scroll horizontally together when the window is narrower or when editing control
+columns. Portrait uses wider touch cells where space permits and keeps the note
+keyboard below the tracker.
 
 **Use note gates** in Voice / Trig (F2) gives each step a distinct attack, even across consecutive 100% gates. The original synth envelopes keep their Decay setting during the gate and move to a short release when it falls. **Lane … one-shot** keeps the full decay on the selected lane and still triggers each step. New projects start with note gates enabled. Projects saved before this control use their original playback until it is enabled. The project stores both choices for live playback and WAV export.
 

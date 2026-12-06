@@ -1764,7 +1764,7 @@ mod tests {
 
     fn midi_output_config(clock: bool) -> crate::midi_output::Config {
         crate::midi_output::Config {
-            clock, channels: [Some(0), None, None, None, None, None], offset_ms: 0,
+            clock, channels: [Some(0), None, None, None, None, None, None, None], offset_ms: 0,
         }
     }
 
@@ -3660,7 +3660,7 @@ mod tests {
             values: [0.98, 0.0, 0.88, 0.0, 0.0, 0.0, 0.0, 0.0],
         };
         let cv = CvFrame {
-            pitch_v: [-12, -8, -5, 0, 4, 7].map(|semitones| semitones as f32 / 12.0),
+            pitch_v: [-12, -8, -5, 0, 4, 7, 12, 16].map(|semitones| semitones as f32 / 12.0),
             gate_v: [10.0; NUM_LANES],
             velocity_v: [10.0; NUM_LANES],
             locks: [lock; NUM_LANES],

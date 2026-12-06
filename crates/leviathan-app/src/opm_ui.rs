@@ -51,10 +51,11 @@ impl StoredOpz{
 pub struct OpmSettings {
     version:u8,
     pub legacy_lanes:u8,
+    #[serde(deserialize_with = "leviathan_core::lane_serde::deserialize")]
     pub patches:[Option<StoredPatch>;NUM_LANES],
     #[serde(default)]
     pub opz_lanes:u8,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "leviathan_core::lane_serde::deserialize")]
     pub opz_patches:[Option<StoredOpz>;NUM_LANES],
 }
 impl Default for OpmSettings {
@@ -62,8 +63,7 @@ impl Default for OpmSettings {
 }
 impl OpmSettings {
     pub fn is_default(&self)->bool{*self==Self::default()}
-    pub fn is_valid(&self)->bool{self.version==1 && u16::from(self.legacy_lanes)&!((1u16<<NUM_LANES)-1)==0
-        && u16::from(self.opz_lanes)&!((1u16<<NUM_LANES)-1)==0 && self.legacy_lanes&self.opz_lanes==0
+    pub fn is_valid(&self)->bool{self.version==1 && self.legacy_lanes&self.opz_lanes==0
         && self.patches.iter().flatten().all(|p|p.patch().is_valid())
         && self.opz_patches.iter().flatten().all(|p|p.patch().is_valid())}
     pub fn legacy(&self,lane:usize)->bool{self.legacy_lanes&(1<<lane)!=0}
