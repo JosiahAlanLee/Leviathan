@@ -143,7 +143,7 @@ the imported frame count.
 
 1. Press <kbd>F1</kbd> for **Grid**, then <kbd>F8</kbd> to open **Patch Studio**
    beside it.
-2. Open **+ Genesis / DAC Stage** and choose **Delay**. Click **Fit patch** so
+2. Open **+ Gain / FX** and choose **Delay**. Click **Fit patch** so
    you can see **TRACKER OUT**, the Delay card and **MIX & LANE IN**.
 3. Under **TRACKER OUT**, click the orange **A** beside **L2**, then click
    **In** on the Delay. Click the Delay's **Out**, then **L2 Audio Ret**.

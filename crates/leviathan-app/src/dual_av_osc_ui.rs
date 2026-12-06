@@ -219,13 +219,12 @@ fn draw_chladni_plate_oled(
 
     let bot_hud = Rect::from_min_size(Pos2::new(inner.left() + 2.0, inner.bottom() - 16.0), egui::vec2(inner.width() - 4.0, 14.0));
     painter.rect_filled(bot_hud, 2.0, Color32::from_rgba_unmultiplied(9, 12, 16, 185));
-    let word_str = optic_word
-        .map(|w| format!("0x{w:02X}"))
-        .unwrap_or_else(|| "48kHz".into());
+    // No optical word yet: show the probe position alone, not a made-up rate.
+    let word_str = optic_word.map(|w| format!(" · 0x{w:02X}")).unwrap_or_default();
     painter.text(
         Pos2::new(bot_hud.left() + 4.0, bot_hud.center().y),
         egui::Align2::LEFT_CENTER,
-        format!("P({:+.2},{:+.2}) · {word_str}", params.probe_x, params.probe_y),
+        format!("P({:+.2},{:+.2}){word_str}", params.probe_x, params.probe_y),
         FontId::monospace(9.0),
         ui_style::ACCENT_AMBER,
     );

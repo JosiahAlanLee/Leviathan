@@ -45,6 +45,17 @@ pub(crate) fn delay_capacity_message() -> String {
     format!("Patch Studio supports up to {MAX_DELAY_SLOTS} Delay modules, including bypassed modules.")
 }
 
+fn module_rate_label(sample_rate_hz: f32) -> Option<String> {
+    if !sample_rate_hz.is_finite() || sample_rate_hz <= 0.0 {
+        return None;
+    }
+
+    // Up to three decimals, so 22,050 Hz reads 22.05 and not 22.1.
+    let rate_khz = format!("{:.3}", f64::from(sample_rate_hz) / 1_000.0);
+    let rate_khz = rate_khz.trim_end_matches('0').trim_end_matches('.');
+    Some(format!("{rate_khz} kHz RT"))
+}
+
 pub(crate) fn describe_runtime_error(graph: &PatchGraph, error: &RuntimeError) -> String {
     let node_name = |id| {
         graph.node_index(id).map_or_else(
@@ -1837,7 +1848,7 @@ struct PatchEditState {
 }
 
 /// Ephemeral live A/V bridge state passed from `LeviathanApp` into Patch Studio.
-/// Never serialized into `PatchGraph` or sent to the 48 kHz RT audio thread.
+/// Never serialized into `PatchGraph` or sent to the real-time audio thread.
 #[derive(Clone, Default)]
 pub struct AvPatchState {
     pub preview_tex: Option<egui::TextureId>,
@@ -2609,6 +2620,20 @@ impl PatchStudioUi {
                         ui.close_menu();
                     }
                 }
+                if ui.button("Delay").clicked() {
+                    actions.graph_changed |= self.add_module(PatchModule::Delay {
+                        params: DelayParams::default(),
+                    });
+                    ui.close_menu();
+                }
+                if ui.button("Pickup Looper (Synced Overdub)").clicked() {
+                    actions.graph_changed |= self.add_module(PatchModule::PickupLooper {
+                        feedback: 0.5,
+                        beats: 4.0,
+                        gain: 1.0,
+                    });
+                    ui.close_menu();
+                }
             });
             ui.menu_button("+ Séance STFT", |ui| {
                 if ui
@@ -2951,20 +2976,6 @@ impl PatchStudioUi {
                         profile: PatchGraph::dac_cz_syllabic(),
                         clock_hold: 0.0,
                         drive: 1.0,
-                    });
-                    ui.close_menu();
-                }
-                if ui.button("Delay").clicked() {
-                    actions.graph_changed |= self.add_module(PatchModule::Delay {
-                        params: DelayParams::default(),
-                    });
-                    ui.close_menu();
-                }
-                if ui.button("Pickup Looper (Synced Overdub)").clicked() {
-                    actions.graph_changed |= self.add_module(PatchModule::PickupLooper {
-                        feedback: 0.5,
-                        beats: 4.0,
-                        gain: 1.0,
                     });
                     ui.close_menu();
                 }
@@ -3537,6 +3548,7 @@ impl PatchStudioUi {
 
         // --- Center Field: Module Rack Cards ---
         let mut to_delete: Option<u16> = None;
+        let rate_label = module_rate_label(telemetry.sample_rate_hz);
         for ni in 0..n_nodes {
             let def = self.graph.nodes[ni];
             let in_ports = def.module.input_ports();
@@ -3710,8 +3722,15 @@ impl PatchStudioUi {
                     reading.as_deref().unwrap_or("— dBFS  ·  — dBTP"),
                     egui::FontId::monospace(9.5), crate::ui_style::TEXT_PRIMARY);
             } else {
-                Self::paint_module_oled(&painter, oled_rect, &def, telemetry.node_bus_words[ni],
-                    telemetry.swarm_snapshot, now_secs);
+                Self::paint_module_oled(
+                    &painter,
+                    oled_rect,
+                    &def,
+                    telemetry.node_bus_words[ni],
+                    telemetry.swarm_snapshot,
+                    now_secs,
+                    rate_label.as_deref(),
+                );
             }
         }
 
@@ -3781,6 +3800,7 @@ impl PatchStudioUi {
         bus_word: Option<u8>,
         swarm_snapshot: Option<leviathan_dsp::aquifer_swarm::SwarmSnapshot>,
         time_secs: f64,
+        rate_label: Option<&str>,
     ) {
         painter.rect_filled(rect, 2.0, crate::ui_style::BG_WELL);
         painter.rect_stroke(
@@ -3960,13 +3980,15 @@ impl PatchStudioUi {
                         Self::signal_color(SignalKind::ByteBus),
                     );
                 } else {
-                    painter.text(
-                        egui::pos2(rect.left() + 7.0, rect.center().y),
-                        egui::Align2::LEFT_CENTER,
-                        "48 kHz RT",
-                        egui::FontId::monospace(8.5),
-                        crate::ui_style::ACCENT_EMERALD,
-                    );
+                    if let Some(rate_label) = rate_label {
+                        painter.text(
+                            egui::pos2(rect.left() + 7.0, rect.center().y),
+                            egui::Align2::LEFT_CENTER,
+                            rate_label,
+                            egui::FontId::monospace(8.5),
+                            crate::ui_style::ACCENT_EMERALD,
+                        );
+                    }
                     painter.text(
                         egui::pos2(rect.right() - 7.0, rect.center().y),
                         egui::Align2::RIGHT_CENTER,
@@ -4551,7 +4573,7 @@ impl PatchStudioUi {
                 ui.small("X/Y/Z/W add CV / 10 V to each knob. Phase and Amp use ±5 V for full bipolar modulation. Pulse Reset to clear the voice.");
             }
             PatchModule::DualAvOsc { .. } => {
-                ui.small("Closed-loop 2D Chladni/Hydra optical plate inside the 48 kHz audio loop. Patch Field Bus from Tracker/GPU Probe to perturb modes & warp.");
+                ui.small("Closed-loop 2D Chladni/Hydra optical plate inside the audio loop. Patch Field Bus from Tracker/GPU Probe to perturb modes & warp.");
             }
             PatchModule::MurzinAns { .. } => {
                 ui.small("1957 Soviet ANS optical synthesizer (72 pure-sine tracks). Scratch glowing filaments on the mastic glass plate, or patch Field Bus / Lamp In to shutter partials optically.");
@@ -5897,6 +5919,16 @@ mod tests {
         size: egui::Vec2,
         events: Vec<egui::Event>,
     ) -> (egui::FullOutput, StudioFrameActions, f32) {
+        studio_frame_with_telemetry(ctx, studio, size, events, &PatchTelemetry::default())
+    }
+
+    fn studio_frame_with_telemetry(
+        ctx: &egui::Context,
+        studio: &mut PatchStudioUi,
+        size: egui::Vec2,
+        events: Vec<egui::Event>,
+        telemetry: &PatchTelemetry,
+    ) -> (egui::FullOutput, StudioFrameActions, f32) {
         let mut actions = StudioFrameActions::default();
         let mut tracker_width = 0.0;
         let output = ctx.run(egui::RawInput {
@@ -5908,7 +5940,7 @@ mod tests {
                 studio.read_shortcut(ctx);
                 studio.read_history_shortcut(ctx);
             }
-            actions = studio.show(ctx, false, 120.0, &PatchTelemetry::default(),
+            actions = studio.show(ctx, false, 120.0, telemetry,
                 &mut crate::bytebus_studio::StudioUi::default());
             tracker_width = ctx.available_rect().width();
             egui::CentralPanel::default().show(ctx, |ui| { ui.label("Tracker"); });
@@ -5924,12 +5956,115 @@ mod tests {
     }
 
     fn label_rect(output: &egui::FullOutput, label: &str) -> egui::Rect {
+        find_label_rect(output, label).unwrap_or_else(|| panic!("missing label {label}"))
+    }
+
+    fn find_label_rect(output: &egui::FullOutput, label: &str) -> Option<egui::Rect> {
         output.shapes.iter().find_map(|shape| match &shape.shape {
             egui::Shape::Text(text) if text.galley.job.text == label => {
                 Some(egui::Rect::from_min_size(text.pos, text.galley.size()))
             }
             _ => None,
-        }).unwrap_or_else(|| panic!("missing label {label}"))
+        })
+    }
+
+    #[test]
+    fn module_rate_label_formats_valid_rates() {
+        for (rate, expected) in [
+            (48_000.0, "48 kHz RT"),
+            (44_100.0, "44.1 kHz RT"),
+            (96_000.0, "96 kHz RT"),
+            (88_200.0, "88.2 kHz RT"),
+            (8_000.0, "8 kHz RT"),
+            (22_050.0, "22.05 kHz RT"),
+            (11_025.0, "11.025 kHz RT"),
+            (176_400.0, "176.4 kHz RT"),
+            (192_000.0, "192 kHz RT"),
+            (100.0, "0.1 kHz RT"),
+        ] {
+            assert_eq!(module_rate_label(rate).as_deref(), Some(expected));
+        }
+        for rate in [0.0, -1.0, f32::NAN, f32::INFINITY] {
+            assert_eq!(module_rate_label(rate), None);
+        }
+    }
+
+    #[test]
+    fn delay_card_footer_uses_telemetry_rate() {
+        let ctx = egui::Context::default();
+        let mut studio = PatchStudioUi {
+            layout: PatchLayoutMode::RightSplit,
+            ..Default::default()
+        };
+        studio.graph.node_count = 1;
+        studio.graph.nodes[0].id = 1;
+        studio.graph.nodes[0].pos = [230.0, 48.0];
+        studio.graph.nodes[0].module = PatchModule::Delay { params: DelayParams::default() };
+        let size = egui::vec2(1280.0, 840.0);
+        studio_frame(&ctx, &mut studio, size, Vec::new());
+
+        let mut telemetry = PatchTelemetry::default();
+        for (rate, expected) in [
+            (None, None),
+            (Some(44_100.0), Some("44.1 kHz RT")),
+            (Some(48_000.0), Some("48 kHz RT")),
+        ] {
+            if let Some(rate) = rate {
+                telemetry.sample_rate_hz = rate;
+            }
+            let (output, _, _) =
+                studio_frame_with_telemetry(&ctx, &mut studio, size, Vec::new(), &telemetry);
+            label_rect(&output, "DELAY");
+            let rate_labels: Vec<_> = output.shapes.iter()
+                .filter_map(|shape| match &shape.shape {
+                    egui::Shape::Text(text) if text.galley.job.text.ends_with(" kHz RT") => {
+                        Some(text.galley.job.text.as_str())
+                    }
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(rate_labels.as_slice(), expected.as_slice());
+        }
+    }
+
+    #[test]
+    fn gain_fx_menu_adds_delay_with_defaults() {
+        let ctx = egui::Context::default();
+        let mut studio = PatchStudioUi {
+            layout: PatchLayoutMode::RightSplit,
+            ..Default::default()
+        };
+        let size = egui::vec2(1280.0, 840.0);
+        let open_menu = |studio: &mut PatchStudioUi, label: &str| {
+            let output = studio_frame(&ctx, studio, size, Vec::new()).0;
+            let button = label_rect(&output, label).center();
+            for down in [true, false] {
+                studio_frame(&ctx, studio, size, pointer(button, down));
+            }
+            studio_frame(&ctx, studio, size, Vec::new()).0
+        };
+        let looper = "Pickup Looper (Synced Overdub)";
+        studio_frame(&ctx, &mut studio, size, Vec::new());
+        let output = open_menu(&mut studio, "+ Genesis / DAC Stage");
+        label_rect(&output, "Genesis Host PCM DAC (8/9-Bit)");
+        assert!(find_label_rect(&output, "Delay").is_none());
+        assert!(find_label_rect(&output, looper).is_none());
+        studio_frame(
+            &ctx, &mut studio, size, tap_key(egui::Key::Escape, egui::Modifiers::NONE),
+        );
+
+        let output = open_menu(&mut studio, "+ Gain / FX");
+        let delay = label_rect(&output, "Delay");
+        assert!(label_rect(&output, "Drive").top() < delay.top());
+        assert!(delay.top() < label_rect(&output, looper).top());
+        studio_frame(&ctx, &mut studio, size, pointer(delay.center(), true));
+        let (_, actions, _) = studio_frame(&ctx, &mut studio, size, pointer(delay.center(), false));
+        assert!(actions.graph_changed);
+        assert_eq!(studio.graph.node_count, 1);
+        let PatchModule::Delay { params } = &studio.graph.nodes[0].module else {
+            panic!("Gain / FX did not add a Delay node");
+        };
+        assert_eq!(*params, DelayParams::default());
     }
 
     #[test]
