@@ -1,5 +1,4 @@
 use crate::{fast_tanh, v_oct_to_hz, wrap_turns, ParamSpec};
-use core::f32::consts::PI;
 pub(super) use leviathan_core::modulation::sine_cycle;
 use leviathan_core::SOUND_PARAMS;
 

@@ -190,6 +190,7 @@ pub fn build_catalog(section: Option<&str>) -> Result<Value, String> {
         "run_mode": [RunMode::Free, RunMode::Composition],
         "echo_sync": ["free", "transport", "byte_bus"],
         "esp_mode": ["off", "rate336", "rate224", "rate128"],
+        "modulation_shape": leviathan_core::modulation::ModulationShape::ALL,
         "control_op": [
             ControlOp::Empty,
             ControlOp::Set,
@@ -210,7 +211,7 @@ pub fn build_catalog(section: Option<&str>) -> Result<Value, String> {
             { "voice": { "lane": lane_indices, "parameter": "u16" } },
             { "mixer": { "lane": lane_indices, "parameter": "0x800..=0x803, 0x850..=0x85B, 0x860..=0x862" } },
             { "lane_insert": { "lane": lane_indices, "parameter": "0x810..=0x813" } },
-            { "master": { "parameter": "0x820..=0x824, 0x850..=0x85B, 0x860..=0x862, 0x870..=0x872" } },
+            { "master": { "parameter": "0x820..=0x825, 0x850..=0x85B, 0x860..=0x862, 0x870..=0x872" } },
             { "optical": { "parameter": "0x830..=0x835" } },
             { "performance": { "parameter": "0x840..=0x842" } },
         ],
