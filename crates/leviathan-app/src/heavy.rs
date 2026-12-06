@@ -348,7 +348,6 @@ fn validate_request(project: &Project, request: &HeavyRequest) -> io::Result<(St
     // The generated CZ voice remains the legacy float model. Native tone
     // programs and the optional tracker layer/chorus cannot be substituted.
     let native_cz_lane = |lane: usize| project.instruments.cz.chip_lanes & (1 << lane) != 0
-        || project.instruments.cz.tones[lane].is_some()
         || project.instruments.cz.extensions[lane].enabled;
     let native_cz_pattern = |pattern: &Pattern| (0..NUM_LANES).any(|lane|
         native_cz_lane(lane) && pattern.lanes[lane].iter().take(pattern.length).any(|cell|
@@ -5553,6 +5552,9 @@ mod tests {
                 }
                 project.instruments.cz = Default::default();
                 assert!(validate_request(&project, &request).is_ok(), "legacy CZ remains supported");
+                project.instruments.cz.tones[0] = Some(Default::default());
+                assert!(validate_request(&project, &request).is_ok(),
+                    "a dormant explicit tone must not enable the native backend or block legacy export");
             }
         }
     }
