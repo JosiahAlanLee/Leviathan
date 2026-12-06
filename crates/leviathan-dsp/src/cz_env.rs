@@ -1141,6 +1141,35 @@ impl CzEnvController {
         false
     }
 
+    /// Advance one decoded hardware envelope interrupt. A multi-note chip host
+    /// can dispatch each voice to its owning controller without letting one
+    /// controller drain another note's interrupts. The caller holds CS low.
+    pub(crate) fn service_decoded_irq(
+        &mut self,
+        chip: &mut Upd933Core,
+        kind: Upd933IrqEnv,
+        vnum: usize,
+    ) {
+        if vnum >= VOICE_COUNT { return; }
+        self.irq_serviced_steps = self.irq_serviced_steps.wrapping_add(1);
+        let env_idx = kind as usize;
+        let l = self.voice_line[vnum] as usize;
+        if l < 2 && !self.runs[vnum][env_idx].done {
+            let env = &self.tone.line[l].env[env_idx];
+            let end = env.end.min(7);
+            let cur_step = self.runs[vnum][env_idx].step;
+            if cur_step >= end {
+                self.runs[vnum][env_idx].done = true;
+            } else if self.gate_high && env.sustain_step() == Some(cur_step) {
+                // Hold at the authored sustain stage.
+            } else {
+                let next_step = cur_step + 1;
+                self.runs[vnum][env_idx].step = next_step;
+                self.write_segment_cs_low(chip, vnum, l, env_idx, next_step);
+            }
+        }
+    }
+
     #[inline]
     fn send_serial(chip: &mut Upd933Core, reg: u8, value: u16) {
         chip.write_byte(reg);
@@ -1282,24 +1311,7 @@ impl Upd933IrqCallback for CzEnvController {
                 Some(pair) => pair,
                 None => break,
             };
-            self.irq_serviced_steps = self.irq_serviced_steps.wrapping_add(1);
-            let env_idx = kind as usize;
-            let l = self.voice_line[vnum] as usize;
-            if l < 2 && !self.runs[vnum][env_idx].done {
-                let env = &self.tone.line[l].env[env_idx];
-                let end = env.end.min(7);
-                let cur_step = self.runs[vnum][env_idx].step;
-                if cur_step >= end {
-                    // Final stage reached target 0 (`Upd933Env::update` already latched `sustain = 1`)
-                    self.runs[vnum][env_idx].done = true;
-                } else if self.gate_high && env.sustain_step() == Some(cur_step) {
-                    // Defensive hold if sustain was reached
-                } else {
-                    let next_step = cur_step + 1;
-                    self.runs[vnum][env_idx].step = next_step;
-                    self.write_segment_cs_low(chip, vnum, l, env_idx, next_step);
-                }
-            }
+            self.service_decoded_irq(chip, kind, vnum);
             guard += 1;
         }
         chip.cs_set_line(1);
@@ -1455,6 +1467,38 @@ impl CzChipVoice {
         self.step_custom_tone(tone, base_hz, sample_rate, gate, trigger, rng, calibrated)
     }
 
+    /// Opt-in performance overlay for an explicitly loaded full tone. The
+    /// caller retains the authored tone and supplies an effective copy; this
+    /// method restores authored readback after rendering. It never reloads or
+    /// resets the voice. Set `refresh_envelopes` only when quantized envelope
+    /// targets/rates changed since the preceding effective copy. A trigger
+    /// already programs all stages and does not require a separate refresh.
+    #[allow(clippy::too_many_arguments)]
+    pub fn step_with_tone_override(
+        &mut self,
+        base_hz: f32,
+        sample_rate: f32,
+        gate: bool,
+        trigger: Option<f32>,
+        params: &[f32; 8],
+        rng: &mut u32,
+        calibrated: bool,
+        effective: CzTonePatch,
+        refresh_envelopes: bool,
+    ) -> f32 {
+        let Some(authored) = self.custom_tone() else { return 0.0; };
+        self.env_ctrl.tone = effective;
+        if refresh_envelopes && trigger.is_none() {
+            self.env_ctrl.semitones_above_c4 = if base_hz > 1.0 {
+                12.0 * (super::upd933::fast_log2_f32(base_hz) - 8.031_359_7)
+            } else { 0.0 };
+            self.env_ctrl.refresh_active_segments(&mut self.chip);
+        }
+        let out = self.step(base_hz, sample_rate, gate, trigger, params, rng, calibrated);
+        self.env_ctrl.tone = authored;
+        out
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn step_custom_tone(
         &mut self,
@@ -1592,6 +1636,54 @@ impl CzChipVoice {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn neutral_tone_override_preserves_exact_existing_pcm_and_authored_readback() {
+        let tone = CzTonePatch::preset(CzPreset::ElectricPiano8Stage);
+        let mut legacy = CzChipVoice::new();
+        legacy.set_custom_tone(Some(tone));
+        let mut overlay = legacy;
+        let mut rng_a = 32;
+        let mut rng_b = rng_a;
+        let params = [0.06, 0.38, 0.72, 0.34, 0.08, 0.28, 0.0, 0.55];
+        for sample in 0..8192 {
+            let gate = sample < 3000;
+            let trigger = (sample == 0 || sample == 2000).then_some(0.8);
+            let a = legacy.step(220.0, 48_000.0, gate, trigger, &params, &mut rng_a, true);
+            let b = overlay.step_with_tone_override(220.0, 48_000.0, gate, trigger, &params, &mut rng_b, true, tone, false);
+            assert_eq!(a.to_bits(), b.to_bits());
+            assert_eq!(overlay.custom_tone(), Some(tone));
+        }
+        assert_eq!(rng_a, rng_b);
+    }
+
+    #[test]
+    fn effective_tone_changes_preserve_phase_stage_and_saved_patch() {
+        let tone = CzTonePatch::preset(CzPreset::BrassEnsemble);
+        let mut voice = CzChipVoice::new();
+        voice.set_custom_tone(Some(tone));
+        let mut rng = 1;
+        let params = [0.06, 0.38, 0.72, 0.34, 0.08, 0.28, 0.0, 0.55];
+        for i in 0..512 {
+            voice.step(220.0, 48_000.0, true, (i == 0).then_some(1.0), &params, &mut rng, false);
+        }
+        let mut baseline = voice;
+        let mut baseline_rng = rng;
+        let mut effective = tone;
+        effective.line[0].wave = 6;
+        effective.line[0].env[1].level[0] = 45;
+        let stage = voice.env_ctrl.runs[5][2].step;
+        baseline.step(220.0, 48_000.0, true, None, &params, &mut baseline_rng, false);
+        voice.step_with_tone_override(220.0, 48_000.0, true, None, &params, &mut rng, false, effective, true);
+        assert_eq!(voice.custom_tone(), Some(tone));
+        assert_eq!(voice.env_ctrl.runs[5][2].step, stage);
+        assert_eq!(voice.chip.voices[5].position, baseline.chip.voices[5].position);
+        assert_eq!(voice.chip.voices[5].wave[0], 6);
+        for _ in 0..60_000 {
+            voice.step_with_tone_override(220.0, 48_000.0, false, None, &params, &mut rng, false, effective, false);
+        }
+        assert!(!voice.env_ctrl.is_sounding(&voice.chip));
+    }
 
     #[test]
     fn inactive_env_spec_is_zero_level_with_no_sustain() {

@@ -743,6 +743,18 @@ pub enum StoredModule {
         #[serde(default)]
         params: StoredDelay,
     },
+    Cz5000 {
+        #[serde(default)]
+        tone_a: crate::cz_ui::StoredTone,
+        #[serde(default)]
+        tone_b: crate::cz_ui::StoredTone,
+        #[serde(default)]
+        perf: crate::cz5000_ui::StoredPerformance,
+    },
+    Mn3209Chorus {
+        #[serde(default)]
+        params: crate::cz5000_ui::StoredChorus,
+    },
     Esq1Voice {
         #[serde(default)]
         patch: crate::esq1_ui::StoredPatch,
@@ -1204,6 +1216,13 @@ impl From<PatchModule> for StoredModule {
                 params: params.into(),
             },
             PatchModule::Delay { params } => Self::Delay { params: params.into() },
+            PatchModule::Cz5000 { tone_a, tone_b, perf } => Self::Cz5000 {
+                tone_a: tone_a.into(), tone_b: tone_b.into(),
+                perf: crate::cz5000_ui::StoredPerformance(perf),
+            },
+            PatchModule::Mn3209Chorus { params } => Self::Mn3209Chorus {
+                params: crate::cz5000_ui::StoredChorus(params),
+            },
             PatchModule::Esq1Voice { patch, wave_scan_mode, bytebus_modes, performance } => Self::Esq1Voice {
                 patch: patch.into(), wave_scan_mode, bytebus_modes, performance,
             },
@@ -1644,6 +1663,10 @@ impl From<StoredModule> for PatchModule {
                 params: params.into(),
             },
             StoredModule::Delay { params } => Self::Delay { params: params.into() },
+            StoredModule::Cz5000 { tone_a, tone_b, perf } => Self::Cz5000 {
+                tone_a: tone_a.tone(), tone_b: tone_b.tone(), perf: perf.0,
+            },
+            StoredModule::Mn3209Chorus { params } => Self::Mn3209Chorus { params: params.0 },
             StoredModule::Esq1Voice { patch, wave_scan_mode, bytebus_modes, performance } => Self::Esq1Voice {
                 patch: patch.patch(), wave_scan_mode, bytebus_modes, performance,
             },
@@ -2274,10 +2297,13 @@ impl PatchStudioUi {
         };
         self.graph.node_count += 1;
         if !self.graph.compile() {
-            self.status_msg = if self.graph.compile_error == Some(GraphError::DelayCapacity) {
-                delay_capacity_message()
-            } else {
-                format!("Module rejected: {:?}", self.graph.compile_error)
+            self.status_msg = match (self.graph.compile_error, module) {
+                (Some(GraphError::DelayCapacity), _) => delay_capacity_message(),
+                (Some(GraphError::ProcessorCapacity), PatchModule::Cz5000 { .. }) =>
+                    format!("Maximum of {} CZ-5000 modules per patch, including bypassed modules.", leviathan_dsp::patchbay::MAX_CZ5000_SLOTS),
+                (Some(GraphError::ProcessorCapacity), PatchModule::Mn3209Chorus { .. }) =>
+                    format!("Maximum of {} standalone MN3209 chorus modules per patch, including bypassed modules.", leviathan_dsp::patchbay::MAX_CHORUS_SLOTS),
+                _ => format!("Module rejected: {:?}", self.graph.compile_error),
             };
             self.graph.node_count -= 1;
             self.graph.compile();
@@ -2614,6 +2640,7 @@ impl PatchStudioUi {
                     PatchModule::Vca { gain_db: 0.0, exponential: false },
                     PatchModule::Mixer { levels: [1.0; 4], pans: [0.0; 4] },
                     PatchModule::Drive { params: Default::default() },
+                    PatchModule::Mn3209Chorus { params: crate::cz5000_ui::audible_chorus() },
                 ] {
                     if ui.button(module.title()).clicked() {
                         actions.graph_changed |= self.add_module(module);
@@ -2831,6 +2858,12 @@ impl PatchStudioUi {
             });
 
             ui.menu_button("+ Synths & Capture", |ui| {
+                if ui.button("CZ-5000 · twin uPD933").clicked() {
+                    actions.graph_changed |= self.add_module(PatchModule::Cz5000 {
+                        tone_a: Default::default(), tone_b: Default::default(), perf: Default::default(),
+                    });
+                    ui.close_menu();
+                }
                 if ui.button("ESQ-1 · 8-voice hybrid").clicked() {
                     actions.graph_changed |= self.add_module(PatchModule::Esq1Voice {
                         patch: Default::default(), wave_scan_mode: false,
@@ -3909,6 +3942,21 @@ impl PatchStudioUi {
             PatchModule::AquiferSwarm { params } => {
                 paint_mini_swarm_oled(painter, rect, params, swarm_snapshot, time_secs);
             }
+            PatchModule::Cz5000 { perf, .. } => {
+                painter.text(
+                    egui::pos2(rect.left() + 7.0, rect.center().y),
+                    egui::Align2::LEFT_CENTER, perf.mode.label(),
+                    egui::FontId::monospace(9.0), crate::ui_style::ACCENT_CYAN,
+                );
+            }
+            PatchModule::Mn3209Chorus { params } => {
+                painter.text(
+                    egui::pos2(rect.left() + 7.0, rect.center().y),
+                    egui::Align2::LEFT_CENTER,
+                    format!("{:.2} Hz · {:.0}% wet", params.rate_hz, params.mix * 100.0),
+                    egui::FontId::monospace(9.0), crate::ui_style::ACCENT_CYAN,
+                );
+            }
             PatchModule::Esq1Voice { patch, .. } => {
                 painter.text(
                     egui::pos2(rect.left() + 7.0, rect.center().y),
@@ -4562,6 +4610,17 @@ impl PatchStudioUi {
             }
             PatchModule::BeaterImpulse { .. } => {
                 ui.small("Drum Out and Click Spike are mono on both channels. Vel / Idx controls both strike velocity and algebra index.");
+            }
+            PatchModule::Cz5000 { .. } => {
+                ui.small("Two native four-voice uPD933 cores with full eight-stage DCO, DCW and DCA programs. Up to two CZ-5000 nodes per patch. V/Oct: 0 V = C4; a falling gate releases the held allocation.");
+                ui.small("Poly uses Tone A on both chips. Tone Mix stacks A/B; Split separates them at the split note. Multi uses eight pulse-divided slots with explicit transpose, not stored note phrases.");
+                ui.small("Gate height / 10 V supplies velocity. Upper V/Oct overrides held Tone B pitch outside Poly. Chip B Tap is mono on both channels before the B level and stereo spread.");
+                ui.small("Audio is stereo with optional A/B spread. Dry PD is the host-resampled stereo signal before chorus. Chorus CV adds V/10 to depth. ByteBus drives DCW and can optionally reset Multi dividers on B7 rising edges.");
+                ui.small("Full native tone/envelope model plus authored BBD-inspired chorus; complete CZ-5000 hardware parity has not been established.");
+            }
+            PatchModule::Mn3209Chorus { .. } => {
+                ui.small("Stereo input and output. Depth CV adds V/10 to depth; rate CV uses 1 V/oct. Wet Out contains only the modeled delay path. Up to four standalone chorus nodes per patch.");
+                ui.small("Dry left/right stay independent. Wet width 0 averages wet channels to mono; width 1 preserves independent wet channels. Depth 0 or mix 0 is exact dry bypass.");
             }
             PatchModule::Esq1Voice { .. } => {
                 ui.small("Eight rotating voices; up to two ESQ-1 nodes per patch. V/Oct: 0 V = C4. A gate opens the voice; its falling edge begins release.");
@@ -5446,6 +5505,22 @@ impl PatchStudioUi {
                     changed = true;
                 }
             }
+            PatchModule::Cz5000 { tone_a, tone_b, perf } => {
+                changed |= crate::cz5000_ui::performance_editor(ui, perf);
+                ui.push_id("cz5000-tone-a", |ui| {
+                    ui.collapsing("Tone A · full envelope program", |ui| {
+                        changed |= crate::cz5000_ui::tone_editor(ui, tone_a);
+                    });
+                });
+                ui.push_id("cz5000-tone-b", |ui| {
+                    ui.collapsing("Tone B · full envelope program", |ui| {
+                        changed |= crate::cz5000_ui::tone_editor(ui, tone_b);
+                    });
+                });
+            }
+            PatchModule::Mn3209Chorus { params } => {
+                changed |= crate::cz5000_ui::chorus_editor(ui, params);
+            }
             PatchModule::Esq1Voice { patch, wave_scan_mode, bytebus_modes, performance } => {
                 changed |= ui.checkbox(wave_scan_mode, "Sync / Wave input scans OSC1 waves").changed();
                 changed |= ui.checkbox(bytebus_modes, "ByteBus B6 controls Sync; B7 controls AM").changed();
@@ -5745,6 +5820,71 @@ impl PatchStudioUi {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cz5000_nodes_round_trip_full_tones_all_modes_and_chorus() {
+        use leviathan_dsp::{cz5000::{Cz5000PerfRegs, Cz5000PlayMode}, cz_env::{CzPreset, CzTonePatch}, mn3209_chorus::ChorusPreset};
+        let mut tone_b = CzTonePatch::preset(CzPreset::StepArpWaveSeq);
+        tone_b.raw_hw_codes = true;
+        tone_b.line[1].env[0].rate[6] = 126;
+        for mode in Cz5000PlayMode::ALL {
+            let module = PatchModule::Cz5000 {
+                tone_a: CzTonePatch::preset(CzPreset::ElectricPiano8Stage), tone_b,
+                perf: Cz5000PerfRegs {
+                    mode, split_note: 67, chip_a_octave: -1, chip_b_octave: 1,
+                    tone_a_level: 0.625, tone_b_level: 0.75, tone_b_detune_cents: -7.5,
+                    chip_pan_spread: 0.375, vel_to_dcw: 0.25, vel_to_dca: 0.5,
+                    track_loop_lens: [1, 2, 3, 4, 5, 7, 11, 16],
+                    track_transpose: [-24, -12, -7, 0, 3, 7, 12, 24], track_enabled: 0xad,
+                    bytebus_dcw_depth: 0.5, bytebus_reset_dividers: true,
+                    chorus: ChorusPreset::WarmStringEnsemble.params(),
+                },
+            };
+            let mut studio = PatchStudioUi::default();
+            assert!(studio.add_module(module));
+            let settings = studio.snapshot();
+            assert!(settings.is_valid());
+            let json = serde_json::to_vec(&settings).unwrap();
+            let restored: PatchSettings = serde_json::from_slice(&json).unwrap();
+            assert_eq!(restored, settings);
+            assert_eq!(restored.to_graph().nodes[0].module, module);
+            let mut invalid: serde_json::Value = serde_json::from_slice(&json).unwrap();
+            invalid["nodes"][0]["module"]["tone_b"]["line"][1]["env"][0]["rate"][6] = 128.into();
+            assert!(!serde_json::from_value::<PatchSettings>(invalid).unwrap().is_valid());
+            let mut invalid: serde_json::Value = serde_json::from_slice(&json).unwrap();
+            invalid["nodes"][0]["module"]["perf"]["track_loop_lens"][7] = 0.into();
+            assert!(!serde_json::from_value::<PatchSettings>(invalid).unwrap().is_valid());
+        }
+        let stored: StoredModule = serde_json::from_str(r#"{"type":"cz5000"}"#).unwrap();
+        assert_eq!(PatchModule::from(stored), PatchModule::Cz5000 {
+            tone_a: Default::default(), tone_b: Default::default(), perf: Default::default(),
+        });
+        for preset in ChorusPreset::ALL {
+            let module = PatchModule::Mn3209Chorus { params: preset.params() };
+            let restored: StoredModule = serde_json::from_slice(
+                &serde_json::to_vec(&StoredModule::from(module)).unwrap(),
+            ).unwrap();
+            assert_eq!(PatchModule::from(restored), module);
+        }
+        let stored: StoredModule = serde_json::from_str(r#"{"type":"mn3209_chorus"}"#).unwrap();
+        assert_eq!(PatchModule::from(stored), PatchModule::Mn3209Chorus { params: Default::default() });
+    }
+
+    #[test]
+    fn cz5000_and_bbd_capacity_rejections_preserve_the_existing_patch() {
+        for (module, limit) in [
+            (PatchModule::Cz5000 { tone_a: Default::default(), tone_b: Default::default(), perf: Default::default() }, 2),
+            (PatchModule::Mn3209Chorus { params: crate::cz5000_ui::audible_chorus() }, 4),
+        ] {
+            let mut studio = PatchStudioUi::default();
+            for _ in 0..limit { assert!(studio.add_module(module)); }
+            let before = studio.snapshot();
+            assert!(!studio.add_module(module));
+            assert_eq!(studio.snapshot().nodes, before.nodes);
+            assert_eq!(studio.snapshot().cables, before.cables);
+            assert!(studio.snapshot().is_valid());
+        }
+    }
 
     #[test]
     fn esq1_nodes_round_trip_complete_patches_and_reject_invalid_settings() {

@@ -33,6 +33,9 @@ pub struct StoredTone {
     detune_fine:u8, mod_mode:u8, mute_other:bool, chip_pitch_mod:u8,
     vib_wave:u8, vib_delay:u8, vib_rate:u8, vib_depth:u8, raw_hw_codes:bool,
 }
+impl Default for StoredTone {
+    fn default()->Self {CzTonePatch::default().into()}
+}
 impl From<CzTonePatch> for StoredTone {
     fn from(t:CzTonePatch)->Self {Self{line:t.line.map(StoredLine::from),mode:t.mode,octave:t.octave,
         detune_sign:t.detune_sign,detune_semi:t.detune_semi,detune_fine:t.detune_fine,
@@ -65,41 +68,57 @@ fn canonical(mut tone:CzTonePatch)->CzTonePatch {
     }}
     tone
 }
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct CzSettings {
     version:u8,
     pub chip_lanes:u8,
     #[serde(deserialize_with = "leviathan_core::lane_serde::deserialize")]
     pub tones:[Option<StoredTone>;NUM_LANES],
+    #[serde(default, skip_serializing_if = "extensions_default", deserialize_with = "leviathan_core::lane_serde::deserialize")]
+    pub extensions:[crate::cz5000_ui::StoredLane;NUM_LANES],
+}
+fn extensions_default(lanes:&[crate::cz5000_ui::StoredLane;NUM_LANES])->bool {
+    lanes.iter().all(|lane| *lane==crate::cz5000_ui::StoredLane::default())
 }
 impl Default for CzSettings {
-    fn default()->Self {Self{version:1,chip_lanes:0,tones:[None;NUM_LANES]}}
+    fn default()->Self {Self{version:1,chip_lanes:0,tones:[None;NUM_LANES],extensions:[Default::default();NUM_LANES]}}
 }
 impl CzSettings {
     pub fn is_default(&self)->bool {*self==Self::default()}
     pub fn is_valid(&self)->bool {
         self.version==1
         && self.tones.iter().flatten().all(|s|valid(&s.tone()))
+        && self.extensions.iter().all(|settings| settings.is_valid())
     }
     pub fn apply(self,rack:&mut SynthRack) {
+        if !self.is_valid(){return;}
         for (lane,tone) in self.tones.into_iter().enumerate() {
             rack.set_cz_lane_config(lane,self.chip_lanes & (1<<lane)!=0,tone.map(StoredTone::tone));
+        }
+    }
+    pub fn apply_extensions(self,state:&dyn leviathan_dsp::cz_lane::Host) {
+        if !self.is_valid(){return;}
+        let mut state=state.borrow_mut();
+        for (lane,config) in self.extensions.into_iter().enumerate() {
+            state.set_config(lane,config.runtime());
         }
     }
 }
 
 #[derive(Clone, Copy)]
-struct LaneEdit { enabled:bool, tone:Option<StoredTone> }
+struct LaneEdit { enabled:bool, tone:Option<StoredTone>, extension:crate::cz5000_ui::StoredLane }
 impl LaneEdit {
-    fn read(s:&CzSettings,lane:usize)->Self {Self{enabled:s.chip_lanes&(1<<lane)!=0,tone:s.tones[lane]}}
+    fn read(s:&CzSettings,lane:usize)->Self {Self{enabled:s.chip_lanes&(1<<lane)!=0,tone:s.tones[lane],extension:s.extensions[lane]}}
     fn write(self,s:&mut CzSettings,lane:usize) {
         s.tones[lane]=self.tone;
+        s.extensions[lane]=self.extension;
         if self.enabled {s.chip_lanes|=1<<lane;} else {s.chip_lanes&=!(1<<lane);}
     }
 }
 #[derive(Default)]
 pub struct CzUi {
     open:bool, lane:usize, draft:Option<CzTonePatch>, enabled:bool,
+    extension:crate::cz5000_ui::StoredLane,
     undo:Vec<LaneEdit>, redo:Vec<LaneEdit>, path:String, hex:String, status:String,
 }
 impl CzUi {
@@ -108,7 +127,7 @@ impl CzUi {
         self.open=true;self.lane=lane;self.undo.clear();self.redo.clear();
         self.status.clear();self.restore(LaneEdit::read(settings,lane));
     }
-    fn restore(&mut self,e:LaneEdit){self.enabled=e.enabled;self.draft=e.tone.map(StoredTone::tone);}
+    fn restore(&mut self,e:LaneEdit){self.enabled=e.enabled;self.draft=e.tone.map(StoredTone::tone);self.extension=e.extension;}
     fn remember(stack:&mut Vec<LaneEdit>,e:LaneEdit){if stack.len()>=32{stack.remove(0);}stack.push(e);}
     pub fn button(&mut self,ui:&mut egui::Ui,lane:usize,settings:&CzSettings){
         if ui.button("CZ envelope editor…").clicked(){self.begin(lane,settings);}
@@ -139,22 +158,26 @@ impl CzUi {
                         if ui.button(name).clicked(){self.draft=Some(CzTonePatch::preset(preset));self.enabled=true;ui.close_menu();}
                     }
                 });
-                if ui.button("Apply tone").clicked(){
+                if ui.button("Apply CZ settings").clicked(){
                     let tone=self.draft.map(canonical);
-                    if tone.as_ref().is_none_or(valid){
-                        let next=LaneEdit{enabled:self.enabled,tone:tone.map(StoredTone::from)};
+                    if tone.as_ref().is_none_or(valid) && self.extension.is_valid(){
+                        let next=LaneEdit{enabled:self.enabled,tone:tone.map(StoredTone::from),extension:self.extension};
                         let old=LaneEdit::read(settings,self.lane);
-                        if old.enabled!=next.enabled||old.tone!=next.tone{
+                        if old.enabled!=next.enabled||old.tone!=next.tone||old.extension!=next.extension{
                             Self::remember(&mut self.undo,old);self.redo.clear();next.write(settings,self.lane);self.restore(next);changed=true;
-                            self.status="Applied; a held CZ note restarts.".into();
+                            self.status="Applied CZ tone and extension settings.".into();
                         }
-                    }else{self.status="Invalid tone; not applied.".into();}
+                    }else{self.status="Invalid CZ settings; not applied.".into();}
                 }
             });
             let old=LaneEdit::read(settings,self.lane);
-            if old.enabled!=self.enabled||old.tone!=self.draft.map(StoredTone::from){ui.label("Unapplied draft");}
-            ui.label("Explicit tone envelopes are lane-wide; step macro locks do not edit them. Apply retriggers a held note.");
+            if old.enabled!=self.enabled||old.tone!=self.draft.map(StoredTone::from)||old.extension!=self.extension{ui.label("Unapplied draft");}
+            ui.label("Explicit envelopes are lane-wide. Enabled Tone Mix can blend step macros at the A/B depth; applying tone or mode changes can retrigger a held note.");
             egui::ScrollArea::vertical().max_height((ctx.screen_rect().height()*0.65).max(120.0)).show(ui,|ui|{
+                ui.collapsing("CZ-5000 · Tone B and MN3209 chorus",|ui|{
+                    crate::cz5000_ui::lane_editor(ui,&mut self.extension);
+                    ui.small("These are staged with Tone A. Apply tone commits the complete lane configuration; Undo/Revert also include Tone B and chorus.");
+                });
                 if let Some(t)=&mut self.draft {tone_editor(ui,t);}
                 ui.separator();
                 ui.collapsing("SysEx import / export",|ui|{
@@ -213,7 +236,8 @@ fn parse_hex(s:&str)->Result<CzTonePatch,String>{
     CzTonePatch::from_sysex(&data).map_err(|e|format!("{e:?}"))
 }
 
-fn tone_editor(ui:&mut egui::Ui,t:&mut CzTonePatch){
+pub(crate) fn tone_editor(ui:&mut egui::Ui,t:&mut CzTonePatch)->bool {
+    let before=*t;
     ui.label(if t.raw_hw_codes{"Raw hardware codes 0–127 (imported)"}else{"Panel values 0–99 (provisional mapping)"});
     ui.horizontal_wrapped(|ui|{
         for (i,label) in ["Line 1","Line 2","1 + 1′","1 + 2′"].into_iter().enumerate(){ui.selectable_value(&mut t.mode,i as u8,label);}
@@ -247,6 +271,7 @@ fn tone_editor(ui:&mut egui::Ui,t:&mut CzTonePatch){
             ui.push_id((line,i),|ui|envelope(ui,&mut l.env[i],name,kind,raw));
         }
     }
+    *t!=before
 }
 fn envelope(ui:&mut egui::Ui,e:&mut CzEnvSpec,name:&str,kind:Upd933IrqEnv,raw:bool){
     let max=if raw{127}else{99};
@@ -314,6 +339,49 @@ mod tests{
         let restored:CzSettings=serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();assert_eq!(s,restored);
         let mut bad=t;bad.line[0].env[2].end=8;s.tones[0]=Some(bad.into());assert!(!s.is_valid());
     }
+    #[test]
+    fn old_cz_settings_keep_native_choice_and_default_extensions() {
+        let mut original = CzSettings::default();
+        original.chip_lanes = 0b00000101;
+        original.tones[2] = Some(CzTonePatch::preset(CzPreset::StepArpWaveSeq).into());
+        let encoded = serde_json::to_value(original).unwrap();
+        assert!(encoded.get("extensions").is_none());
+        let restored: CzSettings = serde_json::from_value(encoded.clone()).unwrap();
+        assert_eq!(restored, original);
+        assert_eq!(serde_json::to_value(restored).unwrap(), encoded);
+        let legacy_six = serde_json::json!({
+            "version": 1, "chip_lanes": 1, "tones": [null, null, null, null, null, null]
+        });
+        let restored: CzSettings = serde_json::from_value(legacy_six).unwrap();
+        assert_eq!(restored.chip_lanes, 1);
+        assert!(restored.tones.iter().all(Option::is_none));
+        assert!(extensions_default(&restored.extensions));
+    }
+
+    #[test]
+    fn cz_extensions_preserve_complete_tone_b_without_forcing_native_a() {
+        let mut settings = CzSettings::default();
+        let mut tone_b = CzTonePatch::preset(CzPreset::ElectricPiano8Stage);
+        tone_b.line[1].env[0].rate[6] = 93;
+        settings.extensions[0] = crate::cz5000_ui::StoredLane {
+            enabled: true, tone_mix: true, macro_depth: 0.625, tone_b: Some(tone_b.into()),
+            tone_b_detune_cents: -12.5, tone_b_mix: 0.375,
+            chorus: crate::cz5000_ui::StoredChorus(
+                leviathan_dsp::mn3209_chorus::ChorusPreset::WarmStringEnsemble.params(),
+            ),
+        };
+        let restored: CzSettings = serde_json::from_slice(&serde_json::to_vec(&settings).unwrap()).unwrap();
+        assert_eq!(restored, settings);
+        assert_eq!(restored.chip_lanes, 0);
+        assert!(restored.tones.iter().all(Option::is_none));
+        assert!(restored.is_valid());
+        settings.extensions[0].tone_b_mix = 1.01;
+        assert!(!settings.is_valid());
+        settings.extensions[0].tone_b_mix = 0.5;
+        settings.extensions[0].chorus.0.rate_hz = f32::NAN;
+        assert!(!settings.is_valid());
+    }
+
     #[test]fn hex_import_raw_and_bounds(){
         let t=CzTonePatch::preset(CzPreset::BrassEnsemble);
         let s=t.to_sysex_263(0).iter().map(|v|format!("{v:02x}")).collect::<Vec<_>>().join(" ");

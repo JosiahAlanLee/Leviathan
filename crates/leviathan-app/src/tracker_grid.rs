@@ -48,6 +48,7 @@ impl LeviathanApp {
         let visual_base = leviathan_gpu::VisualUniforms::from_cv(&base_cv, 0, 1, 1);
         control_catalog.add_performance_targets(&morph_ui::LiveMorphSnapshot {
             lane_patches: &self.lane_patches,
+            cz: &self.instruments.cz,
             lane_channels: self.lane_mix.dsp_channels(),
             lane_inserts: &self.instruments.lane_inserts,
             mixer_eq: self.instruments.mixer_eq,

@@ -13,6 +13,11 @@ mod cz;
 pub mod dac;
 pub mod upd933;
 pub mod cz_env;
+pub mod cz5000;
+pub mod cz_lane;
+pub mod mn3209_chorus;
+#[cfg(test)]
+mod cz_integration_tests;
 pub mod es5505;
 pub mod fm;
 pub mod ym2151;
@@ -536,7 +541,7 @@ impl ChipBackend {
     fn reset_cz(&mut self) {
         match self { Self::Tone(v, _) => v.reset(), Self::Macro(v, _) => v.reset(), Self::Opm(..) | Self::Jungle(..) | Self::Opz(..) => {} }
     }
-    fn step_cz(&mut self, hz:f32, rate:f32, gate:bool, trigger:Option<f32>, params:&[f32;8], rng:&mut u32, calibrated:bool) -> f32 {
+    fn step_cz(&mut self, hz:f32, rate:f32, gate:bool, trigger:Option<f32>, params:&[f32;8], rng:&mut u32, calibrated:bool, tone_override:Option<(cz_env::CzTonePatch,bool)>) -> f32 {
         if matches!(self, Self::Opm(..) | Self::Jungle(..) | Self::Opz(..)) {
             let tone = self.tone();
             let patch = self.opm_patch();
@@ -544,7 +549,10 @@ impl ChipBackend {
             self.set_tone(tone);
         }
         match self {
-            Self::Tone(v, _) => v.step(hz,rate,gate,trigger,params,rng,calibrated),
+            Self::Tone(v, _) => match tone_override {
+                Some((tone, refresh)) => v.step_with_tone_override(hz,rate,gate,trigger,params,rng,calibrated,tone,refresh),
+                None => v.step(hz,rate,gate,trigger,params,rng,calibrated),
+            },
             Self::Macro(v, _) => v.step(hz,rate,gate,trigger,params,rng,calibrated),
             Self::Opm(..) | Self::Jungle(..) | Self::Opz(..) => unreachable!(),
         }
@@ -934,6 +942,7 @@ impl VoiceState {
         ot2_frame: Option<u8>,
         morph: MorphInput<'_>,
         droid_part: Option<(&droid_graph::Part, Option<&dyn droid_memory_bank::Host>)>,
+        cz_tone_override: Option<(cz_env::CzTonePatch, bool)>,
     ) -> f32 {
         let (control_trigger, control_reset) = if cv.controls.is_empty() {
             (false, false)
@@ -1013,7 +1022,7 @@ impl VoiceState {
             return match active {
                 MachineKind::CzPhaseDist => {
                     if self.cz_chip {
-                        let raw = self.cz_chip_voice.step_cz(hz, sample_rate, gate, trigger, &params, &mut self.rng, calibrated);
+                        let raw = self.cz_chip_voice.step_cz(hz, sample_rate, gate, trigger, &params, &mut self.rng, calibrated, cz_tone_override);
                         if self.cz_chip_dac == dac::ConverterProfile::Bypass {
                             raw
                         } else {
@@ -1285,6 +1294,7 @@ impl VoiceState {
         kit_lane: otis_kit::Lane,
         morph: MorphInput<'_>,
         droid_part: Option<&droid_graph::Part>,
+        cz_tone_override: Option<(cz_env::CzTonePatch, bool)>,
     ) -> [f32; 2] {
         let input = routing.inputs[lane];
         let gate = cv.gate_v[lane] > 2.5;
@@ -1338,6 +1348,7 @@ impl VoiceState {
                 ot2_frame,
                 morph,
                 droid_part.map(|part| (part, samples.droid_memory)),
+                cz_tone_override,
             ); 2];
         }
         let sampled = matches!(
@@ -1370,6 +1381,7 @@ impl VoiceState {
                 ot2_frame,
                 morph,
                 droid_part.map(|part| (part, samples.droid_memory)),
+                cz_tone_override,
             ); 2];
         }
 
@@ -2326,6 +2338,13 @@ impl SynthRack {
             }
         }
 
+        let mut cz_layers = samples.cz5000.map(|storage| storage.borrow_mut());
+        if let Some(state) = cz_layers.as_deref_mut() {
+            let active_cz = self.voices.iter().enumerate().fold(0, |mask, (lane, voice)|
+                mask | if voice.active_machine == Some(MachineKind::CzPhaseDist) { 1 << lane } else { 0 });
+            state.sync_epoch(self.spill_epoch, active_cz);
+        }
+
         let pre_patch = samples
             .patch_host
             .map(|h| h.pre_voice())
@@ -2354,6 +2373,7 @@ impl SynthRack {
                     self.voices[lane].reset_synthesis();
                     self.droid_parts[lane] = droid_graph::Part::default();
                     self.kit_voices[lane] = otis_kit::Voice::default();
+                    if let Some(state) = cz_layers.as_deref_mut() { state.reset_lane(lane); }
                     if let Some(storage) = tails.as_deref_mut() { storage.mask &= !(1 << lane); }
                 }
                 if trigger {
@@ -2376,6 +2396,14 @@ impl SynthRack {
         for lane in self.render_order {
             let v = &mut self.voices[lane];
             let bit = 1 << lane;
+            if cz_layers.as_deref_mut().is_some_and(|state| state.take_reset(lane)) {
+                // Changing layer topology re-arms a held CZ note, including any
+                // sustained envelope targets previously changed by its macros.
+                if v.active_machine == Some(MachineKind::CzPhaseDist) { v.reset_synthesis(); }
+                if let Some(tail) = tails.as_deref_mut() {
+                    if tail.voices[lane].active_machine == Some(MachineKind::CzPhaseDist) { tail.mask &= !bit; }
+                }
+            }
             let gate = cv_for_lanes.gate_v[lane] > 2.5;
             let lane_bus = pre_patch.lane_bytebus[lane].or(bus_word);
             let lane_frame_byte = pre_patch.lane_bytebus[lane].or(held_byte);
@@ -2386,6 +2414,9 @@ impl SynthRack {
                 v.mixer_lock = cv_for_lanes.mixer_locks[lane];
                 if let Some(tail) = tail.as_deref_mut() {
                     tail.mask &= !bit;
+                    if let Some(state) = cz_layers.as_deref_mut() {
+                        state.retire(lane, v.active_machine == Some(MachineKind::CzPhaseDist));
+                    }
                     if v.active_machine.is_some_and(|machine| machine != MachineKind::OtisKit) {
                         tail.voices[lane].clone_from(v);
                         tail.droid_parts[lane].clone_from(&self.droid_parts[lane]);
@@ -2468,6 +2499,18 @@ impl SynthRack {
             }
             let droid_part = machine.droid_source().map(|_| &self.droid_parts[lane]);
             let native_morph = lane_morph.filter(|(bank, _)| bank.affects_native_voice(lane as u8));
+            let cz_enabled = cz_layers.as_deref().is_some_and(|state| state.enabled(lane));
+            let current_is_cz = machine == MachineKind::CzPhaseDist;
+            let cz_attack = gate && (attack || v.active_machine != Some(MachineKind::CzPhaseDist));
+            let cz_override = if cz_enabled && current_is_cz {
+                let state = cz_layers.as_deref_mut().unwrap();
+                if gate && v.active_machine != Some(MachineKind::CzPhaseDist) { state.enter_cz(lane); }
+                let config = control::cz_lane_overlay_with_morph(state.config(lane).unwrap(), lane,
+                    &cv_for_lanes.controls, native_morph);
+                let raw_lock = if gate { &cv_for_lanes.locks[lane] } else { &v.note_lock };
+                let params = voice::controls(patch_ref.resolve_lock(raw_lock).values, &machine.spec().params);
+                state.prepare_a(lane, config, if v.cz_chip { v.cz_chip_voice.tone() } else { None }, &params)
+            } else { None };
             let mut voice = v.render_capture(
                 cv_for_lanes,
                 lane,
@@ -2486,10 +2529,22 @@ impl SynthRack {
                 self.kit_lanes[lane],
                 native_morph,
                 droid_part,
+                cz_override,
             );
             if v.active_machine == Some(MachineKind::OtisKit) {
                 kit_sum[0] += voice[0];
                 kit_sum[1] += voice[1];
+            }
+            let mut cz_stream = [0.0; 2];
+            let mut has_cz_stream = false;
+            if cz_enabled && current_is_cz {
+                let trigger = cz_attack.then(|| if cv_for_lanes.velocity_v[lane].is_finite() {
+                    (cv_for_lanes.velocity_v[lane] / 10.0).clamp(0.0, 1.0)
+                } else { 0.0 });
+                cz_stream = cz_layers.as_deref_mut().unwrap().mix_primary(lane, voice,
+                    voice::pitch_hz(v.note_pitch), gate, trigger, self.voice_calibration, v.cz_chip_dac);
+                voice = [0.0; 2];
+                has_cz_stream = true;
             }
             if let Some(tail) = tail.filter(|tail| tail.mask & bit != 0) {
                 let mut tail_cv = tail.cv;
@@ -2525,10 +2580,25 @@ impl SynthRack {
                         &tail_cv, lane, &self.lane_patches[lane], self.sample_rate, &self.sample_bank,
                         samples.extended_sampler, samples.sampler_window, lane_bus, self.voice_calibration,
                         self.note_release_lanes & bit != 0, None, native_morph, None,
+                        if cz_enabled && tail_machine == Some(MachineKind::CzPhaseDist) {
+                            cz_layers.as_deref().unwrap().retired_a(lane)
+                        } else { None },
                     ); 2]
                 };
-                voice[0] += value[0];
-                voice[1] += value[1];
+                if cz_enabled && tail_machine == Some(MachineKind::CzPhaseDist) {
+                    let value = cz_layers.as_deref_mut().unwrap().mix_retired(lane, value);
+                    cz_stream[0] += value[0];
+                    cz_stream[1] += value[1];
+                    has_cz_stream = true;
+                } else {
+                    voice[0] += value[0];
+                    voice[1] += value[1];
+                }
+            }
+            if has_cz_stream {
+                let processed = cz_layers.as_deref_mut().unwrap().chorus(lane, cz_stream, current_is_cz);
+                voice[0] += processed[0];
+                voice[1] += processed[1];
             }
             if let Some(sweep) = self.sweeps[lane] {
                 let beat = (cv_for_lanes.run_v > 2.5).then_some(cv_for_lanes.beat);
@@ -4368,7 +4438,7 @@ mod tests {
 
 
     fn raw_control_voice(voice: &mut VoiceState, patch: &LanePatch, cv: &CvFrame, bank: &SampleBank) -> f32 {
-        voice.render(cv, 0, patch, 48_000.0, bank, None, sampler::SamplerWindow::Off, None, false, false, None, None, None)
+        voice.render(cv, 0, patch, 48_000.0, bank, None, sampler::SamplerWindow::Off, None, false, false, None, None, None, None)
     }
 
     #[test]
@@ -4715,7 +4785,7 @@ mod tests {
                 let expected = raw_control_voice(&mut controlled, &patch, &score, &memory);
                 let actual = morphed.render(&cv, 0, &patch, 48_000.0, &memory, None,
                     sampler::SamplerWindow::Off, None, false, false, None,
-                    Some((&plan, if active { 1.0 } else { 0.0 })), None);
+                    Some((&plan, if active { 1.0 } else { 0.0 })), None, None);
                 assert_eq!(actual, expected, "backend {backend} frame {frame}");
                 energy += actual * actual;
             }

@@ -348,6 +348,23 @@ fn validate_request(project: &Project, request: &HeavyRequest) -> io::Result<(St
     if uses_machine(|machine| machine == MachineKind::Esq1Hybrid) {
         return Err(invalid("Heavy/hvcc does not yet implement ESQ-1 Hybrid. Use native WAV/stem export for this voice."));
     }
+    // The generated CZ voice remains the legacy float model. Native tone
+    // programs and the optional tracker layer/chorus cannot be substituted.
+    let native_cz_lane = |lane: usize| project.instruments.cz.chip_lanes & (1 << lane) != 0
+        || project.instruments.cz.extensions[lane].enabled;
+    let native_cz_pattern = |pattern: &Pattern| (0..NUM_LANES).any(|lane|
+        native_cz_lane(lane) && pattern.lanes[lane].iter().take(pattern.length).any(|cell|
+            cell.active && MachineKind::from_patch_and_lock(&project.lane_patches[lane], &cell.lock)
+                == MachineKind::CzPhaseDist));
+    let native_cz = (0..NUM_LANES).any(|lane| native_cz_lane(lane)
+        && project.lane_patches[lane].machine == MachineKind::CzPhaseDist)
+        || match target {
+            LaunchTarget::Pattern(i) => native_cz_pattern(&project.patterns[i]),
+            LaunchTarget::Chain => project.chain.as_slice().iter().any(|&i| native_cz_pattern(&project.patterns[usize::from(i)])),
+        };
+    if native_cz {
+        return Err(invalid("Heavy/hvcc does not yet implement native CZ tones or the CZ-5000 layer/chorus. Use native WAV/stem export, or explicitly use legacy CZPD with the extension disabled."));
+    }
     if uses_machine(droid::is_stage1) {
         let patterns: Vec<_> = match target {
             LaunchTarget::Pattern(i) => vec![&project.patterns[i]],
@@ -5578,6 +5595,43 @@ mod tests {
             .unwrap();
             assert_eq!(report.lanes.len(), NUM_LANES);
             assert!(dest.join("nr_score.pd").is_file());
+        }
+    }
+
+    #[test]
+    fn heavy_rejects_native_cz_and_extensions_before_writing() {
+        let stage = StagingDirectory::new(&std::env::temp_dir().join("leviathan-heavy-cz5000")).unwrap();
+        for extension in [false, true] {
+            for step_lock in [false, true] {
+                let mut project = sample_project();
+                if extension { project.instruments.cz.extensions[0].enabled = true; }
+                else { project.instruments.cz.chip_lanes = 1; }
+                if step_lock {
+                    project.patterns[1].lanes[0][0].active = true;
+                    project.patterns[1].lanes[0][0].lock.machine = MachineKind::CzPhaseDist as i16;
+                } else {
+                    project.lane_patches[0] = LanePatch::for_machine(MachineKind::CzPhaseDist);
+                }
+                let parent = stage.path.join(format!("cz-{extension}-{step_lock}"));
+                let request = HeavyRequest {
+                    settings: HeavySettings { source: ExportSource::Chain, ..HeavySettings::default() },
+                    destination: parent.join("score"),
+                };
+                let error = export_heavy_bundle(&project, false, &request).unwrap_err();
+                assert!(error.to_string().contains("CZ-5000"), "{error}");
+                assert!(!parent.exists());
+                if step_lock {
+                    project.selected_pattern = 0;
+                    let mut selected = request.clone();
+                    selected.settings.source = ExportSource::Pattern;
+                    assert!(validate_request(&project, &selected).is_ok());
+                }
+                project.instruments.cz = Default::default();
+                assert!(validate_request(&project, &request).is_ok(), "legacy CZ remains supported");
+                project.instruments.cz.tones[0] = Some(Default::default());
+                assert!(validate_request(&project, &request).is_ok(),
+                    "a dormant explicit tone must not enable the native backend or block legacy export");
+            }
         }
     }
 
