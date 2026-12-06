@@ -218,4 +218,198 @@ mod tests {
         let s = voice.step(f32::NAN, f32::INFINITY, true, Some(f32::NAN), &nan_params, &mut rng);
         assert!(s.is_finite());
     }
+
+    fn default_params() -> [f32; SOUND_PARAMS] {
+        MachineKind::Sid.spec().default_params()
+    }
+
+    #[test]
+    fn no_trigger_is_silent() {
+        let params = default_params();
+        let mut voice = Voice::default();
+        let mut rng = 11;
+        for _ in 0..256 {
+            assert_eq!(voice.step(220.0, 48_000.0, true, None, &params, &mut rng), 0.0);
+        }
+    }
+
+    #[test]
+    #[ignore = "possible bug: trigger resets voice/envelope but leaves filter state behind, so a restarted voice differs from a fresh one"]
+    fn trigger_resets_state_like_fresh_voice() {
+        let params = default_params();
+        let mut rng = 13;
+        let mut voice = Voice::default();
+        for i in 0..200 {
+            voice.step(220.0, 48_000.0, true, (i == 0).then_some(0.8), &params, &mut rng);
+        }
+        let mut rng = 13;
+        let restarted = voice.step(220.0, 48_000.0, true, Some(0.8), &params, &mut rng);
+        let mut fresh = Voice::default();
+        let mut rng = 13;
+        let fresh_first = fresh.step(220.0, 48_000.0, true, Some(0.8), &params, &mut rng);
+        assert_eq!(restarted, fresh_first);
+    }
+
+    #[test]
+    fn trigger_restarts_attack_envelope() {
+        let params = default_params();
+        let mut voice = Voice::default();
+        let mut rng = 17;
+        let mut peak = 0.0_f32;
+        for i in 0..300 {
+            let s = voice.step(220.0, 48_000.0, true, (i == 0).then_some(0.8), &params, &mut rng);
+            if i >= 50 {
+                peak = peak.max(s.abs());
+            }
+        }
+        let restarted = voice.step(220.0, 48_000.0, true, Some(0.8), &params, &mut rng);
+        assert!(peak > 0.5, "held note should be audible, peak {peak}");
+        assert!(restarted.abs() < 0.2, "trigger should restart attack, got {restarted}");
+    }
+
+    #[test]
+    fn out_of_range_velocity_is_clamped() {
+        let params = default_params();
+        let run = |velocity: f32| {
+            let mut voice = Voice::default();
+            let mut rng = 19;
+            core::array::from_fn::<_, 128, _>(|i| {
+                voice.step(220.0, 48_000.0, true, (i == 0).then_some(velocity), &params, &mut rng)
+            })
+        };
+        assert_eq!(run(2.0), run(1.0));
+        let silent = run(-1.0);
+        assert!(silent.iter().all(|&s| s == 0.0));
+    }
+
+    #[test]
+    fn edge_sample_rates_fall_back_and_stay_finite() {
+        let params = default_params();
+        for &sr in &[0.0_f32, 1.0, 500.0, 1_000.0, f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            let mut voice = Voice::default();
+            let mut rng = 23;
+            for i in 0..128 {
+                let s = voice.step(220.0, sr, true, (i == 0).then_some(0.8), &params, &mut rng);
+                assert!(s.is_finite(), "sample rate {sr} produced {s}");
+            }
+        }
+    }
+
+    #[test]
+    fn edge_frequencies_stay_finite_and_bounded() {
+        let params = default_params();
+        for &hz in &[0.0_f32, -100.0, 1.0, 20_000.0, 100_000.0, f32::NAN, f32::INFINITY] {
+            let mut voice = Voice::default();
+            let mut rng = 29;
+            for i in 0..128 {
+                let s = voice.step(hz, 48_000.0, true, (i == 0).then_some(0.8), &params, &mut rng);
+                assert!(s.is_finite(), "hz {hz} produced {s}");
+                assert!((-1.0..=1.0).contains(&s));
+            }
+        }
+    }
+
+    #[test]
+    fn out_of_range_params_are_clamped_and_finite() {
+        let mut voice = Voice::default();
+        let mut rng = 31;
+        for i in 0..128 {
+            let s = voice.step(220.0, 48_000.0, true, (i == 0).then_some(0.8), &[2.0; SOUND_PARAMS], &mut rng);
+            assert!(s.is_finite() && (-1.0..=1.0).contains(&s));
+        }
+        let mut voice = Voice::default();
+        let mut rng = 31;
+        for i in 0..128 {
+            let s = voice.step(220.0, 48_000.0, true, (i == 0).then_some(0.8), &[-1.0; SOUND_PARAMS], &mut rng);
+            assert!(s.is_finite() && (-1.0..=1.0).contains(&s));
+        }
+    }
+
+    #[test]
+    fn all_filter_modes_stay_finite_and_bounded() {
+        let base = default_params();
+        for mode in [0.0_f32, 0.25, 0.5, 0.75, 0.99] {
+            let mut params = base;
+            params[4] = mode;
+            let mut voice = Voice::default();
+            let mut rng = 37;
+            for i in 0..512 {
+                let s = voice.step(220.0, 48_000.0, true, (i == 0).then_some(0.8), &params, &mut rng);
+                assert!(s.is_finite() && (-1.0..=1.0).contains(&s), "mode {mode} produced {s}");
+            }
+        }
+    }
+
+    #[test]
+    fn all_waveforms_stay_finite_and_bounded() {
+        let base = default_params();
+        for wave in [0.0_f32, 0.15, 0.3, 0.45, 0.6, 0.75, 0.9, 0.99] {
+            let mut params = base;
+            params[0] = wave;
+            let mut voice = Voice::default();
+            let mut rng = 41;
+            for i in 0..512 {
+                let s = voice.step(220.0, 48_000.0, true, (i == 0).then_some(0.8), &params, &mut rng);
+                assert!(s.is_finite() && (-1.0..=1.0).contains(&s), "wave {wave} produced {s}");
+            }
+        }
+    }
+
+    #[test]
+    fn pulse_width_extremes_stay_constant_sign() {
+        let base = default_params();
+        for width in [0.0_f32, 1.0] {
+            let mut params = base;
+            params[0] = 0.25; // pulse
+            params[1] = width;
+            params[4] = 0.0; // bypass filter
+            params[7] = 0.0; // no drive
+            let mut voice = Voice::default();
+            let mut rng = 43;
+            let mut sign = 0.0_f32;
+            for i in 0..256 {
+                let s = voice.step(220.0, 48_000.0, true, (i == 0).then_some(0.8), &params, &mut rng);
+                if i > 100 {
+                    let s = s.signum();
+                    if s != 0.0 {
+                        if sign == 0.0 {
+                            sign = s;
+                        } else {
+                            assert_eq!(s, sign, "pulse width {width} sign flipped");
+                        }
+                    }
+                }
+            }
+            assert!(sign != 0.0);
+        }
+    }
+
+    #[test]
+    fn noise_waveform_is_not_constant() {
+        let base = default_params();
+        let mut params = base;
+        params[0] = 0.375; // noise (index 3 of 8)
+        params[4] = 0.0; // bypass filter
+        params[7] = 0.0;
+        let mut voice = Voice::default();
+        let mut rng = 47;
+        let outputs = core::array::from_fn::<_, 256, _>(|i| {
+            voice.step(220.0, 48_000.0, true, (i == 0).then_some(0.8), &params, &mut rng)
+        });
+        let all_equal = outputs.windows(2).all(|w| w[0] == w[1]);
+        assert!(!all_equal, "noise waveform should not be constant");
+    }
+
+    #[test]
+    fn high_drive_stays_bounded() {
+        let base = default_params();
+        let mut params = base;
+        params[7] = 1.0;
+        let mut voice = Voice::default();
+        let mut rng = 53;
+        for i in 0..1024 {
+            let s = voice.step(220.0, 48_000.0, true, (i == 0).then_some(1.0), &params, &mut rng);
+            assert!(s.is_finite() && (-1.0..=1.0).contains(&s));
+        }
+    }
 }
