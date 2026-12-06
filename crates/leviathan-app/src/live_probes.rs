@@ -48,7 +48,6 @@ pub(crate) fn channel() -> io::Result<(Producer, Consumer)> {
     let (output, snapshots) = rtrb::RingBuffer::new(2);
     std::thread::Builder::new()
         .name("leviathan-live-probes".into())
-        .stack_size(4 * 1024 * 1024)
         .spawn(move || run(input, output))?;
     Ok((frames, snapshots))
 }
@@ -75,7 +74,7 @@ impl Worker {
         }
         if (frame.selection.mixer || frame.selection.all) && self.mix.is_empty() {
             self.mix = (0..MIX_TAPS)
-                .map(|_| Box::new(StereoProbe::new(self.rate)))
+                .map(|_| crate::init_box(|slot| StereoProbe::init(slot, self.rate)))
                 .collect();
         }
         if frame.selection != self.selection {
@@ -103,7 +102,7 @@ impl Worker {
                 if let Some(previous) = self.nodes.iter().position(|(node, _)| *node == id) {
                     self.nodes.swap(i, previous);
                 } else {
-                    let mut meter = Box::new(StereoProbe::new(self.rate));
+                    let mut meter = crate::init_box(|slot| StereoProbe::init(slot, self.rate));
                     meter.set_spectrum_enabled(frame.selection.all);
                     self.nodes.insert(i, (id, meter));
                 }

@@ -491,47 +491,55 @@ pub struct SeanceRow {
 
 impl Default for SeanceRow {
     fn default() -> Self {
-        let mut row = Self {
+        let mut row = core::mem::MaybeUninit::uninit();
+        Self::init(&mut row);
+        // SAFETY: init has initialized the entire row.
+        unsafe { row.assume_init() }
+    }
+}
+
+impl SeanceRow {
+    /// Build a default row directly in caller-owned storage.
+    pub fn init(slot: &mut core::mem::MaybeUninit<Self>) -> &mut Self {
+        let row = init_fields!(slot, Self {
             size: FftSize::S2048,
             hop_counter: 0,
             frame_index: 0,
-            in_ring_a: [0.0_f32; MAX_FFT_SIZE],
-            in_ring_b: [0.0_f32; MAX_FFT_SIZE],
+            in_ring_a => |slot| crate::init::copy(slot, &[0.0_f32; MAX_FFT_SIZE]),
+            in_ring_b => |slot| crate::init::copy(slot, &[0.0_f32; MAX_FFT_SIZE]),
             in_write: 0,
-            ola_sum: [0.0_f32; MAX_FFT_SIZE * 2],
-            ola_wsum: [0.0_f32; MAX_FFT_SIZE * 2],
+            ola_sum => |slot| crate::init::copy(slot, &[0.0_f32; MAX_FFT_SIZE * 2]),
+            ola_wsum => |slot| crate::init::copy(slot, &[0.0_f32; MAX_FFT_SIZE * 2]),
             ola_cursor: 0,
             job: SpectralJob::default(),
             bridge_deadline_left: 0,
             next_bridge_word: 0,
             next_bridge_present: false,
-            dry_ring: [0.0_f32; DRY_RING_LEN],
+            dry_ring => |slot| crate::init::copy(slot, &[0.0_f32; DRY_RING_LEN]),
             dry_write: 0,
-            window: [0.0_f32; MAX_FFT_SIZE],
-            fft_re_a: [0.0_f32; MAX_FFT_SIZE],
-            fft_im_a: [0.0_f32; MAX_FFT_SIZE],
-            fft_re_b: [0.0_f32; MAX_FFT_SIZE],
-            fft_im_b: [0.0_f32; MAX_FFT_SIZE],
-            scratch_mag: [0.0_f32; MAX_BINS],
-            scratch_phase: [0.0_f32; MAX_BINS],
-            scratch_out_re: [0.0_f32; MAX_BINS],
-            scratch_out_im: [0.0_f32; MAX_BINS],
-            scratch_peak: [0; MAX_BINS],
+            window => |slot| crate::init::copy(slot, &[0.0_f32; MAX_FFT_SIZE]),
+            fft_re_a => |slot| crate::init::copy(slot, &[0.0_f32; MAX_FFT_SIZE]),
+            fft_im_a => |slot| crate::init::copy(slot, &[0.0_f32; MAX_FFT_SIZE]),
+            fft_re_b => |slot| crate::init::copy(slot, &[0.0_f32; MAX_FFT_SIZE]),
+            fft_im_b => |slot| crate::init::copy(slot, &[0.0_f32; MAX_FFT_SIZE]),
+            scratch_mag => |slot| crate::init::copy(slot, &[0.0_f32; MAX_BINS]),
+            scratch_phase => |slot| crate::init::copy(slot, &[0.0_f32; MAX_BINS]),
+            scratch_out_re => |slot| crate::init::copy(slot, &[0.0_f32; MAX_BINS]),
+            scratch_out_im => |slot| crate::init::copy(slot, &[0.0_f32; MAX_BINS]),
+            scratch_peak => |slot| crate::init::copy(slot, &[0; MAX_BINS]),
             expanders: [ExpanderRuntime::default(); MAX_ROW_EXPANDERS],
-            freezes: core::array::from_fn(|_| FreezeState::default()),
+            freezes => |slot| crate::init::array(slot, |_| FreezeState::default()),
             freeze_gate: FreezeGate::default(),
             samples_since_signal: 0,
             freeze_owners: [None; MAX_FREEZE_SLOTS],
             last_bridge_word: 0,
             pending_bridge_strobe: false,
             prev_reset_high: false,
-        };
+        });
         row.rebuild_window();
         row
     }
-}
 
-impl SeanceRow {
     pub fn new(size: FftSize) -> Self {
         let mut row = Self::default();
         row.set_size(size);

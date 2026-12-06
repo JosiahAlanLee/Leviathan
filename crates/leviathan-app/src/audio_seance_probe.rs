@@ -199,7 +199,7 @@ impl Context {
         let (tx, rx) = rtrb::RingBuffer::new(32);
         let (tel_tx, tel_rx) = rtrb::RingBuffer::new(64);
         let mut control = AudioControl::new(tx);
-        let worker = RtAudioWorker::new(Pattern::default(), f64::from(rate), rx, tel_tx, None);
+        let worker = RtAudioWorker::new(&Pattern::default(), f64::from(rate), rx, tel_tx, None);
         control.send(AudioCommand::ReplaceProject(Arc::new(
             AudioProject::prepare(&project(enabled), 1),
         )));

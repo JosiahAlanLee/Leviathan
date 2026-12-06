@@ -232,15 +232,21 @@ struct K2000SlotState {
     note: Option<u8>,
 }
 impl K2000SlotState {
-    fn new(rate: f32) -> Self {
-        Self {
-            pool: MultiChannelPool::new(rate),
+    fn init(slot: &mut core::mem::MaybeUninit<Self>, rate: f32) -> &mut Self {
+        init_fields!(slot, Self {
+            pool => |slot| MultiChannelPool::init(slot, rate),
             program: K2000Program::default(),
             note: None,
-        }
+        })
     }
-    fn configure(&mut self, program: K2000Program, rate: f32) {
-        *self = Self::new(rate);
+    fn reset(&mut self) {
+        self.pool.reset();
+        self.program = K2000Program::default();
+        self.note = None;
+    }
+    fn configure(&mut self, program: K2000Program) {
+        self.pool.reset();
+        self.note = None;
         self.program = program;
         let _ = self.pool.select_program(0, &program);
     }
@@ -525,18 +531,26 @@ impl PatchState {
     }
 
     pub fn new(rate: f32) -> Self {
+        let mut state = core::mem::MaybeUninit::uninit();
+        Self::init(&mut state, rate);
+        // SAFETY: init has initialized the entire patch state.
+        unsafe { state.assume_init() }
+    }
+
+    /// Build the runtime pools in caller-owned storage.
+    pub fn init(slot: &mut core::mem::MaybeUninit<Self>, rate: f32) -> &mut Self {
         let rate = if rate.is_finite() {
             rate.clamp(8000.0, 384000.0)
         } else {
             48000.0
         };
-        Self {
+        init_fields!(slot, Self {
             graph: PatchGraph::default(),
             input_routing: InputRouting::default(),
             sum_lane_returns: [false; NUM_LANES],
             #[cfg(test)]
             scan_inputs_for_test: false,
-            nodes: core::array::from_fn(|_| NodeRuntime::default()),
+            nodes => |slot| crate::init::array(slot, |_| NodeRuntime::default()),
             prev_out: [PortValues::default(); MAX_PATCH_NODES],
             cur_out: [PortValues::default(); MAX_PATCH_NODES],
             last_pre_voice: PreVoiceOverrides::default(),
@@ -544,7 +558,7 @@ impl PatchState {
                 sample_rate_hz: rate,
                 ..PatchTelemetry::default()
             },
-            rate,
+            rate: rate,
             tracker_word: 0,
             seance_owner: [None; MAX_SEANCE_SLOTS],
             k2000_owner: [None; MAX_K2000_SLOTS],
@@ -556,17 +570,17 @@ impl PatchState {
             pickup_owner: [None; MAX_PICKUP_SLOTS],
             delay_owner: [None; MAX_DELAY_SLOTS],
             esq1_owner: [None; MAX_ESQ1_SLOTS],
-            k2000_pool: core::array::from_fn(|_| K2000SlotState::new(rate)),
-            crt_pool: core::array::from_fn(|_| CrtSpeaker::default()),
-            membrane_pool: core::array::from_fn(|_| MembraneVoice::default()),
-            ans_pool: core::array::from_fn(|_| MurzinAnsVoice::default()),
-            kb3_pool: core::array::from_fn(|_| Kb3SlotState::new(rate)),
-            swarm_pool: core::array::from_fn(|_| AquiferSwarmVoice::default()),
-            pickup_pool: core::array::from_fn(|_| PickupSlotState::default()),
-            delay_pool: core::array::from_fn(|_| DelayState::default()),
+            k2000_pool => |slot| crate::init::array_with(slot, |slot, _| K2000SlotState::init(slot, rate)),
+            crt_pool => |slot| crate::init::array(slot, |_| CrtSpeaker::default()),
+            membrane_pool => |slot| crate::init::array(slot, |_| MembraneVoice::default()),
+            ans_pool => |slot| crate::init::array(slot, |_| MurzinAnsVoice::default()),
+            kb3_pool => |slot| crate::init::array(slot, |_| Kb3SlotState::new(rate)),
+            swarm_pool => |slot| crate::init::array(slot, |_| AquiferSwarmVoice::default()),
+            pickup_pool => |slot| crate::init::array(slot, |_| PickupSlotState::default()),
+            delay_pool => |slot| crate::init::array(slot, |_| DelayState::default()),
             delay_epoch: 0,
-            esq1_pool: core::array::from_fn(|_| Esq1PolySynth::default()),
-        }
+            esq1_pool => |slot| crate::init::array(slot, |_| Esq1PolySynth::default()),
+        })
     }
     pub fn graph(&self) -> &PatchGraph {
         &self.graph
@@ -671,11 +685,11 @@ impl PatchState {
                             .node_index(id)
                             .is_some_and(|j| old.nodes[j].bypassed != node.bypassed)
                     {
-                        self.k2000_pool[i].configure(program, self.rate);
+                        self.k2000_pool[i].configure(program);
                     }
                 }
             } else if reset {
-                self.k2000_pool[i] = K2000SlotState::new(self.rate);
+                self.k2000_pool[i].reset();
             }
         }
         let cr = reconcile_owners(&mut self.crt_owner, &next, |m| {
@@ -841,7 +855,7 @@ impl PatchState {
             row.reset_all();
         }
         for k in &mut self.k2000_pool {
-            k.configure(k.program, self.rate);
+            k.configure(k.program);
         }
         for c in &mut self.crt_pool {
             c.reset();
@@ -894,7 +908,7 @@ impl PatchState {
         }
         if let Some(slot) = self.k2000_owner.iter().position(|&owner| owner == Some(id)) {
             let state = &mut self.k2000_pool[slot];
-            state.configure(state.program, self.rate);
+            state.configure(state.program);
         }
         if let Some(slot) = self.crt_owner.iter().position(|&owner| owner == Some(id)) { self.crt_pool[slot].reset(); }
         if let Some(slot) = self.membrane_owner.iter().position(|&owner| owner == Some(id)) { self.membrane_pool[slot].reset(); }

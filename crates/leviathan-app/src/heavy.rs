@@ -15,7 +15,7 @@ use leviathan_core::{
 };
 use leviathan_dsp::{
     echo, machine_spec, otis_kit, v_oct_to_hz, ByteBusReceiver, ByteBusSource, CaptureSamples,
-    DelayMode, LaneChannel, LaneSweep, MachineKind, SynthRack, MACHINE_COUNT,
+    DelayMode, LaneChannel, LaneSweep, MachineKind, MACHINE_COUNT,
 };
 use serde::Serialize;
 
@@ -891,8 +891,8 @@ fn measure_reference_loudness(
     player.evaluator.fill_active = fill;
     player.evaluator.playing = true;
 
-    let mut rack = SynthRack::new(sample_rate);
-    rack.sample_bank = project.sample_bank();
+    let mut rack = crate::boxed_rack(sample_rate);
+    project.load_sample_bank(&mut rack.sample_bank);
     rack.set_lane_audible_mask(project.lane_mix.audible_mask());
     rack.set_lane_channels(project.lane_mix.dsp_channels());
     rack.set_mixer_eq(project.instruments.mixer_eq);
@@ -5013,6 +5013,7 @@ fn export_with_progress(
 
 #[cfg(test)]
 mod tests {
+    use leviathan_dsp::SynthRack;
     use super::*;
     use crate::lane_mix::LaneMix;
     use leviathan_core::{AutomationRow, NoteCell, PatternChain, PlaybackRate};
@@ -5038,7 +5039,7 @@ mod tests {
         let (pd, _) = build_lane_abstraction(&project, 0, &timeline.lanes[0], &kit_slot_profiles(&project), &[0.0; 4]);
         assert!(pd.contains("#X array nr_l0_extended15 131074 float 1"));
 
-        let mut rack = SynthRack::new(48_000.0);
+        let mut rack = crate::boxed_rack(48_000.0);
         let mut cv = leviathan_core::CvFrame::default();
         cv.gate_v[0] = 10.0;
         cv.velocity_v[0] = 10.0;
@@ -5092,7 +5093,7 @@ mod tests {
         assert_eq!(timeline.lanes[0][0].sampler_window, Some((1024, 2048)));
         let (pd, _) = build_lane_abstraction(&project, 0, &timeline.lanes[0], &kit_slot_profiles(&project), &[0.0; 4]);
         assert!(pd.contains(" 1024 2048;"));
-        let mut rack = SynthRack::new(48_000.0);
+        let mut rack = crate::boxed_rack(48_000.0);
         let mut cv = leviathan_core::CvFrame::default();
         cv.gate_v[0] = 10.0;
         cv.velocity_v[0] = 10.0;
@@ -5123,7 +5124,7 @@ mod tests {
         assert!(pd.contains("rpole~;"));
         assert!(pd.contains("phasor~ 0.500000000;"));
 
-        let mut rack = SynthRack::new(48_000.0);
+        let mut rack = crate::boxed_rack(48_000.0);
         rack.set_lane_sweeps(project.instruments.lane_sweeps);
         let mut cv = leviathan_core::CvFrame::default();
         cv.run_v = 10.0;
@@ -5159,7 +5160,7 @@ mod tests {
         assert!(master.contains("r nr_lmix0;"));
 
         let energy = |spillover| {
-            let mut rack = Box::new(SynthRack::new(48_000.0));
+            let mut rack = crate::boxed_rack(48_000.0);
             rack.set_release_spillover(spillover);
             rack.set_note_release_lanes(project.instruments.note_gates.release_lanes());
             let tails = Box::<std::cell::RefCell<leviathan_dsp::ReleaseTails>>::default();
@@ -5203,7 +5204,7 @@ mod tests {
         assert_eq!(pd.matches("outlet~;").count(), 3);
 
         let play = |tamer: f32| {
-            let mut rack = Box::new(SynthRack::new(48_000.0));
+            let mut rack = crate::boxed_rack(48_000.0);
             let kit = &project.instruments.kit;
             let mut params = kit.params;
             params[15].tamer = tamer;

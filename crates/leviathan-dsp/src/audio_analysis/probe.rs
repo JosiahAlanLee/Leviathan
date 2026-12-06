@@ -161,24 +161,26 @@ struct Spectrum {
 }
 
 impl Spectrum {
-    fn new(rate: u32) -> Self {
+    fn init(slot: &mut core::mem::MaybeUninit<Self>, rate: u32) -> &mut Self {
         let length = ((rate as usize / 4).next_power_of_two()).clamp(256, FFT);
-        Self {
-            frames: [[0.; 2]; FFT],
-            re: [0.; FFT],
-            im: [0.; FFT],
-            window: core::array::from_fn(|i| 0.5 - 0.5 * sin_cos_turns(i as f32 / length as f32).1),
+        init_fields!(slot, Self {
+            frames => |slot| crate::init::copy(slot, &[[0.; 2]; FFT]),
+            re => |slot| crate::init::copy(slot, &[0.; FFT]),
+            im => |slot| crate::init::copy(slot, &[0.; FFT]),
+            window => |slot| crate::init::array(slot, |i| {
+                0.5 - 0.5 * sin_cos_turns(i as f32 / length as f32).1
+            }),
             bin_edges: core::array::from_fn(|i| {
                 1000.0 * crate::seance::exp2_f32((i as f32 - 17.5) * 0.332_192_8)
             }),
             count: 0,
-            length,
+            length: length,
             transforms: 0,
             total: [0.; SPECTRAL_VALUES],
             smooth: [0.; SPECTRAL_VALUES],
             smoothing: 1.0 - exp_f32(-(length as f32) / (rate as f32 * 0.6)),
             bin_hz: rate as f32 / length as f32,
-        }
+        })
     }
 
     fn push(&mut self, frame: [f32; 2]) {
@@ -311,10 +313,18 @@ pub struct StereoProbe {
 
 impl StereoProbe {
     pub fn new(sample_rate: u32) -> Self {
+        let mut probe = core::mem::MaybeUninit::uninit();
+        Self::init(&mut probe, sample_rate);
+        // SAFETY: init has initialized the entire probe.
+        unsafe { probe.assume_init() }
+    }
+
+    /// Build the analyzer in caller-owned storage, including its FFT buffers.
+    pub fn init(slot: &mut core::mem::MaybeUninit<Self>, sample_rate: u32) -> &mut Self {
         let rate = sample_rate.max(10);
-        Self {
-            spectrum: Spectrum::new(rate),
-            rate,
+        init_fields!(slot, Self {
+            spectrum => |slot| Spectrum::init(slot, rate),
+            rate: rate,
             frames: 0,
             power: [0.; 2],
             dc: [0.; 2],
@@ -345,7 +355,7 @@ impl StereoProbe {
             integrated: Histogram::EMPTY,
             range: Histogram::EMPTY,
             analytical_spectrum: true,
-        }
+        })
     }
 
     /// Fast meter strips can skip spectrum computation until it is requested.

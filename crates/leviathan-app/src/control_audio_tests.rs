@@ -80,7 +80,7 @@ fn worker_for(project: &Project, visual: bool) -> (AudioControl, RtAudioWorker) 
     let (send, receive) = rtrb::RingBuffer::new(8);
     let (telemetry, _receive_telemetry) = rtrb::RingBuffer::new(16);
     let mut audio = AudioControl::new(send);
-    let worker = RtAudioWorker::new(Pattern::default(), 48_000.0, receive, telemetry, None);
+    let worker = RtAudioWorker::new(&Pattern::default(), 48_000.0, receive, telemetry, None);
     if visual { audio.enable_visual_stream(); }
     let mut prepared = AudioProject::prepare(project, 1);
     // The program must arrive via the normal bulk-edit command, not just project install.
@@ -95,6 +95,50 @@ fn drain_visual(audio: &mut AudioControl, snapshots: &mut Vec<VisualSnapshot>) {
     if let Some(consumer) = audio.visual_stream() {
         while let Some(snapshot) = consumer.pop() { snapshots.push(snapshot); }
     }
+}
+
+#[test]
+fn audio_worker_installs_and_renders_delay_and_esq1_on_a_small_stack() {
+    let mut project = fixture();
+    let mut graph = PatchGraph { node_count: 2, cable_count: 3, ..PatchGraph::default() };
+    graph.nodes[0].id = 1;
+    graph.nodes[0].module = PatchModule::Esq1Voice {
+        patch: Default::default(),
+        wave_scan_mode: false,
+        bytebus_modes: false,
+        performance: [0.0; 3],
+    };
+    graph.nodes[1].id = 2;
+    graph.nodes[1].module = PatchModule::Delay { params: Default::default() };
+    graph.cables[..3].copy_from_slice(&[
+        PatchCable { source: PatchSource::LaneGate(0), dest: PatchDest::NodeIn { node_id: 1, port: 1 } },
+        PatchCable { source: PatchSource::NodeOut { node_id: 1, port: 0 }, dest: PatchDest::NodeIn { node_id: 2, port: 0 } },
+        PatchCable { source: PatchSource::NodeOut { node_id: 2, port: 0 }, dest: PatchDest::MasterAuxReturn },
+    ]);
+    assert!(graph.compile());
+    project.instruments.patch_studio = PatchSettings::from_graph(&graph, PatchLayoutMode::Off);
+    let project = Box::new(project);
+
+    std::thread::Builder::new()
+        .name("small-stack-audio-worker".into())
+        .stack_size(crate::SMALL_STACK_BYTES)
+        .spawn(move || {
+            let (tx, rx) = rtrb::RingBuffer::new(8);
+            let (tel_tx, _tel_rx) = rtrb::RingBuffer::new(8);
+            let mut worker = RtAudioWorker::new(&project.patterns[0], 48_000.0, rx, tel_tx, None);
+            let mut audio = AudioControl::new(tx);
+            audio.send(AudioCommand::ReplaceProject(Arc::new(AudioProject::prepare(&project, 1))));
+            audio.send(AudioCommand::SetPlaying { playing: true, request: 1 });
+            let mut block = [0.0; 512];
+            worker.render_output(&mut block, 2, false, |sample| sample, 0.0);
+            assert_eq!(worker.generation, 1);
+            assert!(worker.patch_host.is_active());
+            assert_eq!(worker.patch_host.telemetry().runtime_error, None);
+            assert!(block.iter().all(|sample| sample.is_finite()));
+        })
+        .unwrap()
+        .join()
+        .unwrap();
 }
 
 fn render(project: &Project, block_size: usize, visual: bool, drain_each_block: bool) -> (Vec<[f32; 2]>, Vec<VisualSnapshot>) {

@@ -348,7 +348,7 @@ mod tests {
                 use leviathan_dsp::patchbay::{
                     PatchCable, PatchDest, PatchGraph, PatchModule, PatchNodeDef, PatchSource,
                 };
-                use leviathan_dsp::{CaptureSamples, LanePatch, MachineKind, SynthRack};
+                use leviathan_dsp::{CaptureSamples, LanePatch, MachineKind};
                 use std::cell::Cell;
                 struct Observed {
                     memory: MemoryHost,
@@ -387,7 +387,7 @@ mod tests {
                         ..Default::default()
                     };
                     observed.memory.set_settings(settings.runtime());
-                    let mut rack = SynthRack::new(8_000.0);
+                    let mut rack = crate::boxed_rack(8_000.0);
                     rack.set_lane_patch(0, LanePatch::for_machine(MachineKind::DroidFm));
                     rack.set_lane_patch(1, LanePatch::for_machine(MachineKind::DroidGranular));
                     let patch = crate::patch_host::PatchHostBox::new(8_000.0);
@@ -447,7 +447,7 @@ mod tests {
                     ];
                     graph.cable_count = cables.len() as u8;
                     graph.cables[..cables.len()].copy_from_slice(&cables);
-                    patch.set_graph(graph).unwrap();
+                    patch.set_graph(&graph).unwrap();
                     let mut cv = CvFrame::default();
                     cv.gate_v[0] = 10.0;
                     cv.gate_v[1] = 10.0;
@@ -493,13 +493,13 @@ mod tests {
             .stack_size(8 * 1024 * 1024)
             .spawn(|| {
                 use leviathan_core::CvFrame;
-                use leviathan_dsp::{CaptureSamples, LanePatch, MachineKind, SynthRack};
+                use leviathan_dsp::{CaptureSamples, LanePatch, MachineKind};
                 let render = |alter_mix: bool, capture: bool| {
                     let host = MemoryHost::new(8_000.0);
                     let mut settings = Settings::default();
                     settings.banks[0].mode = Mode::Record;
                     host.set_settings(settings.runtime());
-                    let mut rack = SynthRack::new(8_000.0);
+                    let mut rack = crate::boxed_rack(8_000.0);
                     rack.set_lane_patch(0, LanePatch::for_machine(MachineKind::DroidFm));
                     if alter_mix {
                         let mut channels = leviathan_dsp::DEFAULT_LANE_CHANNELS;
@@ -562,14 +562,14 @@ mod tests {
             .stack_size(8 * 1024 * 1024)
             .spawn(|| {
                 use leviathan_core::CvFrame;
-                use leviathan_dsp::{CaptureSamples, LanePatch, MachineKind, SynthRack};
+                use leviathan_dsp::{CaptureSamples, LanePatch, MachineKind};
                 for machine in [MachineKind::DroidGranular, MachineKind::DroidImprint] {
                     let host = MemoryHost::new(8_000.0);
                     let mut settings = Settings::default();
                     settings.banks[0].mode = Mode::Overdub;
                     settings.banks[0].retention = 1.0;
                     host.set_settings(settings.runtime());
-                    let mut rack = SynthRack::new(8_000.0);
+                    let mut rack = crate::boxed_rack(8_000.0);
                     rack.set_lane_patch(0, LanePatch::for_machine(machine));
                     let mut cv = CvFrame::default();
                     cv.gate_v[0] = 10.0;
