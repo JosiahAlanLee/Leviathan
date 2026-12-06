@@ -75,15 +75,21 @@ mid-transition.
 
 ## Supported native parameters
 
-The DSP registry contains 171 stable IDs, including 16 Aquifer, 13 Dual A/V,
+The DSP registry contains 183 stable IDs, including 16 Aquifer, 13 Dual A/V,
 8 ANS, 8 Jungle, 14 membrane, 10 Beater, 22 native OPM/OPZ FM, and 6 Patch Studio
-Delay controls. These counts include output-gain controls where available.
+Delay controls, plus 12 ESQ-1 controls. These counts include output-gain controls where available.
 The Delay IDs `0x890`–`0x895` set beats, milliseconds, feedback, tone, low cut
 in Hz, and mix in that order. Availability is checked against the actual target.
 For example, sympathetic membrane excitation is available on the full patch
 membrane, not the compact tracker membrane; Jungle controls do not enable a disabled converter or
 change the selected grain algorithm. Attack geometry is labelled as taking effect
 on the next strike.
+
+ESQ-1 IDs `0xB00`–`0xB0A` address cutoff, resonance, three waves, pan, glide,
+DCA4, Wheel, Pedal and Pressure; `0xBFF` sets output gain. Both tracker voices
+and polyphonic patch nodes accept these targets. Register values combine score
+and morph contributions before rounding once; the three performance sources
+remain fractional. [ESQ-1 mappings and patch ownership](ESQ1.md).
 
 Scalar updates operate on effective parameter copies. They do not reinstall a
 patch graph or invoke the editor's voice-restarting Apply command. Same-family

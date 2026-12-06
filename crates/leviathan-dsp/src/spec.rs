@@ -528,6 +528,23 @@ pub const MACHINE_SPECS: [MachineSpec; MACHINE_COUNT] = [
         name: "Droid Spectral Imprint",
         params: droid_graph_params("Read Bank", 0.0, "Release", 0.2),
     },
+    MachineSpec {
+        kind: MachineKind::Esq1Hybrid,
+        id: 34,
+        slug: "esq1",
+        badge: "ESQ1",
+        name: "ESQ-1 Hybrid",
+        params: [
+            ParamSpec::new("Cutoff", 0.5),
+            ParamSpec::new("Reso", 0.2),
+            ParamSpec::new("Wave 1", 0.0),
+            ParamSpec::new("Osc2 Tune", 0.5),
+            ParamSpec::new("XMod", 0.25),
+            ParamSpec::new("Env Mod", 0.5),
+            ParamSpec::new("Decay", 0.5),
+            ParamSpec::new("LFO / Pan", 0.5),
+        ],
+    },
 ];
 
 const fn droid_params(x_name: &'static str, y_name: &'static str) -> [ParamSpec; SOUND_PARAMS] {

@@ -77,6 +77,7 @@ impl TargetCatalog {
                     MachineKind::VarSampler => instruments.jungle.lane(lane)
                         .and_then(|settings| control::jungle_parameter_base(&settings, descriptor.id)),
                     MachineKind::ElectroPerc => control::perc_parameter_base(instruments.perc.lanes[lane].runtime(), descriptor.id),
+                    MachineKind::Esq1Hybrid => control::esq1_parameter_base(&instruments.esq1.patch, instruments.esq1.performance, descriptor.id),
                     MachineKind::FourOpFm if !instruments.opm.legacy(lane) => {
                         if instruments.opm.opz(lane) { control::opz_parameter_base(&instruments.opm.opz_patch(lane), descriptor.id) }
                         else { control::opm_parameter_base(&instruments.opm.patch(lane), descriptor.id) }

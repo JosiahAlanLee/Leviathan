@@ -101,6 +101,7 @@ pub fn build_catalog(section: Option<&str>) -> Result<Value, String> {
                 0x880..=0x885 => "patch_seance",
                 0x890..=0x895 => "patch_delay",
                 0x900..=0x9FF => "patch_pickup_looper",
+                0xB00..=0xBFF => "voice_esq1",
                 _ => "other",
             };
             json!({

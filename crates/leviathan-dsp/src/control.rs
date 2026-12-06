@@ -42,6 +42,8 @@ fn effective(base: f32, value: &ControlValue, descriptor: &ParameterDescriptor) 
     if result.is_finite() { result.clamp(descriptor.min, descriptor.max) } else { base }
 }
 
+const ESQ1_DEFAULT: crate::esq1::Esq1Patch = crate::esq1::Esq1Preset::SizzlyPulseBass.patch();
+
 pub const PARAMETERS: &[ParameterDescriptor] = &[
     ParameterDescriptor { id: 0x001, key: "voice.macro_0", name: "Macro 1", unit: "", min: 0.0, max: 1.0, default: 0.5, update: ParameterUpdate::Continuous },
     ParameterDescriptor { id: 0x002, key: "voice.macro_1", name: "Macro 2", unit: "", min: 0.0, max: 1.0, default: 0.5, update: ParameterUpdate::Continuous },
@@ -214,6 +216,18 @@ pub const PARAMETERS: &[ParameterDescriptor] = &[
     ParameterDescriptor { id: 0xA0C, key: "droid_graph.memory_bank", name: "Droid read bank", unit: "", min: 0.0, max: 7.0, default: 0.0, update: ParameterUpdate::Continuous },
     ParameterDescriptor { id: 0xA0D, key: "droid_graph.reverse", name: "Droid grain reverse", unit: "", min: 0.0, max: 1.0, default: 0.0, update: ParameterUpdate::Continuous },
     ParameterDescriptor { id: 0xAFF, key: "droid_graph.output_gain", name: "Output gain", unit: "x", min: 0.0, max: 2.0, default: 1.0, update: ParameterUpdate::Continuous },
+    ParameterDescriptor { id: 0xB00, key: "esq1.cutoff", name: "ESQ cutoff", unit: "", min: 0.0, max: 127.0, default: ESQ1_DEFAULT.filt.cutoff as f32, update: ParameterUpdate::Continuous },
+    ParameterDescriptor { id: 0xB01, key: "esq1.resonance", name: "ESQ resonance", unit: "", min: 0.0, max: 31.0, default: ESQ1_DEFAULT.filt.reso as f32, update: ParameterUpdate::Continuous },
+    ParameterDescriptor { id: 0xB02, key: "esq1.wave1", name: "ESQ wave 1", unit: "", min: 0.0, max: 31.0, default: ESQ1_DEFAULT.oscs[0].wave as f32, update: ParameterUpdate::Continuous },
+    ParameterDescriptor { id: 0xB03, key: "esq1.wave2", name: "ESQ wave 2", unit: "", min: 0.0, max: 31.0, default: ESQ1_DEFAULT.oscs[1].wave as f32, update: ParameterUpdate::Continuous },
+    ParameterDescriptor { id: 0xB04, key: "esq1.wave3", name: "ESQ wave 3", unit: "", min: 0.0, max: 31.0, default: ESQ1_DEFAULT.oscs[2].wave as f32, update: ParameterUpdate::Continuous },
+    ParameterDescriptor { id: 0xB05, key: "esq1.pan", name: "ESQ pan", unit: "", min: 0.0, max: 15.0, default: 8.0, update: ParameterUpdate::Continuous },
+    ParameterDescriptor { id: 0xB06, key: "esq1.glide", name: "ESQ glide", unit: "", min: 0.0, max: 63.0, default: ESQ1_DEFAULT.filt.glide as f32, update: ParameterUpdate::Continuous },
+    ParameterDescriptor { id: 0xB07, key: "esq1.dca4", name: "ESQ DCA4", unit: "", min: 0.0, max: 63.0, default: ESQ1_DEFAULT.filt.dca4_env4 as f32, update: ParameterUpdate::Continuous },
+    ParameterDescriptor { id: 0xB08, key: "esq1.wheel", name: "ESQ wheel source", unit: "", min: 0.0, max: 1.0, default: 0.0, update: ParameterUpdate::Continuous },
+    ParameterDescriptor { id: 0xB09, key: "esq1.pedal", name: "ESQ pedal source", unit: "", min: 0.0, max: 1.0, default: 0.0, update: ParameterUpdate::Continuous },
+    ParameterDescriptor { id: 0xB0A, key: "esq1.pressure", name: "ESQ pressure source", unit: "", min: 0.0, max: 1.0, default: 0.0, update: ParameterUpdate::Continuous },
+    ParameterDescriptor { id: 0xBFF, key: "esq1.output_gain", name: "ESQ output gain", unit: "x", min: 0.0, max: 2.0, default: 1.0, update: ParameterUpdate::Continuous },
 ];
 
 /// Compact voice macro IDs (`0x001..=0x008` -> `LanePatch.params[0..8]`).
@@ -598,6 +612,7 @@ fn patch_family(module: &PatchModule) -> Option<u16> {
         PatchModule::BeaterImpulse { .. } => Some(0x600),
         PatchModule::PickupLooper { .. } => Some(0x900),
         PatchModule::DroidGraph { .. } => Some(0xA00),
+        PatchModule::Esq1Voice { .. } => Some(0xB00),
         _ => None,
     }
 }
@@ -670,6 +685,9 @@ fn patch_field(module: &mut PatchModule, id: u16) -> Option<&mut f32> {
 }
 
 pub fn patch_parameter_base(module: &PatchModule, id: u16) -> Option<f32> {
+    if let PatchModule::Esq1Voice { patch, performance, .. } = module {
+        return esq1_parameter_base(patch, *performance, id);
+    }
     if let PatchModule::DroidGraph { params } = module {
         match id {
             0xA00 => return Some(params.source.index() as f32),
@@ -826,7 +844,66 @@ pub(crate) fn patch_overlay_with_morph(base: PatchModule, node_id: u16, controls
         params.memory_bank = resolve_enum(usize::from(authored.memory_bank), 0xA0C) as u8;
         params.reverse = resolve_enum(usize::from(authored.reverse), 0xA0D) != 0;
     }
+    if let (PatchModule::Esq1Voice { patch: authored, performance: authored_performance, .. },
+        PatchModule::Esq1Voice { patch, performance, .. }) = (base, &mut overlay.module)
+    {
+        if controls.is_empty() && morph.is_none() { return overlay; }
+        // Resolve score and morph together, then round integer registers once.
+        let (bank, amount) = morph.map_or((None, 0.0), |(bank, amount)| (Some(bank), amount));
+        for parameter in 0xB00..=0xB0A {
+            let authored_value = esq1_parameter_base(&authored, authored_performance, parameter).unwrap();
+            let value = resolve_scalar(authored_value,
+                ControlTarget::Patch { node: node_id, parameter }, controls, bank, amount);
+            set_esq1_value(patch, performance, parameter, value);
+        }
+    }
     overlay
+}
+
+pub fn esq1_parameter_base(patch: &crate::esq1::Esq1Patch, performance: [f32; 3], id: u16) -> Option<f32> {
+    Some(match id {
+        0xB00 => f32::from(patch.filt.cutoff),
+        0xB01 => f32::from(patch.filt.reso),
+        0xB02..=0xB04 => f32::from(patch.oscs[usize::from(id - 0xB02)].wave),
+        0xB05 => f32::from(patch.filt.pan),
+        0xB06 => f32::from(patch.filt.glide),
+        0xB07 => f32::from(patch.filt.dca4_env4),
+        0xB08..=0xB0A => performance[usize::from(id - 0xB08)],
+        0xBFF => 1.0,
+        _ => return None,
+    })
+}
+
+fn set_esq1_value(patch: &mut crate::esq1::Esq1Patch, performance: &mut [f32; 3], id: u16, value: f32) {
+    let Some(descriptor) = parameter_descriptor(id) else { return; };
+    if !value.is_finite() { return; }
+    let value = value.clamp(descriptor.min, descriptor.max);
+    let register = (value + 0.5) as u8;
+    match id {
+        0xB00 => patch.filt.cutoff = register,
+        0xB01 => patch.filt.reso = register,
+        0xB02..=0xB04 => patch.oscs[usize::from(id - 0xB02)].wave = register,
+        0xB05 => patch.filt.pan = register,
+        0xB06 => patch.filt.glide = register,
+        0xB07 => patch.filt.dca4_env4 = register,
+        0xB08..=0xB0A => performance[usize::from(id - 0xB08)] = value,
+        _ => {},
+    }
+}
+
+pub(crate) fn esq1_overlay_with_morph(
+    mut patch: crate::esq1::Esq1Patch, mut performance: [f32; 3], lane: usize,
+    controls: &ControlFrame, morph: MorphInput<'_>,
+) -> (crate::esq1::Esq1Patch, [f32; 3]) {
+    if controls.is_empty() && morph.is_none() { return (patch, performance); }
+    let (bank, amount) = morph.map_or((None, 0.0), |(bank, amount)| (Some(bank), amount));
+    for parameter in 0xB00..=0xB0A {
+        let authored = esq1_parameter_base(&patch, performance, parameter).unwrap();
+        let value = resolve_scalar(authored, ControlTarget::Voice { lane: lane as u8, parameter },
+            controls, bank, amount);
+        set_esq1_value(&mut patch, &mut performance, parameter, value);
+    }
+    (patch, performance)
 }
 
 #[cfg(test)]
@@ -1014,6 +1091,74 @@ pub(crate) fn opz_overlay_with_morph(base: crate::ym2414::OpzChannelPatch, lane:
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn esq1_register_and_performance_targets_are_bounded_and_scoped() {
+        let patch = crate::esq1::Esq1Preset::CurtisBrassPad.patch();
+        let performance = [0.2, 0.3, 0.4];
+        let base = PatchModule::Esq1Voice {
+            patch, performance, wave_scan_mode: false, bytebus_modes: false,
+        };
+        for parameter in (0xB00..=0xB0A).chain(core::iter::once(0xBFF)) {
+            let descriptor = parameter_descriptor(parameter).unwrap();
+            assert!(patch_supports_parameter(&base, parameter));
+            let mut controls = ControlFrame::default();
+            controls.values[0] = ControlValue {
+                target: ControlTarget::Patch { node: 42, parameter },
+                base_mix: 0.0, offset: descriptor.max + 5.0,
+                ..Default::default()
+            };
+            let overlay = patch_overlay(base, 42, &controls);
+            let actual = if parameter == 0xBFF { overlay.gain } else {
+                patch_parameter_base(&overlay.module, parameter).unwrap()
+            };
+            assert_eq!(actual, descriptor.max, "parameter {parameter:#x}");
+            assert_eq!(patch_overlay(base, 43, &controls).module, base);
+            assert_eq!(esq1_overlay_with_morph(patch, performance, 0, &controls, None), (patch, performance),
+                "patch controls must not reach tracker voices");
+            controls.values[0].target = ControlTarget::Voice { lane: 1, parameter };
+            assert_eq!(patch_overlay(base, 42, &controls).module, base);
+            assert_eq!(esq1_overlay_with_morph(patch, performance, 0, &controls, None), (patch, performance));
+            if parameter != 0xBFF {
+                let (voice, sources) = esq1_overlay_with_morph(patch, performance, 1, &controls, None);
+                assert_eq!(esq1_parameter_base(&voice, sources, parameter), Some(descriptor.max));
+            }
+        }
+        assert!(!patch_supports_parameter(&base, 0xA00));
+        assert!(patch_supports_action(&base, ControlAction::Trigger));
+        assert_eq!(patch, crate::esq1::Esq1Preset::CurtisBrassPad.patch());
+        assert_eq!(performance, [0.2, 0.3, 0.4]);
+    }
+
+    #[test]
+    fn esq1_score_and_morph_quantize_registers_once_and_keep_expression_fractional() {
+        use leviathan_core::morph::MorphEntry;
+        use leviathan_core::morph_compiled::CompiledMorph;
+        let patch = crate::esq1::Esq1Patch::default();
+        let base = PatchModule::Esq1Voice {
+            patch, performance: [0.0; 3], wave_scan_mode: false, bytebus_modes: false,
+        };
+        // At a half morph, score 0.6 becomes 0.3. Rounding the score first
+        // would incorrectly yield register 1 instead of 0.
+        for parameter in 0xB00..=0xB0A {
+            for target in [ControlTarget::Voice { lane: 0, parameter }, ControlTarget::Patch { node: 42, parameter }] {
+                let mut frame = ControlFrame::default();
+                frame.values[0] = ControlValue { target, base_mix: 0.0, offset: 0.6, ..Default::default() };
+                let mut bank = MorphBank { active_a: 0, active_b: 1, ..Default::default() };
+                bank.snapshots[1].entries[0] = MorphEntry { target, value: 0.0, depth: 1.0 };
+                let plan = CompiledMorph::new(&bank);
+                let expected = if parameter < 0xB08 { 0.0 } else { 0.3 };
+                let actual = match target {
+                    ControlTarget::Voice { .. } => {
+                        let (voice, sources) = esq1_overlay_with_morph(patch, [0.0; 3], 0, &frame, Some((&plan, 0.5)));
+                        esq1_parameter_base(&voice, sources, parameter).unwrap()
+                    }
+                    _ => patch_parameter_base(&patch_overlay_with_morph(base, 42, &frame, Some((&plan, 0.5))).module, parameter).unwrap(),
+                };
+                assert!((actual - expected).abs() < 1.0e-6, "parameter {parameter:#x}: {actual}");
+            }
+        }
+    }
 
     #[test]
     fn droid_targets_cover_all_fields_and_quantize_after_morph() {

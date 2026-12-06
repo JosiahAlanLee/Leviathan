@@ -278,6 +278,11 @@ fn is_droid_machine(machine: MachineKind) -> bool {
         | MachineKind::DroidGranular | MachineKind::DroidImprint)
 }
 
+#[cfg(test)]
+fn is_native_only_machine(machine: MachineKind) -> bool {
+    is_droid_machine(machine) || machine == MachineKind::Esq1Hybrid
+}
+
 fn validate_request(project: &Project, request: &HeavyRequest) -> io::Result<(String, String, LaunchTarget, [usize; NUM_LANES])> {
     if project.instruments.optical_reader.enabled {
         return Err(invalid(crate::export::LIVE_OPTICAL_EXPORT_MESSAGE));
@@ -322,20 +327,23 @@ fn validate_request(project: &Project, request: &HeavyRequest) -> io::Result<(St
             }
         }
     }
-    let droid_in_pattern = |pattern: &Pattern| {
+    let unsupported_in_pattern = |pattern: &Pattern, predicate: fn(MachineKind) -> bool| {
         (0..NUM_LANES).any(|lane| pattern.lanes[lane].iter().take(pattern.length).any(|cell| {
-            cell.active && is_droid_machine(MachineKind::from_patch_and_lock(
+            cell.active && predicate(MachineKind::from_patch_and_lock(
                 &project.lane_patches[lane], &cell.lock))
         }))
     };
-    let droid = project.lane_patches.iter().any(|patch| is_droid_machine(patch.machine))
+    let uses_machine = |predicate: fn(MachineKind) -> bool| project.lane_patches.iter().any(|patch| predicate(patch.machine))
         || match target {
-            LaunchTarget::Pattern(index) => droid_in_pattern(&project.patterns[index]),
+            LaunchTarget::Pattern(index) => unsupported_in_pattern(&project.patterns[index], predicate),
             LaunchTarget::Chain => project.chain.as_slice().iter()
-                .any(|&index| droid_in_pattern(&project.patterns[usize::from(index)])),
+                .any(|&index| unsupported_in_pattern(&project.patterns[usize::from(index)], predicate)),
         };
-    if droid {
+    if uses_machine(is_droid_machine) {
         return Err(invalid("Heavy/hvcc does not yet implement the Droid synth voices. Use native WAV/stem export or choose a supported machine for the Heavy target."));
+    }
+    if uses_machine(|machine| machine == MachineKind::Esq1Hybrid) {
+        return Err(invalid("Heavy/hvcc does not yet implement ESQ-1 Hybrid. Use native WAV/stem export for this voice."));
     }
     // The current Pure Data generator implements the old float FM4, not
     // the integer OPM chip. Do not silently substitute it for a native voice.
@@ -3769,6 +3777,9 @@ fn build_machine_voice(
         | MachineKind::DroidImprint => {
             unreachable!("Droid voices are rejected by Heavy preflight before generation")
         }
+        MachineKind::Esq1Hybrid => {
+            unreachable!("ESQ-1 is rejected by Heavy preflight before generation")
+        }
     }
 }
 
@@ -5450,7 +5461,7 @@ mod tests {
     #[test]
     fn all_supported_machines_export_valid_pd_graphs() {
         let stage = StagingDirectory::new(&std::env::temp_dir().join("leviathan-heavy-24m")).unwrap();
-        let machines: Vec<_> = MachineKind::ALL.into_iter().filter(|&machine| !is_droid_machine(machine)).collect();
+        let machines: Vec<_> = MachineKind::ALL.into_iter().filter(|&machine| !is_native_only_machine(machine)).collect();
         for (chunk_idx, chunk) in machines.chunks(NUM_LANES).enumerate() {
             let mut project = sample_project();
             project.patterns.truncate(1);
@@ -5490,6 +5501,38 @@ mod tests {
             .unwrap();
             assert_eq!(report.lanes.len(), NUM_LANES);
             assert!(dest.join("nr_score.pd").is_file());
+        }
+    }
+
+    #[test]
+    fn heavy_rejects_esq1_lane_and_exported_step_voices_before_writing() {
+        let stage = StagingDirectory::new(&std::env::temp_dir().join("leviathan-heavy-esq1")).unwrap();
+        for step_lock in [false, true] {
+            let mut project = sample_project();
+            if step_lock {
+                project.patterns[1].lanes[0][0].active = true;
+                project.patterns[1].lanes[0][0].lock.machine = MachineKind::Esq1Hybrid as i16;
+            } else {
+                project.lane_patches[0] = LanePatch::for_machine(MachineKind::Esq1Hybrid);
+                project.patterns[0].lanes[0].fill(NoteCell::default());
+            }
+            let parent = stage.path.join(format!("esq1-{step_lock}"));
+            let request = HeavyRequest {
+                settings: HeavySettings { source: ExportSource::Chain, ..HeavySettings::default() },
+                destination: parent.join("score"),
+            };
+            let error = export_heavy_bundle(&project, false, &request).unwrap_err();
+            assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
+            assert!(error.to_string().contains("ESQ-1 Hybrid"), "{error}");
+            assert!(error.to_string().contains("native WAV/stem"), "{error}");
+            assert!(!parent.exists(), "validation must precede output writes");
+            if step_lock {
+                let mut selected = request.clone();
+                selected.settings.source = ExportSource::Pattern;
+                project.selected_pattern = 0;
+                assert!(validate_request(&project, &selected).is_ok(),
+                    "a step override in an unexported pattern must not block Heavy");
+            }
         }
     }
 
@@ -5846,7 +5889,7 @@ mod tests {
         assert_eq!(report.render_contract.sample_rate_hz, 48_000);
         assert_eq!(report.render_contract.mix_profile, "native_calibration");
         c_dirs.push(("nr_processing_score".to_string(), destination.join("heavy/c")));
-        let machines: Vec<_> = MachineKind::ALL.into_iter().filter(|&machine| !is_droid_machine(machine)).collect();
+        let machines: Vec<_> = MachineKind::ALL.into_iter().filter(|&machine| !is_native_only_machine(machine)).collect();
         for (chunk_idx, chunk) in machines.chunks(NUM_LANES).enumerate() {
             let mut project = sample_project();
             project.patterns.truncate(1);

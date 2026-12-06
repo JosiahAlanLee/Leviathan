@@ -78,6 +78,7 @@ pub enum AudioCommand {
     SetOversample(OversampleSettings),
     SetCz(crate::cz_ui::CzSettings),
     SetOpm(crate::opm_ui::OpmSettings),
+    SetEsq1(crate::esq1_ui::Settings),
     SetJungle(crate::jungle_ui::JungleSettings),
     SetSplice(crate::splice_ui::SpliceSettings),
     SetPerc(crate::perc_ui::PercSettings),
@@ -194,6 +195,7 @@ pub struct AudioProject {
     oversample: OversampleSettings,
     cz: crate::cz_ui::CzSettings,
     opm: crate::opm_ui::OpmSettings,
+    esq1: crate::esq1_ui::Settings,
     jungle: crate::jungle_ui::JungleSettings,
     splice: crate::splice_ui::SpliceSettings,
     perc: crate::perc_ui::PercSettings,
@@ -241,6 +243,7 @@ impl AudioProject {
             oversample: project.instruments.oversample,
             cz: project.instruments.cz,
             opm: project.instruments.opm,
+            esq1: project.instruments.esq1,
             jungle: project.instruments.jungle,
             splice: project.instruments.splice,
             perc: project.instruments.perc,
@@ -778,6 +781,7 @@ impl RtAudioWorker {
                 AudioCommand::SetOversample(o) => self.synth.set_alias_grit_lanes(o.grit_lanes()),
                 AudioCommand::SetCz(settings) => settings.apply(&mut self.synth),
                 AudioCommand::SetOpm(settings) => settings.apply(&mut self.synth),
+                AudioCommand::SetEsq1(settings) => settings.apply(&mut self.synth),
                 AudioCommand::SetJungle(settings) => settings.apply(&mut self.synth),
                 AudioCommand::SetSplice(settings) => settings.apply(&mut self.synth),
                 AudioCommand::SetPerc(settings) => settings.apply(&mut self.synth),
@@ -936,6 +940,7 @@ impl RtAudioWorker {
                     self.synth.set_alias_grit_lanes(project.oversample.grit_lanes());
                     project.cz.apply(&mut self.synth);
                     project.opm.apply(&mut self.synth);
+                    project.esq1.apply(&mut self.synth);
                     project.jungle.apply(&mut self.synth);
                     project.splice.apply(&mut self.synth);
                     project.perc.apply(&mut self.synth);
@@ -2705,6 +2710,114 @@ mod tests {
         assert_eq!(only, read_probes("stems.json"));
         assert_eq!(only["taps"], read_probes("live.json")["taps"]);
         fs::remove_dir_all(dir).unwrap();
+    }
+
+    fn esq1_test_project() -> Project {
+        let mut project = modular_test_project();
+        project.instruments.routing = Default::default();
+        project.instruments.note_gates.enabled = true;
+        project.lane_mix = LaneMix::default();
+        for lane in 0..NUM_LANES {
+            project.lane_patches[lane] = LanePatch::for_machine(leviathan_dsp::MachineKind::Esq1Hybrid);
+            for row in 0..4 {
+                project.patterns[0].lanes[lane][row] = NoteCell {
+                    active: lane < 2, midi: 48 + ((lane % 2) * 12 + row * 2) as u8,
+                    velocity: 100 + row as u8 * 5, gate_fraction: 0.8,
+                    ..Default::default()
+                };
+            }
+        }
+        project.instruments.esq1.patch = leviathan_dsp::esq1::Esq1Preset::ALL[3].patch();
+        project.instruments.esq1.macro_depth = 0.625;
+        project.instruments.esq1.performance = [0.25, 0.5, 0.75];
+        project
+    }
+
+    #[test]
+    fn esq1_audio_command_matches_project_install_and_ignores_invalid_settings() {
+        let mut project = esq1_test_project();
+        project.instruments.esq1.patch.filt.pan = 0;
+        project.instruments.esq1.patch.filt.pan_mod_amt = 0;
+        project.instruments.esq1.macro_depth = 0.0;
+        let settings = project.instruments.esq1;
+        let frames = 4096;
+        let expected = render_test_project_live(&project, frames, frames);
+        assert!(expected.iter().any(|(l, r)| l.abs().max(r.abs()) > 0.00001));
+        project.instruments.esq1 = Default::default();
+        let unchanged = render_test_project_live(&project, frames, frames);
+        assert_ne!(expected, unchanged, "authored patch must affect audio");
+        let (tx, rx) = rtrb::RingBuffer::new(8);
+        let (tel_tx, _tel_rx) = rtrb::RingBuffer::new(16);
+        let mut audio = AudioControl::new(tx);
+        let mut worker = RtAudioWorker::new(Pattern::default(), 48_000.0, rx, tel_tx, None);
+        audio.send(AudioCommand::ReplaceProject(Arc::new(AudioProject::prepare(&project, 1))));
+        audio.send(AudioCommand::SetEsq1(settings));
+        let mut invalid = settings;
+        invalid.performance[0] = f32::NAN;
+        audio.send(AudioCommand::SetEsq1(invalid));
+        audio.send(AudioCommand::SetPlaying { playing: true, request: 1 });
+        worker.drain_commands();
+        let actual: Vec<_> = (0..frames).map(|_| worker.next_stereo()).collect();
+        assert_eq!(actual, expected);
+    }
+
+    #[test]
+    fn esq1_tracker_and_polyphonic_node_match_live_wav_and_stems_after_reload() {
+        use crate::patch_studio_ui::{PatchLayoutMode, PatchSettings};
+        use crate::wav::WavEncoding;
+        use leviathan_core::control::RunMode;
+        use leviathan_dsp::patchbay::{PatchCable, PatchDest, PatchGraph, PatchModule, PatchNodeDef, PatchSource};
+        let mut project = esq1_test_project();
+        project.lane_mix.mute_mask = 1 << 1;
+        let mut graph = PatchGraph::default();
+        graph.node_count = 1;
+        graph.nodes[0] = PatchNodeDef {
+            id: 77, pos: [0.0, 0.0], bypassed: false, run_mode: RunMode::Free,
+            module: PatchModule::Esq1Voice {
+                patch: leviathan_dsp::esq1::Esq1Preset::ALL[1].patch(),
+                wave_scan_mode: false, bytebus_modes: true, performance: [0.1, 0.2, 0.3],
+            },
+        };
+        let cables = [
+            PatchCable { source: PatchSource::LaneGate(1), dest: PatchDest::NodeIn { node_id: 77, port: 1 } },
+            PatchCable { source: PatchSource::LanePitch(1), dest: PatchDest::NodeIn { node_id: 77, port: 2 } },
+            PatchCable { source: PatchSource::LaneAudio(0), dest: PatchDest::NodeIn { node_id: 77, port: 0 } },
+            PatchCable { source: PatchSource::TrackerByteBus, dest: PatchDest::NodeIn { node_id: 77, port: 5 } },
+            PatchCable { source: PatchSource::NodeOut { node_id: 77, port: 0 }, dest: PatchDest::LaneAudioReturn(3) },
+            PatchCable { source: PatchSource::NodeOut { node_id: 77, port: 1 }, dest: PatchDest::LaneAudioReturn(4) },
+        ];
+        graph.cable_count = cables.len() as u8;
+        graph.cables[..cables.len()].copy_from_slice(&cables);
+        project.instruments.patch_studio = PatchSettings::from_graph(&graph, PatchLayoutMode::Off);
+        let encoded = crate::project::encode(project).unwrap();
+        let project = crate::project::decode(&encoded).unwrap();
+        let directory = std::env::temp_dir().join(format!("leviathan-esq1-native-parity-{}", std::process::id()));
+        std::fs::create_dir_all(&directory).unwrap();
+        let read = |bytes: &[u8]| f32::from_le_bytes(bytes.try_into().unwrap());
+        for rate in crate::export::SAMPLE_RATES {
+            let destination = directory.join(rate.to_string());
+            ExportJob::start(crate::project::decode(&encoded).unwrap(), false, ExportRequest {
+                destination: destination.clone(),
+                settings: ExportSettings { sample_rate: rate, encoding: WavEncoding::Float32, stems: true,
+                    tail_seconds: 0.02, ..Default::default() },
+            }).unwrap().finish().unwrap();
+            let master = std::fs::read(destination.join("master.wav")).unwrap();
+            let data = master.windows(4).position(|bytes| bytes == b"data").unwrap() + 8;
+            let frames = (master.len() - data) / 8;
+            let music_frames = frames - (0.02 * f64::from(rate)).round() as usize;
+            let live = render_test_project_live_at(&project, f64::from(rate), music_frames, frames);
+            for (index, frame) in master[data..].chunks_exact(8).enumerate() {
+                assert_eq!((read(&frame[..4]), read(&frame[4..])), live[index], "{rate} Hz frame {index}");
+            }
+            for lane in [0, 3, 4] {
+                let stem = std::fs::read_dir(&destination).unwrap().map(|entry| entry.unwrap().path())
+                    .find(|path| path.file_name().unwrap().to_string_lossy().starts_with(&format!("{lane}-"))).unwrap();
+                let bytes = std::fs::read(stem).unwrap();
+                assert_eq!(bytes.len(), master.len());
+                assert!(bytes[data..].chunks_exact(4).any(|bytes| read(bytes).abs() > 0.00001), "{rate} Hz lane {lane} must render ESQ1 audio");
+            }
+        }
+        std::fs::remove_dir_all(directory).unwrap();
     }
 
     #[test]

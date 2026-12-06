@@ -40,6 +40,7 @@ mod oversample;
 mod otis_twin;
 mod analog_drum;
 mod digital_wave;
+pub mod esq1;
 mod droid;
 mod droid_coupled;
 pub mod droid_graph;
@@ -102,7 +103,7 @@ pub use spec::{
     DEFAULT_LANE_PATCHES, MACHINE_SPECS,
 };
 
-pub const MACHINE_COUNT: usize = 34;
+pub const MACHINE_COUNT: usize = 35;
 pub const ALL_LANES_AUDIBLE: u8 = leviathan_core::LANE_MASK;
 const NOTE_RELEASE_SECONDS: f32 = 0.004;
 
@@ -212,6 +213,7 @@ pub enum MachineKind {
     DroidRecurrent = 31,
     DroidGranular = 32,
     DroidImprint = 33,
+    Esq1Hybrid = 34,
 }
 
 impl MachineKind {
@@ -262,6 +264,7 @@ impl MachineKind {
         Self::DroidRecurrent,
         Self::DroidGranular,
         Self::DroidImprint,
+        Self::Esq1Hybrid,
     ];
 
     pub const fn from_id(id: usize) -> Self {
@@ -306,6 +309,7 @@ impl MachineKind {
                 | Self::DroidRecurrent
                 | Self::DroidGranular
                 | Self::DroidImprint
+                | Self::Esq1Hybrid
         )
     }
 
@@ -772,6 +776,10 @@ struct VoiceState {
     sid: sid::Voice,
     droid: droid::Voice,
     droid_graph: droid_graph::Voice,
+    esq1: esq1::Esq1LaneVoice,
+    esq1_patch: esq1::Esq1Patch,
+    esq1_macro_depth: f32,
+    esq1_performance: [f32; 3],
     active_machine: Option<MachineKind>,
     note_pitch: f32,
     note_lock: SoundLock,
@@ -826,6 +834,10 @@ impl Default for VoiceState {
             sid: sid::Voice::default(),
             droid: droid::Voice::default(),
             droid_graph: droid_graph::Voice::default(),
+            esq1: esq1::Esq1LaneVoice::default(),
+            esq1_patch: esq1::Esq1Patch::default(),
+            esq1_macro_depth: 1.0,
+            esq1_performance: [0.0; 3],
             active_machine: None,
             note_pitch: 0.0,
             note_lock: SoundLock::default(),
@@ -866,7 +878,42 @@ impl VoiceState {
         self.sid = sid::Voice::default();
         self.droid = droid::Voice::default();
         self.droid_graph = droid_graph::Voice::default();
+        self.esq1.reset();
         self.active_machine = None;
+    }
+
+    fn render_esq1(
+        &mut self,
+        cv: &CvFrame,
+        lane: usize,
+        patch: &LanePatch,
+        sample_rate: f32,
+        bus_word: Option<u8>,
+        morph: MorphInput<'_>,
+    ) -> [f32; 2] {
+        let (trigger, reset) = control::voice_actions(lane, &cv.controls);
+        if reset { self.reset_synthesis(); }
+        let gate = cv.gate_v[lane] > 2.5 || trigger;
+        let switching = self.active_machine != Some(MachineKind::Esq1Hybrid);
+        if gate && switching { self.reset_synthesis(); }
+        let attack = gate && (switching || !self.prev_gate || cv.retrigger_mask & (1 << lane) != 0 || trigger);
+        self.prev_gate = gate;
+        if gate {
+            self.active_machine = Some(MachineKind::Esq1Hybrid);
+            self.note_pitch = if cv.pitch_v[lane].is_finite() { cv.pitch_v[lane] } else { 0.0 };
+            self.note_lock = cv.locks[lane];
+        }
+        let params = voice::controls(patch.resolve_lock(&self.note_lock).values, &MachineKind::Esq1Hybrid.spec().params);
+        let velocity = if trigger && cv.velocity_v[lane] <= 0.0 { 1.0 } else { cv.velocity_v[lane] / 10.0 };
+        let (registers, performance) = control::esq1_overlay_with_morph(
+            self.esq1_patch, self.esq1_performance, lane, &cv.controls, morph,
+        );
+        let output = self.esq1.step_lane_triggered_with_performance(
+            &registers, self.esq1_macro_depth, 60.0 + 12.0 * self.note_pitch,
+            gate, attack, velocity, bus_word, &params, sample_rate, performance,
+        );
+        let gain = control::voice_gain(lane, 0xB00, &cv.controls, morph);
+        output.map(|sample| sample * gain)
     }
 
     #[inline]
@@ -891,6 +938,12 @@ impl VoiceState {
         } else { control::voice_actions(lane, &cv.controls) };
         if control_reset { self.reset_synthesis(); }
         let gate = cv.gate_v[lane] > 2.5 || control_trigger;
+        let selected = if gate { MachineKind::from_patch_and_lock(patch, &cv.locks[lane]) }
+            else { self.active_machine.unwrap_or(patch.machine) };
+        if selected == MachineKind::Esq1Hybrid {
+            let stereo = self.render_esq1(cv, lane, patch, sample_rate, bus_word, morph);
+            return 0.5 * (stereo[0] + stereo[1]);
+        }
         let velocity = if control_trigger && cv.velocity_v[lane] <= 0.0 { 10.0 } else { cv.velocity_v[lane] };
         let mut pitch = cv.pitch_v[lane];
         let mut raw_lock = &cv.locks[lane];
@@ -1239,6 +1292,9 @@ impl VoiceState {
         } else {
             self.active_machine.unwrap_or(patch.machine)
         };
+        if machine == MachineKind::Esq1Hybrid {
+            return self.render_esq1(cv, lane, patch, rate, bus_word, morph);
+        }
         let ot2_frame = samples
             .ot2_frame
             .filter(|&(target, _)| target == lane)
@@ -1491,6 +1547,23 @@ pub struct SynthRack {
 const _: () = assert!(core::mem::size_of::<SynthRack>() < 360 * 1024);
 
 impl SynthRack {
+    /// Shared authored ESQ-1 registers; edits preserve running voice histories.
+    pub fn set_esq1(&mut self, patch: esq1::Esq1Patch, macro_depth: f32) -> bool {
+        if !patch.is_valid() || !(0.0..=1.0).contains(&macro_depth) { return false; }
+        for voice in &mut self.voices {
+            voice.esq1_patch = patch;
+            voice.esq1_macro_depth = macro_depth;
+        }
+        true
+    }
+
+    /// Wheel, pedal and pressure source levels; physical MIDI is not implied.
+    pub fn set_esq1_performance(&mut self, values: [f32; 3]) -> bool {
+        if !values.iter().all(|value| (0.0..=1.0).contains(value)) { return false; }
+        for voice in &mut self.voices { voice.esq1_performance = values; }
+        true
+    }
+
     pub fn set_mixer_eq(&mut self, settings: eq::MixerEq) {
         self.mixer_eq = settings;
     }
@@ -1613,6 +1686,7 @@ impl SynthRack {
         self.lane_eq = Default::default();
         self.lane_drive = Default::default();
         let configs = self.voices.each_ref().map(|v| (v.cz_chip_voice.tone(),v.cz_chip_voice.opm_patch(),v.jungle,v.opz_patch,v.perc_mode));
+        let esq1_configs = self.voices.each_ref().map(|v| (v.esq1_patch, v.esq1_macro_depth, v.esq1_performance));
         self.voices = Self::fresh_voices(self.audible_mask, self.channels);
         self.droid_parts = Default::default();
         for (voice,(tone,opm,jungle,opz,perc_mode)) in self.voices.iter_mut().zip(configs) {
@@ -1622,6 +1696,11 @@ impl SynthRack {
             voice.perc.reset_for_mode(perc_mode);
             voice.cz_chip_voice.set_tone(tone);
             voice.cz_chip_voice.set_opm_patch(opm);
+        }
+        for (voice, (patch, depth, performance)) in self.voices.iter_mut().zip(esq1_configs) {
+            voice.esq1_patch = patch;
+            voice.esq1_macro_depth = depth;
+            voice.esq1_performance = performance;
         }
         self.apply_lane_flags();
         self.counter = ByteBusCounter::default();
@@ -2405,7 +2484,12 @@ impl SynthRack {
                 let mut tail_cv = tail.cv;
                 tail_cv.controls = tail.controls[lane];
                 let tail_machine = tail.voices[lane].active_machine;
-                let value = if tail_machine.and_then(MachineKind::droid_source).is_some() {
+                let value = if tail_machine == Some(MachineKind::Esq1Hybrid) {
+                    tail.voices[lane].render_esq1(
+                        &tail_cv, lane, &self.lane_patches[lane], self.sample_rate,
+                        lane_bus, native_morph,
+                    )
+                } else if tail_machine.and_then(MachineKind::droid_source).is_some() {
                     // Retain this note's shaper, filter and envelope settings.
                     // Its X/Y/Z/W and spectrum remain shared while the lane is
                     // the same engine; a changed engine gets the saved part.
@@ -2423,16 +2507,17 @@ impl SynthRack {
                         tail.droid_parts[lane].advance_host(parameters, self.sample_rate, retired.droid_graph.active(), samples.droid_memory);
                         &tail.droid_parts[lane]
                     };
-                    retired.droid_graph.step_host(part, voice::pitch_hz(retired.note_pitch), self.sample_rate,
-                        false, None, parameters, 0.0, 0.0, samples.droid_memory)
+                    [retired.droid_graph.step_host(part, voice::pitch_hz(retired.note_pitch), self.sample_rate,
+                        false, None, parameters, 0.0, 0.0, samples.droid_memory); 2]
                 } else {
-                    tail.voices[lane].render(
+                    [tail.voices[lane].render(
                         &tail_cv, lane, &self.lane_patches[lane], self.sample_rate, &self.sample_bank,
                         samples.extended_sampler, samples.sampler_window, lane_bus, self.voice_calibration,
                         self.note_release_lanes & bit != 0, None, native_morph, None,
-                    )
+                    ); 2]
                 };
-                voice = voice.map(|sample| sample + value);
+                voice[0] += value[0];
+                voice[1] += value[1];
             }
             if let Some(sweep) = self.sweeps[lane] {
                 let beat = (cv_for_lanes.run_v > 2.5).then_some(cv_for_lanes.beat);

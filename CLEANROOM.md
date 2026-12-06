@@ -45,6 +45,25 @@ Leviathan is licensed under `BSD-3-Clause`. This document gives the clean-room r
    - Rust adaptation of Aaron Giles's [ymfm at 81aec25ccbb98f4873a255f7551ac4dadac59b4a](https://github.com/aaronsgiles/ymfm/tree/81aec25ccbb98f4873a255f7551ac4dadac59b4a), `src/ymfm.h`, `src/ymfm_fm.h`, `src/ymfm_fm.ipp`, `src/ymfm_opz.h`, `src/ymfm_opz.cpp` (BSD-3-Clause). Retains upstream notice and license; phase table credited to David Viens's analysis as reproduced by ymfm with permission.
    - Eight submitted original patches, no factory ROM dumps. Fixed-frequency nominal-Hz arithmetic is deliberately corrected from the pinned reference, with explicit reference mode for differential tests. Waveform and analog behavior remain unmeasured; source correspondence is not executable parity.
 
+## ESQ-1-inspired hybrid engine (`crates/leviathan-dsp/src/esq1.rs`)
+
+The submitted `leviathan-esq1-starter-bundle.zip` contains a Rust implementation
+marked `BSD-3-Clause` and states that it was authored from public Ensoniq ES5503,
+Curtis CEM3378/3379 and ESQ-1 musician documentation. Integration retains that
+license, repairs the engine and adds original Leviathan tracker, patch graph,
+editor, persistence and control wiring. The 32 signed-byte waveform tables are
+generated from mathematical functions in the source; no proprietary Ensoniq ROM
+or factory patch dump is included. No GPL/AGPL emulator source was consulted or
+adapted for this integration.
+
+The public [Ensoniq ES5503 DOC Engineering Reference Specification](https://www.brutaldeluxe.fr/documentation/cortland/v4_13_EnsoniqDOC.pdf)
+was reviewed as a behavioral reference. The implementation is a compact inspired
+model, not a full ES5503 register emulator. The supplied CEM/manual reference
+links could not be retrieved during this integration; their presence in the
+starter does not constitute independent verification of its analog model.
+Source review and regression tests do not establish hardware, waveform, clock,
+filter or factory-preset parity. See [ESQ-1 behavior and limits](docs/ESQ1.md).
+
 ## Kurzweil K2000-inspired V.A.S.T. (`crates/leviathan-dsp/src/k2000.rs`)
 
 The submitted BSD-3-Clause implementation states that it was derived from published K2000 musician's/reference documentation, without firmware, microcode or WaveROM dumps. Retain its copyright and use only public behavioral documentation for further implementation, including [Kurzweil's K2000 support and V.A.S.T. overview](https://kurzweil.com/k2000/). Existing Leviathan generated OTIS tables and user PCM are permitted inputs. This source review does not establish hardware, algorithm-table or sample parity. No Rack/AGPL adapter code is imported.

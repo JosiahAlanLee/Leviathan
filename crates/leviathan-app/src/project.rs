@@ -78,6 +78,7 @@ pub struct InstrumentSettings {
     pub oversample: OversampleSettings,
     pub cz: crate::cz_ui::CzSettings,
     pub opm: crate::opm_ui::OpmSettings,
+    pub esq1: crate::esq1_ui::Settings,
     pub jungle: crate::jungle_ui::JungleSettings,
     pub splice: crate::splice_ui::SpliceSettings,
     pub perc: crate::perc_ui::PercSettings,
@@ -525,6 +526,7 @@ impl Project {
         }
         if !instruments.cz.is_valid() { return Err("Invalid CZ tone settings".into()); }
         if !instruments.opm.is_valid() { return Err("Invalid OPM settings".into()); }
+        if !instruments.esq1.is_valid() { return Err("Invalid ESQ-1 settings".into()); }
         if !instruments.jungle.is_valid() { return Err("Invalid Jungle settings".into()); }
         if !instruments.splice.is_valid() { return Err("Invalid live splice settings".into()); }
         if !instruments.perc.is_valid() { return Err("Invalid percussion model settings".into()); }
@@ -726,6 +728,8 @@ struct InstrumentFile {
     cz: crate::cz_ui::CzSettings,
     #[serde(skip_serializing_if = "crate::opm_ui::OpmSettings::is_default")]
     opm: crate::opm_ui::OpmSettings,
+    #[serde(skip_serializing_if = "crate::esq1_ui::Settings::is_default")]
+    esq1: crate::esq1_ui::Settings,
     #[serde(skip_serializing_if = "crate::jungle_ui::JungleSettings::is_default")]
     jungle: crate::jungle_ui::JungleSettings,
     #[serde(skip_serializing_if = "crate::splice_ui::SpliceSettings::is_default")]
@@ -775,6 +779,7 @@ impl InstrumentFile {
             && self.oversample.is_default()
             && self.cz.is_default()
             && self.opm.is_default()
+            && self.esq1.is_default()
             && self.jungle.is_default()
             && self.splice.is_default()
             && self.perc.is_default()
@@ -1343,6 +1348,7 @@ impl ProjectFile {
                 oversample: self.instruments.oversample,
                 cz: self.instruments.cz,
                 opm: self.instruments.opm,
+                esq1: self.instruments.esq1,
                 jungle: self.instruments.jungle,
                 splice: self.instruments.splice,
                 perc: self.instruments.perc,
@@ -1575,6 +1581,7 @@ pub fn encode(project: Project) -> Result<Vec<u8>, String> {
             oversample: project.instruments.oversample,
             cz: project.instruments.cz,
             opm: project.instruments.opm,
+            esq1: project.instruments.esq1,
             jungle: project.instruments.jungle,
             splice: project.instruments.splice,
             perc: project.instruments.perc,
@@ -1690,6 +1697,8 @@ mod tests {
             ("chain reference", |p| { assert!(p.chain.push(1)); }),
             ("patch settings", |p| p.instruments.patch_studio.aux_gain = f32::NAN),
             ("Droid memory", |p| p.instruments.droid_memory.banks[0].retention = f32::NAN),
+            ("ESQ-1 patch", |p| p.instruments.esq1.patch.oscs[0].wave = 32),
+            ("ESQ-1 performance", |p| p.instruments.esq1.performance[1] = f32::NAN),
             ("lane insert", |p| p.instruments.lane_inserts[0].mix = 1.1),
             ("morph", |p| p.instruments.performance_morph.live_morph = f32::NAN),
             ("optical", |p| p.instruments.optical_reader.scan_hz = 1.0),
@@ -2229,6 +2238,38 @@ mod tests {
         fs::remove_file(&path).unwrap();
         assert_eq!(project.lane_patches, patches);
         assert_eq!(project.patterns[0].lanes, pattern.lanes);
+    }
+
+    #[test]
+    fn esq1_patch_settings_round_trip_and_old_projects_keep_their_defaults() {
+        let mut project = control_project();
+        project.lane_patches[0] = LanePatch::for_machine(MachineKind::Esq1Hybrid);
+        project.lane_patches[1] = LanePatch::for_machine(MachineKind::DigitalWave);
+        project.instruments.esq1.patch = leviathan_dsp::esq1::Esq1Preset::ALL[3].patch();
+        project.instruments.esq1.macro_depth = 0.625;
+        project.instruments.esq1.performance = [0.25, 0.5, 0.75];
+        let expected = project.instruments.esq1;
+        let bytes = encode(project).unwrap();
+        let restored = decode(&bytes).unwrap();
+        assert_eq!(restored.instruments.esq1, expected);
+        assert_eq!(restored.lane_patches[0].machine, MachineKind::Esq1Hybrid);
+        assert_eq!(restored.lane_patches[1].machine, MachineKind::DigitalWave);
+        assert_eq!(MachineKind::DigitalWave as u8, 19);
+        let mut legacy: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        legacy["instruments"].as_object_mut().unwrap().remove("esq1");
+        let old = decode(&serde_json::to_vec(&legacy).unwrap()).unwrap();
+        assert!(old.instruments.esq1.is_default());
+        for (path, value) in [
+            (vec!["patch", "filt", "pan"], 16.into()),
+            (vec!["macro_depth"], 1.5.into()),
+            (vec!["version"], 2.into()),
+        ] {
+            let mut invalid: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            let mut target = &mut invalid["instruments"]["esq1"];
+            for part in path { target = &mut target[part]; }
+            *target = value;
+            assert!(decode(&serde_json::to_vec(&invalid).unwrap()).is_err());
+        }
     }
 
     #[test]
