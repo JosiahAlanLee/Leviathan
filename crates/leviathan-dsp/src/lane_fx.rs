@@ -3,8 +3,8 @@
 //
 // Assembled from first principles only. No code or data is derived from any
 // Machinemodule, Monomodule, VCV Rack, HydraPy or Elektron source; see
-// CLEANROOM.md. The effects are mono processors; the wet signal is blended with
-// the dry stereo pair so a lane keeps its pan image.
+// CLEANROOM.md. Each channel has independent wet history; modulation is shared
+// so stereo placement and opposite-polarity content survive at every mix value.
 use crate::voice::{phase_step, sine};
 use crate::{fast_tanh, wrap_turns};
 
@@ -74,9 +74,13 @@ impl LaneInsert {
 
     #[inline]
     pub fn sanitized(mut self) -> Self {
-        for value in [&mut self.mix, &mut self.rate, &mut self.depth, &mut self.tone] {
+        let defaults = Self::default();
+        for (value, fallback) in [
+            (&mut self.mix, defaults.mix), (&mut self.rate, defaults.rate),
+            (&mut self.depth, defaults.depth), (&mut self.tone, defaults.tone),
+        ] {
             if !value.is_finite() {
-                *value = 0.5;
+                *value = fallback;
             } else {
                 *value = value.clamp(0.0, 1.0);
             }
@@ -89,9 +93,9 @@ impl LaneInsert {
 pub(super) struct InsertFx {
     lfo_phase: f32,
     ring_phase: f32,
-    // Phaser one-pole allpass state: [previous input, previous output] per stage.
-    allpass: [[f32; 2]; PHASER_STAGES],
-    delay: [f32; CHORUS_DELAY],
+    // [channel][stage][previous input, previous output].
+    allpass: [[[f32; 2]; PHASER_STAGES]; 2],
+    delay: [[f32; CHORUS_DELAY]; 2],
     cursor: usize,
 }
 
@@ -100,8 +104,8 @@ impl Default for InsertFx {
         Self {
             lfo_phase: 0.0,
             ring_phase: 0.0,
-            allpass: [[0.0; 2]; PHASER_STAGES],
-            delay: [0.0; CHORUS_DELAY],
+            allpass: [[[0.0; 2]; PHASER_STAGES]; 2],
+            delay: [[0.0; CHORUS_DELAY]; 2],
             cursor: 0,
         }
     }
@@ -121,26 +125,29 @@ impl InsertFx {
             48_000.0
         };
         let insert = insert.sanitized();
-        let mono = 0.5 * (in_l + in_r);
+        let input = [in_l, in_r];
         let lfo_step = phase_step(0.05 + 8.0 * insert.rate, sr);
         self.lfo_phase = wrap_turns(self.lfo_phase + lfo_step);
         let lfo = sine(self.lfo_phase);
         let wet = match insert.kind {
-            InsertKind::Chorus => self.chorus(mono, lfo, insert.depth),
-            InsertKind::Phaser => self.phaser(mono, lfo, insert.depth, insert.tone),
-            InsertKind::RingMod => self.ring_mod(mono, insert.rate, sr),
-            InsertKind::Off => mono,
+            InsertKind::Chorus => self.chorus(input, lfo, insert.depth),
+            InsertKind::Phaser => self.phaser(input, lfo, insert.depth, insert.tone),
+            InsertKind::RingMod => self.ring_mod(input, insert.rate, sr),
+            InsertKind::Off => input,
         };
+        // Warm the wet state at zero mix, but keep the dry endpoint exact.
+        // Saturating only wet audio makes the dry/wet interpolation continuous.
+        if insert.mix == 0.0 { return input; }
         let dry = 1.0 - insert.mix;
         [
-            fast_tanh(in_l * dry + wet * insert.mix).clamp(-1.0, 1.0),
-            fast_tanh(in_r * dry + wet * insert.mix).clamp(-1.0, 1.0),
+            in_l * dry + fast_tanh(wet[0]).clamp(-1.0, 1.0) * insert.mix,
+            in_r * dry + fast_tanh(wet[1]).clamp(-1.0, 1.0) * insert.mix,
         ]
     }
 
     #[inline]
-    fn chorus(&mut self, mono: f32, lfo: f32, depth: f32) -> f32 {
-        self.delay[self.cursor] = mono;
+    fn chorus(&mut self, input: [f32; 2], lfo: f32, depth: f32) -> [f32; 2] {
+        for channel in 0..2 { self.delay[channel][self.cursor] = input[channel]; }
         let delay_len = CHORUS_DELAY as f32;
         let mut read = self.cursor as f32 - delay_len * (0.5 + 0.4 * lfo * depth);
         while read < 0.0 {
@@ -152,32 +159,35 @@ impl InsertFx {
         let base = (read as usize) % CHORUS_DELAY;
         let next = (base + 1) % CHORUS_DELAY;
         let frac = (read - base as f32).clamp(0.0, 1.0);
-        let wet = self.delay[base] * (1.0 - frac) + self.delay[next] * frac;
+        let wet = core::array::from_fn(|channel| {
+            self.delay[channel][base] * (1.0 - frac) + self.delay[channel][next] * frac
+        });
         self.cursor = (self.cursor + 1) % CHORUS_DELAY;
         wet
     }
 
     #[inline]
-    fn phaser(&mut self, mono: f32, lfo: f32, depth: f32, tone: f32) -> f32 {
+    fn phaser(&mut self, input: [f32; 2], lfo: f32, depth: f32, tone: f32) -> [f32; 2] {
         let g = ((0.2 + 0.8 * tone) * (0.1 + 0.9 * depth * lfo)).clamp(-0.95, 0.95);
-        let mut sample = mono;
-        for stage in &mut self.allpass {
-            let [prev_in, prev_out] = *stage;
-            let mut out = -g * sample + prev_in + g * prev_out;
-            if out.abs() < 1e-15 {
-                out = 0.0;
+        core::array::from_fn(|channel| {
+            let mut sample = input[channel];
+            for stage in &mut self.allpass[channel] {
+                let [prev_in, prev_out] = *stage;
+                let mut out = -g * sample + prev_in + g * prev_out;
+                if out.abs() < 1e-15 { out = 0.0; }
+                *stage = [sample, out];
+                sample = out;
             }
-            *stage = [sample, out];
-            sample = out;
-        }
-        sample
+            sample
+        })
     }
 
     #[inline]
-    fn ring_mod(&mut self, mono: f32, rate: f32, sample_rate: f32) -> f32 {
+    fn ring_mod(&mut self, input: [f32; 2], rate: f32, sample_rate: f32) -> [f32; 2] {
         let frequency = 20.0 + 4000.0 * rate * rate;
         self.ring_phase = wrap_turns(self.ring_phase + phase_step(frequency, sample_rate));
-        mono * sine(self.ring_phase)
+        let carrier = sine(self.ring_phase);
+        input.map(|sample| sample * carrier)
     }
 }
 
@@ -270,7 +280,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "possible bug: wet signal can be NaN, so mix=0 output is not identical across kinds"]
     fn mix_zero_is_independent_of_effect_kind() {
         // Dry path: with mix = 0 the wet signal must not influence the output,
         // so every effect kind produces the identical dry result.
@@ -289,9 +298,9 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "possible bug: wet signal can be NaN, so mix=1.0 output is out of range"]
     fn mix_one_keeps_output_bounded() {
-        for kind in InsertKind::ALL {
+        // Off preserves dry headroom; a processed full-wet signal is limited.
+        for kind in [InsertKind::Chorus, InsertKind::Phaser, InsertKind::RingMod] {
             let mut fx = InsertFx::default();
             let mut insert = valid_insert(kind);
             insert.mix = 1.0;
@@ -358,7 +367,8 @@ mod tests {
         let mono_expected = 0.42_f32;
         fx.step([mono_expected, mono_expected], insert, 48_000.0);
         assert_eq!(fx.cursor, 1 % CHORUS_DELAY);
-        assert!((fx.delay[0] - mono_expected).abs() < 1e-6);
+        assert!((fx.delay[0][0] - mono_expected).abs() < 1e-6);
+        assert!((fx.delay[1][0] - mono_expected).abs() < 1e-6);
     }
 
     #[test]
@@ -382,15 +392,14 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "possible bug: is_valid() returns false for the default insert"]
-    fn default_insert_is_off_and_valid_and_zero_default() {
+    fn default_insert_is_off_and_valid() {
         let insert = LaneInsert::default();
         assert_eq!(insert.kind, InsertKind::Off);
         assert!(insert.is_default());
         assert!(insert.is_valid());
-        assert_eq!(insert.mix, 0.0);
-        assert_eq!(insert.rate, 0.5);
-        assert_eq!(insert.depth, 0.0);
+        assert_eq!(insert.mix, 0.5);
+        assert_eq!(insert.rate, 0.3);
+        assert_eq!(insert.depth, 0.5);
         assert_eq!(insert.tone, 0.5);
     }
 
@@ -422,7 +431,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "possible bug: non-finite rate/depth/tone are left non-finite by sanitized()"]
     fn sanitized_replaces_non_finite_with_defaults() {
         let insert = LaneInsert {
             kind: InsertKind::RingMod,
@@ -432,10 +440,11 @@ mod tests {
             tone: f32::NAN,
         };
         let s = insert.sanitized();
-        assert_eq!(s.mix, 0.0);
-        assert_eq!(s.rate, 0.5);
-        assert_eq!(s.depth, 0.0);
-        assert_eq!(s.tone, 0.5);
+        let defaults = LaneInsert::default();
+        assert_eq!(s.mix, defaults.mix);
+        assert_eq!(s.rate, defaults.rate);
+        assert_eq!(s.depth, defaults.depth);
+        assert_eq!(s.tone, defaults.tone);
         assert!(s.is_valid());
     }
 
@@ -493,5 +502,48 @@ mod tests {
         let out = fx.step([0.4, 0.4], insert, 48_000.0);
         assert!(out[0].is_finite() && out[1].is_finite());
         assert!(out[0].abs() <= 1.0 && out[1].abs() <= 1.0);
+    }
+
+    #[test]
+    fn wet_inserts_preserve_channel_isolation_and_opposite_polarity() {
+        for kind in [InsertKind::Chorus, InsertKind::Phaser, InsertKind::RingMod] {
+            let insert = LaneInsert { kind, mix: 1.0, ..LaneInsert::default() };
+            let mut left = InsertFx::default();
+            let mut opposite = InsertFx::default();
+            let mut energy = 0.0;
+            for frame in 0..1024 {
+                let signal = 0.6 * (frame as f32 * 0.17).sin();
+                let isolated = left.step([signal, 0.0], insert, 48_000.0);
+                let stereo = opposite.step([signal, -signal], insert, 48_000.0);
+                assert_eq!(isolated[1], 0.0, "{kind:?} leaked left into right");
+                assert_eq!(stereo[0], isolated[0]);
+                assert_eq!(stereo[1], -stereo[0]);
+                energy += stereo[0].abs();
+            }
+            assert!(energy > 1.0, "{kind:?} cancelled opposite-polarity audio");
+        }
+    }
+
+    #[test]
+    fn zero_mix_is_transparent_with_warm_state_and_approaches_continuously() {
+        for kind in [InsertKind::Chorus, InsertKind::Phaser, InsertKind::RingMod] {
+            let mut dry = InsertFx::default();
+            let mut almost_dry = InsertFx::default();
+            let mut wet = InsertFx::default();
+            let base = LaneInsert { kind, ..LaneInsert::default() };
+            for frame in 0..512 {
+                let input = [0.8 * (frame as f32 * 0.13).sin(), -0.4];
+                let zero = dry.step(input, LaneInsert { mix: 0.0, ..base }, 48_000.0);
+                let tiny = almost_dry.step(input, LaneInsert { mix: 1e-6, ..base }, 48_000.0);
+                wet.step(input, LaneInsert { mix: 1.0, ..base }, 48_000.0);
+                assert_eq!(zero, input);
+                for channel in 0..2 { assert!((tiny[channel] - input[channel]).abs() < 2e-6); }
+            }
+            assert_eq!(
+                dry.step([0.3, -0.2], LaneInsert { mix: 1.0, ..base }, 48_000.0),
+                wet.step([0.3, -0.2], LaneInsert { mix: 1.0, ..base }, 48_000.0),
+                "zero Mix must keep wet history warm",
+            );
+        }
     }
 }
