@@ -6,7 +6,7 @@ use leviathan_dsp::patchbay::PatchGraph;
 use leviathan_dsp::MixTaps;
 use serde_json::json;
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 #[derive(Clone, Copy, Default, PartialEq)]
@@ -150,7 +150,39 @@ fn run(mut input: rtrb::Consumer<Frame>, mut output: rtrb::Producer<Snapshot>) {
     }
 }
 
-pub(crate) fn write_snapshot(
+pub(crate) struct SnapshotFile {
+    pub(crate) path: PathBuf,
+    last_attempt: Option<Instant>,
+}
+
+impl SnapshotFile {
+    pub(crate) fn new(path: PathBuf) -> Self {
+        Self {
+            path,
+            last_attempt: None,
+        }
+    }
+
+    pub(crate) fn poll(
+        &mut self,
+        now: Instant,
+        snapshot: &Snapshot,
+        graph: &PatchGraph,
+        eq: MixerEq,
+    ) -> io::Result<()> {
+        if snapshot.rate == 0
+            || self
+                .last_attempt
+                .is_some_and(|last| now.duration_since(last) < Duration::from_millis(500))
+        {
+            return Ok(());
+        }
+        self.last_attempt = Some(now);
+        write_snapshot(&self.path, snapshot, graph, eq)
+    }
+}
+
+fn write_snapshot(
     path: &Path,
     snapshot: &Snapshot,
     graph: &PatchGraph,

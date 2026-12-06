@@ -225,6 +225,7 @@ pub(crate) struct OfflineProbes {
     start: Option<WindowStart>,
     samples: u32,
     window_index: u64,
+    next_window_sample: u64,
     commas: bool,
 }
 
@@ -250,6 +251,7 @@ impl OfflineProbes {
             start: None,
             samples: 0,
             window_index: 0,
+            next_window_sample: u64::MAX,
             commas: false,
         })
     }
@@ -260,21 +262,14 @@ impl OfflineProbes {
         mix: MixTaps,
         nodes: &[(u16, [f32; 2])],
     ) -> io::Result<()> {
-        let seconds = f64::from(self.samples) / f64::from(self.rate);
         let beat = pos.local_beat.max(0.0) as u32;
-        let label = WindowStart {
-            chain_index: pos.song.chain_entry,
-            pattern: pos.song.pattern,
-            bar: beat / 4 + 1,
-            beat: beat % 4 + 1,
-            start_seconds: seconds,
-            tail: pos.in_tail,
-        };
         let index = match self.window {
             ProbeWindow::Pattern => 0,
             ProbeWindow::Bar => u64::from(beat / 4),
             ProbeWindow::Beat => u64::from(beat),
-            ProbeWindow::Seconds(n) => (seconds / n).floor() as u64,
+            ProbeWindow::Seconds(_) => {
+                self.window_index + u64::from(u64::from(self.samples) >= self.next_window_sample)
+            }
         };
         let boundary = self.start.is_none_or(|previous| {
             if previous.tail != pos.in_tail {
@@ -287,9 +282,23 @@ impl OfflineProbes {
                 || (pos.pattern_started && !matches!(self.window, ProbeWindow::Seconds(_)))
         });
         if boundary {
+            let seconds = f64::from(self.samples) / f64::from(self.rate);
             self.end_window(seconds)?;
-            self.start = Some(label);
+            self.start = Some(WindowStart {
+                chain_index: pos.song.chain_entry,
+                pattern: pos.song.pattern,
+                bar: beat / 4 + 1,
+                beat: beat % 4 + 1,
+                start_seconds: seconds,
+                tail: pos.in_tail,
+            });
             self.window_index = index;
+            if let ProbeWindow::Seconds(n) = self.window {
+                // Round each absolute boundary to a sample. Division in
+                // seconds can put exact grid points a sample late.
+                self.next_window_sample =
+                    ((index + 1) as f64 * (n * f64::from(self.rate))).round() as u64;
+            }
         }
         let mix = mix_frames(mix);
         let node_frames = self.names.iter().map(|(id, _)| {

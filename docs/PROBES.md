@@ -15,7 +15,7 @@ The second command renders the same signal path directly into the analyzers and 
 
 The root contains `schema_version` (currently 1), `sample_rate`, `duration_seconds`, `window`, and `bands_hz`. Use `taps.master.overall` for the complete master measurement. Other keys under `taps` are `lane1` through `lane8`, `fx_return`, `aux_return`, and each user-named Probe. Duplicate and reserved names receive a `#<node-id>` suffix. `probe_nodes` maps each exported node key back to its ID and authored name.
 
-Each `time_series` row contains `chain_index` (zero-based or null for a single pattern), `pattern` (zero-based project index), `bar` and `beat` (one-based in the pattern and bar, respectively), `start_seconds`, `duration_seconds`, `tail`, and a `taps` map. Musical windows restart at pattern boundaries. Fixed-duration windows report where they start. The release tail gets its own row.
+Each `time_series` row contains `chain_index` (zero-based or null for a single pattern), `pattern` (zero-based project index), `bar` and `beat` (one-based in the pattern and bar, respectively), `start_seconds`, `duration_seconds`, `tail`, and a `taps` map. Musical windows restart at pattern boundaries. Fixed-duration windows round each absolute boundary to the nearest sample and report where they start. The release tail gets its own row.
 
 ```json
 {

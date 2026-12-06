@@ -54,6 +54,8 @@ mod project;
 mod probes;
 mod live_probes;
 mod probe_ui;
+#[cfg(all(test, not(target_os = "android")))]
+mod probe_tests;
 mod rack_ui;
 mod rework_ui;
 mod sampler_ui;
@@ -307,8 +309,7 @@ struct LeviathanApp {
     effective_optical: project::OpticalReaderSettings,
     latest_analysis: leviathan_dsp::AudioAnalysis,
     probe_snapshot: live_probes::Snapshot,
-    probe_output: Option<std::path::PathBuf>,
-    probe_last_write: Option<std::time::Instant>,
+    probe_output: Option<live_probes::SnapshotFile>,
     probe_master_selected: bool,
     latest_patch_tel: leviathan_dsp::patchbay::PatchTelemetry,
     capture_port: CapturePort,
@@ -493,8 +494,9 @@ impl LeviathanApp {
             effective_optical: Default::default(),
             latest_analysis: leviathan_dsp::AudioAnalysis::default(),
             probe_snapshot: Default::default(),
-            probe_output: std::env::var_os("LEVIATHAN_PROBE_OUT").filter(|path| !path.is_empty()).map(Into::into),
-            probe_last_write: None,
+            probe_output: std::env::var_os("LEVIATHAN_PROBE_OUT")
+                .filter(|path| !path.is_empty())
+                .map(|path| live_probes::SnapshotFile::new(path.into())),
             probe_master_selected: true,
             latest_patch_tel: Default::default(),
             capture_port,
@@ -1207,12 +1209,9 @@ impl LeviathanApp {
         if selection.is_enabled() {
             ctx.request_repaint_after(std::time::Duration::from_millis(80));
         }
-        if let Some(path) = &self.probe_output {
-            if self.probe_snapshot.rate != 0 && self.probe_last_write.is_none_or(|last| last.elapsed() >= std::time::Duration::from_millis(500)) {
-                self.probe_last_write = Some(std::time::Instant::now());
-                if let Err(error) = live_probes::write_snapshot(path, &self.probe_snapshot, &self.patch_studio_ui.graph, self.instruments.mixer_eq) {
-                    eprintln!("Writing live probes to {}: {error}", path.display());
-                }
+        if let Some(output) = &mut self.probe_output {
+            if let Err(error) = output.poll(std::time::Instant::now(), &self.probe_snapshot, &self.patch_studio_ui.graph, self.instruments.mixer_eq) {
+                eprintln!("Writing live probes to {}: {error}", output.path.display());
             }
         }
     }
