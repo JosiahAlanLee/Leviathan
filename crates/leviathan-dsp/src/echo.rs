@@ -167,6 +167,8 @@ impl Clock {
 }
 
 pub(super) struct Echo {
+    pub(super) drive_settings: crate::drive::Params,
+    drive: crate::drive::Drive,
     pos: usize,
     filled: usize,
     time_frames: f32,
@@ -191,6 +193,8 @@ impl Echo {
         };
         let cycles = 0.5 * (18_000.0 / rate).min(0.4);
         Self {
+            drive_settings: Default::default(),
+            drive: Default::default(),
             pos: 0,
             filled: 0,
             time_frames: 0.0,
@@ -296,15 +300,18 @@ impl Echo {
         } else {
             filtered
         };
-        for ch in 0..2 {
-            let feedback = feedback[ch] + coef(params.spread) * (feedback[ch ^ 1] - feedback[ch]);
-            let gain = if fixed {
-                // 110% uses a representable half-gain with an exact binary scale.
-                2.0 * coef(params.feedback * 0.5)
-            } else {
-                params.feedback
-            };
-            let drive = node(feedback * gain);
+        let gain = if fixed {
+            // 110% uses a representable half-gain with an exact binary scale.
+            2.0 * coef(params.feedback * 0.5)
+        } else {
+            params.feedback
+        };
+        let feedback = core::array::from_fn(|ch| {
+            let spread = feedback[ch] + coef(params.spread) * (feedback[ch ^ 1] - feedback[ch]);
+            node(spread * gain)
+        });
+        let feedback = self.drive.process(feedback, self.drive_settings, self.rate);
+        for (ch, drive) in feedback.into_iter().enumerate() {
             let excess = (drive.abs() - 0.45).max(0.0);
             let limited = drive.signum() * (drive.abs().min(0.45) + excess / (1.0 + 5.0 * excess));
             storage[self.pos][ch] = crate::esp::memory(node(input[ch] + limited), fixed);

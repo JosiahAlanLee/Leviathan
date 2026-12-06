@@ -108,6 +108,9 @@ impl ControlGroup {
                 (0x859, "High shelf gain"),
                 (0x85A, "LPF frequency"),
                 (0x85B, "LPF gain"),
+                (0x860, "Drive input"),
+                (0x861, "Drive mix"),
+                (0x862, "Drive tone"),
             ],
             Self::LaneInsert => &[
                 (INSERT_MIX, "Insert Mix"),
@@ -133,6 +136,12 @@ impl ControlGroup {
                 (0x859, "High shelf gain"),
                 (0x85A, "LPF frequency"),
                 (0x85B, "LPF gain"),
+                (0x860, "Drive input"),
+                (0x861, "Drive mix"),
+                (0x862, "Drive tone"),
+                (0x870, "Echo drive input"),
+                (0x871, "Echo drive mix"),
+                (0x872, "Echo drive tone"),
             ],
             Self::Optical => &[
                 (OPTICAL_GAIN, "Optical Gain"),

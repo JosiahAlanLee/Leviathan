@@ -457,7 +457,7 @@ mod tests {
             &voices, &CvFrame::default());
         let live = crate::morph_ui::LiveMorphSnapshot {
             lane_patches: &voices, lane_channels: crate::lane_mix::LaneMix::default().dsp_channels(),
-            lane_inserts: &instruments.lane_inserts, mixer_eq: instruments.mixer_eq, master_send: 0.13,
+            lane_inserts: &instruments.lane_inserts, mixer_eq: instruments.mixer_eq, mixer_drive: instruments.mixer_drive, master_send: 0.13,
             bender_params: Default::default(), optical: instruments.optical_reader,
             visual_z: 0.0, visual_roll: 0.0, visual_feedback: 0.0,
         };

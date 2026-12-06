@@ -175,6 +175,18 @@ pub const PARAMETERS: &[ParameterDescriptor] = &[
     ParameterDescriptor { id: 0x859, key: "eq.high_shelf.gain_db", name: "High shelf gain", unit: "dB", min: -24.0, max: 24.0, default: 0.0, update: ParameterUpdate::Continuous },
     ParameterDescriptor { id: 0x85A, key: "eq.lpf.hz", name: "LPF frequency", unit: "Hz", min: 10.0, max: 22000.0, default: 18000.0, update: ParameterUpdate::Continuous },
     ParameterDescriptor { id: 0x85B, key: "eq.lpf.gain_db", name: "LPF gain", unit: "dB", min: -24.0, max: 24.0, default: 0.0, update: ParameterUpdate::Continuous },
+    ParameterDescriptor { id: 0x860, key: "drive.drive_db", name: "Drive input", unit: "dB", min: 0.0, max: 36.0, default: 0.0, update: ParameterUpdate::Continuous },
+    ParameterDescriptor { id: 0x861, key: "drive.mix", name: "Drive mix", unit: "", min: 0.0, max: 1.0, default: 0.0, update: ParameterUpdate::Continuous },
+    ParameterDescriptor { id: 0x862, key: "drive.tone", name: "Drive tone", unit: "", min: 0.0, max: 1.0, default: 0.45, update: ParameterUpdate::Continuous },
+    ParameterDescriptor { id: 0x870, key: "echo_drive.drive_db", name: "Echo drive input", unit: "dB", min: 0.0, max: 36.0, default: 0.0, update: ParameterUpdate::Continuous },
+    ParameterDescriptor { id: 0x871, key: "echo_drive.mix", name: "Echo drive mix", unit: "", min: 0.0, max: 1.0, default: 0.0, update: ParameterUpdate::Continuous },
+    ParameterDescriptor { id: 0x872, key: "echo_drive.tone", name: "Echo drive tone", unit: "", min: 0.0, max: 1.0, default: 0.45, update: ParameterUpdate::Continuous },
+    ParameterDescriptor { id: 0x880, key: "seance.freeze", name: "Freeze", unit: "", min: 0.0, max: 1.0, default: 0.0, update: ParameterUpdate::Continuous },
+    ParameterDescriptor { id: 0x881, key: "seance.mix", name: "Dry/wet", unit: "", min: 0.0, max: 1.0, default: 1.0, update: ParameterUpdate::Continuous },
+    ParameterDescriptor { id: 0x882, key: "seance.slot1.amount", name: "Slot 1 amount", unit: "", min: 0.0, max: 1.0, default: 0.0, update: ParameterUpdate::Continuous },
+    ParameterDescriptor { id: 0x883, key: "seance.slot2.amount", name: "Slot 2 amount", unit: "", min: 0.0, max: 1.0, default: 0.0, update: ParameterUpdate::Continuous },
+    ParameterDescriptor { id: 0x884, key: "seance.slot3.amount", name: "Slot 3 amount", unit: "", min: 0.0, max: 1.0, default: 0.0, update: ParameterUpdate::Continuous },
+    ParameterDescriptor { id: 0x885, key: "seance.slot4.amount", name: "Slot 4 amount", unit: "", min: 0.0, max: 1.0, default: 0.0, update: ParameterUpdate::Continuous },
     ParameterDescriptor { id: 0x900, key: "pickup_looper.feedback", name: "Overdub feedback", unit: "", min: 0.0, max: 1.0, default: 0.5, update: ParameterUpdate::Continuous },
     ParameterDescriptor { id: 0x901, key: "pickup_looper.beats", name: "Loop length", unit: "beats", min: 1.0, max: 16.0, default: 4.0, update: ParameterUpdate::Continuous },
     ParameterDescriptor { id: 0x902, key: "pickup_looper.gain", name: "Loop gain", unit: "x", min: 0.0, max: 2.0, default: 1.0, update: ParameterUpdate::Continuous },
@@ -206,6 +218,11 @@ pub const OPTICAL_THRESHOLD: u16 = 0x835;
 pub const PERFORMANCE_MORPH: u16 = 0x840;
 pub const PERFORMANCE_SNAPSHOT_A: u16 = 0x841;
 pub const PERFORMANCE_SNAPSHOT_B: u16 = 0x842;
+pub const DRIVE_DB: u16 = 0x860;
+pub const ECHO_DRIVE_DB: u16 = 0x870;
+const SEANCE_FREEZE: u16 = 0x880;
+const SEANCE_MIX: u16 = 0x881;
+const SEANCE_SLOT: u16 = 0x882;
 pub const PICKUP_LOOPER_FEEDBACK: u16 = 0x900;
 pub const PICKUP_LOOPER_BEATS: u16 = 0x901;
 pub const PICKUP_LOOPER_GAIN: u16 = 0x902;
@@ -558,8 +575,36 @@ fn patch_family(module: &PatchModule) -> Option<u16> {
     }
 }
 
+fn seance_slot(module: &mut PatchModule, id: u16) -> Option<&mut crate::patchbay::SeanceSlotConfig> {
+    let PatchModule::Seance { slots, .. } = module else { return None; };
+    slots.get_mut(usize::from(id.checked_sub(SEANCE_SLOT)?))
+}
+
+fn seance_amount(slot: &mut crate::patchbay::SeanceSlotConfig, value: Option<f32>) -> Option<f32> {
+    use crate::patchbay::SeanceSlotConfig::*;
+    let (field, low, high) = match slot {
+        Off => return None,
+        Freeze { drift, .. } => (drift, 0.0, 1.0),
+        Scramble { phase_diffuse, .. } => (phase_diffuse, 0.0, 1.0),
+        Cross { depth, .. } => (depth, 0.0, 1.0),
+        Wipe { wipe, .. } => (wipe, -1.0, 1.0),
+        Bridge { thresh_dbfs, .. } => (thresh_dbfs, -72.0, 0.0),
+    };
+    if let Some(value) = value {
+        *field = low + value * (high - low);
+    }
+    Some((*field - low) / (high - low))
+}
+
 fn patch_field(module: &mut PatchModule, id: u16) -> Option<&mut f32> {
     match module {
+        PatchModule::Seance { mix, .. } if id == SEANCE_MIX => Some(mix),
+        PatchModule::Drive { params } => match id {
+            DRIVE_DB => Some(&mut params.drive_db),
+            id if id == DRIVE_DB + 1 => Some(&mut params.mix),
+            id if id == DRIVE_DB + 2 => Some(&mut params.tone),
+            _ => None,
+        },
         PatchModule::AquiferSwarm { params } => aquifer_field(params, id),
         PatchModule::DualAvOsc { params } => dual_av_field(params, id),
         PatchModule::MurzinAns { params } => ans_field(params, id),
@@ -581,7 +626,19 @@ fn patch_field(module: &mut PatchModule, id: u16) -> Option<&mut f32> {
 
 pub fn patch_parameter_base(module: &PatchModule, id: u16) -> Option<f32> {
     if patch_family(module).is_some_and(|family| id == family + 0xFF) { return Some(1.0); }
+    if let PatchModule::Seance { slots, .. } = module {
+        if id == SEANCE_FREEZE {
+            return Some(if slots.iter().any(|slot| matches!(slot, crate::patchbay::SeanceSlotConfig::Freeze { active: true, .. })) {
+                1.0
+            } else {
+                0.0
+            });
+        }
+    }
     let mut copy = *module;
+    if let Some(slot) = seance_slot(&mut copy, id) {
+        return seance_amount(slot, None);
+    }
     patch_field(&mut copy, id).copied()
 }
 
@@ -639,6 +696,7 @@ pub(crate) struct PatchOverlay {
     pub gain: f32,
     pub trigger: bool,
     pub reset: bool,
+    pub freeze: Option<bool>,
 }
 
 #[cfg(test)]
@@ -646,8 +704,18 @@ pub(crate) fn patch_overlay(base: PatchModule, node_id: u16, controls: &ControlF
     patch_overlay_with_morph(base, node_id, controls, None)
 }
 
+fn set_patch_value(overlay: &mut PatchOverlay, parameter: u16, value: f32) {
+    if matches!(overlay.module, PatchModule::Seance { .. }) && parameter == SEANCE_FREEZE {
+        overlay.freeze = Some(value >= 0.5);
+    } else if let Some(slot) = seance_slot(&mut overlay.module, parameter) {
+        seance_amount(slot, Some(value));
+    } else if let Some(field) = patch_field(&mut overlay.module, parameter) {
+        *field = value;
+    }
+}
+
 pub(crate) fn patch_overlay_with_morph(base: PatchModule, node_id: u16, controls: &ControlFrame, morph: MorphInput<'_>) -> PatchOverlay {
-    let mut overlay = PatchOverlay { module: base, gain: 1.0, trigger: false, reset: false };
+    let mut overlay = PatchOverlay { module: base, gain: 1.0, trigger: false, reset: false, freeze: None };
     for value in &controls.values {
         if value.is_identity() { continue; }
         let ControlTarget::Patch { node, parameter } = value.target else { continue; };
@@ -660,9 +728,8 @@ pub(crate) fn patch_overlay_with_morph(base: PatchModule, node_id: u16, controls
         let Some(descriptor) = parameter_descriptor(parameter) else { continue; };
         if patch_family(&base).is_some_and(|family| parameter == family + 0xFF) {
             overlay.gain = effective(1.0, value, descriptor);
-        } else if let Some(field) = patch_field(&mut overlay.module, parameter) {
-            // Evaluate against the authored value, even if two control lanes target it.
-            *field = effective(patch_parameter_base(&base, parameter).unwrap_or(*field), value, descriptor);
+        } else if let Some(authored) = patch_parameter_base(&base, parameter) {
+            set_patch_value(&mut overlay, parameter, effective(authored, value, descriptor));
         }
     }
     visit_morph(morph, ControlTarget::Patch { node: node_id, parameter: 0 }, |target, bank, m| {
@@ -670,8 +737,13 @@ pub(crate) fn patch_overlay_with_morph(base: PatchModule, node_id: u16, controls
         if node != node_id { return; }
         if patch_family(&base).is_some_and(|family| parameter == family + 0xFF) {
             overlay.gain = morph_scalar(overlay.gain, target, bank, m);
-        } else if let Some(field) = patch_field(&mut overlay.module, parameter) {
-            *field = morph_scalar(*field, target, bank, m);
+        } else if let Some(value) = patch_parameter_base(&overlay.module, parameter) {
+            let value = if parameter == SEANCE_FREEZE {
+                overlay.freeze.map_or(value, |active| if active { 1.0 } else { 0.0 })
+            } else {
+                value
+            };
+            set_patch_value(&mut overlay, parameter, morph_scalar(value, target, bank, m));
         }
     });
     overlay

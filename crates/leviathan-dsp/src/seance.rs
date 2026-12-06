@@ -376,6 +376,8 @@ struct FreezeState {
     phase_advance: [f32; MAX_BINS],
     prev_live_phase: [f32; MAX_BINS],
     has_prev_live: bool,
+    waiting_for_signal: bool,
+    held_mix: f32,
 }
 
 impl Default for FreezeState {
@@ -388,6 +390,8 @@ impl Default for FreezeState {
             phase_advance: [0.0_f32; MAX_BINS],
             prev_live_phase: [0.0_f32; MAX_BINS],
             has_prev_live: false,
+            waiting_for_signal: false,
+            held_mix: 0.0,
         }
     }
 }
@@ -397,6 +401,8 @@ impl FreezeState {
         self.was_active = false;
         self.size_bins = 0;
         self.has_prev_live = false;
+        self.waiting_for_signal = false;
+        self.held_mix = 0.0;
     }
 }
 
@@ -436,6 +442,15 @@ pub struct SeanceStepOutput {
     pub bridge_present: bool,
 }
 
+#[derive(Clone, Default)]
+struct FreezeGate {
+    connected: bool,
+    high: bool,
+    capture_pending: bool,
+    drift: f32,
+    release_ms: f32,
+}
+
 /// Full preallocated `SeanceLab` row (`SeanceCore` + up to `MAX_ROW_EXPANDERS` expanders).
 #[derive(Clone)]
 pub struct SeanceRow {
@@ -466,6 +481,8 @@ pub struct SeanceRow {
     scratch_peak: [u16; MAX_BINS],
     expanders: [ExpanderRuntime; MAX_ROW_EXPANDERS],
     freezes: [FreezeState; MAX_FREEZE_SLOTS],
+    freeze_gate: FreezeGate,
+    samples_since_signal: usize,
     freeze_owners: [Option<usize>; MAX_FREEZE_SLOTS],
     last_bridge_word: u8,
     pending_bridge_strobe: bool,
@@ -502,6 +519,8 @@ impl Default for SeanceRow {
             scratch_peak: [0; MAX_BINS],
             expanders: [ExpanderRuntime::default(); MAX_ROW_EXPANDERS],
             freezes: core::array::from_fn(|_| FreezeState::default()),
+            freeze_gate: FreezeGate::default(),
+            samples_since_signal: 0,
             freeze_owners: [None; MAX_FREEZE_SLOTS],
             last_bridge_word: 0,
             pending_bridge_strobe: false,
@@ -544,10 +563,9 @@ impl SeanceRow {
             self.next_bridge_present = false;
             self.expanders = [ExpanderRuntime::default(); MAX_ROW_EXPANDERS];
             for frz in &mut self.freezes {
-                frz.was_active = false;
-                frz.has_prev_live = false;
-                frz.size_bins = 0;
+                frz.invalidate();
             }
+            self.samples_since_signal = 0;
             self.freeze_owners = [None; MAX_FREEZE_SLOTS];
             self.last_bridge_word = 0;
             self.pending_bridge_strobe = false;
@@ -572,14 +590,26 @@ impl SeanceRow {
         self.dry_write = 0;
         self.expanders = [ExpanderRuntime::default(); MAX_ROW_EXPANDERS];
         for frz in &mut self.freezes {
-            frz.was_active = false;
-            frz.has_prev_live = false;
-            frz.size_bins = 0;
+            frz.invalidate();
         }
+        self.freeze_gate = FreezeGate::default();
+        self.samples_since_signal = 0;
         self.freeze_owners = [None; MAX_FREEZE_SLOTS];
         self.last_bridge_word = 0;
         self.pending_bridge_strobe = false;
         self.prev_reset_high = false;
+    }
+
+    /// Post-expander freeze for a patch node, with a sample-latched rising edge.
+    pub(crate) fn set_freeze_gate(
+        &mut self, connected: bool, high: bool, drift: f32, release_ms: f32,
+    ) {
+        let gate = &mut self.freeze_gate;
+        gate.capture_pending |= high && !gate.high;
+        gate.connected = connected;
+        gate.high = high;
+        gate.drift = drift;
+        gate.release_ms = release_ms;
     }
 
     /// Process one mono sample of `input_a` (and optional reference `input_b`) through the
@@ -635,6 +665,9 @@ impl SeanceRow {
         self.in_ring_b[self.in_write] = b;
         self.in_write = (self.in_write + 1) & (n - 1);
         self.hop_counter += 1;
+        if self.samples_since_signal > 0 || a.abs() > 1e-7 {
+            self.samples_since_signal = (self.samples_since_signal + 1).min(n);
+        }
 
         let mut bridge_present = false;
         self.pending_bridge_strobe = false;

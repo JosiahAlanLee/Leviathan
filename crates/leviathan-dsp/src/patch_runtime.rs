@@ -22,7 +22,7 @@ use crate::k2600_kb3::{Kb3Controls, Kb3Program, Kb3Tonewheels};
 use crate::loop_buffer::LoopBuffer;
 use crate::sampler::{ExtendedMemory, SampleBank};
 use crate::seance::{
-    floor_f32, flush_denorm, ExpanderSpec, SeanceCoreParams, SeanceRow, MAX_ROW_EXPANDERS,
+    exp2_f32, floor_f32, flush_denorm, ExpanderSpec, SeanceCoreParams, SeanceRow, MAX_ROW_EXPANDERS,
 };
 use crate::{pvx, v_oct_to_hz};
 use leviathan_core::CvFrame;
@@ -234,6 +234,9 @@ impl K2000SlotState {
 }
 
 struct NodeRuntime {
+    drive: crate::drive::Drive,
+    seance_freeze_seen: bool,
+    seance_signal_age: usize,
     // Held output permits a click-limiting pause fade without advancing DSP state.
     run_gain: f32,
     held_output: PortValues,
@@ -268,6 +271,9 @@ struct NodeRuntime {
 impl Default for NodeRuntime {
     fn default() -> Self {
         Self {
+            drive: Default::default(),
+            seance_freeze_seen: false,
+            seance_signal_age: 0,
             run_gain: 1.0,
             held_output: PortValues::default(),
             control_excitation: 0,
@@ -412,6 +418,7 @@ impl PickupSlotState {
 pub struct PatchState {
     graph: PatchGraph,
     input_routing: InputRouting,
+    sum_lane_returns: [bool; NUM_LANES],
     #[cfg(test)]
     scan_inputs_for_test: bool,
     nodes: [NodeRuntime; MAX_PATCH_NODES],
@@ -502,6 +509,7 @@ impl PatchState {
         Self {
             graph: PatchGraph::default(),
             input_routing: InputRouting::default(),
+            sum_lane_returns: [false; NUM_LANES],
             #[cfg(test)]
             scan_inputs_for_test: false,
             nodes: core::array::from_fn(|_| NodeRuntime::default()),
@@ -740,6 +748,18 @@ impl PatchState {
             self.last_pre_voice = PreVoiceOverrides::default();
         }
         self.input_routing = InputRouting::compile(&next);
+        self.sum_lane_returns = core::array::from_fn(|lane| {
+            use crate::patchbay::LaneReturnMode;
+            match next.lane_return_modes[lane] {
+                LaneReturnMode::Sum => true,
+                LaneReturnMode::Replace => false,
+                LaneReturnMode::Auto => !next.cables[..usize::from(next.cable_count)].iter().any(|cable| {
+                    cable.source == PatchSource::LaneAudio(lane as u8)
+                        && (matches!(cable.dest, PatchDest::NodeIn { .. })
+                            || cable.dest == PatchDest::LaneAudioReturn(lane as u8))
+                }),
+            }
+        });
         self.graph = next;
         self.telemetry = PatchTelemetry {
             sample_rate_hz: self.telemetry.sample_rate_hz,
@@ -1082,6 +1102,16 @@ impl PatchState {
 
             let in_a = self.read_audio_input(ni, 0, cv, transport_clk_high, lane_audio, kit_audio);
             let in_b = self.read_audio_input(ni, 1, cv, transport_clk_high, lane_audio, kit_audio);
+            let mixer_inputs = if matches!(def.module, PatchModule::Mixer { .. }) {
+                [
+                    in_a,
+                    in_b,
+                    self.read_audio_input(ni, 2, cv, transport_clk_high, lane_audio, kit_audio),
+                    self.read_audio_input(ni, 3, cv, transport_clk_high, lane_audio, kit_audio),
+                ]
+            } else {
+                [None; 4]
+            };
             let cv0 = self.read_cv_input(ni, 0, cv, transport_clk_high, lane_audio, kit_audio);
             let cv1 = self.read_cv_input(ni, 1, cv, transport_clk_high, lane_audio, kit_audio);
             let cv2 = self.read_cv_input(ni, 2, cv, transport_clk_high, lane_audio, kit_audio);
@@ -1123,11 +1153,38 @@ impl PatchState {
             rt.control_excitation = rt.control_excitation.saturating_sub(1);
             match def.module {
                 PatchModule::Probe { .. } => out.audio[0] = in_a.unwrap_or([0.0; 2]),
+                PatchModule::Drive { mut params } => {
+                    params.drive_db = (params.drive_db + 3.6 * cv1.unwrap_or(0.0)).clamp(0.0, 36.0);
+                    out.audio[0] = rt.drive.process(in_a.unwrap_or([0.0; 2]), params, sr);
+                }
+                PatchModule::Vca { gain_db, exponential } => {
+                    if gain_db > -60.0 {
+                        let cv_gain = cv1.map_or(1.0, |v| {
+                            let unit = (v * 0.1).clamp(0.0, 1.0);
+                            if exponential { (exp2_f32(unit * 8.0) - 1.0) / 255.0 } else { unit }
+                        });
+                        if cv_gain > 0.0 {
+                            let gain = crate::drive::db_gain(gain_db) * cv_gain;
+                            out.audio[0] = in_a.unwrap_or([0.0; 2]).map(|x| x * gain);
+                        }
+                    }
+                }
+                PatchModule::Mixer { levels, pans } => {
+                    for (input, (level, pan)) in mixer_inputs.into_iter().zip(levels.into_iter().zip(pans)) {
+                        if let Some(frame) = input {
+                            let balance = [1.0 - pan.max(0.0), 1.0 + pan.min(0.0)];
+                            for ch in 0..2 {
+                                out.audio[0][ch] += frame[ch] * level * balance[ch];
+                            }
+                        }
+                    }
+                }
                 PatchModule::Seance {
                     size,
                     seed,
                     mix,
                     slots,
+                    release_ms,
                 } => {
                     let pair_a = in_a.unwrap_or([0.0_f32; 2]);
                     let has_b = in_b.is_some();
@@ -1136,14 +1193,21 @@ impl PatchState {
                     let mask_word = bus3.map(|b| b.word);
 
                     let mut chain = [ExpanderSpec::Bypassed; MAX_ROW_EXPANDERS];
-                    let mut chain_len = 0usize;
-                    for sc in slots {
+                    let mut static_freeze = false;
+                    let mut freeze_drift = 0.0_f32;
+                    let mut has_freeze = false;
+                    for (slot, sc) in slots.into_iter().enumerate() {
                         let mapped = match sc {
                             // Keep physical slot positions stable when an
                             // earlier expander is disabled or removed.
                             SeanceSlotConfig::Off => ExpanderSpec::Bypassed,
                             SeanceSlotConfig::Freeze { active, drift } => {
-                                ExpanderSpec::Freeze { active, drift }
+                                if !has_freeze || active {
+                                    freeze_drift = drift;
+                                }
+                                has_freeze = true;
+                                static_freeze |= active;
+                                ExpanderSpec::Bypassed
                             }
                             SeanceSlotConfig::Scramble {
                                 range_semitones,
@@ -1177,16 +1241,27 @@ impl PatchState {
                                 mask_in: mask_word,
                             },
                         };
-                        chain[chain_len] = mapped;
-                        chain_len += 1;
+                        chain[slot] = mapped;
                     }
+                    // Arm a saved static freeze after the first audible stereo
+                    // input reaches the centre of the analysis window. The
+                    // channel pair captures together, even with one side silent.
+                    if rt.seance_signal_age > 0 || pair_a.iter().any(|sample| sample.abs() > 1e-7) {
+                        rt.seance_signal_age = (rt.seance_signal_age + 1).min(crate::seance::MAX_FFT_SIZE);
+                    }
+                    let static_freeze = static_freeze && rt.seance_signal_age >= size.samples() / 2;
+                    let freeze = overlay.freeze.unwrap_or_else(|| cv4.map_or(static_freeze, |v| v >= 1.0));
+                    rt.seance_freeze_seen |= overlay.freeze.is_some();
 
                     if let Some(i) = self.seance_owner.iter().position(|&id| id == Some(def.id)) {
                         let mut word = 0u8;
                         let mut clk = false;
                         let mut present = false;
                         for ch in 0..2 {
-                            let step = rows[i * 2 + ch].step(
+                            let row = &mut rows[i * 2 + ch];
+                            row.set_freeze_gate(has_freeze || cv4.is_some() || rt.seance_freeze_seen,
+                                freeze, freeze_drift, release_ms);
+                            let step = row.step(
                                 pair_a[ch],
                                 pair_b[ch],
                                 reset_hi,
@@ -1199,7 +1274,7 @@ impl PatchState {
                                     mix: if def.bypassed { 0.0 } else { mix },
                                     sidechain_connected: has_b,
                                 },
-                                &chain[..chain_len],
+                                &chain[..slots.len()],
                             );
                             out.audio[0][ch] = step.sample;
                             if step.bridge_present {
@@ -2018,10 +2093,8 @@ impl PatchState {
 
         for lane in 0..NUM_LANES {
             if lane_return_active[lane] {
-                lane_audio[lane] = [
-                    flush_denorm(lane_return_sum[lane][0]),
-                    flush_denorm(lane_return_sum[lane][1]),
-                ];
+                let source = if self.sum_lane_returns[lane] { lane_audio[lane] } else { [0.0; 2] };
+                lane_audio[lane] = core::array::from_fn(|ch| flush_denorm(source[ch] + lane_return_sum[lane][ch]));
             }
         }
 
@@ -2205,6 +2278,7 @@ mod runtime_tests {
             size,
             seed: 1,
             mix,
+            release_ms: crate::patchbay::SEANCE_RELEASE_MS,
             slots: [SeanceSlotConfig::Off; 4],
         };
         graph.aux_gain = 1.0;
@@ -2842,6 +2916,62 @@ mod runtime_tests {
     }
 
     #[test]
+    fn seance_probe_reads_the_held_tone_after_input_stops_and_silence_after_release() {
+        use crate::audio_analysis::StereoProbe;
+
+        with_host(|state, rows| {
+            const RATE: u32 = 48_000;
+            let bank = SampleBank::new();
+            for static_flag in [false, true] {
+                let mut graph = seance_graph(FftSize::S1024, 1.0, false);
+                if static_flag {
+                    let PatchModule::Seance { slots, .. } = &mut graph.nodes[0].module else { unreachable!() };
+                    slots[0] = SeanceSlotConfig::Freeze { active: true, drift: 0.0 };
+                } else {
+                    graph.cables[2] = PatchCable {
+                        source: PatchSource::LaneGate(1),
+                        dest: PatchDest::NodeIn { node_id: 1, port: 4 },
+                    };
+                    graph.cable_count = 3;
+                }
+                state.set_graph(graph, rows).unwrap();
+                state.reset_transport(rows);
+                let mut probes = core::array::from_fn::<_, 3, _>(|_| {
+                    let mut probe = StereoProbe::new(RATE);
+                    probe.set_spectrum_enabled(false);
+                    probe
+                });
+                for t in 0..84_000 {
+                    if static_flag && t == 57_600 {
+                        let PatchModule::Seance { slots, .. } = &mut graph.nodes[0].module else { unreachable!() };
+                        slots[0] = SeanceSlotConfig::Freeze { active: false, drift: 0.0 };
+                        state.set_graph(graph, rows).unwrap();
+                    }
+                    let mut cv = CvFrame::default();
+                    cv.gate_v[1] = if (19_200..57_600).contains(&t) { 10.0 } else { 0.0 };
+                    let mut lanes = [[0.0; 2]; NUM_LANES];
+                    if (7200..33_600).contains(&t) {
+                        let sample = 0.3 * (core::f32::consts::TAU * (t % 64) as f32 / 64.0).sin();
+                        lanes[0] = [sample; 2];
+                    }
+                    let output = state.step_frame(&cv, 120.0, RATE as f32, &mut lanes, [0.0; 2], &bank, None, rows);
+                    if (24_000..31_200).contains(&t) {
+                        probes[0].push(output);
+                    } else if (40_800..48_000).contains(&t) {
+                        probes[1].push(output);
+                    } else if (72_000..79_200).contains(&t) {
+                        probes[2].push(output);
+                    }
+                }
+                let [live, held, released] = probes.each_mut().map(|probe| probe.finish().rms_dbfs[0]);
+                std::eprintln!("Séance static={static_flag}: tone {live:.2}, held {held:.2}, release {released:.2} dBFS RMS");
+                assert!(held > -36.0 && (held - live).abs() <= 2.0);
+                assert!(released < held - 30.0);
+            }
+        });
+    }
+
+    #[test]
     fn seance_bypass_and_mix_edits_preserve_warm_spectral_state_and_act_clock_ownership() {
         with_host(|state, rows| {
             let size = FftSize::S512;
@@ -2851,6 +2981,7 @@ mod runtime_tests {
                 size,
                 seed: 17,
                 mix: 1.0,
+                release_ms: crate::patchbay::SEANCE_RELEASE_MS,
                 slots: [
                     SeanceSlotConfig::Freeze {
                         active: true,
@@ -3401,6 +3532,7 @@ mod runtime_tests {
                 PatchCable { source: PatchSource::TrackerByteBus, dest: PatchDest::LaneByteBus(7) },
             ];
             let mut graph = PatchGraph { cable_count: cables.len() as u8, ..PatchGraph::default() };
+            graph.lane_return_modes[7] = crate::patchbay::LaneReturnMode::Replace;
             graph.cables[..cables.len()].copy_from_slice(&cables);
             state.set_graph(graph, rows).unwrap();
 
@@ -3416,7 +3548,7 @@ mod runtime_tests {
             lanes[6] = [0.25, -0.5];
             lanes[7] = [-0.125, 0.375];
             state.step_frame(&cv, 120.0, 48_000.0, &mut lanes, [0.0; 2], &SampleBank::new(), None, rows);
-            assert_eq!(lanes[6], [-0.125, 0.375]);
+            assert_eq!(lanes[6], [0.125, -0.125]);
             assert_eq!(lanes[7], [0.25, -0.5]);
             let pending = state.pre_voice();
             assert_eq!(pending.gate_override[7], Some(true));

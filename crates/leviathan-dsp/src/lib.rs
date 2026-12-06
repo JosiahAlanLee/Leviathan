@@ -30,6 +30,7 @@ pub mod splice_insert;
 pub mod jungle_sampler;
 pub mod esp;
 pub mod echo;
+pub mod drive;
 mod fs77;
 pub mod lane_fx;
 mod master;
@@ -1365,6 +1366,8 @@ pub struct MixTaps {
 
 pub struct SynthRack {
     mixer_eq: eq::MixerEq,
+    mixer_drive: drive::MixerDrive,
+    lane_drive: [drive::Drive; NUM_LANES],
     lane_eq: [eq::EqProcessor; NUM_LANES],
     mix_taps: Option<MixTaps>,
     sample_rate: f32,
@@ -1411,6 +1414,10 @@ const _: () = assert!(core::mem::size_of::<SynthRack>() < 360 * 1024);
 impl SynthRack {
     pub fn set_mixer_eq(&mut self, settings: eq::MixerEq) {
         self.mixer_eq = settings;
+    }
+
+    pub fn set_mixer_drive(&mut self, settings: drive::MixerDrive) {
+        self.mixer_drive = settings;
     }
 
     pub fn enable_mix_taps(&mut self, enabled: bool) {
@@ -1462,6 +1469,8 @@ impl SynthRack {
             lane_inserts: [LaneInsert::default(); NUM_LANES],
             mixer_eq: Default::default(),
             lane_eq: Default::default(),
+            mixer_drive: Default::default(),
+            lane_drive: Default::default(),
             mix_taps: None,
             insert_fx: Default::default(),
         }
@@ -1521,6 +1530,7 @@ impl SynthRack {
 
     pub fn reset_voices(&mut self) {
         self.lane_eq = Default::default();
+        self.lane_drive = Default::default();
         let configs = self.voices.each_ref().map(|v| (v.cz_chip_voice.tone(),v.cz_chip_voice.opm_patch(),v.jungle,v.opz_patch,v.perc_mode));
         self.voices = Self::fresh_voices(self.audible_mask, self.channels);
         for (voice,(tone,opm,jungle,opz,perc_mode)) in self.voices.iter_mut().zip(configs) {
@@ -2317,7 +2327,7 @@ impl SynthRack {
             // with inserts applied once later to each final destination stream.
             lane_dry[lane] = dry;
         }
-        // Graph lane returns replace the source before inserts, faders and sends.
+        // Graph lane returns resolve before inserts, faders and sends.
         // A return cannot retroactively change an earlier legacy source tap.
         let mut patch_aux = [0.0; 2];
         if let Some(host) = samples.patch_host {
@@ -2340,6 +2350,8 @@ impl SynthRack {
             let voice = self.insert_fx[lane].step(lane_pre_fader[lane], insert, self.sample_rate);
             let eq = eq::effective(self.mixer_eq.lanes[lane], Some(lane), &cv.controls, active_morph);
             let voice = self.lane_eq[lane].process(voice, eq, self.sample_rate);
+            let drive = drive::effective(self.mixer_drive.lanes[lane], Some(lane), control::DRIVE_DB, &cv.controls, active_morph);
+            let voice = self.lane_drive[lane].process(voice, drive, self.sample_rate);
             let v = &self.voices[lane];
             let [pan_l, pan_r] = stereo_pan(v.channel.pan);
             let signal = voice.map(|sample| sample * v.output_gain * v.channel.level * 0.45);
@@ -2364,6 +2376,8 @@ impl SynthRack {
         }
 
         self.master.eq = eq::effective(self.mixer_eq.master, None, &cv.controls, active_morph);
+        self.master.drive_settings = drive::effective(self.mixer_drive.master, None, control::DRIVE_DB, &cv.controls, active_morph);
+        self.master.echo_drive_settings = drive::effective(self.mixer_drive.echo, None, control::ECHO_DRIVE_DB, &cv.controls, active_morph);
         let ([left, right], wet) = self.master.process(cv, dry_mix, delay_mix, fx_mix, echo_storage);
         if let Some(taps) = &mut self.mix_taps {
             *taps = MixTaps { lanes: lane_dry, fx_return: wet, aux_return: patch_aux, master: [left, right] };

@@ -1,0 +1,449 @@
+// SPDX-License-Identifier: BSD-3-Clause
+//! Stereo Drive with cascaded 2x half-band stages and post-shaper tone.
+
+use crate::seance::{exp2_f32, floor_f32, flush_denorm, sqrt_f32};
+use leviathan_core::NUM_LANES;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Mode {
+    #[default]
+    Tape,
+    Tube,
+    Diode,
+    Fold,
+    Crush,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Oversampling {
+    X1,
+    X2,
+    #[default]
+    X4,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Params {
+    pub drive_db: f32,
+    pub mode: Mode,
+    pub bias: f32,
+    pub tone: f32,
+    pub mix: f32,
+    pub output_db: f32,
+    pub auto_gain: bool,
+    pub oversampling: Oversampling,
+}
+
+impl Default for Params {
+    fn default() -> Self {
+        Self {
+            drive_db: 0.0,
+            mode: Mode::Tape,
+            bias: 0.0,
+            tone: 0.45,
+            mix: 0.0,
+            output_db: 0.0,
+            auto_gain: false,
+            oversampling: Oversampling::X4,
+        }
+    }
+}
+
+impl Params {
+    pub fn is_valid(self) -> bool {
+        (0.0..=36.0).contains(&self.drive_db)
+            && (-1.0..=1.0).contains(&self.bias)
+            && (0.0..=1.0).contains(&self.tone)
+            && (0.0..=1.0).contains(&self.mix)
+            && (-60.0..=24.0).contains(&self.output_db)
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct MixerDrive {
+    pub lanes: [Params; NUM_LANES],
+    pub master: Params,
+    pub echo: Params,
+}
+
+pub(crate) fn db_gain(db: f32) -> f32 {
+    exp2_f32(db * 0.166_096_4)
+}
+
+type Frame = [f32; 2];
+
+// 33-tap Blackman-windowed sinc, centred at tap 16. The non-centre
+// even taps vanish, so only one phase needs multiply-accumulates.
+const ODD: [f32; 8] = [
+    0.313_274_1,
+    -0.091_911_01,
+    0.042_468_063,
+    -0.020_170_804,
+    0.008_789_36,
+    -0.003_229,
+    0.000_853_939_6,
+    -0.000_074_639,
+];
+
+#[derive(Default)]
+struct HalfBand {
+    up: [Frame; 16],
+    down_even: [Frame; 16],
+    down_odd: [Frame; 16],
+    cursor: usize,
+}
+
+impl HalfBand {
+    fn odd_phase(history: &[Frame; 16], middle: usize) -> Frame {
+        let mut sum = [0.0; 2];
+        for (i, weight) in ODD.into_iter().enumerate() {
+            let a = history[(middle + i) & 15];
+            let b = history[(middle + 15 - i) & 15];
+            for ch in 0..2 {
+                sum[ch] += (a[ch] + b[ch]) * weight;
+            }
+        }
+        sum
+    }
+
+    fn process(&mut self, input: Frame, mut high_rate: impl FnMut(Frame) -> Frame) -> Frame {
+        let cursor = self.cursor;
+        self.up[cursor] = input;
+        let centre = (cursor + 8) & 15;
+        let even = high_rate(self.up[centre]);
+        let odd = high_rate(Self::odd_phase(&self.up, centre + 1).map(|x| x * 2.0));
+        self.down_even[cursor] = even;
+        let low = Self::odd_phase(&self.down_odd, centre);
+        self.down_odd[cursor] = odd;
+        self.cursor = (cursor + 1) & 15;
+        core::array::from_fn(|ch| low[ch] + 0.5 * self.down_even[centre][ch])
+    }
+}
+
+#[derive(Default)]
+pub struct Drive {
+    outer: HalfBand,
+    inner: HalfBand,
+    dry_delay: [Frame; 24],
+    cursor: usize,
+    held: Frame,
+    hold_left: u32,
+    low: Frame,
+    dc_input: Frame,
+    dc_output: Frame,
+    input_power: f32,
+    wet_power: f32,
+    gain: f32,
+    trim: f32,
+    pole: f32,
+    tone: f32,
+    rate: f32,
+    settings: Option<Params>,
+}
+
+impl Drive {
+    pub fn process(&mut self, input: Frame, params: Params, rate: f32) -> Frame {
+        if params.mix == 0.0 {
+            self.settings = None;
+            return input;
+        }
+        let oversampling = if params.mode == Mode::Crush {
+            Oversampling::X1
+        } else {
+            params.oversampling
+        };
+        if self
+            .settings
+            .is_none_or(|old| old.mode != params.mode || old.oversampling != params.oversampling)
+            || self.rate != rate
+        {
+            *self = Self::default();
+        }
+        if self.settings != Some(params) {
+            self.gain = db_gain(params.drive_db);
+            self.trim = db_gain(params.output_db);
+            self.pole = 1.0 / (1.0 + core::f32::consts::TAU * 12.0 / rate);
+            let cutoff = 1_200.0 * exp2_f32(5.0 * params.tone);
+            self.tone = 1.0 - exp2_f32(-9.064_72 * cutoff / rate);
+            self.rate = rate;
+            self.settings = Some(params);
+        }
+
+        let input = input.map(flush_denorm);
+        let gain = self.gain;
+        let shape = |frame: Frame| frame.map(|sample| shaper(sample * gain, params));
+        let mut wet = match (params.mode, oversampling) {
+            (Mode::Crush, _) => self.crush(input, params),
+            (_, Oversampling::X1) => shape(input),
+            (_, Oversampling::X2) => self.outer.process(input, shape),
+            (_, Oversampling::X4) => self
+                .outer
+                .process(input, |frame| self.inner.process(frame, shape)),
+        };
+        let latency = match oversampling {
+            Oversampling::X1 => 0,
+            Oversampling::X2 => 16,
+            Oversampling::X4 => 24,
+        };
+        let dry = if latency == 0 {
+            input
+        } else {
+            let sample = self.dry_delay[self.cursor];
+            self.dry_delay[self.cursor] = input;
+            self.cursor = (self.cursor + 1) % latency;
+            sample
+        };
+        for (ch, sample) in wet.iter_mut().enumerate() {
+            if params.mode == Mode::Tube {
+                self.dc_output[ch] =
+                    flush_denorm(*sample - self.dc_input[ch] + self.pole * self.dc_output[ch]);
+                self.dc_input[ch] = *sample;
+                *sample = self.dc_output[ch];
+            }
+            if params.tone < 1.0 {
+                self.low[ch] = flush_denorm(self.low[ch] + self.tone * (*sample - self.low[ch]));
+                *sample = self.low[ch];
+            }
+        }
+        let mut trim = self.trim;
+        if params.auto_gain {
+            // Matched stereo RMS followers compensate from the actual programme.
+            // Bound makeup on quiet or nearly cancelled waveforms.
+            let step = 1.0 / (1.0 + 0.045 * rate);
+            let power = |frame: Frame| frame[0] * frame[0] + frame[1] * frame[1];
+            self.input_power += step * (power(dry) - self.input_power);
+            self.wet_power += step * (power(wet) - self.wet_power);
+            trim *=
+                sqrt_f32((self.input_power + 1e-12) / (self.wet_power + 1e-12)).clamp(0.025, 4.0);
+        }
+        core::array::from_fn(|ch| flush_denorm(dry[ch] + (wet[ch] * trim - dry[ch]) * params.mix))
+    }
+
+    fn crush(&mut self, input: Frame, params: Params) -> Frame {
+        if self.hold_left == 0 {
+            let amount = params.drive_db / 36.0;
+            let steps = exp2_f32(11.0 - (9.0 * amount + 0.5) as u32 as f32);
+            self.held = input.map(|x| floor_f32(x.clamp(-1.0, 1.0) * steps + 0.5) / steps);
+            self.hold_left = 1 + (23.0 * amount) as u32;
+        }
+        self.hold_left -= 1;
+        self.held
+    }
+}
+
+fn shaper(x: f32, params: Params) -> f32 {
+    let soft = |x: f32| x / sqrt_f32(1.0 + x * x);
+    match params.mode {
+        Mode::Tape => soft(x * 0.8) * 1.25,
+        Mode::Tube => {
+            let bias = 0.28 + params.bias * 0.7;
+            soft(x + bias) - soft(bias)
+        }
+        Mode::Diode => {
+            let knee = ((x.abs() - 0.75) * 2.0).clamp(0.0, 1.0);
+            x.signum() * (x.abs().min(0.75) + 0.25 * knee * (2.0 - knee))
+        }
+        Mode::Fold => {
+            let cycles = (x + 1.0) * 0.25;
+            1.0 - 4.0 * ((cycles - floor_f32(cycles)) - 0.5).abs()
+        }
+        Mode::Crush => x,
+    }
+}
+
+impl Params {
+    pub fn parameter(self, offset: u16) -> Option<f32> {
+        match offset {
+            0 => Some(self.drive_db),
+            1 => Some(self.mix),
+            2 => Some(self.tone),
+            _ => None,
+        }
+    }
+}
+
+pub(crate) fn effective(
+    mut params: Params,
+    lane: Option<usize>,
+    base_id: u16,
+    controls: &leviathan_core::control::ControlFrame,
+    morph: leviathan_core::morph_compiled::MorphInput<'_>,
+) -> Params {
+    use leviathan_core::control::ControlTarget;
+
+    let target = |parameter| match lane {
+        Some(lane) => ControlTarget::Mixer {
+            lane: lane as u8,
+            parameter,
+        },
+        None => ControlTarget::Master { parameter },
+    };
+    let (bank, m) = morph
+        .filter(|(bank, _)| bank.affects(target(0)))
+        .map_or((None, 0.0), |(bank, m)| (Some(bank), m));
+    if controls.is_empty() && bank.is_none() {
+        return params;
+    }
+    let resolve = |value, offset| {
+        crate::control::resolve_scalar(value, target(base_id + offset), controls, bank, m)
+    };
+    params.drive_db = resolve(params.drive_db, 0);
+    params.mix = resolve(params.mix, 1);
+    params.tone = resolve(params.tone, 2);
+    params
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::audio_analysis::StereoProbe;
+
+    const RATE: u32 = 48_000;
+    const MODES: [Mode; 5] = [Mode::Tape, Mode::Tube, Mode::Diode, Mode::Fold, Mode::Crush];
+
+    // Measure one whole period after filter settling. Use coherent frequencies
+    // so energy outside the source harmonics measures aliasing without leakage.
+    fn spectrum<const PERIOD: usize>(frequency_bin: usize, params: Params) -> [f32; PERIOD] {
+        let mut drive = Drive::default();
+        let mut buffer = [0.0; PERIOD];
+        for n in 0..PERIOD * 64 {
+            let phase = ((n % PERIOD) * frequency_bin) as f32 / PERIOD as f32;
+            let x = 0.35 * (core::f32::consts::TAU * phase).sin();
+            buffer[n % PERIOD] = drive.process([x; 2], params, RATE as f32)[0];
+        }
+        core::array::from_fn(|bin| {
+            let (real, imag) =
+                buffer
+                    .iter()
+                    .enumerate()
+                    .fold((0.0, 0.0), |(real, imag), (n, x)| {
+                        let (sin, cos) =
+                            (core::f32::consts::TAU * (bin * n) as f32 / PERIOD as f32).sin_cos();
+                        (real + x * cos, imag + x * sin)
+                    });
+            real * real + imag * imag
+        })
+    }
+
+    #[test]
+    fn drive_increases_thd_in_every_mode_and_fold_differs_from_hard() {
+        let params = Params {
+            mix: 1.0,
+            tone: 1.0,
+            ..Params::default()
+        };
+        let thd = |power: &[f32; 128]| (power[2..65].iter().sum::<f32>() / power[1]).sqrt();
+        for mode in MODES {
+            let low = spectrum::<128>(1, Params { mode, ..params });
+            let high = spectrum::<128>(
+                1,
+                Params {
+                    mode,
+                    drive_db: 24.0,
+                    ..params
+                },
+            );
+            std::eprintln!(
+                "{mode:?} THD at 0/24 dB: {:.3}% / {:.3}%",
+                100.0 * thd(&low),
+                100.0 * thd(&high)
+            );
+            assert!(thd(&high) > thd(&low) + 0.02, "{mode:?}");
+        }
+        let hard = spectrum::<128>(
+            1,
+            Params {
+                mode: Mode::Diode,
+                drive_db: 24.0,
+                ..params
+            },
+        );
+        let fold = spectrum::<128>(
+            1,
+            Params {
+                mode: Mode::Fold,
+                drive_db: 24.0,
+                ..params
+            },
+        );
+        let harmonic_ratio = |p: [f32; 128]| (p[5] / p[3]).sqrt();
+        assert!((harmonic_ratio(hard) - harmonic_ratio(fold)).abs() > 0.2);
+    }
+
+    #[test]
+    fn oversampling_reduces_five_khz_alias_power() {
+        let measure = |oversampling| {
+            let bins = spectrum::<48>(
+                5,
+                Params {
+                    mode: Mode::Diode,
+                    drive_db: 30.0,
+                    mix: 1.0,
+                    tone: 1.0,
+                    oversampling,
+                    ..Params::default()
+                },
+            );
+            let aliases = (1..=24)
+                .filter(|bin| bin % 5 != 0)
+                .map(|bin| bins[bin])
+                .sum::<f32>();
+            10.0 * (aliases / bins[5]).log10()
+        };
+        let raw = measure(Oversampling::X1);
+        let oversampled = measure(Oversampling::X4);
+        std::eprintln!(
+            "5 kHz alias power: 1x {raw:.2} dBc, 4x {oversampled:.2} dBc, reduction {:.2} dB",
+            raw - oversampled
+        );
+        assert!(raw - oversampled > 10.0);
+    }
+
+    #[test]
+    fn auto_gain_holds_integrated_loudness_over_a_test_loop() {
+        let loudness = [0.0, 6.0, 12.0, 18.0, 24.0].map(|drive_db| {
+            let mut drive = Drive::default();
+            let mut probe = StereoProbe::new(RATE);
+            probe.set_spectrum_enabled(false);
+            let params = Params {
+                mix: 1.0,
+                auto_gain: true,
+                drive_db,
+                ..Params::default()
+            };
+            for n in 0..RATE * 2 {
+                let t = (n % (RATE / 2)) as f32 / RATE as f32;
+                let sine = |hz: f32| (core::f32::consts::TAU * t * hz).sin();
+                let envelope = 0.18 + 0.12 * sine(4.0);
+                let frame = [
+                    envelope * (sine(120.0) + 0.2 * sine(542.0)),
+                    envelope * (sine(120.0) + 0.2 * sine(614.0)),
+                ];
+                probe.push(drive.process(frame, params, RATE as f32));
+            }
+            probe.finish().integrated_lufs.unwrap()
+        });
+        std::eprintln!("Auto-gain LUFS at 0/6/12/18/24 dB: {loudness:.2?}");
+        let span = loudness.into_iter().fold(f32::NEG_INFINITY, f32::max)
+            - loudness.into_iter().fold(f32::INFINITY, f32::min);
+        assert!(span <= 2.0, "{span:.2} LU");
+    }
+
+    #[test]
+    fn zero_mix_is_a_bit_exact_bypass() {
+        let mut drive = Drive::default();
+        let params = Params {
+            drive_db: 24.0,
+            mode: Mode::Tube,
+            mix: 1.0,
+            ..Params::default()
+        };
+        for _ in 0..100 {
+            drive.process([0.25, -0.25], params, RATE as f32);
+        }
+        for input in [[0.27, -0.14], [-0.0, f32::MIN_POSITIVE], [1.0, -1.0]] {
+            let dry = drive.process(input, Params::default(), RATE as f32);
+            assert_eq!(dry.map(f32::to_bits), input.map(f32::to_bits));
+        }
+    }
+}

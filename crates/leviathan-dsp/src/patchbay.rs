@@ -93,6 +93,16 @@ pub enum OtisCaptureSource {
     InPlusKit,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum LaneReturnMode {
+    #[default]
+    Auto,
+    Sum,
+    Replace,
+}
+
+pub const SEANCE_RELEASE_MS: f32 = 50.0;
+
 /// Compact inline expander slot configuration inside a `SeanceRow` patchbay module.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum SeanceSlotConfig {
@@ -162,12 +172,16 @@ impl Default for ProbeName {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum PatchModule {
     Probe { name: ProbeName },
+    Drive { params: crate::drive::Params },
+    Vca { gain_db: f32, exponential: bool },
+    Mixer { levels: [f32; 4], pans: [f32; 4] },
     // --- SeanceLab Spectral Suite (Core + 4 inline expander slots) ---
     Seance {
         size: FftSize,
         seed: u16,
         mix: f32,
         slots: [SeanceSlotConfig; 4],
+        release_ms: f32,
     },
     // --- ByteBusLab 15-Module Suite ---
     BbRegister {
@@ -364,10 +378,16 @@ impl PatchModule {
         let clock = |hz| range(hz, 0.125, 2048.0);
         match *self {
             Self::Probe { .. } => true,
+            Self::Drive { params } => params.is_valid(),
+            Self::Vca { gain_db, .. } => (-60.0..=24.0).contains(&gain_db),
+            Self::Mixer { levels, pans } => {
+                levels.into_iter().all(unit) && pans.into_iter().all(|pan| (-1.0..=1.0).contains(&pan))
+            }
             Seance {
-                seed, mix, slots, ..
+                seed, mix, slots, release_ms, ..
             } => {
                 seed < 1000
+                    && range(release_ms, 5.0, 500.0)
                     && unit(mix)
                     && slots.iter().all(|slot| match *slot {
                         SeanceSlotConfig::Off => true,
@@ -548,6 +568,9 @@ impl PatchModule {
     pub const fn badge(&self) -> &'static str {
         match self {
             Self::Probe { .. } => "PROBE",
+            Self::Drive { .. } => "DRIVE",
+            Self::Vca { .. } => "VCA",
+            Self::Mixer { .. } => "MIXER",
             Self::Seance { .. } => "SEANCE",
             Self::BbRegister { .. } => "REG",
             Self::BbConverter { .. } => "CONV",
@@ -585,6 +608,9 @@ impl PatchModule {
     pub const fn title(&self) -> &'static str {
         match self {
             Self::Probe { .. } => "Probe",
+            Self::Drive { .. } => "Drive",
+            Self::Vca { .. } => "VCA / Gain",
+            Self::Mixer { .. } => "Stereo Mixer",
             Self::Seance { .. } => "Séance STFT + Expanders",
             Self::BbRegister { .. } => "Clocked Register",
             Self::BbConverter { .. } => "ADC / DAC Converter",
@@ -644,11 +670,20 @@ impl PatchModule {
     pub const fn input_ports(&self) -> &'static [(&'static str, SignalKind)] {
         match self {
             Self::Probe { .. } => &[("Stereo in", SignalKind::Audio)],
+            Self::Drive { .. } => &[("Stereo in", SignalKind::Audio), ("Drive CV", SignalKind::Cv)],
+            Self::Vca { .. } => &[("Stereo in", SignalKind::Audio), ("Gain CV", SignalKind::Cv)],
+            Self::Mixer { .. } => &[
+                ("Stereo 1", SignalKind::Audio),
+                ("Stereo 2", SignalKind::Audio),
+                ("Stereo 3", SignalKind::Audio),
+                ("Stereo 4", SignalKind::Audio),
+            ],
             Self::Seance { .. } => &[
                 ("In A", SignalKind::Audio),
                 ("Ref B", SignalKind::Audio),
                 ("Reset", SignalKind::Gate),
                 ("Mask", SignalKind::ByteBus),
+                ("Freeze", SignalKind::Gate),
             ],
             Self::BbRegister { .. } => &[
                 ("Bus In", SignalKind::ByteBus),
@@ -819,7 +854,8 @@ impl PatchModule {
 
     pub const fn output_ports(&self) -> &'static [(&'static str, SignalKind)] {
         match self {
-            Self::Probe { .. } => &[("Stereo out", SignalKind::Audio)],
+            Self::Probe { .. } | Self::Drive { .. } | Self::Vca { .. } | Self::Mixer { .. } =>
+                &[("Stereo out", SignalKind::Audio)],
             Self::Seance { .. } => &[
                 ("Audio", SignalKind::Audio),
                 ("Act Bus", SignalKind::ByteBus),
@@ -960,6 +996,7 @@ pub enum GraphError {
 pub struct PatchGraph {
     pub enabled: bool,
     pub aux_gain: f32,
+    pub lane_return_modes: [LaneReturnMode; NUM_LANES],
     pub node_count: u8,
     pub nodes: [PatchNodeDef; MAX_PATCH_NODES],
     pub cable_count: u8,
@@ -992,6 +1029,7 @@ impl Default for PatchGraph {
         Self {
             enabled: true,
             aux_gain: 0.8_f32,
+            lane_return_modes: [LaneReturnMode::Auto; NUM_LANES],
             node_count: 0,
             nodes: [dummy; MAX_PATCH_NODES],
             cable_count: 0,
@@ -1265,6 +1303,7 @@ impl PatchGraph {
                 size: FftSize::S2048,
                 seed: 42,
                 mix: 0.85,
+                release_ms: crate::patchbay::SEANCE_RELEASE_MS,
                 slots: [
                     SeanceSlotConfig::Scramble {
                         range_semitones: 3.0,
@@ -1622,6 +1661,7 @@ impl PatchGraph {
                 size: FftSize::S1024,
                 seed: 73,
                 mix: 0.65,
+                release_ms: crate::patchbay::SEANCE_RELEASE_MS,
                 slots: [
                     SeanceSlotConfig::Scramble {
                         range_semitones: 2.0,
@@ -2264,6 +2304,7 @@ mod tests {
             size: FftSize::S512,
             seed: 0,
             mix: 1.0,
+            release_ms: crate::patchbay::SEANCE_RELEASE_MS,
             slots: [freeze, SeanceSlotConfig::Off, freeze, SeanceSlotConfig::Off],
         };
         assert!(graph.compile());

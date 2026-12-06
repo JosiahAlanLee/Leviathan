@@ -300,6 +300,7 @@ fn render_observed(
     rack.set_lane_sweeps(project.instruments.lane_sweeps);
     rack.set_lane_inserts(project.instruments.lane_inserts);
     rack.set_mixer_eq(project.instruments.mixer_eq);
+    rack.set_mixer_drive(project.instruments.mixer_drive);
     rack.set_release_spillover(project.instruments.release_spillover);
     rack.set_bbus_grit_lanes(project.instruments.bbus.grit_lanes());
     rack.set_otis_warm_tables(project.instruments.otis.warm_tables);
@@ -541,6 +542,7 @@ fn write_outputs_observed(
                 "echo_mix": project.instruments.echo.echo_mix,
                 "bend_space_mix": project.instruments.echo.space_mix,
                 "master_eq_enabled": project.instruments.mixer_eq.master.enabled,
+                "master_drive_enabled": project.instruments.mixer_drive.master.mix > 0.0,
                 "dc_blocker": true, "stereo_limiter": true,
                 "export_fade_seconds": plan.settings.end_fade_seconds,
             },

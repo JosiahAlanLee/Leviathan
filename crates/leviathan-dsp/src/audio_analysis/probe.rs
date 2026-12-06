@@ -116,6 +116,33 @@ pub struct ProbeReading {
     pub centroid_hz: f32,
 }
 
+/// Maxima of the 100 ms ballistic meter updates since the last collection.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct BallisticMaxima {
+    pub momentary_lufs: Option<f32>,
+    pub short_term_lufs: Option<f32>,
+    vu_power: [f32; 2],
+}
+
+impl BallisticMaxima {
+    pub fn merge(&mut self, next: Self) {
+        fn merge_level(current: &mut Option<f32>, next: Option<f32>) {
+            if let Some(next) = next {
+                *current = Some(current.map_or(next, |level| level.max(next)));
+            }
+        }
+        merge_level(&mut self.momentary_lufs, next.momentary_lufs);
+        merge_level(&mut self.short_term_lufs, next.short_term_lufs);
+        for (power, next) in self.vu_power.iter_mut().zip(next.vu_power) {
+            *power = power.max(next);
+        }
+    }
+
+    pub fn vu_dbfs(self) -> [f32; 2] {
+        self.vu_power.map(db)
+    }
+}
+
 const SPECTRAL_VALUES: usize = PROBE_BANDS + 7;
 
 struct Spectrum {
@@ -276,6 +303,7 @@ pub struct StereoProbe {
     blocks: u64,
     momentary: Option<f32>,
     short_term: Option<f32>,
+    ballistic_maxima: BallisticMaxima,
     integrated: Histogram,
     range: Histogram,
     analytical_spectrum: bool,
@@ -313,6 +341,7 @@ impl StereoProbe {
             blocks: 0,
             momentary: None,
             short_term: None,
+            ballistic_maxima: BallisticMaxima::default(),
             integrated: Histogram::EMPTY,
             range: Histogram::EMPTY,
             analytical_spectrum: true,
@@ -356,6 +385,7 @@ impl StereoProbe {
         self.blocks = 0;
         self.momentary = None;
         self.short_term = None;
+        self.ballistic_maxima = BallisticMaxima::default();
         self.integrated = Histogram::EMPTY;
         self.range = Histogram::EMPTY;
     }
@@ -439,6 +469,11 @@ impl StereoProbe {
                 self.short_term = lufs(power as f32);
                 self.range.add(power);
             }
+            self.ballistic_maxima.merge(BallisticMaxima {
+                momentary_lufs: self.momentary,
+                short_term_lufs: self.short_term,
+                vu_power: self.vu,
+            });
             self.block_power[self.blocks as usize % 30] = 0.;
         }
         if self.analytical_spectrum {
@@ -452,6 +487,11 @@ impl StereoProbe {
             .map(|i| self.block_power[i % 30])
             .sum::<f64>()
             / (f64::from(self.rate / 10) * blocks as f64)
+    }
+
+    /// Clear only the collected maxima, preserving the rolling meter history.
+    pub fn take_ballistic_maxima(&mut self) -> BallisticMaxima {
+        core::mem::take(&mut self.ballistic_maxima)
     }
 
     pub fn live(&self) -> ProbeReading {

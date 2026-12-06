@@ -1,5 +1,5 @@
 use crate::bender::{BenderParams, SpoonBenderBus};
-use crate::{echo, esp};
+use crate::{drive, echo, esp};
 use leviathan_core::CvFrame;
 
 const DELAY_WORDS: usize = 16_384;
@@ -123,6 +123,9 @@ impl StereoDelay {
 pub(super) struct MasterBus {
     pub(super) eq: crate::eq::EqSettings,
     eq_processor: crate::eq::EqProcessor,
+    pub(super) drive_settings: drive::Params,
+    pub(super) echo_drive_settings: drive::Params,
+    drive: drive::Drive,
     delay: StereoDelay,
     bender: SpoonBenderBus,
     bender_params: BenderParams,
@@ -169,6 +172,9 @@ impl MasterBus {
             peaks: MasterPeaks::default(),
             eq: Default::default(),
             eq_processor: Default::default(),
+            drive_settings: Default::default(),
+            echo_drive_settings: Default::default(),
+            drive: Default::default(),
         }
     }
 
@@ -260,6 +266,7 @@ impl MasterBus {
         self.dc_output = [0.0; 2];
         self.peaks = MasterPeaks::default();
         self.eq_processor = Default::default();
+        self.drive = Default::default();
     }
 
     pub(super) fn next_send(&mut self) -> f32 {
@@ -301,6 +308,7 @@ impl MasterBus {
         } else {
             let time = self.echo_timing.effective_seconds;
             let echo = &mut self.echo;
+            echo.drive_settings = self.echo_drive_settings;
             let bender = &mut self.bender;
             let fixed = self.esp.is_some();
             let process = |input| {
@@ -324,6 +332,7 @@ impl MasterBus {
         };
         let sum = [mix[0] + wet[0], mix[1] + wet[1]];
         let sum = self.eq_processor.process(sum, self.eq, self.rate);
+        let sum = self.drive.process(sum, self.drive_settings, self.rate);
         for (channel, sample) in sum.into_iter().enumerate() {
             self.dc_output[channel] = flush_tail(
                 (sample - self.dc_input[channel]) * self.dc_gain
