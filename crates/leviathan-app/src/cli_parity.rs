@@ -1006,6 +1006,23 @@ mod tests {
     }
 
     #[test]
+    fn cli_reports_argument_errors_without_usage() {
+        for (args, expected) in [
+            (&["--render-wav", "project.json", "out.wav", "--stems"][..],
+                "--stems needs an output folder, got out.wav"),
+            (&["--render-wav", "project.json", "--stems", "out.wav"],
+                "--stems needs an output folder, got out.wav"),
+            (&["--export-heavy", "--starter", "out.wav"],
+                "--export-heavy needs an output folder, got out.wav"),
+            (&["--inspect", "--summary"], "--inspect requires a project file"),
+            (&["--catalog", "--section", "--pretty"], "--section requires a section name"),
+            (&["--render-wav", "project.json", "out.wav", "--rate", "fast"], "Invalid --rate \"fast\""),
+        ] {
+            assert_eq!(crate::try_run_cli(args.iter().map(|arg| (*arg).to_owned())).unwrap_err(), expected);
+        }
+    }
+
+    #[test]
     fn cli_end_to_end_validate_exit_codes_and_float32_wav_stats_work() {
         let dir = std::env::temp_dir().join(format!("leviathan-cli-e2e-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);

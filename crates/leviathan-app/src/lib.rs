@@ -3379,18 +3379,44 @@ pub fn run_cli_main<I: IntoIterator<Item = String>>(args: I) -> cli_parity::CliO
 }
 
 #[cfg(not(target_os = "android"))]
+fn cli_argument(args: &[String], position: usize) -> Option<&str> {
+    args.get(position).map(String::as_str)
+        .filter(|arg| !arg.is_empty() && !arg.starts_with("--") && *arg != "-h")
+}
+
+#[cfg(not(target_os = "android"))]
+fn cli_folder(flag: &str, path: &std::path::Path) -> Result<(), String> {
+    let wav_name = path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("wav"));
+    if path.is_file() || (wav_name && !path.is_dir()) {
+        return Err(format!("{flag} needs an output folder, got {}", path.display()));
+    }
+    Ok(())
+}
+
+#[cfg(not(target_os = "android"))]
+fn cli_file(flag: &str, kind: &str, path: &std::path::Path) -> Result<(), String> {
+    if path.is_dir() {
+        return Err(format!("{flag} needs {kind}, got folder {}", path.display()));
+    }
+    Ok(())
+}
+
+#[cfg(not(target_os = "android"))]
 fn run_validate_cli(rest: &[String]) -> cli_parity::CliOutcome {
-    if rest.is_empty() {
-        eprintln!("leviathan-app: --validate requires <project.leviathan.json>\n\n{CLI_USAGE}");
+    let Some(path) = cli_argument(rest, 0).map(std::path::Path::new) else {
+        eprintln!("leviathan-app: --validate requires a project file");
+        return cli_parity::CliOutcome::Exit(2);
+    };
+    if let Err(error) = cli_file("--validate", "a project file", path) {
+        eprintln!("leviathan-app: {error}");
         return cli_parity::CliOutcome::Exit(2);
     }
-    let path = std::path::Path::new(&rest[0]);
     let mut as_json = false;
     for flag in &rest[1..] {
         match flag.as_str() {
             "--json" => as_json = true,
             other => {
-                eprintln!("leviathan-app: Unknown --validate flag {other:?}\n\n{CLI_USAGE}");
+                eprintln!("leviathan-app: Unknown --validate flag {other:?}");
                 return cli_parity::CliOutcome::Exit(2);
             }
         }
@@ -3441,11 +3467,11 @@ pub fn try_run_cli<I: IntoIterator<Item = String>>(args: I) -> Result<bool, Stri
                 "--compact" => { pretty = false; idx += 1; }
                 "--pretty" => { pretty = true; idx += 1; }
                 "--section" => {
-                    let val = args.get(idx + 1).ok_or_else(|| "--section requires a section name".to_string())?;
-                    section = Some(val.as_str());
+                    let val = cli_argument(&args, idx + 1).ok_or("--section requires a section name")?;
+                    section = Some(val);
                     idx += 2;
                 }
-                other => return Err(format!("Unknown --catalog flag {other:?}\n\n{CLI_USAGE}")),
+                other => return Err(format!("Unknown --catalog flag {other:?}")),
             }
         }
         let catalog = cli_parity::build_catalog(section)?;
@@ -3459,17 +3485,15 @@ pub fn try_run_cli<I: IntoIterator<Item = String>>(args: I) -> Result<bool, Stri
         return Ok(true);
     }
     if args[0] == "--inspect" {
-        if args.len() < 2 {
-            return Err(format!("--inspect requires <project.leviathan.json>\n\n{CLI_USAGE}"));
-        }
-        let path = std::path::Path::new(&args[1]);
+        let path = std::path::Path::new(cli_argument(&args, 1).ok_or("--inspect requires a project file")?);
+        cli_file("--inspect", "a project file", path)?;
         let mut pretty = false;
         let mut summary = false;
         for flag in &args[2..] {
             match flag.as_str() {
                 "--pretty" => pretty = true,
                 "--summary" => summary = true,
-                other => return Err(format!("Unknown --inspect flag {other:?}\n\n{CLI_USAGE}")),
+                other => return Err(format!("Unknown --inspect flag {other:?}")),
             }
         }
         let proj = project::load(path)?;
@@ -3496,18 +3520,26 @@ pub fn try_run_cli<I: IntoIterator<Item = String>>(args: I) -> Result<bool, Stri
     }
     if matches!(args[0].as_str(), "--render-wav" | "--probe") {
         let probe_only = args[0] == "--probe";
-        if args.len() < 3 {
-            return Err(format!("{} requires a project and an output path\n\n{CLI_USAGE}", args[0]));
-        }
-        let (proj_path, wav, mut probe_path) = if probe_only {
-            (std::path::Path::new(&args[2]), None, Some(std::path::PathBuf::from(&args[1])))
+        let leading_stems = !probe_only && args.get(2).is_some_and(|arg| arg == "--stems");
+        let last_position = if leading_stems { 3 } else { 2 };
+        let (project_arg, wav, mut probe_path) = if probe_only {
+            let output = cli_argument(&args, 1).ok_or("--probe requires a JSON output path")?;
+            let project = cli_argument(&args, 2).ok_or("--probe requires a project file")?;
+            (project, None, Some(std::path::PathBuf::from(output)))
         } else {
-            (std::path::Path::new(&args[1]), Some(std::path::PathBuf::from(&args[2])), None)
+            let project = cli_argument(&args, 1).ok_or("--render-wav requires a project file")?;
+            let destination = cli_argument(&args, last_position).ok_or(if leading_stems {
+                "--stems needs an output folder"
+            } else {
+                "--render-wav requires an output path"
+            })?;
+            (project, Some(std::path::PathBuf::from(destination)), None)
         };
+        let proj_path = std::path::Path::new(project_arg);
         let mut probe_window = None;
-        let mut settings = export::ExportSettings::default();
+        let mut settings = export::ExportSettings { stems: leading_stems, ..Default::default() };
         let mut stats_json: Option<std::path::PathBuf> = None;
-        let mut idx = 3;
+        let mut idx = last_position + 1;
         while idx < args.len() {
             match args[idx].as_str() {
                 "--chain" => {
@@ -3519,37 +3551,37 @@ pub fn try_run_cli<I: IntoIterator<Item = String>>(args: I) -> Result<bool, Stri
                     idx += 1;
                 }
                 "--loops" => {
-                    let val = args.get(idx + 1).ok_or_else(|| "--loops requires a number".to_string())?;
+                    let val = cli_argument(&args, idx + 1).ok_or("--loops requires a number")?;
                     settings.loops = val.parse::<u32>().map_err(|_| format!("Invalid --loops {val:?}"))?;
                     idx += 2;
                 }
                 "--tail" => {
-                    let val = args.get(idx + 1).ok_or_else(|| "--tail requires seconds".to_string())?;
+                    let val = cli_argument(&args, idx + 1).ok_or("--tail requires seconds")?;
                     settings.tail_seconds = val.parse::<f64>().map_err(|_| format!("Invalid --tail {val:?}"))?;
                     idx += 2;
                 }
                 "--end-fade" => {
-                    let val = args.get(idx + 1).ok_or_else(|| "--end-fade requires seconds".to_string())?;
+                    let val = cli_argument(&args, idx + 1).ok_or("--end-fade requires seconds")?;
                     settings.end_fade_seconds = val.parse::<f64>().map_err(|_| format!("Invalid --end-fade {val:?}"))?;
                     idx += 2;
                 }
                 "--rate" => {
-                    let val = args.get(idx + 1).ok_or_else(|| "--rate requires Hz".to_string())?;
+                    let val = cli_argument(&args, idx + 1).ok_or("--rate requires Hz")?;
                     settings.sample_rate = val.parse::<u32>().map_err(|_| format!("Invalid --rate {val:?}"))?;
                     idx += 2;
                 }
                 "--probe" if !probe_only && probe_path.is_none() => {
-                    let path = args.get(idx + 1).ok_or("--probe requires a JSON output path")?;
+                    let path = cli_argument(&args, idx + 1).ok_or("--probe requires a JSON output path")?;
                     probe_path = Some(std::path::PathBuf::from(path));
                     idx += 2;
                 }
                 "--probe-window" => {
-                    let value = args.get(idx + 1).ok_or("--probe-window requires a resolution")?;
+                    let value = cli_argument(&args, idx + 1).ok_or("--probe-window requires a resolution")?;
                     probe_window = Some(value.parse::<probes::ProbeWindow>()?);
                     idx += 2;
                 }
                 "--stats-json" => {
-                    let val = args.get(idx + 1).ok_or_else(|| "--stats-json requires a file path".to_string())?;
+                    let val = cli_argument(&args, idx + 1).ok_or("--stats-json requires a file path")?;
                     stats_json = Some(std::path::PathBuf::from(val));
                     idx += 2;
                 }
@@ -3557,7 +3589,7 @@ pub fn try_run_cli<I: IntoIterator<Item = String>>(args: I) -> Result<bool, Stri
                     settings.encoding = cli_parity::parse_render_wav_encoding(flag).unwrap();
                     idx += 1;
                 }
-                other => return Err(format!("Unknown --render-wav flag {other:?}\n\n{CLI_USAGE}")),
+                other => return Err(format!("Unknown {} flag {other:?}", args[0])),
             }
         }
         if probe_only && (settings.stems || stats_json.is_some()) {
@@ -3566,6 +3598,20 @@ pub fn try_run_cli<I: IntoIterator<Item = String>>(args: I) -> Result<bool, Stri
         if probe_window.is_some() && probe_path.is_none() {
             return Err("--probe-window requires --probe".into());
         }
+        if let Some(out) = &wav {
+            if settings.stems {
+                cli_folder("--stems", out)?;
+            } else {
+                cli_file("--render-wav", "a WAV output file", out)?;
+            }
+        }
+        if let Some(out) = &probe_path {
+            cli_file("--probe", "a JSON output file", out)?;
+        }
+        if let Some(out) = &stats_json {
+            cli_file("--stats-json", "a JSON output file", out)?;
+        }
+        cli_file(&args[0], "a project file", proj_path)?;
         let proj = project::load(proj_path)?;
         if let Some(path) = probe_path {
             fn absolute_output(path: &std::path::Path) -> std::path::PathBuf {
@@ -3610,21 +3656,26 @@ pub fn try_run_cli<I: IntoIterator<Item = String>>(args: I) -> Result<bool, Stri
         println!("Rendered WAV: {}", written.display());
         return Ok(true);
     }
+    if args[0] == "--stems" {
+        if let Some(path) = cli_argument(&args, 1) {
+            cli_folder("--stems", std::path::Path::new(path))?;
+        }
+        return Err("--stems requires --render-wav".into());
+    }
     if args[0] != "--export-heavy" {
-        return Err(format!("Unknown argument {:?}\n\n{CLI_USAGE}", args[0]));
+        return Err(format!("Unknown argument {:?}", args[0]));
     }
     if args.iter().any(|a| matches!(a.as_str(), "-h" | "--help")) {
         println!("{CLI_USAGE}");
         return Ok(true);
     }
-    if args.len() < 3 {
-        return Err(format!(
-            "--export-heavy requires <project.leviathan.json | --starter> and <out_dir>\n\n{CLI_USAGE}"
-        ));
-    }
-
-    let project_arg = &args[1];
-    let destination = std::path::PathBuf::from(&args[2]);
+    let project_arg = if args.get(1).is_some_and(|arg| arg == "--starter") {
+        "--starter"
+    } else {
+        cli_argument(&args, 1).ok_or("--export-heavy requires a project file or --starter")?
+    };
+    let destination = std::path::PathBuf::from(cli_argument(&args, 2).ok_or("--export-heavy needs an output folder")?);
+    cli_folder("--export-heavy", &destination)?;
     let mut source = export::ExportSource::Pattern;
     let mut pattern_override: Option<usize> = None;
     let mut score_name: Option<String> = None;
@@ -3640,9 +3691,7 @@ pub fn try_run_cli<I: IntoIterator<Item = String>>(args: I) -> Result<bool, Stri
                 idx += 1;
             }
             "--pattern" => {
-                let raw = args
-                    .get(idx + 1)
-                    .ok_or_else(|| "--pattern requires a pattern index".to_string())?;
+                let raw = cli_argument(&args, idx + 1).ok_or("--pattern requires a pattern index")?;
                 let parsed = if let Some(hex) = raw.strip_prefix("0x").or_else(|| raw.strip_prefix("0X")) {
                     usize::from_str_radix(hex, 16)
                 } else {
@@ -3654,10 +3703,8 @@ pub fn try_run_cli<I: IntoIterator<Item = String>>(args: I) -> Result<bool, Stri
                 idx += 2;
             }
             "--name" => {
-                let raw = args
-                    .get(idx + 1)
-                    .ok_or_else(|| "--name requires a score name".to_string())?;
-                score_name = Some(raw.clone());
+                let raw = cli_argument(&args, idx + 1).ok_or("--name requires a score name")?;
+                score_name = Some(raw.to_owned());
                 idx += 2;
             }
             "--compile-c" => {
@@ -3665,9 +3712,8 @@ pub fn try_run_cli<I: IntoIterator<Item = String>>(args: I) -> Result<bool, Stri
                 idx += 1;
             }
             "--hvcc" => {
-                let raw = args
-                    .get(idx + 1)
-                    .ok_or_else(|| "--hvcc requires an executable path".to_string())?;
+                let raw = cli_argument(&args, idx + 1).ok_or("--hvcc requires an executable path")?;
+                cli_file("--hvcc", "an executable file", std::path::Path::new(raw))?;
                 hvcc_path = Some(std::path::PathBuf::from(raw));
                 compile_c = true;
                 idx += 2;
@@ -3677,7 +3723,7 @@ pub fn try_run_cli<I: IntoIterator<Item = String>>(args: I) -> Result<bool, Stri
                 idx += 1;
             }
             other => {
-                return Err(format!("Unknown --export-heavy flag {other:?}\n\n{CLI_USAGE}"));
+                return Err(format!("Unknown --export-heavy flag {other:?}"));
             }
         }
     }
@@ -3700,7 +3746,9 @@ pub fn try_run_cli<I: IntoIterator<Item = String>>(args: I) -> Result<bool, Stri
             instruments: Default::default(),
         }
     } else {
-        project::load(std::path::Path::new(project_arg))?
+        let path = std::path::Path::new(project_arg);
+        cli_file("--export-heavy", "a project file", path)?;
+        project::load(path)?
     };
 
     if let Some(pat) = pattern_override {
