@@ -273,6 +273,65 @@ pub fn collect_warnings(project: &Project) -> Vec<Diagnostic> {
     collect_warnings_for_lanes(project, NUM_LANES)
 }
 
+fn warn_sampler_ties(project: &Project, warnings: &mut Vec<Diagnostic>) {
+    use leviathan_core::rack_routing::LaneInput;
+    use leviathan_dsp::sampler::{window_bank, ExtendedMemory, SamplerWindow};
+
+    let settings = &project.instruments;
+    let mode = settings.sampler_window;
+    if mode == SamplerWindow::Off || settings.note_gates.enabled {
+        return;
+    }
+    let legacy;
+    let memory: &dyn ExtendedMemory = if let Some(extended) = settings.active_extended_sampler() {
+        extended
+    } else {
+        legacy = project.sample_bank();
+        &legacy
+    };
+
+    for (pattern_index, pattern) in project.patterns.iter().enumerate() {
+        for (lane, notes) in pattern.lanes.iter().enumerate() {
+            if settings.routing.inputs[lane] != LaneInput::Instrument || settings.jungle.grain(lane) {
+                continue;
+            }
+            let patch = &project.lane_patches[lane];
+            let window = |note: &leviathan_core::NoteCell| {
+                if !note.active || note.probability == 0 || note.retrig != 1 || note.micro_offset != 0
+                    || MachineKind::from_patch_and_lock(patch, &note.lock) != MachineKind::VarSampler
+                {
+                    return None;
+                }
+                let lock = patch.resolve_lock(&note.lock);
+                let bank = memory.bank(window_bank(&lock, memory.bank_count()))?;
+                let frames = bank.region.frames(bank.pcm.len()).len();
+                Some(mode.range(frames, leviathan_dsp::lock_param(&lock, 4, 0.0),
+                    leviathan_dsp::lock_param(&lock, 5, 0.85)))
+            };
+            for (row, pair) in notes[..pattern.length.min(ROWS_PER_PATTERN)].windows(2).enumerate() {
+                let [previous, next] = &pair[..] else { continue; };
+                if previous.gate_fraction != 1.0
+                    || (previous.fill != next.fill && previous.fill != FillCondition::Always && next.fill != FillCondition::Always)
+                {
+                    continue;
+                }
+                if let (Some(a), Some(b)) = (window(previous), window(next)) {
+                    if a != b {
+                        warnings.push(Diagnostic {
+                            path: format!("patterns[{pattern_index}].lanes[{lane}]"),
+                            code: "sampler_window_tie",
+                            message: format!(
+                                "Pattern {pattern_index}, lane {}, rows {row:02X}–{:02X} tie across different sampler windows. Lower the first gate or enable note retriggering.",
+                                lane + 1, row + 1
+                            ),
+                        });
+                    }
+                }
+            }
+        }
+    }
+}
+
 fn collect_warnings_for_lanes(project: &Project, lane_count: usize) -> Vec<Diagnostic> {
     let mut warnings = Vec::new();
     if project.instruments.optical_reader.enabled {
@@ -382,6 +441,7 @@ fn collect_warnings_for_lanes(project: &Project, lane_count: usize) -> Vec<Diagn
         }
     }
 
+    warn_sampler_ties(project, &mut warnings);
     warnings
 }
 
@@ -913,6 +973,28 @@ mod tests {
         short["patterns"][0]["controls"]["lanes"][0]["cells"] = json!(vec![json!({}); 65]);
         let error = project::decode(&serde_json::to_vec(&short).unwrap()).err().expect("oversize array");
         assert!(error.contains("controls.lanes[].cells with at most 64"), "{error}");
+
+        short["patterns"][0]["controls"] = json!({});
+        let mut tied = project::decode(&serde_json::to_vec(&short).unwrap()).unwrap();
+        tied.instruments.sampler_window = leviathan_dsp::sampler::SamplerWindow::Slices4;
+        for row in 0..2 {
+            let cell = &mut tied.patterns[0].lanes[0][row];
+            cell.active = true;
+            cell.gate_fraction = 1.0;
+            cell.lock.machine = MachineKind::VarSampler as i16;
+            cell.lock.mask = 1 << 4;
+            cell.lock.values[4] = row as f32 * 0.25;
+        }
+        project::save(&path, tied).unwrap();
+        let report = validate_project_file(&path).unwrap();
+        let tie = report.warnings.iter().find(|w| w.code == "sampler_window_tie").unwrap();
+        assert_eq!(tie.path, "patterns[0].lanes[0]");
+        assert!(tie.message.contains("lane 1, rows 00–01"));
+        let mut tied = project::load(&path).unwrap();
+        let inspected = inspect_project(&tied);
+        assert!(format_inspect_summary(&inspected).contains("sampler_window_tie"));
+        tied.instruments.note_gates.enabled = true;
+        assert!(!collect_warnings(&tied).iter().any(|w| w.code == "sampler_window_tie"));
 
         // Invalid JSON produces ok=false with structured error.
         fs::write(&path, b"{ not valid json").unwrap();

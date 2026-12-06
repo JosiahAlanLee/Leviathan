@@ -75,6 +75,11 @@ impl SamplerWindow {
     }
 }
 
+/// Resolve the normalized sampler bank macro against the active sample memory.
+pub fn window_bank(lock: &SoundLock, bank_count: usize) -> usize {
+    (lock_param(lock, 3, 0.5).clamp(0.0, 0.999) * bank_count as f32) as usize
+}
+
 #[derive(Clone, Debug, Default)]
 pub(crate) struct ExtendedVoice {
     position: f64,
@@ -94,7 +99,7 @@ impl ExtendedVoice {
         gate: bool,
         mode: SamplerWindow,
     ) -> f32 {
-        let bank = (lock_param(lock, 3, 0.5).clamp(0.0, 0.999) * memory.bank_count() as f32) as usize;
+        let bank = window_bank(lock, memory.bank_count());
         let Some(sample) = memory.bank(bank) else { return 0.0 };
         let bank_pcm = &sample.pcm[sample.region.frames(sample.pcm.len())];
         if let Some(gain) = attack {
