@@ -67,11 +67,12 @@ Tracing `patch_runtime.rs` / `patchbay.rs` gives the exact shape:
   kit_audio, sample_bank, extended_sampler)` already takes `bpm`. **Done:**
   `CvFrame` now carries `bpm` (set by the evaluator), and `render_mix` passes
   `cv.bpm` through instead of the previous hardcoded `120.0`.
-- Loop length is derived per frame as `beats * 60 / bpm * sample_rate` frames;
-  when it differs from the current `LoopBuffer` length, `set_length` re-anchors.
-  This makes tempo/length changes take effect without a node-state reset, while
-  unrelated graph edits leave the captured audio untouched because the heads are
-  keyed by node index and `compatible_node_state` already preserves them.
+- Loop length is derived per frame as `beats * 60 / bpm * sample_rate` frames.
+  An explicit **Beats** edit re-anchors both heads. Tempo corrections resize the
+  window while preserving each head's normalized position, rounded to the nearest
+  sample, so MIDI-clock corrections do not restart playback on every tick.
+  Unrelated graph edits leave the captured audio untouched because heads and
+  storage belong to stable node IDs. The recorded audio is not time-stretched.
 - Scalars register in `leviathan-dsp/src/control.rs` with a
   `pickup_looper_field(...)` accessor so `ControlTarget::Patch { node,
   parameter }`, the score control lanes, and the snapshot/morph system all reach
@@ -113,3 +114,13 @@ transport.
 2. **Maximum loop length / storage budget** — `8.0` seconds per slot (`pickup_loop_capacity(sample_rate)`, e.g. 384k frames @ 48 kHz, 768k frames @ 96 kHz), `MAX_PICKUP_SLOTS = 2`, allocated once in `PatchHostBox::new` on the setup thread.
 3. **Overdub feedback default** — `0.5` (`out = old * (1 - feedback) + in * feedback`), with `write` synced to `read` on rising `Record` gate for in-phase mid-loop overdubbing.
 4. **Source & integration** — first-class `PatchModule::PickupLooper` patch node (`In` audio, `Record` gate, `Trig` gate -> `Loop Out` audio), addressable via `ControlTarget::Patch` (`0x900` feedback, `0x901` beats, `0x902` gain, `0x9FF` output gain, plus `Trigger` retrigger & `Reset` clear) and editable in Patch Studio.
+
+A Trig edge, direct tracker retrigger, or control Trigger also realigns the write
+head when Record is already held. Input therefore continues overdubbing the
+sample currently playing after a retrigger.
+
+The eight-second storage limit still caps the requested beat window. At tempos
+and beat counts exceeding that duration, the actual window is eight seconds.
+Tempo changes can shorten or extend the window over the stored audio; this is
+phase-preserving looping with sample-position rounding, not time stretching.
+See [the DSP integrity corrections](DSP_INTEGRITY_REVIEW_FIXES.md) for regression coverage.

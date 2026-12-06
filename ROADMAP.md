@@ -10,6 +10,8 @@ The [UI specification](docs/UI_SPEC.md) records the desktop workflow pass and th
 
 - **Implemented** in [`2e5f332`](https://github.com/JosiahAlanLee/Leviathan/commit/2e5f332f8103fd65de4e2ac3cd620ef5130394fd): tracker keyboard ownership, native block clipboard, editing bounded by active Rows, and an optional WAV end fade. Tab/arrows and Ctrl/Cmd+C/X/V retain their documented actions; no new `AudioCommand` variants. See the [native regression checks and local gate results](docs/GUI_WORKFLOW_VERIFICATION.md).
 
+- **DSP integrity fixes — prepared for review**, implementation [`2cce74c`](https://github.com/JosiahAlanLee/Leviathan/commit/2cce74c9a63c09bd117d20de687942d425bcd8c7), branch `fix/dsp-signal-loop-integrity`, based on `a9535d8`: transparent dry inserts, independent stereo wet processing, final-source insert routing, looper clock/retrigger continuity, and stereo-power shader analysis. Existing sonic and source-tap changes are explicit in [DSP integrity corrections](docs/DSP_INTEGRITY_REVIEW_FIXES.md). No new keyboard shortcuts or `AudioCommand` variants.
+
 ## Creative Flow PR Series
 
 - **Runtime health and routing** — implemented in [`5486df3`](https://github.com/JosiahAlanLee/Leviathan/commit/5486df3ef337ad2e22e12187d7f1d245d176b21b): observed callback/frame budgets, cumulative render timing and miss counts, and fixed-capacity compiled node-input routes with exact-output regression checks. No new keyboard shortcuts or `AudioCommand` variants. [Behavior and verification](docs/FLOW_RUNTIME_HEALTH.md).
