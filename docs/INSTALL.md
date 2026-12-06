@@ -5,9 +5,9 @@ source using Cargo, the build tool included with Rust. Set aside space for the
 build and for the projects and WAVs you make.
 
 Main is developed for Linux and macOS first. [CI](../.github/workflows/ci.yml)
-builds and tests on Ubuntu, macOS and Windows. The Linux release build and
-private audio startup were checked for this guide. The macOS and Windows
-install and launch steps are untested here. For the experimental Android tablet
+builds and tests on Ubuntu, macOS and Windows. The Linux build and launch were
+checked for this guide. The macOS and Windows install and launch steps are
+untested here. For the experimental Android tablet
 build, see [Android preview](ANDROID_PREVIEW.md).
 
 ## 1. Install the tools
@@ -32,7 +32,7 @@ curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
 . "$HOME/.cargo/env"
 ```
 
-Accept the default stable toolchain in the [Rust installer](https://rust-lang.org/tools/install/).
+Accept the default stable toolchain in the [Rust installer](https://www.rust-lang.org/tools/install).
 The last line makes Cargo available in this terminal.
 
 ### macOS
@@ -51,7 +51,7 @@ curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
 . "$HOME/.cargo/env"
 ```
 
-Accept the default stable toolchain in the [Rust installer](https://rust-lang.org/tools/install/).
+Accept the default stable toolchain in the [Rust installer](https://www.rust-lang.org/tools/install).
 
 ### Windows
 
@@ -101,10 +101,10 @@ cargo build --release -p leviathan-app
 
 Cargo fetches dependencies as needed and prints lines beginning with
 `Compiling`. A successful build ends with `Finished` and puts the app under
-`target/release/`. One Linux workstation with a Ryzen 5 5600X built commit
-`1c7ed6e` in 54.74 seconds from an empty target directory with dependencies
-already cached. The target directory occupied 790 MiB. Your first build may
-also spend time downloading dependencies.
+`target/release/`. On one six-core Linux desktop, commit `1c7ed6e` built in
+about a minute from an empty target directory with the dependencies already
+downloaded, and the target directory came to about 800 MB. Your first build
+also spends time downloading dependencies.
 
 ## 4. Run and check audio
 

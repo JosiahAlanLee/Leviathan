@@ -4,7 +4,7 @@
 
 <p align="center">
   <img src="https://github.com/JosiahAlanLee/Leviathan/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI status on main">
-  <img src="https://img.shields.io/badge/licence-BSD--3--Clause-3f6c70" alt="BSD 3-Clause licence">
+  <img src="https://img.shields.io/badge/license-BSD--3--Clause-3f6c70" alt="BSD 3-Clause license">
   <img src="https://img.shields.io/badge/platforms-Linux%20%7C%20macOS%20%7C%20Windows-455775" alt="Linux, macOS and Windows">
 </p>
 
@@ -26,58 +26,58 @@ Leviathan is at version **0.1.0**. You build it from source.
 
 ## A look around
 
-<table>
+<p align="center">
+  <img src="docs/media/landing/tracker.png" width="800" alt="Tracker grid with eight note lanes, control columns and a green playhead">
+  <br><b>Tracker</b> · notes, velocities and control ramps on eight lanes
+</p>
+
+<table align="center">
   <tr>
-    <td>
-      <img src="docs/media/landing/tracker.png" width="400" alt="Tracker grid with eight note lanes, control columns and a green playhead">
-      <p align="center">Tracker · notes, velocities and control ramps</p>
+    <td align="center" valign="top">
+      <img src="docs/media/landing/mixer.png" width="307" alt="Lane mixer with active meters and a master EQ curve above the spectrum">
+      <br><b>Mixer</b> · strips, stereo meters and master EQ
     </td>
-    <td>
-      <img src="docs/media/landing/samples.png" width="400" alt="Waveform editor showing the starter loop rendered to WAV">
-      <p align="center">Samples · open a WAV and mark its trim or splits</p>
+    <td align="center" valign="top">
+      <img src="docs/media/landing/patch-studio.png" width="423" alt="Patch Studio with a tempo-synced Delay wired into lane 2 and its inspector open">
+      <br><b>Patch Studio</b> · wire a Delay into a tracker lane
     </td>
   </tr>
   <tr>
-    <td>
-      <img src="docs/media/landing/voice-trig.png" width="345" alt="Step inspector with an Acid Lead cutoff lock">
-      <p align="center">Voice / Trig · lock cutoff to one step</p>
+    <td align="center" valign="top">
+      <img src="docs/media/landing/voice-trig.png" width="320" alt="Step inspector with an Acid Lead cutoff lock">
+      <br><b>Voice / Trig</b> · lock a setting to one step
     </td>
-    <td>
-      <img src="docs/media/landing/mixer.png" width="400" alt="Lane mixer with active meters and a master EQ curve above the spectrum">
-      <p align="center">Mixer · eight strips, stereo meters and master EQ</p>
-    </td>
-  </tr>
-  <tr>
-    <td>
-      <img src="docs/media/landing/routing.png" width="400" alt="Routing deck with a lane input and held ByteBus word">
-      <p align="center">Routing · choose a lane input and inspect ByteBus</p>
-    </td>
-    <td>
-      <img src="docs/media/landing/drive.png" width="400" alt="Lane Drive menu set to Soft / Tape, 8 dB and a 0.30 mix">
-      <p align="center">Drive · set saturation and blend on a lane</p>
+    <td align="center" valign="top">
+      <img src="docs/media/landing/scene.png" width="410" alt="Aquifer Swarm 3D shader running with the composition clock and audio scope">
+      <br><b>Scene</b> · shader feedback follows the score
     </td>
   </tr>
   <tr>
-    <td>
-      <img src="docs/media/landing/scene.png" width="400" alt="Aquifer Swarm 3D shader running with the composition clock and audio scope">
-      <p align="center">Scene · shader feedback follows the score</p>
+    <td align="center" valign="top">
+      <img src="docs/media/landing/song.png" width="350" alt="Five song-chain entries with the current entry marked">
+      <br><b>Song</b> · play patterns in order
     </td>
-    <td>
-      <img src="docs/media/landing/patch-studio.png" width="400" alt="Patch Studio with a tempo-synced Delay wired into lane 2 and its inspector open">
-      <p align="center">Patch Studio · wire Delay into a tracker lane</p>
+    <td align="center" valign="top">
+      <img src="docs/media/landing/wav-export.png" width="380" alt="WAV export dialog set to render the song chain at 48 kHz">
+      <br><b>Export WAV</b> · render a pattern or the whole chain
     </td>
   </tr>
   <tr>
-    <td>
-      <img src="docs/media/landing/song.png" width="400" alt="Five song-chain entries with the current entry marked">
-      <p align="center">Song · play patterns in order</p>
+    <td align="center" valign="top">
+      <img src="docs/media/landing/routing.png" width="373" alt="Routing deck with a lane input and held ByteBus word">
+      <br><b>Routing</b> · choose a lane input and inspect ByteBus
     </td>
-    <td>
-      <img src="docs/media/landing/wav-export.png" width="400" alt="WAV export dialog set to render the song chain at 48 kHz">
-      <p align="center">Export WAV · render a pattern or your whole chain</p>
+    <td align="center" valign="top">
+      <img src="docs/media/landing/drive.png" width="296" alt="Lane Drive menu set to Soft / Tape, 8 dB and a 0.30 mix">
+      <br><b>Drive</b> · saturation and blend on a lane
     </td>
   </tr>
 </table>
+
+<p align="center">
+  <img src="docs/media/landing/samples.png" width="800" alt="Waveform editor showing the starter loop rendered to WAV">
+  <br><b>Samples</b> · open a WAV and mark its trim or splits
+</p>
 
 ## Install
 
@@ -112,7 +112,7 @@ a sample, patch a Delay and export a mix.
 
 | Area | Read |
 | --- | --- |
-| Using it | [First session](docs/GETTING_STARTED.md) · [Keyboard shortcuts](docs/KEYBOARD_SHORTCUTS.md) · [Project and export reference](docs/REFERENCE.md) · [Meters and EQ](docs/PROBES.md) |
+| Using it | [First session](docs/GETTING_STARTED.md) · [Keyboard shortcuts](docs/KEYBOARD_SHORTCUTS.md) · [Project and export reference](docs/REFERENCE.md) · [Meters, spectrum and EQ](docs/REFERENCE.md#meters-spectrum-and-eq) · [Probes](docs/PROBES.md) |
 | Instruments | [ESQ-1 hybrid](docs/ESQ1.md) · [OPM FM](docs/FM4_OPM.md) · [OPZ FM](docs/FM4_OPZ.md) · [CZ](docs/CZ_8STAGE.md) · [K2000 VAST](docs/K2000_VAST.md) · [Droid](docs/DROID_PORTS.md) · [Jungle sampler](docs/JUNGLE_SAMPLER.md) |
 | Patch Studio | [Graph and modules](docs/MODULAR_PATCH_STUDIO.md) · [Pickup looper](docs/PICKUP_LOOPER.md) · [Control lanes](docs/control-lanes.md) · [Named score controls](docs/score-controls.md) · [Performance morph](docs/PERFORMANCE_MORPH.md) |
 | Visuals | [Composition clock](docs/visual-composition.md) · [Audio-reactive shaders](docs/AUDIO_SHADER_ANALYSIS.md) · [Custom WGSL](docs/REFERENCE.md#custom-wgsl-shaders--soundlink-udp) |
@@ -157,7 +157,7 @@ outputs and options.
 | [leviathan-gpu](crates/leviathan-gpu) | Shader interface and software feedback. |
 | [leviathan-app](crates/leviathan-app) | Native tracker, audio and MIDI I/O, project files and offline rendering. |
 
-## Licence and provenance
+## License and provenance
 
 Leviathan is licensed under [BSD-3-Clause](LICENSE). See
 [Clean-room sources and attribution](CLEANROOM.md) for the specifications,

@@ -1,4 +1,4 @@
-# Leviathan
+# Leviathan reference
 
 This reference preserves the previous README, including notes from earlier
 versions. For the current desktop workflow, see [Getting started](GETTING_STARTED.md).

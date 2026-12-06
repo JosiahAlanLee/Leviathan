@@ -2,7 +2,7 @@
 
 Written against Leviathan 0.1.0, commit `1c7ed6e` (2026-12-06). Allow about
 15 minutes once the app is built. The walk-through and screenshots use the
-Linux desktop build with a private audio sink.
+Linux desktop build.
 
 Keep your terminal in the checkout when you launch the app. The paths below
 are relative to that folder. Start with a low output volume. On macOS, use
