@@ -114,6 +114,7 @@ impl TargetGroup {
 
 pub struct LiveMorphSnapshot<'a> {
     pub lane_patches: &'a [LanePatch; NUM_LANES],
+    pub cz: &'a crate::cz_ui::CzSettings,
     pub lane_channels: [LaneChannel; NUM_LANES],
     pub lane_inserts: &'a [LaneInsert; NUM_LANES],
     pub mixer_eq: leviathan_dsp::eq::MixerEq,
@@ -133,6 +134,13 @@ impl LiveMorphSnapshot<'_> {
     pub fn current_value(&self, target: ControlTarget) -> f32 {
         match target {
             ControlTarget::Voice { lane, parameter } => {
+                if self.lane_patches.get(usize::from(lane)).is_some_and(|patch|
+                    patch.machine == leviathan_dsp::MachineKind::CzPhaseDist) {
+                    if let Some(base) = self.cz.extensions.get(usize::from(lane))
+                        .and_then(|settings| leviathan_dsp::control::cz_lane_parameter_base(&settings.runtime(), parameter)) {
+                        return base;
+                    }
+                }
                 let idx = usize::from(parameter.saturating_sub(VOICE_MACRO_BASE));
                 self.lane_patches
                     .get(usize::from(lane))
@@ -761,6 +769,14 @@ pub fn capture_lane_into(
         };
         upsert_entry(entries, target, live.current_value(target));
     }
+    if live.lane_patches[usize::from(lane_u8)].machine == leviathan_dsp::MachineKind::CzPhaseDist {
+        let config = live.cz.extensions[usize::from(lane_u8)].runtime();
+        for parameter in [0xC02, 0xC06, 0xC07, 0xC08, 0xC30, 0xC31] {
+            if let Some(base) = leviathan_dsp::control::cz_lane_parameter_base(&config, parameter) {
+                upsert_entry(entries, ControlTarget::Voice { lane: lane_u8, parameter }, base);
+            }
+        }
+    }
     for param in [MIXER_LEVEL, MIXER_PAN, MIXER_DELAY_SEND, MIXER_FX_SEND] {
         let target = ControlTarget::Mixer { lane: lane_u8, parameter: param };
         upsert_entry(entries, target, live.current_value(target));
@@ -808,6 +824,42 @@ mod tests {
     use super::*;
 
     #[test]
+    fn cz5000_morph_capture_uses_authored_enabled_lane_values() {
+        let mut patches = leviathan_dsp::default_lane_patches();
+        patches[0] = LanePatch::for_machine(leviathan_dsp::MachineKind::CzPhaseDist);
+        let inserts = [LaneInsert::default(); NUM_LANES];
+        let mut cz = crate::cz_ui::CzSettings::default();
+        cz.extensions[0].enabled = true;
+        cz.extensions[0].tone_mix = true;
+        cz.extensions[0].tone_b_detune_cents = -9.0;
+        cz.extensions[0].tone_b_mix = 0.375;
+        cz.extensions[0].macro_depth = 0.625;
+        cz.extensions[0].chorus.0 = leviathan_dsp::mn3209_chorus::ChorusPreset::CzSliderHalf.params();
+        let live = LiveMorphSnapshot {
+            lane_patches: &patches, cz: &cz,
+            lane_channels: crate::lane_mix::LaneMix::default().dsp_channels(),
+            lane_inserts: &inserts, mixer_eq: Default::default(), mixer_drive: Default::default(),
+            master_send: 0.0, space_level: 1.0, bender_params: Default::default(),
+            optical: Default::default(), visual_z: 0.0, visual_roll: 0.0, visual_feedback: 0.0,
+        };
+        let mut entries = Vec::new();
+        capture_lane_into(&mut entries, 0, &live);
+        for parameter in [0xC02, 0xC06, 0xC07, 0xC08, 0xC30, 0xC31] {
+            let target = ControlTarget::Voice { lane: 0, parameter };
+            let authored = leviathan_dsp::control::cz_lane_parameter_base(&cz.extensions[0].runtime(), parameter).unwrap();
+            assert_eq!(live.current_value(target), authored);
+            assert_eq!(entries.iter().find(|entry| entry.target == target).unwrap().value, authored);
+        }
+        let mut disabled = cz;
+        disabled.extensions[0].enabled = false;
+        let live = LiveMorphSnapshot { cz: &disabled, ..live };
+        entries.clear();
+        capture_lane_into(&mut entries, 0, &live);
+        assert!(!entries.iter().any(|entry| matches!(entry.target,
+            ControlTarget::Voice { parameter: 0xC00..=0xCFF, .. })));
+    }
+
+    #[test]
     fn capturing_and_recalling_visual_roll_preserves_the_live_angle() {
         let patches = leviathan_dsp::default_lane_patches();
         let inserts = [LaneInsert::default(); NUM_LANES];
@@ -816,6 +868,7 @@ mod tests {
             let original = leviathan_gpu::VisualUniforms::from_cv(&cv, 0, 640, 480);
             let live = LiveMorphSnapshot {
                 lane_patches: &patches,
+                cz: &Default::default(),
                 lane_channels: crate::lane_mix::LaneMix::default().dsp_channels(),
                 lane_inserts: &inserts,
             mixer_eq: Default::default(),
@@ -844,6 +897,7 @@ mod tests {
         let inserts = [LaneInsert::default(); NUM_LANES];
         let live = LiveMorphSnapshot {
             lane_patches: &patches,
+            cz: &Default::default(),
             lane_channels: [LaneChannel {
                 level: 1.0,
                 pan: 0.0,

@@ -102,6 +102,8 @@ pub fn build_catalog(section: Option<&str>) -> Result<Value, String> {
                 0x890..=0x895 => "patch_delay",
                 0x900..=0x9FF => "patch_pickup_looper",
                 0xB00..=0xBFF => "voice_esq1",
+                0xC00..=0xCFF => "voice_cz5000",
+                0xD00..=0xDFF => "patch_mn3209_chorus",
                 _ => "other",
             };
             json!({
@@ -240,6 +242,8 @@ pub fn build_catalog(section: Option<&str>) -> Result<Value, String> {
         "ControlLane.enabled defaults to false; set enabled: true for control automation to fire.",
         "instruments.visual_mode selects free/composition. Composition and visual Reset were introduced in project version 4; visual targets reject Trigger.",
         "Voice macro IDs are 0x001..=0x008 (LanePatch.params[0..8]); 0x000 is reserved for Trigger/Reset actions.",
+        "Optional CZ tracker layers live in instruments.cz.extensions[lane] and are disabled by default. Named Cxx lane controls do not enable the extension; enable it explicitly in saved settings.",
+        "CZ-5000 node modes are poly8_normal, tone_mix4_stack, key_split and multi8_polyrhythm. Multi is eight pulse-divided slots with explicit track_transpose, not stored note phrases.",
         "PlaybackRate ('OneX') and FillCondition ('Always') are PascalCase; delay_mode/insert_kind/optical_mode/control_op are snake_case.",
         "Legacy P2 lock mask bit-2 on machines 0..=6 sweeps tonal/filter character; check p2_lock_coverage in --inspect.",
         "SubBass notes below MIDI 36 lose fundamental energy under high-pass filtering; keep bass fundamentals >= MIDI 36.",

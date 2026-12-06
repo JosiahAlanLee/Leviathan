@@ -546,6 +546,7 @@ struct RtAudioWorker {
     release_tails: Box<RefCell<leviathan_dsp::ReleaseTails>>,
     splice_host: crate::splice_ui::SpliceHost,
     patch_host: crate::patch_host::PatchHostBox,
+    cz5000: crate::cz5000_ui::CzLaneHost,
     droid_memory: crate::droid_memory_host::MemoryHost,
     audition: audition::Player,
     recorder: Option<Recorder>,
@@ -667,6 +668,7 @@ impl RtAudioWorker {
             release_tails: Box::default(),
             splice_host: crate::splice_ui::SpliceHost::new(sample_rate as f32),
             patch_host: crate::patch_host::PatchHostBox::new(sample_rate as f32),
+            cz5000: crate::cz5000_ui::new_lane_state(sample_rate as f32),
             droid_memory: crate::droid_memory_host::MemoryHost::new(sample_rate as f32),
             audition: audition::Player::default(),
             recorder: None,
@@ -786,7 +788,10 @@ impl RtAudioWorker {
                 AudioCommand::SetBbus(bbus) => self.synth.set_bbus_grit_lanes(bbus.grit_lanes()),
                 AudioCommand::SetOtis(otis) => self.synth.set_otis_warm_tables(otis.warm_tables),
                 AudioCommand::SetOversample(o) => self.synth.set_alias_grit_lanes(o.grit_lanes()),
-                AudioCommand::SetCz(settings) => settings.apply(&mut self.synth),
+                AudioCommand::SetCz(settings) => {
+                    settings.apply(&mut self.synth);
+                    settings.apply_extensions(&self.cz5000);
+                }
                 AudioCommand::SetOpm(settings) => settings.apply(&mut self.synth),
                 AudioCommand::SetEsq1(settings) => settings.apply(&mut self.synth),
                 AudioCommand::SetJungle(settings) => settings.apply(&mut self.synth),
@@ -873,6 +878,7 @@ impl RtAudioWorker {
                     self.last_playing_beat = None;
                     self.synth.reset_transport_clocks();
                     self.patch_host.reset_transport();
+                    self.cz5000.borrow_mut().reset();
                     self.shader.reset_transport();
                     self.tel_divider = 255;
                 }
@@ -946,6 +952,8 @@ impl RtAudioWorker {
                     self.synth.set_otis_warm_tables(project.otis.warm_tables);
                     self.synth.set_alias_grit_lanes(project.oversample.grit_lanes());
                     project.cz.apply(&mut self.synth);
+                    self.cz5000.borrow_mut().reset();
+                    project.cz.apply_extensions(&self.cz5000);
                     project.opm.apply(&mut self.synth);
                     project.esq1.apply(&mut self.synth);
                     project.jungle.apply(&mut self.synth);
@@ -1038,6 +1046,7 @@ impl RtAudioWorker {
                     self.last_playing_beat = None;
                     self.synth.reset_transport_clocks();
                     self.patch_host.reset_transport();
+                    self.cz5000.borrow_mut().reset();
                     self.shader.reset_transport();
                     self.tel_divider = 255;
                 }
@@ -1181,6 +1190,8 @@ impl RtAudioWorker {
                         }
                         if event == MidiEvent::Start {
                             self.synth.reset_transport_clocks();
+                            self.patch_host.reset_transport();
+                            self.cz5000.borrow_mut().reset();
                             self.shader.reset_transport();
                         }
                         self.tel_divider = 255;
@@ -1217,6 +1228,8 @@ impl RtAudioWorker {
                 self.cancel_capture();
                 self.last_playing_beat = None;
                 self.synth.reset_transport_clocks();
+                self.patch_host.reset_transport();
+                self.cz5000.borrow_mut().reset();
                 self.shader.reset_transport();
             } else {
                 self.player.evaluator.playing = true;
@@ -1375,6 +1388,7 @@ impl RtAudioWorker {
         samples.release_tails = Some(&self.release_tails);
         samples.splice_storage = Some(&self.splice_host);
         samples.droid_memory = Some(&self.droid_memory);
+        samples.cz5000 = Some(&self.cz5000);
         if self.patch_host.is_active() {
             samples.patch_host = Some(&self.patch_host);
         }
@@ -2710,6 +2724,208 @@ mod tests {
         assert_eq!(only, read_probes("stems.json"));
         assert_eq!(only["taps"], read_probes("live.json")["taps"]);
         fs::remove_dir_all(dir).unwrap();
+    }
+
+    fn cz5000_test_project() -> Project {
+        use leviathan_dsp::{cz_env::{CzPreset, CzTonePatch}, mn3209_chorus::ChorusPreset};
+        let mut project = modular_test_project();
+        project.instruments.routing = Default::default();
+        project.instruments.note_gates.enabled = true;
+        project.lane_mix = LaneMix::default();
+        for lane in 0..NUM_LANES {
+            project.lane_patches[lane] = LanePatch::for_machine(leviathan_dsp::MachineKind::CzPhaseDist);
+            for row in 0..4 {
+                project.patterns[0].lanes[lane][row] = NoteCell {
+                    active: lane < 2, midi: 48 + ((lane % 2) * 12 + row * 2) as u8,
+                    velocity: 100 + row as u8 * 5, gate_fraction: 0.8,
+                    ..Default::default()
+                };
+            }
+        }
+        project.instruments.cz.chip_lanes = 1;
+        project.instruments.cz.tones[0] = Some(CzTonePatch::preset(CzPreset::ElectricPiano8Stage).into());
+        project.instruments.cz.extensions[0] = crate::cz5000_ui::StoredLane {
+            enabled: true, tone_mix: true, macro_depth: 0.625,
+            tone_b: Some(CzTonePatch::preset(CzPreset::BrassEnsemble).into()),
+            tone_b_detune_cents: 9.0, tone_b_mix: 0.375,
+            chorus: crate::cz5000_ui::StoredChorus(ChorusPreset::WarmStringEnsemble.params()),
+        };
+        project
+    }
+
+    #[test]
+    fn cz5000_audio_commands_apply_atomically_and_project_replace_clears_state() {
+        let mut project = cz5000_test_project();
+        let settings = project.instruments.cz;
+        let frames = 4096;
+        let expected = render_test_project_live(&project, frames, frames);
+        assert!(expected.iter().any(|(l, r)| l.abs().max(r.abs()) > 0.00001));
+        project.instruments.cz.extensions = [Default::default(); NUM_LANES];
+        let legacy = render_test_project_live(&project, frames, frames);
+        assert_ne!(expected, legacy, "enabled full Tone B and chorus must affect CZ audio");
+        let (tx, rx) = rtrb::RingBuffer::new(8);
+        let (tel_tx, _tel_rx) = rtrb::RingBuffer::new(16);
+        let mut audio = AudioControl::new(tx);
+        let mut worker = RtAudioWorker::new(&Pattern::default(), 48_000.0, rx, tel_tx, None);
+        audio.send(AudioCommand::ReplaceProject(Arc::new(AudioProject::prepare(&project, 1))));
+        audio.send(AudioCommand::SetCz(settings));
+        let mut invalid = settings;
+        invalid.extensions[0].tone_b_mix = f32::NAN;
+        invalid.chip_lanes = 0;
+        invalid.tones[0] = None;
+        audio.send(AudioCommand::SetCz(invalid));
+        audio.send(AudioCommand::SetPlaying { playing: true, request: 1 });
+        worker.drain_commands();
+        let actual: Vec<_> = (0..frames).map(|_| worker.next_stereo()).collect();
+        assert_eq!(actual, expected);
+        // Installing an older project after the layered one removes both its
+        // configuration and its held Tone B / chorus history.
+        audio.send(AudioCommand::ReplaceProject(Arc::new(AudioProject::prepare(&project, 2))));
+        audio.send(AudioCommand::SetPlaying { playing: true, request: 2 });
+        worker.drain_commands();
+        let actual: Vec<_> = (0..frames).map(|_| worker.next_stereo()).collect();
+        assert_eq!(actual, legacy);
+        // Disabled extension fields must not change legacy audio, even if a
+        // retained draft contains a different B program and a noisy chorus.
+        project.instruments.cz = settings;
+        project.instruments.cz.extensions[0].enabled = false;
+        project.instruments.cz.extensions[0].chorus.0 =
+            leviathan_dsp::mn3209_chorus::ChorusPreset::NoisyVintageBbd.params();
+        assert_eq!(render_test_project_live(&project, frames, frames), legacy);
+    }
+
+    #[test]
+    fn cz5000_midi_start_matches_reset_for_direct_and_clock_followed_paths() {
+        use crate::patch_studio_ui::{PatchLayoutMode, PatchSettings};
+        use leviathan_dsp::{cz5000::Cz5000PlayMode, mn3209_chorus::ChorusPreset};
+        use leviathan_dsp::patchbay::{PatchCable, PatchDest, PatchGraph, PatchModule, PatchSource};
+        let mut project = cz5000_test_project();
+        project.lane_mix.mute_mask = 1 << 1;
+        let mut graph = PatchGraph::default();
+        graph.node_count = 2;
+        graph.nodes[0].id = 77;
+        graph.nodes[0].module = PatchModule::Cz5000 {
+            tone_a: Default::default(), tone_b: Default::default(),
+            perf: leviathan_dsp::cz5000::Cz5000PerfRegs {
+                mode: Cz5000PlayMode::Multi8Polyrhythm,
+                chorus: ChorusPreset::CzSliderHalf.params(), ..Default::default()
+            },
+        };
+        graph.nodes[1].id = 78;
+        graph.nodes[1].module = PatchModule::Mn3209Chorus { params: ChorusPreset::WarmStringEnsemble.params() };
+        let cables = [
+            PatchCable { source: PatchSource::LaneGate(1), dest: PatchDest::NodeIn { node_id: 77, port: 0 } },
+            PatchCable { source: PatchSource::LanePitch(1), dest: PatchDest::NodeIn { node_id: 77, port: 1 } },
+            PatchCable { source: PatchSource::NodeOut { node_id: 77, port: 0 }, dest: PatchDest::NodeIn { node_id: 78, port: 0 } },
+            PatchCable { source: PatchSource::NodeOut { node_id: 78, port: 0 }, dest: PatchDest::MasterAuxReturn },
+        ];
+        graph.cable_count = cables.len() as u8;
+        graph.cables[..cables.len()].copy_from_slice(&cables);
+        assert!(graph.compile());
+        project.instruments.patch_studio = PatchSettings::from_graph(&graph, PatchLayoutMode::Off);
+        let render = |follow: Option<bool>| {
+            let (tx, rx) = rtrb::RingBuffer::new(8);
+            let (tel_tx, _tel_rx) = rtrb::RingBuffer::new(16);
+            let mut audio = AudioControl::new(tx);
+            let mut worker = RtAudioWorker::new(&Pattern::default(), 48_000.0, rx, tel_tx, None);
+            audio.send(AudioCommand::ReplaceProject(Arc::new(AudioProject::prepare(&project, 1))));
+            audio.send(AudioCommand::SetPlaying { playing: true, request: 1 });
+            worker.drain_commands();
+            for _ in 0..1024 { worker.next_stereo(); }
+            match follow {
+                None => {
+                    audio.send(AudioCommand::Reset);
+                    audio.send(AudioCommand::SetPlaying { playing: true, request: 2 });
+                    worker.drain_commands();
+                }
+                Some(clock_follow) => {
+                    audio.send(AudioCommand::SetMidiClockFollow(clock_follow));
+                    worker.drain_commands();
+                    if clock_follow { worker.handle_midi(MidiEvent::Clock); }
+                    worker.handle_midi(MidiEvent::Start);
+                    if clock_follow {
+                        assert!(!worker.player.evaluator.playing);
+                        assert_eq!(worker.clock.armed, Some(MidiEvent::Start));
+                        worker.handle_midi(MidiEvent::Clock);
+                    }
+                    assert!(worker.player.evaluator.playing);
+                }
+            }
+            (0..1500).map(|_| worker.next_stereo()).collect::<Vec<_>>()
+        };
+        let reset = render(None);
+        assert!(reset.iter().any(|(l, r)| l.abs().max(r.abs()) > 0.00001));
+        assert_eq!(render(Some(false)), reset, "direct MIDI Start must clear CZ and chorus histories");
+        assert_eq!(render(Some(true)), reset, "clock-followed MIDI Start must clear CZ and chorus histories on the downbeat");
+    }
+
+    #[test]
+    fn cz5000_tracker_node_and_bbd_match_live_wav_and_stems_after_reload() {
+        use crate::patch_studio_ui::{PatchLayoutMode, PatchSettings};
+        use crate::wav::WavEncoding;
+        use leviathan_core::control::RunMode;
+        use leviathan_dsp::{cz5000::{Cz5000PerfRegs, Cz5000PlayMode}, cz_env::{CzPreset, CzTonePatch}};
+        use leviathan_dsp::patchbay::{PatchCable, PatchDest, PatchGraph, PatchModule, PatchNodeDef, PatchSource};
+        let mut project = cz5000_test_project();
+        project.lane_mix.mute_mask = 1 << 1;
+        let mut graph = PatchGraph::default();
+        graph.node_count = 2;
+        graph.nodes[0] = PatchNodeDef {
+            id: 77, pos: [0.0, 0.0], bypassed: false, run_mode: RunMode::Free,
+            module: PatchModule::Cz5000 {
+                tone_a: CzTonePatch::preset(CzPreset::ElectricPiano8Stage),
+                tone_b: CzTonePatch::preset(CzPreset::StepArpWaveSeq),
+                perf: Cz5000PerfRegs { mode: Cz5000PlayMode::ToneMix4Stack,
+                    tone_b_detune_cents: -8.0, chip_pan_spread: 0.6,
+                    ..Default::default() },
+            },
+        };
+        graph.nodes[1] = PatchNodeDef {
+            id: 78, pos: [250.0, 0.0], bypassed: false, run_mode: RunMode::Free,
+            module: PatchModule::Mn3209Chorus { params: crate::cz5000_ui::audible_chorus() },
+        };
+        let cables = [
+            PatchCable { source: PatchSource::LaneGate(1), dest: PatchDest::NodeIn { node_id: 77, port: 0 } },
+            PatchCable { source: PatchSource::LanePitch(1), dest: PatchDest::NodeIn { node_id: 77, port: 1 } },
+            PatchCable { source: PatchSource::TrackerByteBus, dest: PatchDest::NodeIn { node_id: 77, port: 5 } },
+            PatchCable { source: PatchSource::NodeOut { node_id: 77, port: 0 }, dest: PatchDest::NodeIn { node_id: 78, port: 0 } },
+            PatchCable { source: PatchSource::NodeOut { node_id: 78, port: 0 }, dest: PatchDest::LaneAudioReturn(3) },
+            PatchCable { source: PatchSource::NodeOut { node_id: 78, port: 1 }, dest: PatchDest::LaneAudioReturn(4) },
+            PatchCable { source: PatchSource::NodeOut { node_id: 77, port: 1 }, dest: PatchDest::LaneAudioReturn(5) },
+        ];
+        graph.cable_count = cables.len() as u8;
+        graph.cables[..cables.len()].copy_from_slice(&cables);
+        assert!(graph.compile());
+        project.instruments.patch_studio = PatchSettings::from_graph(&graph, PatchLayoutMode::Off);
+        let encoded = crate::project::encode(project).unwrap();
+        let project = crate::project::decode(&encoded).unwrap();
+        let directory = std::env::temp_dir().join(format!("leviathan-cz5000-native-parity-{}", std::process::id()));
+        std::fs::create_dir_all(&directory).unwrap();
+        let read = |bytes: &[u8]| f32::from_le_bytes(bytes.try_into().unwrap());
+        for rate in crate::export::SAMPLE_RATES {
+            let destination = directory.join(rate.to_string());
+            ExportJob::start(crate::project::decode(&encoded).unwrap(), false, ExportRequest {
+                destination: destination.clone(),
+                settings: ExportSettings { sample_rate: rate, encoding: WavEncoding::Float32, stems: true,
+                    tail_seconds: 0.02, ..Default::default() },
+            }).unwrap().finish().unwrap();
+            let master = std::fs::read(destination.join("master.wav")).unwrap();
+            let data = master.windows(4).position(|bytes| bytes == b"data").unwrap() + 8;
+            let frames = (master.len() - data) / 8;
+            let music_frames = frames - (0.02 * f64::from(rate)).round() as usize;
+            let live = render_test_project_live_at(&project, f64::from(rate), music_frames, frames);
+            for (index, frame) in master[data..].chunks_exact(8).enumerate() {
+                assert_eq!((read(&frame[..4]), read(&frame[4..])), live[index], "{rate} Hz frame {index}");
+            }
+            for lane in [0, 3, 4, 5] {
+                let stem = std::fs::read_dir(&destination).unwrap().map(|entry| entry.unwrap().path())
+                    .find(|path| path.file_name().unwrap().to_string_lossy().starts_with(&format!("{lane}-"))).unwrap();
+                let bytes = std::fs::read(stem).unwrap();
+                assert_eq!(bytes.len(), master.len());
+                assert!(bytes[data..].chunks_exact(4).any(|bytes| read(bytes).abs() > 0.00001), "{rate} Hz lane {lane} must render CZ/chorus audio");
+            }
+        }
+        std::fs::remove_dir_all(directory).unwrap();
     }
 
     fn esq1_test_project() -> Project {

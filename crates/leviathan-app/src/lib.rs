@@ -21,6 +21,7 @@ mod swarm_ui;
 mod patch_host;
 mod droid_memory_host;
 mod esq1_ui;
+mod cz5000_ui;
 mod dual_av_osc_ui;
 mod eq_file;
 mod drive_file;
@@ -3006,6 +3007,7 @@ impl eframe::App for LeviathanApp {
             let live_uniforms = leviathan_gpu::VisualUniforms::from_cv(&visual_cv, 0, 1, 1);
             let live = morph_ui::LiveMorphSnapshot {
                 lane_patches: &self.lane_patches,
+                cz: &self.instruments.cz,
                 lane_channels: self.lane_mix.dsp_channels(),
                 lane_inserts: &self.instruments.lane_inserts,
                 mixer_eq: self.instruments.mixer_eq,

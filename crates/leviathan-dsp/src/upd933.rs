@@ -925,7 +925,20 @@ impl Upd933Core {
     /// Renders one native `40 kHz` sample and notifies `cb` on `RQ` transitions.
     #[inline]
     pub fn tick_sample_with_irq<C: Upd933IrqCallback>(&mut self, cb: &mut C) -> i16 {
-        self.tick_sample_inner(cb, None)
+        self.tick_sample_inner(cb, None, None)
+    }
+
+    /// Render with explicit signed offsets to each line's DCW phase-angle
+    /// value. Offsets are in the native 0..1023 phase-pivot units; they alter
+    /// the current sample only and do not rewrite envelope accumulators.
+    /// An all-zero array is bit-identical to `tick_sample_with_irq`.
+    #[inline]
+    pub fn tick_sample_with_dcw_offsets<C: Upd933IrqCallback>(
+        &mut self,
+        cb: &mut C,
+        offsets: &[i16; VOICE_COUNT],
+    ) -> i16 {
+        self.tick_sample_inner(cb, None, Some(offsets))
     }
 
     /// Renders one native `40 kHz` sample using a caller-supplied 32-bit random
@@ -937,7 +950,7 @@ impl Upd933Core {
         cb: &mut C,
         rand_fn: fn(&mut u64) -> u32,
     ) -> i16 {
-        self.tick_sample_inner(cb, Some(rand_fn))
+        self.tick_sample_inner(cb, Some(rand_fn), None)
     }
 
     #[inline]
@@ -945,12 +958,13 @@ impl Upd933Core {
         &mut self,
         cb: &mut C,
         rand_fn: Option<fn(&mut u64) -> u32>,
+        dcw_offsets: Option<&[i16; VOICE_COUNT]>,
     ) -> i16 {
         let mut sum: i32 = 0;
         let mut idx = 0;
         while idx < VOICE_COUNT {
             let vnum = VOICE_MAP[idx];
-            let s = self.update_voice(vnum, rand_fn);
+            let s = self.update_voice(vnum, rand_fn, dcw_offsets.map_or(0, |offsets| offsets[vnum]));
             self.last_voices[vnum] = s;
             sum += i32::from(s);
             idx += 1;
@@ -982,13 +996,16 @@ impl Upd933Core {
         }
     }
 
-    fn update_voice(&mut self, vnum: usize, rand_fn: Option<fn(&mut u64) -> u32>) -> i16 {
+    fn update_voice(&mut self, vnum: usize, rand_fn: Option<fn(&mut u64) -> u32>, dcw_offset: i16) -> i16 {
         let pos = ((self.voices[vnum].position >> PITCH_SHIFT) & 0x7ff) as u16;
         let wave_slot = ((self.voices[vnum].position >> (PITCH_SHIFT + 11)) & 1) as usize;
         let wave_id = self.voices[vnum].wave[wave_slot] & 7;
         let window_id = self.voices[vnum].window & 7;
 
         let raw_dcw = (self.dcw[vnum].current >> ENV_DCW_SHIFT) as u16;
+        let raw_dcw = if dcw_offset == 0 { raw_dcw } else {
+            (i32::from(raw_dcw) + i32::from(dcw_offset)).clamp(0, 1023) as u16
+        };
         let dcw = if raw_dcw < self.voices[vnum].dcw_limit {
             raw_dcw
         } else {
@@ -1361,6 +1378,20 @@ impl CzSincResampler {
 
     #[inline]
     pub fn step<F: FnMut() -> i16>(&mut self, host_rate: f32, mut next_chip_sample: F) -> f32 {
+        self.step_with_scale(host_rate, 1.0, &mut next_chip_sample)
+    }
+
+    /// Reconstruct a native chip bus with an explicit output scale before the
+    /// final clamp. Shared eight-line hosts use headroom here, avoiding integer
+    /// predivision or single-line normalization clipping their polyphonic sum.
+    /// Scale 1 preserves the existing single-note renderer exactly.
+    #[inline]
+    pub fn step_with_scale<F: FnMut() -> i16>(
+        &mut self,
+        host_rate: f32,
+        output_scale: f32,
+        mut next_chip_sample: F,
+    ) -> f32 {
         let safe_host = if host_rate >= 8_000.0 && host_rate <= 384_000.0 {
             host_rate
         } else {
@@ -1404,6 +1435,9 @@ impl CzSincResampler {
         // Single full-scale uPD933 voice at DCA=127 swings +-3888; Q14 sum = 16384.
         // Scale by 0.90 / (3888 * 16384) to leave headroom for Gibbs sinc peaks.
         let norm = (acc as f32) * (0.90 / (3_888.0 * 16_384.0));
+        let norm = if output_scale == 1.0 { norm } else {
+            norm * if output_scale.is_finite() { output_scale.clamp(0.0, 1.0) } else { 0.0 }
+        };
         if norm < -1.0 {
             -1.0
         } else if norm > 1.0 {
@@ -1755,6 +1789,71 @@ impl CzChipVoice {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn zero_dcw_offsets_are_sample_and_state_identical_to_legacy_core() {
+        let mut legacy = Upd933Core::default();
+        for (index, &(odd, even)) in LINE_PAIRS.iter().enumerate() {
+            for voice in [odd, even] {
+                legacy.write_reg(0x60 + voice as u8, hz_to_pitch_reg(110.0 + index as f32 * 97.0));
+                legacy.write_reg(voice as u8, 0x7f80 | (80 + index as u16 * 8));
+                legacy.write_reg(0x20 + voice as u8, 0x7f80 | (55 + index as u16 * 11));
+                legacy.write_reg(0x68 + voice as u8, ((index as u16 + 1) << 13) | 0x003c);
+            }
+        }
+        let mut zero_offset = legacy;
+        for _ in 0..4096 {
+            assert_eq!(legacy.tick_sample(), zero_offset.tick_sample_with_dcw_offsets(&mut NoopUpd933Irq, &[0; VOICE_COUNT]));
+            assert_eq!(legacy.voices, zero_offset.voices);
+            assert_eq!(legacy.dca, zero_offset.dca);
+            assert_eq!(legacy.dcw, zero_offset.dcw);
+            assert_eq!(legacy.dco, zero_offset.dco);
+            assert_eq!(legacy.last_voices, zero_offset.last_voices);
+            assert_eq!(legacy.rng_state, zero_offset.rng_state);
+            assert_eq!(legacy.irq_timer, zero_offset.irq_timer);
+        }
+    }
+
+    #[test]
+    fn sinc_optional_scale_preserves_legacy_and_applies_headroom_before_clamp() {
+        for rate in [8_000.0, 40_000.0, 48_000.0, 384_000.0] {
+            let mut legacy = CzSincResampler::NEW;
+            let mut explicit = legacy;
+            let mut n = 0i16;
+            let mut m = 0i16;
+            for _ in 0..256 {
+                let a = legacy.step(rate, || { n = n.wrapping_add(631); n });
+                let b = explicit.step_with_scale(rate, 1.0, || { m = m.wrapping_add(631); m });
+                assert_eq!(a.to_bits(), b.to_bits());
+                assert_eq!(n, m);
+            }
+        }
+        let mut sum = CzSincResampler::NEW;
+        let mut full = 0.0;
+        for _ in 0..64 { full = sum.step_with_scale(40_000.0, 0.125, || 31_104); }
+        assert!((full - 0.9).abs() < 0.000_001, "full bus was clipped before scaling: {full}");
+    }
+
+    #[test]
+    fn live_dcw_offsets_change_sound_without_rewriting_envelope_state() {
+        let mut base = Upd933Core::default();
+        base.write_reg(0x65, hz_to_pitch_reg(330.0));
+        base.write_reg(0x6d, 0);
+        base.write_reg(5, 0x7f80 | 99);
+        base.write_reg(0x25, 0x7f80 | 30);
+        let mut shifted = base;
+        let mut changed = 0;
+        for _ in 0..2048 {
+            let dry = base.tick_sample();
+            let wet = shifted.tick_sample_with_dcw_offsets(&mut NoopUpd933Irq, &[350; VOICE_COUNT]);
+            changed += usize::from(dry != wet);
+            assert_eq!(base.dca, shifted.dca);
+            assert_eq!(base.dcw, shifted.dcw);
+            assert_eq!(base.dco, shifted.dco);
+            assert_eq!(base.reg_shadow, shifted.reg_shadow);
+        }
+        assert!(changed > 1024, "DCW offset did not reach the waveform generator");
+    }
 
     struct TestIrqSink {
         edges: usize,

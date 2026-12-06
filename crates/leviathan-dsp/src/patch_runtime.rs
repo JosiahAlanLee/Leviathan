@@ -7,6 +7,8 @@ use crate::dual_av_osc::{DualAvOsc, DualAvOscInputs};
 use crate::murzin_ans::{AnsInputs, MurzinAnsVoice};
 use crate::aquifer_swarm::{AquiferInputs, AquiferSwarmVoice};
 use crate::esq1::{Esq1PolySynth, MODE_AM, MODE_SYNC};
+use crate::cz5000::Cz5000Synth;
+use crate::mn3209_chorus::Mn3209Chorus;
 use crate::bytebus_lab::{
     byte_from_bipolar, byte_to_bipolar, byte_to_volts, eval_lookup, eval_lookup2, eval_switch,
     AdapterNode, BusSignal, ConverterNode, Counter2Node, CounterNode, FanNode, LatticeNode,
@@ -140,7 +142,7 @@ fn trigger_port(module: PatchModule) -> Option<u8> {
         PatchModule::K2000Vast { .. } | PatchModule::PvxVoice { .. }
         | PatchModule::BesselMembrane { .. } | PatchModule::K2600Kb3 { .. }
         | PatchModule::DroidGraph { .. } | PatchModule::Esq1Voice { .. } => Some(1),
-        PatchModule::BeaterImpulse { .. } => Some(0),
+        PatchModule::BeaterImpulse { .. } | PatchModule::Cz5000 { .. } => Some(0),
         PatchModule::PickupLooper { .. } => Some(2),
         _ => None,
     }
@@ -463,6 +465,8 @@ pub struct PatchState {
     pickup_owner: [Option<u16>; MAX_PICKUP_SLOTS],
     delay_owner: [Option<u16>; MAX_DELAY_SLOTS],
     esq1_owner: [Option<u16>; MAX_ESQ1_SLOTS],
+    cz5000_owner: [Option<u16>; MAX_CZ5000_SLOTS],
+    chorus_owner: [Option<u16>; MAX_CHORUS_SLOTS],
     k2000_pool: [K2000SlotState; MAX_K2000_SLOTS],
     crt_pool: [CrtSpeaker; MAX_CRT_SLOTS],
     membrane_pool: [MembraneVoice; MAX_MEMBRANE_SLOTS],
@@ -473,6 +477,8 @@ pub struct PatchState {
     delay_pool: [DelayState; MAX_DELAY_SLOTS],
     delay_epoch: u64,
     esq1_pool: [Esq1PolySynth; MAX_ESQ1_SLOTS],
+    cz5000_pool: [Cz5000Synth; MAX_CZ5000_SLOTS],
+    chorus_pool: [Mn3209Chorus; MAX_CHORUS_SLOTS],
 }
 
 fn reconcile_owners<const N: usize>(
@@ -570,6 +576,8 @@ impl PatchState {
             pickup_owner: [None; MAX_PICKUP_SLOTS],
             delay_owner: [None; MAX_DELAY_SLOTS],
             esq1_owner: [None; MAX_ESQ1_SLOTS],
+            cz5000_owner: [None; MAX_CZ5000_SLOTS],
+            chorus_owner: [None; MAX_CHORUS_SLOTS],
             k2000_pool => |slot| crate::init::array_with(slot, |slot, _| K2000SlotState::init(slot, rate)),
             crt_pool => |slot| crate::init::array(slot, |_| CrtSpeaker::default()),
             membrane_pool => |slot| crate::init::array(slot, |_| MembraneVoice::default()),
@@ -580,6 +588,8 @@ impl PatchState {
             delay_pool => |slot| crate::init::array(slot, |_| DelayState::default()),
             delay_epoch: 0,
             esq1_pool => |slot| crate::init::array(slot, |_| Esq1PolySynth::default()),
+            cz5000_pool => |slot| crate::init::array(slot, |_| Cz5000Synth::default()),
+            chorus_pool => |slot| crate::init::array(slot, |_| Mn3209Chorus::default()),
         })
     }
     pub fn graph(&self) -> &PatchGraph {
@@ -612,6 +622,8 @@ impl PatchState {
             self.pickup_owner = [None; MAX_PICKUP_SLOTS];
             self.delay_owner = [None; MAX_DELAY_SLOTS];
             self.esq1_owner = [None; MAX_ESQ1_SLOTS];
+            self.cz5000_owner = [None; MAX_CZ5000_SLOTS];
+            self.chorus_owner = [None; MAX_CHORUS_SLOTS];
             self.reset_transport(rows);
             return Ok(());
         }
@@ -803,6 +815,18 @@ impl PatchState {
                 self.esq1_pool[i].reset();
             }
         }
+        let resets = reconcile_owners(&mut self.cz5000_owner, &next, |m| matches!(m, PatchModule::Cz5000 { .. }));
+        for (slot, reassigned) in resets.into_iter().enumerate() {
+            let bypass_changed = self.cz5000_owner[slot].is_some_and(|id| old.node_index(id).is_some_and(|index|
+                old.nodes[index].bypassed != next.nodes[next.node_index(id).unwrap()].bypassed));
+            if reassigned || bypass_changed { self.cz5000_pool[slot].reset(); }
+        }
+        let resets = reconcile_owners(&mut self.chorus_owner, &next, |m| matches!(m, PatchModule::Mn3209Chorus { .. }));
+        for (slot, reassigned) in resets.into_iter().enumerate() {
+            let bypass_changed = self.chorus_owner[slot].is_some_and(|id| old.node_index(id).is_some_and(|index|
+                old.nodes[index].bypassed != next.nodes[next.node_index(id).unwrap()].bypassed));
+            if reassigned || bypass_changed { self.chorus_pool[slot].reset(); }
+        }
         // Retain outputs for stable delayed wires; discard previous rail overrides
         // when a graph changes its actual routing or processor configuration.
         let same = old.enabled == next.enabled
@@ -879,6 +903,8 @@ impl PatchState {
         for esq1 in &mut self.esq1_pool {
             esq1.reset();
         }
+        for engine in &mut self.cz5000_pool { engine.reset(); }
+        for chorus in &mut self.chorus_pool { chorus.reset(); }
     }
 
     /// Eagerly zero any pickup looper slots flagged for reset (call after
@@ -920,6 +946,8 @@ impl PatchState {
             self.delay_pool[slot] = DelayState::default();
         }
         if let Some(slot) = self.esq1_owner.iter().position(|&owner| owner == Some(id)) { self.esq1_pool[slot].reset(); }
+        if let Some(slot) = self.cz5000_owner.iter().position(|&owner| owner == Some(id)) { self.cz5000_pool[slot].reset(); }
+        if let Some(slot) = self.chorus_owner.iter().position(|&owner| owner == Some(id)) { self.chorus_pool[slot].reset(); }
     }
 
     #[inline]
@@ -1277,7 +1305,12 @@ impl PatchState {
                 for (port, (_, kind)) in def.module.output_ports().iter().enumerate() {
                     match kind {
                         SignalKind::Audio if port < out.audio.len() => {
-                            out.audio[port] = in_a.unwrap_or([0.0; 2])
+                            // A wet-only chorus return must stay silent during
+                            // bypass; forwarding dry there doubles a parallel
+                            // dry path. Other modules retain their bypass rule.
+                            if port == 0 || !matches!(def.module, PatchModule::Mn3209Chorus { .. }) {
+                                out.audio[port] = in_a.unwrap_or([0.0; 2]);
+                            }
                         }
                         SignalKind::ByteBus if port < out.bus.len() => out.bus[port] = bus0,
                         _ => {}
@@ -1909,6 +1942,27 @@ impl PatchState {
                     out.audio[0] = [sample; 2];
                     out.cv[1] = rt.droid.envelope() * 10.0;
                 }
+                PatchModule::Cz5000 { tone_a, tone_b, perf } => {
+                    if let Some(slot) = self.cz5000_owner.iter().position(|&id| id == Some(def.id)) {
+                        let gate = if overlay.trigger { Some(10.0) } else { cv0 };
+                        let frame = self.cz5000_pool[slot].step_patchbay_event(
+                            &tone_a, &tone_b, &perf, gate, cv1, cv2, cv3, cv4,
+                            bus5.map(|bus| bus.word), sr, gate_retrigger || overlay.trigger,
+                        );
+                        out.audio[0] = frame.stereo;
+                        out.audio[1] = frame.dry_40k;
+                        out.audio[2] = [frame.chip_b_tap; 2];
+                    }
+                }
+                PatchModule::Mn3209Chorus { params } => {
+                    if let Some(slot) = self.chorus_owner.iter().position(|&id| id == Some(def.id)) {
+                        let (stereo, wet) = self.chorus_pool[slot].step_pair_cv(
+                            in_a.unwrap_or([0.0; 2]), &params, sr, cv1, cv2,
+                        );
+                        out.audio[0] = stereo;
+                        out.audio[1] = wet;
+                    }
+                }
                 PatchModule::Esq1Voice { mut patch, wave_scan_mode, bytebus_modes, performance } => {
                     if let Some(slot) = self.esq1_owner.iter().position(|&id| id == Some(def.id)) {
                         if bytebus_modes {
@@ -2523,6 +2577,49 @@ mod runtime_tests {
             .unwrap()
             .join()
             .unwrap();
+    }
+
+    #[test]
+    fn chorus_bypass_keeps_stereo_dry_silences_wet_and_clears_history() {
+        with_host(|state, rows| {
+            let mut graph = PatchGraph { node_count: 1, cable_count: 3, aux_gain: 1.0, ..Default::default() };
+            graph.nodes[0].id = 77;
+            graph.nodes[0].module = PatchModule::Mn3209Chorus {
+                params: crate::mn3209_chorus::ChorusPreset::CzSliderHalf.params(),
+            };
+            graph.cables[0] = PatchCable { source: PatchSource::LaneAudio(0),
+                dest: PatchDest::NodeIn { node_id: 77, port: 0 } };
+            graph.cables[1] = PatchCable { source: PatchSource::NodeOut { node_id: 77, port: 0 },
+                dest: PatchDest::MasterAuxReturn };
+            graph.cables[2] = PatchCable { source: PatchSource::NodeOut { node_id: 77, port: 1 },
+                dest: PatchDest::LaneAudioReturn(7) };
+            state.set_graph(graph, rows).unwrap();
+            let bank = SampleBank::new();
+            let cv = CvFrame::default();
+            let mut wet_energy = 0.0;
+            for _ in 0..256 {
+                let mut lanes = [[0.0; 2]; NUM_LANES];
+                lanes[0] = [1.0, -0.25];
+                state.step_frame(&cv, 120.0, 48_000.0, &mut lanes, [0.0; 2], &bank, None, rows);
+                wet_energy += lanes[7][0].abs() + lanes[7][1].abs();
+            }
+            assert!(wet_energy > 0.01, "exercise a live wet return before bypass");
+            graph.nodes[0].bypassed = true;
+            state.set_graph(graph, rows).unwrap();
+            for input in [[6.25, -5.5], [0.375, -0.125], [0.0; 2]] {
+                let mut lanes = [[0.0; 2]; NUM_LANES];
+                lanes[0] = input;
+                assert_eq!(state.step_frame(&cv, 120.0, 48_000.0, &mut lanes, [0.0; 2], &bank, None, rows), input);
+                assert_eq!(lanes[7], [0.0; 2], "bypass must not leak dry into Wet BBD");
+            }
+            graph.nodes[0].bypassed = false;
+            state.set_graph(graph, rows).unwrap();
+            for _ in 0..256 {
+                let mut lanes = [[0.0; 2]; NUM_LANES];
+                assert_eq!(state.step_frame(&cv, 120.0, 48_000.0, &mut lanes, [0.0; 2], &bank, None, rows), [0.0; 2]);
+                assert_eq!(lanes[7], [0.0; 2], "re-enable must start without stale wet history");
+            }
+        });
     }
 
     #[test]
