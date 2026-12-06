@@ -284,6 +284,26 @@ impl Default for OpticalReaderSettings {
     }
 }
 
+impl From<OpticalParams> for OpticalReaderSettings {
+    fn from(params: OpticalParams) -> Self {
+        let params = params.sanitized();
+        Self {
+            enabled: params.enabled,
+            mode: match params.mode {
+                OpticalMode::Slit => OpticalReaderMode::Slit,
+                OpticalMode::ContourXY => OpticalReaderMode::ContourXy,
+                OpticalMode::Hybrid => OpticalReaderMode::Hybrid,
+            },
+            gain: params.gain,
+            scan_hz: params.scan_hz,
+            tone_hz: params.tone_hz,
+            slit_x: params.slit_x,
+            slit_spread: params.slit_spread,
+            threshold: params.threshold,
+        }
+    }
+}
+
 impl OpticalReaderSettings {
     pub fn is_default(&self) -> bool {
         *self == Self::default()
