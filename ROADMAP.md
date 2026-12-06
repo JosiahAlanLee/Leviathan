@@ -4,6 +4,10 @@ Read [AGENTS.md](AGENTS.md) before picking up a ticket for `#![no_std]`, lock-fr
 
 The [UI specification](docs/UI_SPEC.md) records the desktop workflow pass and the decisions to validate for future grid, sample, and performance controls.
 
+## ESQ-1 Hybrid Synth
+
+- **Native integration — implemented** in [`885c192`](https://github.com/JosiahAlanLee/Leviathan/commit/885c192f9a4d4b883ad1dbd4cc75f0a77ecbc942): ESQ1 is appended as machine 34, with eight tracker macros, a complete shared patch editor, named controls/morphs, saved performance sources, and native WAV/stem export. Patch Studio adds two fixed-capacity eight-voice nodes with independent patches and explicit ByteBus mode opt-in. Includes eight procedural presets, a playable example, stereo release tails, starter DSP corrections and lifecycle/export regressions. Adds `AudioCommand::SetEsq1`; no new keyboard shortcuts. Existing Space/Shift+Space is claimed before focused buttons can alter notes while controlling transport. Hardware parity and an ESQ Heavy implementation remain unestablished. [Behavior, provenance, resource bounds and verification](docs/ESQ1.md).
+
 ## Heavy Native Processing
 
 - **Static processor parity — implemented** in [`3e71a9d`](https://github.com/JosiahAlanLee/Leviathan/commit/3e71a9d706431f33c56b0b384b8aed22e16d3edc): lane/master EQ and Drive, native floating-point BEND Space and Echo, feedback Drive, and composed return routing now generate real Pd/C++ processing. The verified target is matching input PCM, static settings, 48 kHz scalar processing, and ESP off. Adds 58 native-versus-generated PCM comparisons, host-contract checks, and required Heavy CI including complete-score compilation/rendering. All four local Linux gates passed on main `2379599` with zero compiler warnings: 1,573 tests passed, 0 failed, 4 existing ignored. No new keyboard shortcuts or `AudioCommand` variants. Existing exports change audibly when regenerated; native playback arithmetic is retained. [Behavior, host requirements, evidence and remaining parity work](docs/HEAVY_PARITY.md).
