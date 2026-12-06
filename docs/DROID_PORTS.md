@@ -335,6 +335,11 @@ parameter changes and note replacements retain the shared control history.
 The tracker uses its existing primary/release-tail allocation rather than
 Droid's eight voices per part.
 
+Each Rust lane or node starts its own control clock when that state is
+initialized. The C++ host uses one global counter for all four parts. The
+16/32-sample cadences and elapsed-time recurrent rate are preserved within
+each Rust part; ordinary note events do not restart that clock.
+
 Occupied-voice retriggers use the same bounded convex crossfade as stage 1,
 with a 3 ms exponential time constant. The original C++ adds a decaying old
 sample to the new attack; the bounded blend prevents repeated dense triggers
