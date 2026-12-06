@@ -4,6 +4,11 @@ Read [AGENTS.md](AGENTS.md) before picking up a ticket for `#![no_std]`, lock-fr
 
 The [UI specification](docs/UI_SPEC.md) records the desktop workflow pass and the decisions to validate for future grid, sample, and performance controls.
 
+## Leviathan Droid Rust Ports
+
+- **Classic voices — implemented** in [`b34c708`](https://github.com/JosiahAlanLee/Leviathan/commit/b34c708cf76344375cc677c843ddc3a5111a89c9): Folded phase, two-operator FM, Inharmonic and Phase feedback become compact machines 24–27 with eight macros, SoundLocks, named controls/morph, persistence and native WAV/stem export. Original C++ oscillator observations provide reference tests; bounded retrigger fading and spillover preserve note/control lifecycle. Heavy preflight explicitly rejects these unsupported models. Reuses existing lane/project commands and shortcuts. All four local Linux gates passed with zero warnings: 1,475 tests passed, 0 failed, 4 existing ignored, including 16 new Droid tests. [Behavior, provenance, verification and staged scope](docs/DROID_PORTS.md).
+- **Next stages — planned**: Resonator lattice, Coupled phase, Neural/Recurrent spectrum and their programmable shaper/filter path; then Granular memory and Spectral imprint with host-owned rolling capture; finally Droid ROM/Twin compatibility and remaining programmable-source coverage. Preserve distinct Droid behavior without replacing existing OTIS/OT2 engines. The source reference is `Leviathan_Droid` at `455a9a3`.
+
 ## Eight Tracker Lanes
 
 - **Implemented in `3f69e02`**. Project version 5 saves eight lanes, and versions 1–4 load with two empty lanes. `Tab` and `Shift+Tab` cycle through the new lanes, and `Alt+7` / `Alt+8` mute them. Add Shift to solo. Existing audio commands carry the expanded lane arrays and masks.

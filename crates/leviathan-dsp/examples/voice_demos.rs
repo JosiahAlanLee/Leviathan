@@ -1,4 +1,4 @@
-//! Long demo songs that put all eighteen machines to work, rendered offline
+//! Long demo songs that put all registered machines to work, rendered offline
 //! through the same `SongPlayer` + `SynthRack` path as the app's WAV export.
 //!
 //! `cargo run --release -p leviathan-dsp --example voice_demos -- <out-dir> [track]`
@@ -9,7 +9,7 @@ use std::path::PathBuf;
 
 use lab::*;
 use leviathan_core::{Pattern, NUM_LANES};
-use leviathan_dsp::{BenderParams, LanePatch, MachineKind, DEFAULT_LANE_CHANNELS, DEFAULT_LANE_PATCHES};
+use leviathan_dsp::{BenderParams, LanePatch, MachineKind, DEFAULT_LANE_CHANNELS, DEFAULT_LANE_PATCHES, MACHINE_COUNT};
 use MachineKind::*;
 
 const SNARE: f32 = 0.10;
@@ -19,6 +19,7 @@ const HAT: f32 = 0.90;
 
 /// Lane level that brings each machine's default patch to about the same RMS
 /// (from `voice_survey`), so the mix numbers below are musical balances.
+/// Droid voices use an authored demo trim until their survey is calibrated.
 fn trim(machine: MachineKind) -> f32 {
     let rms_db = match machine {
         KickDrum => -18.9,
@@ -45,6 +46,10 @@ fn trim(machine: MachineKind) -> f32 {
         Ensemble => -24.0,
         Bass => -25.0,
         Sid => -23.0,
+        // About 18 dB of demo-only headroom for the normalized Droid voices.
+        // This is an authored balance, not a claimed RMS measurement or a
+        // change to the instrument's normal lane level.
+        DroidFoldedPhase | DroidFm | DroidInharmonic | DroidPhaseFeedback => return 0.125,
     };
     10f32.powf((-29.0 - rms_db) / 20.0)
 }
@@ -126,6 +131,10 @@ fn tour(e: usize) -> (Pattern, Scene) {
         Ensemble => (0, 1),
         Bass => (0, 3),
         Sid => (0, 1),
+        DroidFoldedPhase => (0, 1), // Phase-warp knee against sine-fold depth.
+        DroidFm => (0, 1), // FM index against continuous modulator ratio.
+        DroidInharmonic => (0, 1), // Independent upper-partial frequency ratios.
+        DroidPhaseFeedback => (0, 1), // Output feedback against oscillator modulation.
     };
     let drum = matches!(machine, KickDrum | ElectroPerc | NoiseWash | AnalogDrum | FmPercussion);
     let mut p = empty();
@@ -830,7 +839,7 @@ fn tour_setup(song: &mut Song) {
 fn no_setup(_: &mut Song) {}
 
 const TRACKS: [Track; 7] = [
-    Track { file: "00-voice-tour", title: "Voice tour", bpm: 120.0, entries: 36, build: tour, setup: tour_setup },
+    Track { file: "00-voice-tour", title: "Voice tour", bpm: 120.0, entries: 2 * MACHINE_COUNT, build: tour, setup: tour_setup },
     Track { file: "01-undertow", title: "Undertow", bpm: 132.0, entries: 48, build: undertow, setup: no_setup },
     Track { file: "02-phase-garden", title: "Phase Garden", bpm: 118.0, entries: 48, build: phase_garden, setup: no_setup },
     Track { file: "03-cold-tables", title: "Cold Tables", bpm: 92.0, entries: 36, build: cold_tables, setup: no_setup },
