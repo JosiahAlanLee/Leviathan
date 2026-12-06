@@ -2606,11 +2606,17 @@ mod runtime_tests {
                     &mut [], &mut storage, None,
                 );
                 assert_eq!(out[1], 0.0);
+                // Mix 0.5 halves the dry impulse. Beats 0.125 puts the first
+                // repeat at frame 500, where tone 0 (300 Hz) has already
+                // darkened it. Feedback 0.5 sets the second repeat at 1000.
                 match n {
-                    0 | 500 => assert_eq!(out[0], 0.5),
-                    1000 => assert!((0.05..0.06).contains(&out[0]), "{out:?}"),
-                    1001 => assert!((0.04..0.05).contains(&out[0]), "{out:?}"),
-                    _ => assert_eq!(out[0], 0.0),
+                    0 => assert_eq!(out[0], 0.5),
+                    1..=499 => assert_eq!(out[0], 0.0),
+                    500 => assert!((0.104..0.106).contains(&out[0]), "{out:?}"),
+                    501 => assert!((0.082..0.084).contains(&out[0]), "{out:?}"),
+                    1000 => assert!((0.0105..0.0115).contains(&out[0]), "{out:?}"),
+                    1001 => assert!((0.0170..0.0178).contains(&out[0]), "{out:?}"),
+                    _ => assert!((0.0..0.07).contains(&out[0]), "{n}: {out:?}"),
                 }
             }
         });

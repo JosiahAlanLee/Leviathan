@@ -113,9 +113,12 @@ A delay uses a fractional all-pass tap and crossfades stationary taps over 30 ms
 when the time changes. The first tap is at unity. Feedback applies to each
 subsequent pass through the line. Tone sets a logarithmic low-pass cutoff from
 about 300 Hz to 19.2 kHz and bypasses the filter at 1. Low cut bypasses the
-high-pass at 20 Hz. Both filters act on feedback. Ping-pong averages the two
-input channels into the left side and alternates the repeats. Stereo remains
-independent with ping-pong off.
+high-pass at 20 Hz. Both filters sit after the read, so the first repeat is
+already darker than the input and repeat k has passed through them k times.
+To set how loud the repeats are against the source, follow the Delay with a
+VCA or use the return level. Ping-pong averages the two input channels into
+the left side and alternates the repeats. Stereo remains independent with
+ping-pong off.
 
 Up to four Delay nodes share the patch. Each owns its line across unrelated
 edits. Transport restart or Reset clears it, and an export tail lets it ring.

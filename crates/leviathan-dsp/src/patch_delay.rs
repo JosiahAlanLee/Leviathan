@@ -179,8 +179,9 @@ impl DelayState {
             self.tone_amount = amount(300.0 * exp2_f32(6.0 * params.tone));
             self.low_cut_amount = amount(params.low_cut_hz);
         }
-        let mut feedback = wet;
-        for (channel, sample) in feedback.iter_mut().enumerate() {
+        // The filters sit after the read, so the first repeat is already
+        // darker than the input and repeat k has passed through them k times.
+        for (channel, sample) in wet.iter_mut().enumerate() {
             let low = &mut self.low_cut_history[channel];
             *low = flush_denorm(*low + self.low_cut_amount * (*sample - *low));
             if params.low_cut_hz > 20.0 {
@@ -192,6 +193,7 @@ impl DelayState {
                 *sample = *dark;
             }
         }
+        let mut feedback = wet;
 
         let send = (send_v.unwrap_or(10.0) * 0.1).clamp(0.0, 1.0);
         let input = if params.ping_pong {
@@ -387,7 +389,7 @@ mod tests {
                 let start = (f64::from(repeat) * period) as usize;
                 let power = spectrum(&output[start..start + burst.len()]);
                 let center = centroid(&power);
-                if tone < 1.0 && repeat > 1 {
+                if tone < 1.0 {
                     assert!(
                         center < previous,
                         "repeat {repeat}: {center} Hz vs {previous} Hz"
@@ -459,18 +461,26 @@ mod tests {
             .map(|n| (0.25 * (phase(60.0, n).sin() + phase(1000.0, n).sin())) as f32)
             .collect();
         let output = render(params, 48000.0, 120.0, &input, 28800);
-        let magnitude = |start: usize, hz| {
-            let (in_phase, quadrature) = (0..4800).fold((0.0, 0.0), |(i, q), n| {
-                let x = f64::from(output[start + n]);
-                (i + x * phase(hz, n).cos(), q + x * phase(hz, n).sin())
-            });
+        let magnitude = |signal: &[f32], hz| {
+            let (in_phase, quadrature) =
+                signal[..4800].iter().enumerate().fold((0.0, 0.0), |(i, q), (n, &x)| {
+                    let x = f64::from(x);
+                    (i + x * phase(hz, n).cos(), q + x * phase(hz, n).sin())
+                });
             in_phase.hypot(quadrature)
         };
-        let low = magnitude(14400, 60.0) / magnitude(7200, 60.0);
-        let high = magnitude(14400, 1000.0) / magnitude(7200, 1000.0);
-        assert!(low < 0.2 && high > 0.7, "{low}, {high}");
-        assert!(magnitude(21600, 60.0) / magnitude(14400, 60.0) < low + 0.02);
-        std::println!("Delay low cut repeat gain: 60 Hz {low:.3}, 1 kHz {high:.3}");
+        // The filter sits after the read, so the first repeat is already cut.
+        let first_low = magnitude(&output[7200..], 60.0) / magnitude(&input, 60.0);
+        let first_high = magnitude(&output[7200..], 1000.0) / magnitude(&input, 1000.0);
+        assert!(first_low < 0.3 && first_high > 0.9, "{first_low}, {first_high}");
+        for repeat in 1..=2 {
+            let low = magnitude(&output[7200 * (repeat + 1)..], 60.0)
+                / magnitude(&output[7200 * repeat..], 60.0);
+            let high = magnitude(&output[7200 * (repeat + 1)..], 1000.0)
+                / magnitude(&output[7200 * repeat..], 1000.0);
+            assert!(low < 0.2 && high > 0.7, "repeat {repeat}: {low}, {high}");
+        }
+        std::println!("Delay low cut, first repeat against the input: 60 Hz {first_low:.3}, 1 kHz {first_high:.3}");
     }
 
     #[test]
