@@ -130,6 +130,7 @@ impl TakeBank {
             release_tails: None,
             splice_storage: None,
             patch_host: None,
+            droid_memory: None,
             current: self.current.as_deref().map(Take::sample),
             previous: self
                 .previous

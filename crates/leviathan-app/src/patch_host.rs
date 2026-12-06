@@ -116,13 +116,22 @@ impl PatchHost for PatchHostBox {
         extended: Option<&dyn ExtendedMemory>,
         morph: leviathan_core::morph_compiled::MorphInput<'_>,
     ) -> [f32; 2] {
+        self.process_frame_with_memory(cv, bpm, rate, lanes, kit, bank, extended, morph, None)
+    }
+    fn process_frame_with_memory(
+        &self, cv: &CvFrame, bpm: f64, rate: f32,
+        lanes: &mut [[f32; 2]; NUM_LANES], kit: [f32; 2], bank: &SampleBank,
+        extended: Option<&dyn ExtendedMemory>,
+        morph: leviathan_core::morph_compiled::MorphInput<'_>,
+        memory: Option<&dyn leviathan_dsp::droid_memory_bank::Host>,
+    ) -> [f32; 2] {
         let mut storage = self.storage.borrow_mut();
         let Storage {
             state,
             rows,
             loop_storage,
         } = &mut *storage;
-        state.step_frame_with_loop_and_morph(cv, bpm, rate, lanes, kit, bank, extended, rows, loop_storage, morph)
+        state.step_frame_with_memory(cv, bpm, rate, lanes, kit, bank, extended, rows, loop_storage, morph, memory)
     }
 }
 

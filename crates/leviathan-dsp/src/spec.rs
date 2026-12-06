@@ -512,6 +512,22 @@ pub const MACHINE_SPECS: [MachineSpec; MACHINE_COUNT] = [
         name: "Droid Recurrent Spectrum",
         params: droid_graph_params("Mix", 1.0, "Depth", 96.0 / 127.0),
     },
+    MachineSpec {
+        kind: MachineKind::DroidGranular,
+        id: 32,
+        slug: "droid_granular",
+        badge: "DGRN",
+        name: "Droid Granular Memory",
+        params: droid_graph_params("Read Bank", 0.0, "Reverse", 0.0),
+    },
+    MachineSpec {
+        kind: MachineKind::DroidImprint,
+        id: 33,
+        slug: "droid_imprint",
+        badge: "DIMP",
+        name: "Droid Spectral Imprint",
+        params: droid_graph_params("Read Bank", 0.0, "Release", 0.2),
+    },
 ];
 
 const fn droid_params(x_name: &'static str, y_name: &'static str) -> [ParamSpec; SOUND_PARAMS] {

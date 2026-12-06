@@ -24,6 +24,8 @@ pub struct CaptureSamples<'a> {
     pub splice_storage: Option<&'a dyn crate::splice_insert::LaneSpliceStorage>,
     /// Optional host-owned modular patchbay state (zero bytes inside SynthRack).
     pub patch_host: Option<&'a dyn crate::patchbay::PatchHost>,
+    /// Live Droid banks shared by tracker voices and Patch Studio nodes.
+    pub droid_memory: Option<&'a dyn crate::droid_memory_bank::Host>,
     pub previous: [Option<CaptureSample<'a>>; NUM_LANES],
     /// Clocked frame address for one OT2 lane, from the host or a saved take.
     pub ot2_frame: Option<(usize, u8)>,

@@ -178,12 +178,14 @@ asserting an independently verified license for every file in the Droid repo.
 | `droid_coupled.rs` | `coupling.hpp::Lattice`: three complex resonators and the coupled secondary oscillator; this does not port Droid's cross-part coupling matrix |
 | `droid_spectrum.rs` | `neural.hpp`, `neural_weights.hpp` and `recurrent.hpp`: the spectral decoder, spectrum interpolation, harmonic reader, recurrent clock and pinned factory weights |
 | `droid_graph.rs` | `program.hpp::GraphState` and the corresponding `synth.hpp` dynamic-source path: shapers, DC removal, state-variable filter, shared control/spectrum timing and per-voice envelope/order |
+| `droid_memory.rs` | `memory.hpp::AudioMemory`, `Grain` and `GranularVoice`: rolling capture, valid-history addressing, two-grain playback, windows and jitter |
+| `droid_imprint.rs` | `memory.hpp::ImprintAnalyzer` and `ImprintState`: analysis kernels, harmonic tilt, normalization, interpolation and harmonic reader |
 | `droid_math.rs` | Local mathematical polynomial evaluation for sine, exponential, power of two and hyperbolic tangent; no platform libm source is copied |
 
 The 352 spectral-decoder weights and 36 recurrent-control weights are the
 author's literal factory arrays from the pinned headers. The Rust port does
-not load external/custom models. It also does not implement Droid's rolling
-audio memory, spectral imprint, ROM/Twin compatibility or complete performance
+not load external/custom models. It also does not implement Droid's
+ROM/Twin compatibility or complete performance
 file and route-matrix format. Those sources are not silently mapped to other
 Leviathan engines.
 
@@ -201,6 +203,13 @@ phase updates and envelopes. Stage 2 adds four independent reference tools:
   graph and voice stages in `synth.hpp`. Before recording the 48 full voice
   trajectories, it verifies bit-identical public-event stereo traces between
   the unmodified and instrumented C++ builds.
+- `tools/generate_droid_memory_reference.py` calls the original rolling
+  memory and granular voice across capture, direction and generation changes.
+- `tools/generate_droid_imprint_reference.py` calls the original analysis
+  kernels and imprint state and records their continuous interpolation.
+- `tools/generate_droid_memory_graph_reference.py` observes complete source
+  7/8 voices with continuous capture in `synth.hpp`, after verifying identical
+  public-event output from unmodified and instrumented builds.
 
 These tools check the source commit/hashes before compiling and generate the
 checked-in Rust test fixtures under `crates/leviathan-dsp/tests/fixtures`.
@@ -208,10 +217,10 @@ They observe the original equations rather than transcribing an oracle.
 C++ is needed only to regenerate reference data, not to build or run Leviathan.
 
 The host gain, stored-control initialization, note allocation, bounded
-retrigger crossfade and tiny-state handling differences are documented in
+retrigger crossfade, capture routing/gain, note seeding and tiny-state handling differences are documented in
 [Droid synth ports](docs/DROID_PORTS.md), together with the measured comparison
 scope and regeneration commands. The resonator retains its original
 per-sample damping. Full Droid stereo-master parity, universal nonlinear
 waveform parity and listening comparisons are not asserted. Stage 1's
-historical validation is recorded separately from stage 2's integrated
-validation status.
+historical validation is recorded separately from the integrated stage 2
+and stage 3 validation status.

@@ -193,7 +193,7 @@ pub const PARAMETERS: &[ParameterDescriptor] = &[
     ParameterDescriptor { id: 0x901, key: "pickup_looper.beats", name: "Loop length", unit: "beats", min: 1.0, max: 16.0, default: 4.0, update: ParameterUpdate::Continuous },
     ParameterDescriptor { id: 0x902, key: "pickup_looper.gain", name: "Loop gain", unit: "x", min: 0.0, max: 2.0, default: 1.0, update: ParameterUpdate::Continuous },
     ParameterDescriptor { id: 0x9FF, key: "pickup_looper.output_gain", name: "Output gain", unit: "x", min: 0.0, max: 2.0, default: 1.0, update: ParameterUpdate::Continuous },
-    ParameterDescriptor { id: 0xA00, key: "droid_graph.source", name: "Droid source", unit: "", min: 0.0, max: 3.0, default: 0.0, update: ParameterUpdate::Continuous },
+    ParameterDescriptor { id: 0xA00, key: "droid_graph.source", name: "Droid source", unit: "", min: 0.0, max: 5.0, default: 0.0, update: ParameterUpdate::Continuous },
     ParameterDescriptor { id: 0xA01, key: "droid_graph.x", name: "Droid X", unit: "", min: 0.0, max: 1.0, default: 32.0 / 127.0, update: ParameterUpdate::Continuous },
     ParameterDescriptor { id: 0xA02, key: "droid_graph.y", name: "Droid Y", unit: "", min: 0.0, max: 1.0, default: 45.0 / 127.0, update: ParameterUpdate::Continuous },
     ParameterDescriptor { id: 0xA03, key: "droid_graph.z", name: "Droid Z", unit: "", min: 0.0, max: 1.0, default: 64.0 / 127.0, update: ParameterUpdate::Continuous },
@@ -205,6 +205,8 @@ pub const PARAMETERS: &[ParameterDescriptor] = &[
     ParameterDescriptor { id: 0xA09, key: "droid_graph.attack", name: "Droid attack", unit: "s", min: 0.001, max: 0.301, default: 0.004, update: ParameterUpdate::Continuous },
     ParameterDescriptor { id: 0xA0A, key: "droid_graph.release", name: "Droid release", unit: "s", min: 0.005, max: 2.005, default: 0.085, update: ParameterUpdate::Continuous },
     ParameterDescriptor { id: 0xA0B, key: "droid_graph.level", name: "Droid level", unit: "", min: 0.0, max: 1.0, default: 0.7, update: ParameterUpdate::Continuous },
+    ParameterDescriptor { id: 0xA0C, key: "droid_graph.memory_bank", name: "Droid read bank", unit: "", min: 0.0, max: 7.0, default: 0.0, update: ParameterUpdate::Continuous },
+    ParameterDescriptor { id: 0xA0D, key: "droid_graph.reverse", name: "Droid grain reverse", unit: "", min: 0.0, max: 1.0, default: 0.0, update: ParameterUpdate::Continuous },
     ParameterDescriptor { id: 0xAFF, key: "droid_graph.output_gain", name: "Output gain", unit: "x", min: 0.0, max: 2.0, default: 1.0, update: ParameterUpdate::Continuous },
 ];
 
@@ -658,6 +660,8 @@ pub fn patch_parameter_base(module: &PatchModule, id: u16) -> Option<f32> {
             0xA00 => return Some(params.source.index() as f32),
             0xA05 => return Some(params.shaper.index() as f32),
             0xA06 => return Some(params.filter.index() as f32),
+            0xA0C => return Some(f32::from(params.memory_bank)),
+            0xA0D => return Some(f32::from(u8::from(params.reverse))),
             _ => {},
         }
     }
@@ -804,6 +808,8 @@ pub(crate) fn patch_overlay_with_morph(base: PatchModule, node_id: u16, controls
         params.filter = crate::droid_graph::Filter::from_index(
             resolve_enum(authored.filter.index(), 0xA06),
         );
+        params.memory_bank = resolve_enum(usize::from(authored.memory_bank), 0xA0C) as u8;
+        params.reverse = resolve_enum(usize::from(authored.reverse), 0xA0D) != 0;
     }
     overlay
 }
@@ -999,7 +1005,7 @@ mod tests {
         use leviathan_core::morph::MorphEntry;
         use leviathan_core::morph_compiled::CompiledMorph;
         let base = PatchModule::DroidGraph { params: Default::default() };
-        for parameter in (0xA00..=0xA0B).chain(core::iter::once(0xAFF)) {
+        for parameter in (0xA00..=0xA0D).chain(core::iter::once(0xAFF)) {
             let descriptor = parameter_descriptor(parameter).unwrap();
             assert!(patch_supports_parameter(&base, parameter));
             let mut controls = ControlFrame::default();
@@ -1017,7 +1023,7 @@ mod tests {
             assert_eq!(patch_overlay(base, 43, &controls).module, base);
         }
         assert!(!patch_supports_parameter(&base, 0x900));
-        for parameter in [0xA00, 0xA05, 0xA06] {
+        for parameter in [0xA00, 0xA05, 0xA06, 0xA0C, 0xA0D] {
             let target = ControlTarget::Patch { node: 42, parameter };
             let mut controls = ControlFrame::default();
             controls.values[0] = ControlValue { target, base_mix: 0.0, offset: 0.6, ..Default::default() };

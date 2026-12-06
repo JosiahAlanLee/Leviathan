@@ -330,7 +330,12 @@ fn render_observed(
             format!("Modular graph not runnable: {}", crate::patch_studio_ui::describe_runtime_error(&graph, &error))))?;
         Some(host)
     };
+    // Memory contents are session-only: offline rendering rebuilds them from
+    // the saved capture routes while the selected song/pattern is replayed.
+    let droid_memory = crate::droid_memory_host::MemoryHost::new(plan.settings.sample_rate as f32);
+    droid_memory.set_settings(project.instruments.droid_memory.runtime());
     let mut samples = CaptureSamples {
+        droid_memory: Some(&droid_memory),
         splice_storage: splice_host.as_ref().map(|host| host as &dyn leviathan_dsp::splice_insert::LaneSpliceStorage),
         patch_host: patch_host.as_ref().map(|host| host as &dyn leviathan_dsp::patchbay::PatchHost),
         kit: Some(&project.instruments.kit),

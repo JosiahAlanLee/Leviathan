@@ -120,6 +120,16 @@ pub struct Rendered {
 
 /// Renders through `SongPlayer` and `SynthRack` exactly as the app's WAV export does.
 pub fn render(song: &Song, keep_stems: bool) -> Rendered {
+    render_with_droid_memory(song, keep_stems, None)
+}
+
+/// The same renderer with explicitly supplied Droid rolling memory. Existing
+/// examples retain their original empty-memory path through `render`.
+pub fn render_with_droid_memory(
+    song: &Song,
+    keep_stems: bool,
+    memory: Option<&dyn leviathan_dsp::droid_memory_bank::Host>,
+) -> Rendered {
     assert!(song.chain.len() <= MAX_CHAIN_ENTRIES, "chain has {} entries", song.chain.len());
     assert!(song.patterns.len() <= 128);
     let mut chain = PatternChain::default();
@@ -161,6 +171,7 @@ pub fn render(song: &Song, keep_stems: bool) -> Rendered {
     let mut wraps = 0;
     let samples = CaptureSamples {
         kit: song.kit.as_ref().map(|kit| kit as &dyn otis_kit::Memory),
+        droid_memory: memory,
         ..CaptureSamples::default()
     };
     let mut echo_storage = if song.echo.is_some_and(|e| e.echo_mix > 0.0) {
