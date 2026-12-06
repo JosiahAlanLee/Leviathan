@@ -45,12 +45,15 @@ impl TargetCatalog {
             });
         }
         for node in &graph.nodes[..usize::from(graph.node_count).min(MAX_PATCH_NODES)] {
+            let can_trigger = control::patch_supports_action(&node.module,
+                leviathan_core::control::ControlAction::Trigger);
             choices.push(TargetChoice {
                 target: ControlTarget::Patch { node: node.id, parameter: 0 },
-                label: format!("{} #{} · Trigger / reset", node.module.title(), node.id),
+                label: format!("{} #{} · {}", node.module.title(), node.id,
+                    if can_trigger { "Trigger / reset" } else { "Reset" }),
                 short_label: format!("#{} events", node.id), unit: "", min: 0.0, max: 0.0, base: 0.0,
                 on_trigger: false, scalar: false,
-                can_trigger: control::patch_supports_action(&node.module, leviathan_core::control::ControlAction::Trigger),
+                can_trigger,
             });
             for descriptor in control::PARAMETERS {
                 if let Some(base) = control::patch_parameter_base(&node.module, descriptor.id) {
@@ -60,7 +63,7 @@ impl TargetCatalog {
                         short_label: format!("#{} {}", node.id, descriptor.name),
                         unit: descriptor.unit, min: descriptor.min, max: descriptor.max, base,
                         on_trigger: descriptor.update == ParameterUpdate::OnTrigger,
-                        scalar: true, can_trigger: true,
+                        scalar: true, can_trigger,
                     });
                 }
             }
@@ -78,6 +81,7 @@ impl TargetCatalog {
                         .and_then(|settings| control::jungle_parameter_base(&settings, descriptor.id)),
                     MachineKind::ElectroPerc => control::perc_parameter_base(instruments.perc.lanes[lane].runtime(), descriptor.id),
                     MachineKind::Esq1Hybrid => control::esq1_parameter_base(&instruments.esq1.patch, instruments.esq1.performance, descriptor.id),
+                    MachineKind::CzPhaseDist => control::cz_lane_parameter_base(&instruments.cz.extensions[lane].runtime(), descriptor.id),
                     MachineKind::FourOpFm if !instruments.opm.legacy(lane) => {
                         if instruments.opm.opz(lane) { control::opz_parameter_base(&instruments.opm.opz_patch(lane), descriptor.id) }
                         else { control::opm_parameter_base(&instruments.opm.patch(lane), descriptor.id) }
@@ -449,6 +453,67 @@ mod tests {
     use super::*;
 
     #[test]
+    fn cz_and_chorus_catalog_uses_authored_bases_and_hides_disabled_lane_extensions() {
+        use leviathan_dsp::patchbay::PatchModule;
+        let mut voices = leviathan_dsp::default_lane_patches();
+        voices[0].machine = MachineKind::CzPhaseDist;
+        voices[1].machine = MachineKind::CzPhaseDist;
+        voices[2].machine = MachineKind::ElectroPerc;
+        let mut instruments = crate::project::InstrumentSettings::default();
+        instruments.cz.extensions[0].enabled = true;
+        instruments.cz.extensions[0].tone_b_detune_cents = -12.5;
+        instruments.cz.extensions[0].chorus.0.depth = 0.37;
+        instruments.cz.extensions[0].macro_depth = 0.29;
+        instruments.cz.extensions[2].enabled = true;
+        let mut graph = PatchGraph::default();
+        graph.node_count = 2;
+        graph.nodes[0].id = 42;
+        graph.nodes[0].module = PatchModule::Cz5000 {
+            tone_a: Default::default(), tone_b: Default::default(),
+            perf: leviathan_dsp::cz5000::Cz5000PerfRegs { tone_b_detune_cents: -7.5, ..Default::default() },
+        };
+        graph.nodes[1].id = 43;
+        graph.nodes[1].module = PatchModule::Mn3209Chorus {
+            params: leviathan_dsp::mn3209_chorus::Mn3209Params { noise_level: 0.003, ..Default::default() },
+        };
+        let catalog = TargetCatalog::new(&graph, &instruments, &voices, &CvFrame::default());
+        for parameter in [0xC02, 0xC06, 0xC07, 0xC08, 0xC30, 0xC31] {
+            let target = ControlTarget::Voice { lane: 0, parameter };
+            assert!(catalog.choice(target).is_some());
+            assert_eq!(catalog.choices.iter().filter(|choice| choice.target == target).count(), 1);
+            for lane in [1, 2] {
+                assert!(catalog.choice(ControlTarget::Voice { lane, parameter }).is_none(),
+                    "disabled CZ extensions and other machines must not expose CZ controls");
+            }
+        }
+        for (target, base) in [
+            (ControlTarget::Voice { lane: 0, parameter: 0xC02 }, -12.5),
+            (ControlTarget::Voice { lane: 0, parameter: 0xC06 }, 0.37),
+            (ControlTarget::Voice { lane: 0, parameter: 0xC31 }, 0.29),
+            (ControlTarget::Patch { node: 42, parameter: 0xC02 }, -7.5),
+            (ControlTarget::Patch { node: 43, parameter: 0xD05 }, 0.003),
+        ] {
+            assert_eq!(catalog.choice(target).unwrap().base, base);
+        }
+        for parameter in [0, 0xD00, 0xD07, 0xDFF] {
+            assert!(!catalog.choice(ControlTarget::Patch { node: 43, parameter }).unwrap().can_trigger);
+        }
+        assert!(catalog.choice(ControlTarget::Patch { node: 42, parameter: 0 }).unwrap().can_trigger);
+        for parameter in [0xC04, 0xC05, 0xC0A] {
+            assert!(catalog.choice(ControlTarget::Patch { node: 42, parameter }).unwrap().on_trigger);
+        }
+        for target in [
+            ControlTarget::Voice { lane: 0, parameter: 0xC00 },
+            ControlTarget::Voice { lane: 0, parameter: 0xCFF },
+            ControlTarget::Patch { node: 42, parameter: 0xC30 },
+            ControlTarget::Patch { node: 42, parameter: 0xD00 },
+            ControlTarget::Patch { node: 43, parameter: 0xC06 },
+        ] {
+            assert!(catalog.choice(target).is_none());
+        }
+    }
+
+    #[test]
     fn aligned_catalog_covers_current_domains_without_baking_effective_values() {
         use crate::control_lanes_ui::ControlGroup;
         let mut voices = leviathan_dsp::default_lane_patches();
@@ -460,6 +525,7 @@ mod tests {
             &voices, &CvFrame::default());
         let live = crate::morph_ui::LiveMorphSnapshot {
             lane_patches: &voices, lane_channels: crate::lane_mix::LaneMix::default().dsp_channels(),
+            cz: &instruments.cz,
             lane_inserts: &instruments.lane_inserts, mixer_eq: instruments.mixer_eq, mixer_drive: instruments.mixer_drive, master_send: 0.13,
             space_level: instruments.echo.space_level,
             bender_params: Default::default(), optical: instruments.optical_reader,

@@ -1710,6 +1710,8 @@ mod tests {
             ("chain reference", |p| { assert!(p.chain.push(1)); }),
             ("patch settings", |p| p.instruments.patch_studio.aux_gain = f32::NAN),
             ("Droid memory", |p| p.instruments.droid_memory.banks[0].retention = f32::NAN),
+            ("CZ-5000 layer", |p| p.instruments.cz.extensions[0].tone_b_mix = f32::NAN),
+            ("MN3209 chorus", |p| p.instruments.cz.extensions[0].chorus.0.depth = 1.1),
             ("ESQ-1 patch", |p| p.instruments.esq1.patch.oscs[0].wave = 32),
             ("ESQ-1 performance", |p| p.instruments.esq1.performance[1] = f32::NAN),
             ("lane insert", |p| p.instruments.lane_inserts[0].mix = 1.1),
@@ -2251,6 +2253,38 @@ mod tests {
         fs::remove_file(&path).unwrap();
         assert_eq!(project.lane_patches, patches);
         assert_eq!(project.patterns[0].lanes, pattern.lanes);
+    }
+
+    #[test]
+    fn cz5000_extensions_round_trip_and_legacy_cz_projects_stay_unlayered() {
+        use leviathan_dsp::{cz_env::{CzPreset, CzTonePatch}, mn3209_chorus::ChorusPreset};
+        let mut project = control_project();
+        project.lane_patches[0] = LanePatch::for_machine(MachineKind::CzPhaseDist);
+        project.instruments.cz.chip_lanes = 1;
+        project.instruments.cz.tones[0] = Some(CzTonePatch::preset(CzPreset::StepArpWaveSeq).into());
+        project.instruments.cz.extensions[0] = crate::cz5000_ui::StoredLane {
+            enabled: true, tone_mix: true, macro_depth: 0.625,
+            tone_b: Some(CzTonePatch::preset(CzPreset::ElectricPiano8Stage).into()),
+            tone_b_detune_cents: 8.5, tone_b_mix: 0.375,
+            chorus: crate::cz5000_ui::StoredChorus(ChorusPreset::WarmStringEnsemble.params()),
+        };
+        let expected = project.instruments.cz;
+        let bytes = encode(project).unwrap();
+        let restored = decode(&bytes).unwrap();
+        assert_eq!(restored.instruments.cz, expected);
+        assert_eq!(restored.lane_patches[0].machine, MachineKind::CzPhaseDist);
+        let mut legacy: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        legacy["instruments"]["cz"].as_object_mut().unwrap().remove("extensions");
+        let old = decode(&serde_json::to_vec(&legacy).unwrap()).unwrap();
+        assert_eq!(old.instruments.cz.chip_lanes, expected.chip_lanes);
+        assert_eq!(old.instruments.cz.tones, expected.tones);
+        assert!(old.instruments.cz.extensions.iter().all(|lane| *lane == Default::default()));
+        let mut invalid: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        invalid["instruments"]["cz"]["extensions"][0]["tone_b"]["line"][1]["env"][2]["rate"][7] = 100.into();
+        assert!(decode(&serde_json::to_vec(&invalid).unwrap()).is_err());
+        let mut invalid: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        invalid["instruments"]["cz"]["extensions"][0]["chorus"]["depth"] = 1.1.into();
+        assert!(decode(&serde_json::to_vec(&invalid).unwrap()).is_err());
     }
 
     #[test]

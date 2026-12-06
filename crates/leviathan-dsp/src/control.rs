@@ -3,7 +3,8 @@
 //!
 //! IDs are a project-format contract. Never renumber or recycle one. Saved editor
 //! settings remain the base; a ControlFrame is an ephemeral affine overlay.
-//! Registered enum controls quantize after score and morph overlays. Topology,
+//! Registered enum controls quantize after score and morph overlays; a module
+//! may restart its owned state when its performance mode changes. Wiring,
 //! sample import and buffer-rebuilding controls deliberately have no ID.
 use leviathan_core::control::{ControlAction, ControlFrame, ControlTarget, ControlValue};
 use leviathan_core::morph_compiled::{MorphInput, MorphLookup};
@@ -17,9 +18,9 @@ use crate::{aquifer_swarm::AquiferSwarmParams, dual_av_osc::DualAvOscParams,
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ParameterUpdate {
-    /// Read without resetting synthesis; a module may have an internal control rate.
+    /// Read live; a module may have an internal control rate or restart on a mode change.
     Continuous,
-    /// Attack geometry is latched by the physical voice at its next trigger.
+    /// A voice latches this setting at its next trigger.
     OnTrigger,
 }
 
@@ -228,6 +229,32 @@ pub const PARAMETERS: &[ParameterDescriptor] = &[
     ParameterDescriptor { id: 0xB09, key: "esq1.pedal", name: "ESQ pedal source", unit: "", min: 0.0, max: 1.0, default: 0.0, update: ParameterUpdate::Continuous },
     ParameterDescriptor { id: 0xB0A, key: "esq1.pressure", name: "ESQ pressure source", unit: "", min: 0.0, max: 1.0, default: 0.0, update: ParameterUpdate::Continuous },
     ParameterDescriptor { id: 0xBFF, key: "esq1.output_gain", name: "ESQ output gain", unit: "x", min: 0.0, max: 2.0, default: 1.0, update: ParameterUpdate::Continuous },
+    ParameterDescriptor { id: 0xC00, key: "cz5000.tone_a_level", name: "Tone A level", unit: "", min: 0.0, max: 1.0, default: 1.0, update: ParameterUpdate::Continuous },
+    ParameterDescriptor { id: 0xC01, key: "cz5000.tone_b_level", name: "Tone B level", unit: "", min: 0.0, max: 1.0, default: 1.0, update: ParameterUpdate::Continuous },
+    ParameterDescriptor { id: 0xC02, key: "cz5000.tone_b_detune_cents", name: "Tone B detune", unit: "cents", min: -50.0, max: 50.0, default: 0.0, update: ParameterUpdate::Continuous },
+    ParameterDescriptor { id: 0xC03, key: "cz5000.chip_pan_spread", name: "Chip pan spread", unit: "", min: 0.0, max: 1.0, default: 0.0, update: ParameterUpdate::Continuous },
+    ParameterDescriptor { id: 0xC04, key: "cz5000.vel_to_dcw", name: "Velocity to DCW", unit: "", min: 0.0, max: 1.0, default: 0.0, update: ParameterUpdate::OnTrigger },
+    ParameterDescriptor { id: 0xC05, key: "cz5000.vel_to_dca", name: "Velocity to DCA", unit: "", min: 0.0, max: 1.0, default: 0.0, update: ParameterUpdate::OnTrigger },
+    ParameterDescriptor { id: 0xC06, key: "cz5000.chorus.depth", name: "Chorus depth", unit: "", min: 0.0, max: 1.0, default: 0.0, update: ParameterUpdate::Continuous },
+    ParameterDescriptor { id: 0xC07, key: "cz5000.chorus.rate_hz", name: "Chorus rate", unit: "Hz", min: 0.08, max: 6.0, default: 0.62, update: ParameterUpdate::Continuous },
+    ParameterDescriptor { id: 0xC08, key: "cz5000.chorus.mix", name: "Chorus mix", unit: "", min: 0.0, max: 1.0, default: 0.48, update: ParameterUpdate::Continuous },
+    ParameterDescriptor { id: 0xC09, key: "cz5000.bytebus_dcw_depth", name: "ByteBus DCW depth", unit: "", min: 0.0, max: 1.0, default: 0.175, update: ParameterUpdate::Continuous },
+    ParameterDescriptor { id: 0xC0A, key: "cz5000.split_note", name: "Key split note", unit: "MIDI", min: 24.0, max: 96.0, default: 60.0, update: ParameterUpdate::OnTrigger },
+    ParameterDescriptor { id: 0xC0B, key: "cz5000.mode", name: "Play mode (restarts held gate)", unit: "", min: 0.0, max: 3.0, default: 0.0, update: ParameterUpdate::Continuous },
+    ParameterDescriptor { id: 0xC0C, key: "cz5000.chip_a_octave", name: "Chip A octave", unit: "oct", min: -2.0, max: 2.0, default: 0.0, update: ParameterUpdate::Continuous },
+    ParameterDescriptor { id: 0xC0D, key: "cz5000.chip_b_octave", name: "Chip B octave", unit: "oct", min: -2.0, max: 2.0, default: 0.0, update: ParameterUpdate::Continuous },
+    ParameterDescriptor { id: 0xC30, key: "cz5000.tone_b_mix", name: "Tone A / B mix", unit: "", min: 0.0, max: 1.0, default: 0.5, update: ParameterUpdate::Continuous },
+    ParameterDescriptor { id: 0xC31, key: "cz5000.macro_depth", name: "Tone macro depth", unit: "", min: 0.0, max: 1.0, default: 1.0, update: ParameterUpdate::Continuous },
+    ParameterDescriptor { id: 0xCFF, key: "cz5000.output_gain", name: "CZ output gain", unit: "x", min: 0.0, max: 2.0, default: 1.0, update: ParameterUpdate::Continuous },
+    ParameterDescriptor { id: 0xD00, key: "mn3209_chorus.depth", name: "Chorus depth", unit: "", min: 0.0, max: 1.0, default: 0.0, update: ParameterUpdate::Continuous },
+    ParameterDescriptor { id: 0xD01, key: "mn3209_chorus.rate_hz", name: "Chorus rate", unit: "Hz", min: 0.08, max: 6.0, default: 0.62, update: ParameterUpdate::Continuous },
+    ParameterDescriptor { id: 0xD02, key: "mn3209_chorus.mix", name: "Dry / wet mix", unit: "", min: 0.0, max: 1.0, default: 0.48, update: ParameterUpdate::Continuous },
+    ParameterDescriptor { id: 0xD03, key: "mn3209_chorus.bbd_cutoff_hz", name: "BBD filter cutoff", unit: "Hz", min: 2500.0, max: 12000.0, default: 7400.0, update: ParameterUpdate::Continuous },
+    ParameterDescriptor { id: 0xD04, key: "mn3209_chorus.drive", name: "BBD drive", unit: "", min: 0.0, max: 1.0, default: 0.18, update: ParameterUpdate::Continuous },
+    ParameterDescriptor { id: 0xD05, key: "mn3209_chorus.noise_level", name: "BBD noise level", unit: "", min: 0.0, max: 0.005, default: 0.0, update: ParameterUpdate::Continuous },
+    ParameterDescriptor { id: 0xD06, key: "mn3209_chorus.stereo_width", name: "Wet stereo width", unit: "", min: 0.0, max: 1.0, default: 1.0, update: ParameterUpdate::Continuous },
+    ParameterDescriptor { id: 0xD07, key: "mn3209_chorus.mode", name: "Chorus modulation mode", unit: "", min: 0.0, max: 2.0, default: 0.0, update: ParameterUpdate::Continuous },
+    ParameterDescriptor { id: 0xDFF, key: "mn3209_chorus.output_gain", name: "Chorus output gain", unit: "x", min: 0.0, max: 2.0, default: 1.0, update: ParameterUpdate::Continuous },
 ];
 
 /// Compact voice macro IDs (`0x001..=0x008` -> `LanePatch.params[0..8]`).
@@ -613,6 +640,8 @@ fn patch_family(module: &PatchModule) -> Option<u16> {
         PatchModule::PickupLooper { .. } => Some(0x900),
         PatchModule::DroidGraph { .. } => Some(0xA00),
         PatchModule::Esq1Voice { .. } => Some(0xB00),
+        PatchModule::Cz5000 { .. } => Some(0xC00),
+        PatchModule::Mn3209Chorus { .. } => Some(0xD00),
         _ => None,
     }
 }
@@ -688,6 +717,12 @@ pub fn patch_parameter_base(module: &PatchModule, id: u16) -> Option<f32> {
     if let PatchModule::Esq1Voice { patch, performance, .. } = module {
         return esq1_parameter_base(patch, *performance, id);
     }
+    if let PatchModule::Cz5000 { perf, .. } = module {
+        return cz5000_parameter_base(perf, id);
+    }
+    if let PatchModule::Mn3209Chorus { params } = module {
+        return mn3209_parameter_base(params, id);
+    }
     if let PatchModule::DroidGraph { params } = module {
         match id {
             0xA00 => return Some(params.source.index() as f32),
@@ -719,13 +754,14 @@ pub fn patch_supports_parameter(module: &PatchModule, id: u16) -> bool {
     patch_parameter_base(module, id).is_some()
 }
 
-/// Trigger excites AV/swarm, restarts ANS, strikes a drum, or retriggers Droid.
+/// Trigger excites AV/swarm, restarts ANS, strikes a drum, or retriggers a voice.
 /// Reset clears a node's owned DSP state. Neither operation changes its base.
 pub fn patch_supports_action(module: &PatchModule, action: ControlAction) -> bool {
     match action {
         ControlAction::None => true,
         ControlAction::Reset => true,
-        ControlAction::Trigger => patch_family(module).is_some(),
+        ControlAction::Trigger => patch_family(module).is_some()
+            && !matches!(module, PatchModule::Mn3209Chorus { .. }),
     }
 }
 
@@ -857,7 +893,146 @@ pub(crate) fn patch_overlay_with_morph(base: PatchModule, node_id: u16, controls
             set_esq1_value(patch, performance, parameter, value);
         }
     }
+    if controls.is_empty() && morph.is_none() { return overlay; }
+    let (bank, amount) = morph.map_or((None, 0.0), |(bank, amount)| (Some(bank), amount));
+    // These families resolve from the authored values once. In particular,
+    // split notes, signed octaves and enums must retain fractional score values
+    // until the morph has been applied; early rounding changes the result.
+    match (base, &mut overlay.module) {
+        (PatchModule::Cz5000 { perf: authored, .. }, PatchModule::Cz5000 { perf, .. }) => {
+            for parameter in 0xC00..=0xC0D {
+                let value = resolve_scalar(cz5000_parameter_base(&authored, parameter).unwrap(),
+                    ControlTarget::Patch { node: node_id, parameter }, controls, bank, amount);
+                set_cz5000_value(perf, parameter, value);
+            }
+        }
+        (PatchModule::Mn3209Chorus { params: authored }, PatchModule::Mn3209Chorus { params }) => {
+            for parameter in 0xD00..=0xD07 {
+                let value = resolve_scalar(mn3209_parameter_base(&authored, parameter).unwrap(),
+                    ControlTarget::Patch { node: node_id, parameter }, controls, bank, amount);
+                set_mn3209_value(params, parameter, value);
+            }
+        }
+        _ => {},
+    }
     overlay
+}
+
+fn cz5000_parameter_base(perf: &crate::cz5000::Cz5000PerfRegs, id: u16) -> Option<f32> {
+    Some(match id {
+        0xC00 => perf.tone_a_level,
+        0xC01 => perf.tone_b_level,
+        0xC02 => perf.tone_b_detune_cents,
+        0xC03 => perf.chip_pan_spread,
+        0xC04 => perf.vel_to_dcw,
+        0xC05 => perf.vel_to_dca,
+        0xC06 => perf.chorus.depth,
+        0xC07 => perf.chorus.rate_hz,
+        0xC08 => perf.chorus.mix,
+        0xC09 => perf.bytebus_dcw_depth,
+        0xC0A => f32::from(perf.split_note),
+        0xC0B => perf.mode as u8 as f32,
+        0xC0C => f32::from(perf.chip_a_octave),
+        0xC0D => f32::from(perf.chip_b_octave),
+        0xCFF => 1.0,
+        _ => return None,
+    })
+}
+
+fn set_cz5000_value(perf: &mut crate::cz5000::Cz5000PerfRegs, id: u16, value: f32) {
+    let Some(descriptor) = parameter_descriptor(id) else { return; };
+    if !value.is_finite() { return; }
+    let value = value.clamp(descriptor.min, descriptor.max);
+    // Signed casts truncate toward zero, so negative octaves need a negative
+    // half-step for symmetric nearest-integer quantization.
+    let signed = (value + if value >= 0.0 { 0.5 } else { -0.5 }) as i8;
+    match id {
+        0xC00 => perf.tone_a_level = value,
+        0xC01 => perf.tone_b_level = value,
+        0xC02 => perf.tone_b_detune_cents = value,
+        0xC03 => perf.chip_pan_spread = value,
+        0xC04 => perf.vel_to_dcw = value,
+        0xC05 => perf.vel_to_dca = value,
+        0xC06 => perf.chorus.depth = value,
+        0xC07 => perf.chorus.rate_hz = value,
+        0xC08 => perf.chorus.mix = value,
+        0xC09 => perf.bytebus_dcw_depth = value,
+        0xC0A => perf.split_note = (value + 0.5) as u8,
+        0xC0B => perf.mode = crate::cz5000::Cz5000PlayMode::ALL[(value + 0.5) as usize],
+        0xC0C => perf.chip_a_octave = signed,
+        0xC0D => perf.chip_b_octave = signed,
+        _ => {},
+    }
+}
+
+fn mn3209_parameter_base(params: &crate::mn3209_chorus::Mn3209Params, id: u16) -> Option<f32> {
+    Some(match id {
+        0xD00 => params.depth,
+        0xD01 => params.rate_hz,
+        0xD02 => params.mix,
+        0xD03 => params.bbd_cutoff_hz,
+        0xD04 => params.drive,
+        0xD05 => params.noise_level,
+        0xD06 => params.stereo_width,
+        0xD07 => params.mode as u8 as f32,
+        0xDFF => 1.0,
+        _ => return None,
+    })
+}
+
+fn set_mn3209_value(params: &mut crate::mn3209_chorus::Mn3209Params, id: u16, value: f32) {
+    let Some(descriptor) = parameter_descriptor(id) else { return; };
+    if !value.is_finite() { return; }
+    let value = value.clamp(descriptor.min, descriptor.max);
+    match id {
+        0xD00 => params.depth = value,
+        0xD01 => params.rate_hz = value,
+        0xD02 => params.mix = value,
+        0xD03 => params.bbd_cutoff_hz = value,
+        0xD04 => params.drive = value,
+        0xD05 => params.noise_level = value,
+        0xD06 => params.stereo_width = value,
+        0xD07 => params.mode = crate::mn3209_chorus::ChorusMode::ALL[(value + 0.5) as usize],
+        _ => {},
+    }
+}
+
+/// Authored tracker extension bases. Availability follows the explicit enable
+/// switch; an automation target must never activate the extension implicitly.
+pub fn cz_lane_parameter_base(config: &crate::cz_lane::Config, id: u16) -> Option<f32> {
+    if !config.enabled { return None; }
+    Some(match id {
+        0xC02 => config.tone_b_detune_cents,
+        0xC06 => config.chorus.depth,
+        0xC07 => config.chorus.rate_hz,
+        0xC08 => config.chorus.mix,
+        0xC30 => config.tone_b_mix,
+        0xC31 => config.macro_depth,
+        _ => return None,
+    })
+}
+
+/// Apply only live scalar controls, leaving enable/Tone Mix switches and the
+/// complete Tone B patch intact. No oscillator or chorus state is stored here.
+pub(crate) fn cz_lane_overlay_with_morph(mut config: crate::cz_lane::Config, lane: usize,
+    controls: &ControlFrame, morph: MorphInput<'_>) -> crate::cz_lane::Config {
+    if !config.enabled || lane >= leviathan_core::NUM_LANES
+        || (controls.is_empty() && morph.is_none()) { return config; }
+    let (bank, amount) = morph.map_or((None, 0.0), |(bank, amount)| (Some(bank), amount));
+    for parameter in [0xC02, 0xC06, 0xC07, 0xC08, 0xC30, 0xC31] {
+        let value = resolve_scalar(cz_lane_parameter_base(&config, parameter).unwrap(),
+            ControlTarget::Voice { lane: lane as u8, parameter }, controls, bank, amount);
+        match parameter {
+            0xC02 => config.tone_b_detune_cents = value,
+            0xC06 => config.chorus.depth = value,
+            0xC07 => config.chorus.rate_hz = value,
+            0xC08 => config.chorus.mix = value,
+            0xC30 => config.tone_b_mix = value,
+            0xC31 => config.macro_depth = value,
+            _ => {},
+        }
+    }
+    config
 }
 
 pub fn esq1_parameter_base(patch: &crate::esq1::Esq1Patch, performance: [f32; 3], id: u16) -> Option<f32> {
@@ -1091,6 +1266,148 @@ pub(crate) fn opz_overlay_with_morph(base: crate::ym2414::OpzChannelPatch, lane:
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cz_and_chorus_controls_are_bounded_scoped_and_match_defaults() {
+        let cz = PatchModule::Cz5000 {
+            tone_a: Default::default(), tone_b: Default::default(), perf: Default::default(),
+        };
+        let chorus = PatchModule::Mn3209Chorus { params: Default::default() };
+        for (base, first, last, gain) in [(cz, 0xC00, 0xC0D, 0xCFF), (chorus, 0xD00, 0xD07, 0xDFF)] {
+            assert!(base.valid_parameters());
+            for descriptor in PARAMETERS {
+                let supported = (first..=last).contains(&descriptor.id) || descriptor.id == gain;
+                assert_eq!(patch_supports_parameter(&base, descriptor.id), supported);
+            }
+            for parameter in (first..=last).chain(core::iter::once(gain)) {
+                let descriptor = parameter_descriptor(parameter).unwrap();
+                assert_eq!(patch_parameter_base(&base, parameter), Some(descriptor.default));
+                for bound in [descriptor.min, descriptor.max] {
+                    let mut controls = ControlFrame::default();
+                    controls.values[0] = ControlValue {
+                        target: ControlTarget::Patch { node: 42, parameter }, base_mix: 0.0,
+                        offset: if bound == descriptor.min { bound - 10.0 } else { bound + 10.0 },
+                        ..Default::default()
+                    };
+                    let overlay = patch_overlay(base, 42, &controls);
+                    let actual = if parameter == gain { overlay.gain } else {
+                        patch_parameter_base(&overlay.module, parameter).unwrap()
+                    };
+                    assert_eq!(actual, bound, "parameter {parameter:#x}");
+                    assert!(overlay.module.valid_parameters());
+                    let other_node = patch_overlay(base, 43, &controls);
+                    assert_eq!(other_node.module, base);
+                    assert_eq!(other_node.gain, 1.0);
+                    controls.values[0].target = ControlTarget::Voice { lane: 0, parameter };
+                    assert_eq!(patch_overlay(base, 42, &controls).module, base);
+                }
+            }
+        }
+        for parameter in [0xC04, 0xC05, 0xC0A] {
+            assert_eq!(parameter_descriptor(parameter).unwrap().update, ParameterUpdate::OnTrigger);
+        }
+        for parameter in [0xC02, 0xC0B, 0xC0C, 0xC0D, 0xD07] {
+            assert_eq!(parameter_descriptor(parameter).unwrap().update, ParameterUpdate::Continuous);
+        }
+    }
+
+    #[test]
+    fn cz_signed_octaves_split_and_modes_quantize_after_score_and_morph() {
+        use leviathan_core::morph::MorphEntry;
+        use leviathan_core::morph_compiled::CompiledMorph;
+        let cz = PatchModule::Cz5000 {
+            tone_a: Default::default(), tone_b: Default::default(), perf: Default::default(),
+        };
+        let chorus = PatchModule::Mn3209Chorus { params: Default::default() };
+        // At a half morph, 0.6 towards 0 becomes 0.3, not the 0.5 that
+        // would result from rounding the score first. Check both signs.
+        for (base, parameter, score, endpoint, expected) in [
+            (cz, 0xC0A, 60.6, 60.0, 60.0),
+            (cz, 0xC0B, 0.6, 0.0, 0.0),
+            (cz, 0xC0C, -0.6, 0.0, 0.0),
+            (cz, 0xC0D, 0.6, 0.0, 0.0),
+            (chorus, 0xD07, 0.6, 0.0, 0.0),
+            (cz, 0xC02, -0.6, 0.0, -0.3),
+            (chorus, 0xD05, 0.004, 0.0, 0.002),
+        ] {
+            let target = ControlTarget::Patch { node: 42, parameter };
+            let mut frame = ControlFrame::default();
+            frame.values[0] = ControlValue { target, base_mix: 0.0, offset: score, ..Default::default() };
+            let mut bank = MorphBank { active_a: 0, active_b: 1, ..Default::default() };
+            bank.snapshots[1].entries[0] = MorphEntry { target, value: endpoint, depth: 1.0 };
+            let plan = CompiledMorph::new(&bank);
+            let overlay = patch_overlay_with_morph(base, 42, &frame, Some((&plan, 0.5)));
+            let actual = patch_parameter_base(&overlay.module, parameter).unwrap();
+            assert!((actual - expected).abs() < 1.0e-6, "parameter {parameter:#x}: {actual}");
+            assert!(overlay.module.valid_parameters());
+        }
+        for (score, expected) in [(-1.6, -2.0), (-0.6, -1.0), (-0.3, 0.0), (0.6, 1.0)] {
+            let mut frame = ControlFrame::default();
+            frame.values[0] = ControlValue {
+                target: ControlTarget::Patch { node: 42, parameter: 0xC0C },
+                base_mix: 0.0, offset: score, ..Default::default()
+            };
+            assert_eq!(patch_parameter_base(&patch_overlay(cz, 42, &frame).module, 0xC0C), Some(expected));
+        }
+    }
+
+    #[test]
+    fn cz_lane_automation_preserves_explicit_enable_tone_mix_and_authored_tones() {
+        use leviathan_core::morph::MorphEntry;
+        use leviathan_core::morph_compiled::CompiledMorph;
+        let authored = crate::cz_lane::Config {
+            tone_b: Some(crate::cz_env::CzTonePatch::preset(crate::cz_env::CzPreset::ElectricPiano8Stage)),
+            ..Default::default()
+        };
+        let parameters = [0xC02, 0xC06, 0xC07, 0xC08, 0xC30, 0xC31];
+        let mut frame = ControlFrame::default();
+        let mut bank = MorphBank { active_a: 0, active_b: 1, ..Default::default() };
+        for (index, &parameter) in parameters.iter().enumerate() {
+            let target = ControlTarget::Voice { lane: 1, parameter };
+            frame.values[index] = ControlValue { target, base_mix: 0.0, offset: 1.0, ..Default::default() };
+            bank.snapshots[1].entries[index] = MorphEntry { target, value: 0.5, depth: 1.0 };
+            assert_eq!(cz_lane_parameter_base(&authored, parameter), None);
+        }
+        let plan = CompiledMorph::new(&bank);
+        assert_eq!(cz_lane_overlay_with_morph(authored, 1, &frame, Some((&plan, 0.5))), authored);
+        let enabled = crate::cz_lane::Config { enabled: true, ..authored };
+        for descriptor in PARAMETERS {
+            assert_eq!(cz_lane_parameter_base(&enabled, descriptor.id).is_some(), parameters.contains(&descriptor.id));
+        }
+        assert_eq!(cz_lane_overlay_with_morph(enabled, 0, &frame, Some((&plan, 0.5))), enabled);
+        assert_eq!(cz_lane_overlay_with_morph(enabled, 257, &frame, Some((&plan, 0.5))), enabled);
+        let overlay = cz_lane_overlay_with_morph(enabled, 1, &frame, Some((&plan, 0.5)));
+        for parameter in parameters {
+            assert_eq!(cz_lane_parameter_base(&overlay, parameter), Some(0.75));
+        }
+        assert!(overlay.enabled);
+        assert!(!overlay.tone_mix, "controls must not turn on the second oscillator implicitly");
+        assert_eq!(overlay.tone_b, authored.tone_b);
+        assert!(overlay.is_valid());
+        assert_eq!(cz_lane_overlay_with_morph(enabled, 1, &ControlFrame::default(), None), enabled);
+    }
+
+    #[test]
+    fn chorus_accepts_reset_but_cannot_be_triggered() {
+        let chorus = PatchModule::Mn3209Chorus { params: Default::default() };
+        let cz = PatchModule::Cz5000 {
+            tone_a: Default::default(), tone_b: Default::default(), perf: Default::default(),
+        };
+        assert!(!patch_supports_action(&chorus, ControlAction::Trigger));
+        assert!(patch_supports_action(&chorus, ControlAction::Reset));
+        assert!(patch_supports_action(&cz, ControlAction::Trigger));
+        assert!(patch_supports_action(&cz, ControlAction::Reset));
+        let mut controls = ControlFrame::default();
+        controls.values[0] = ControlValue {
+            target: ControlTarget::Patch { node: 42, parameter: 0 },
+            action: ControlAction::Trigger, ..Default::default()
+        };
+        assert!(!patch_overlay(chorus, 42, &controls).trigger);
+        assert!(patch_overlay(cz, 42, &controls).trigger);
+        controls.values[0].action = ControlAction::Reset;
+        assert!(patch_overlay(chorus, 42, &controls).reset);
+        assert_eq!(patch_overlay(chorus, 42, &controls).module, chorus);
+    }
 
     #[test]
     fn esq1_register_and_performance_targets_are_bounded_and_scoped() {

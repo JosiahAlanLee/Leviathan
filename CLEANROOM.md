@@ -243,3 +243,20 @@ per-sample damping. Full Droid stereo-master parity, universal nonlinear
 waveform parity and listening comparisons are not asserted. Stage 1's
 historical validation is recorded separately from the integrated stage 2
 and stage 3 validation status.
+
+## CZ-5000 bundle adaptation
+
+`cz5000.rs` and `mn3209_chorus.rs` are adapted from the user-supplied
+`leviathan-cz5000-mn3209-bundle.zip`, marked BSD-3-Clause. The integration replaces
+the bundle's simplified standalone oscillator/ADSR fallback with Leviathan's
+existing `upd933.rs` and `cz_env.rs`; it introduces no additional MAME or other
+third-party emulator implementation. Shared-chip register ownership, IRQ routing,
+headroom, tracker overlays, state lifecycle and tests are original integration work.
+
+Casio's CZ-5000 service manual (June 1985, sections 20–20.4 and MA2M parts list)
+and Panasonic's MN3209 datasheet are documentation inputs. The supplied dual-BBD
+quadrature hardware account is contradicted by the service manual's three BBDs
+and paired three-phase LFOs. The software effect is therefore described as an
+authored fractional-delay, MN3209-inspired chorus. It does not claim the original
+charge-transfer, compander, circuit or factory-preset behavior. Sources, musical
+interfaces and further limitations are recorded in [CZ-5000 adaptation](docs/CZ5000.md).

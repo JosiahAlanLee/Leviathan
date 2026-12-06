@@ -1,5 +1,9 @@
 # CZPD explicit eight-stage tones
 
+The optional [CZ-5000 extension](CZ5000.md) adds a full Tone B, coherent
+step-macro overlays and stereo chorus without replacing these programs or
+changing the default engine. Patch Studio also has a separate two-core node.
+
 The opt-in integer chip path now supports a separate explicit tone renderer.
 Each oscillator line has its own eight rate/level stages for DCO, DCW and DCA,
 with independent sustain/end positions. The controller programs the uPD933

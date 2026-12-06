@@ -41,6 +41,8 @@ pub const MAX_DELAY_SLOTS: usize = 4;
 /// Two independent eight-voice ESQ-1-inspired engines, owned by the patch host.
 /// Bypassed nodes retain their slots so admission never depends on bypass state.
 pub const MAX_ESQ1_SLOTS: usize = 2;
+pub const MAX_CZ5000_SLOTS: usize = 2;
+pub const MAX_CHORUS_SLOTS: usize = 4;
 /// Bounded editor coordinates keep saved layouts renderable on every host.
 pub const MAX_PATCH_POSITION: f32 = 1_000_000.0;
 /// Maximum frames recorded by `OtisCapture` on the host before slot commit (`8` beats at 120 BPM @ 48k = 192,000 frames).
@@ -378,6 +380,16 @@ pub enum PatchModule {
         /// Saved Wheel, Pedal and Pressure sources, each in 0..=1.
         performance: [f32; 3],
     },
+    /// Twin native uPD933 cores with independent full eight-stage tone patches.
+    Cz5000 {
+        tone_a: crate::cz_env::CzTonePatch,
+        tone_b: crate::cz_env::CzTonePatch,
+        perf: crate::cz5000::Cz5000PerfRegs,
+    },
+    /// Independent-channel BBD-inspired fractional-delay chorus.
+    Mn3209Chorus {
+        params: crate::mn3209_chorus::Mn3209Params,
+    },
     /// Synced, overdub-capable loop: records the audio on its input for a
     /// fixed number of beats, then plays and layers it. The loop buffer is
     /// caller-owned; the node keeps only the read/write heads.
@@ -405,6 +417,10 @@ impl PatchModule {
             Self::Esq1Voice { patch, performance, .. } => {
                 patch.is_valid() && performance.iter().all(|&value| unit(value))
             },
+            Self::Cz5000 { tone_a, tone_b, perf } => {
+                crate::cz5000::valid_tone(&tone_a) && crate::cz5000::valid_tone(&tone_b) && perf.is_valid()
+            },
+            Self::Mn3209Chorus { params } => params.is_valid(),
             Self::Vca { gain_db, .. } => (-60.0..=24.0).contains(&gain_db),
             Self::Mixer { levels, pans } => {
                 levels.into_iter().all(unit) && pans.into_iter().all(|pan| (-1.0..=1.0).contains(&pan))
@@ -639,6 +655,8 @@ impl PatchModule {
             Self::AquiferSwarm { .. } => "SWARM",
             Self::DroidGraph { .. } => "DROID",
             Self::Esq1Voice { .. } => "ESQ1",
+            Self::Cz5000 { .. } => "CZ5K",
+            Self::Mn3209Chorus { .. } => "BBD",
             Self::PickupLooper { .. } => "LOOP",
             Self::Delay { .. } => "DELAY",
         }
@@ -682,6 +700,8 @@ impl PatchModule {
             Self::AquiferSwarm { .. } => "3D Aquifer Pulsar Swarm + Probes",
             Self::DroidGraph { .. } => "Leviathan Droid Graph Synth",
             Self::Esq1Voice { .. } => "ESQ-1 Hybrid Synth",
+            Self::Cz5000 { .. } => "CZ-5000 Twin uPD933 + Chorus",
+            Self::Mn3209Chorus { .. } => "MN3209-inspired Stereo Chorus",
             Self::PickupLooper { .. } => "Pickup Looper",
             Self::Delay { .. } => "Delay",
         }
@@ -899,6 +919,19 @@ impl PatchModule {
                 ("Reset", SignalKind::Gate),
             ],
             Self::Delay { .. } => &[("In", SignalKind::Audio), ("Send CV", SignalKind::Cv)],
+            Self::Cz5000 { .. } => &[
+                ("Gate", SignalKind::Gate),
+                ("V/Oct", SignalKind::Cv),
+                ("DCW CV", SignalKind::Cv),
+                ("Upper V/Oct", SignalKind::Cv),
+                ("Chorus CV", SignalKind::Cv),
+                ("ByteBus", SignalKind::ByteBus),
+            ],
+            Self::Mn3209Chorus { .. } => &[
+                ("Audio In", SignalKind::Audio),
+                ("Depth CV", SignalKind::Cv),
+                ("Rate CV", SignalKind::Cv),
+            ],
             Self::Esq1Voice { .. } => &[
                 ("Ext Audio", SignalKind::Audio),
                 ("Gate", SignalKind::Gate),
@@ -1030,6 +1063,15 @@ impl PatchModule {
             Self::DroidGraph { .. } => &[
                 ("Audio", SignalKind::Audio),
                 ("Envelope", SignalKind::Cv),
+            ],
+            Self::Cz5000 { .. } => &[
+                ("Stereo", SignalKind::Audio),
+                ("Dry PD", SignalKind::Audio),
+                ("Chip B Tap", SignalKind::Audio),
+            ],
+            Self::Mn3209Chorus { .. } => &[
+                ("Stereo", SignalKind::Audio),
+                ("Wet BBD", SignalKind::Audio),
             ],
             Self::Esq1Voice { .. } => &[
                 ("Stereo", SignalKind::Audio),
@@ -1238,6 +1280,8 @@ impl PatchGraph {
             (7, MAX_SWARM_SLOTS),
             (8, MAX_PICKUP_SLOTS),
             (9, MAX_ESQ1_SLOTS),
+            (10, MAX_CZ5000_SLOTS),
+            (11, MAX_CHORUS_SLOTS),
         ] {
             let count = self.nodes[..n]
                 .iter()
@@ -1251,7 +1295,9 @@ impl PatchGraph {
                     6 => matches!(node.module, PatchModule::K2600Kb3 { .. }),
                     7 => matches!(node.module, PatchModule::AquiferSwarm { .. }),
                     8 => matches!(node.module, PatchModule::PickupLooper { .. }),
-                    _ => matches!(node.module, PatchModule::Esq1Voice { .. }),
+                    9 => matches!(node.module, PatchModule::Esq1Voice { .. }),
+                    10 => matches!(node.module, PatchModule::Cz5000 { .. }),
+                    _ => matches!(node.module, PatchModule::Mn3209Chorus { .. }),
                 })
                 .count();
             if count > limit {
