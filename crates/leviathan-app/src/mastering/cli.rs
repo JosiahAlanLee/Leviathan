@@ -48,7 +48,7 @@ struct Request<'a> {
     rate: Option<u32>,
 }
 
-fn normalized(path: &Path) -> io::Result<PathBuf> {
+pub(super) fn normalized(path: &Path) -> io::Result<PathBuf> {
     match path.canonicalize() {
         Ok(path) => Ok(path),
         Err(e) if e.kind() == io::ErrorKind::NotFound => {
