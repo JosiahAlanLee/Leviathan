@@ -42,8 +42,10 @@ Each reading also contains per-channel `rms_dbfs`, `clipped`, `dc_offset`, and `
 
 Each lane reading in the overall report and in each time window includes
 `compressor_input.peak_dbfs` and `compressor_input.rms_dbfs`. They measure
-the louder channel of the selected detector source on each sample, after
-the detector high-pass and before fader, pan and lane scaling. The compressor
+the louder channel of the detector source on each sample, after the detector
+high-pass and before fader, pan and lane scaling. In the project file,
+`sidechain_from_lane` selects another lane by its zero-based index.
+The compressor
 compares that per-sample peak to `threshold_dbfs`. The reported peak is the
 highest comparison level in the interval, and RMS summarizes the linked
 detector over the whole interval. A disabled compressor reports −180 dBFS.

@@ -512,8 +512,8 @@ impl Project {
             return Err("Invalid lane mixer settings".into());
         }
         for (lane, settings) in self.lane_mix.lane_dynamics.iter().enumerate() {
-            if !settings.0.is_valid(lane) {
-                return Err(format!("Invalid lane dynamics settings at lane_dynamics[{lane}]"));
+            if let Some(field) = settings.0.invalid_field(lane) {
+                return Err(format!("Invalid lane dynamics setting at lane_dynamics[{lane}].{field}"));
             }
         }
         if !(1..=PATTERN_BANK_CAPACITY).contains(&self.patterns.len())
@@ -1704,6 +1704,38 @@ mod tests {
             selected_pattern: 0, chain: Default::default(), samples: Default::default(),
             sample_regions: Default::default(), custom_shader: None, voice_calibration: false,
             instruments: Default::default() }
+    }
+
+    #[test]
+    fn lane_dynamics_loads_and_saves_only_zero_based_sidechain_keys() {
+        use serde_json::{json, Value};
+
+        let mut project = control_project();
+        project.lane_mix.lane_dynamics[1].0.sidechain_from_lane = Some(0);
+        let bytes = encode(project).unwrap();
+        let mut json: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(json["lane_dynamics"][1]["sidechain_from_lane"], 0);
+        assert!(json["lane_dynamics"][1].get("sidechain_lane").is_none());
+        assert_eq!(decode(&bytes).unwrap().lane_mix.lane_dynamics[1].0.sidechain_from_lane, Some(0));
+
+        for old in [json!({"sidechain_lane": 2}), json!({"sidechain_lane": null, "sidechain_from_lane": 0})] {
+            json["lane_dynamics"][1] = old;
+            let error = decode(&serde_json::to_vec(&json).unwrap()).err().unwrap();
+            assert!(error.contains("`sidechain_lane` is obsolete"), "{error}");
+            assert!(error.contains("Use zero-based `sidechain_from_lane`"), "{error}");
+        }
+
+        for (settings, field) in [
+            (json!({"sidechain_from_lane": 1}), "sidechain_from_lane"),
+            (json!({"sidechain_from_lane": NUM_LANES}), "sidechain_from_lane"),
+            (json!({"high_pass": {"slope_db_per_octave": 18}}), "high_pass.slope_db_per_octave"),
+            (json!({"compressor": {"ratio": 0.5}}), "compressor.ratio"),
+            (json!({"width": {"crossover_hz": 0}}), "width.crossover_hz"),
+        ] {
+            json["lane_dynamics"][1] = settings;
+            let error = decode(&serde_json::to_vec(&json).unwrap()).err().unwrap();
+            assert_eq!(error, format!("Invalid lane dynamics setting at lane_dynamics[1].{field}"));
+        }
     }
 
     #[test]

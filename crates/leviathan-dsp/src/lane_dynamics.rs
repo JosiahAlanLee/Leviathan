@@ -11,17 +11,24 @@ pub struct LaneDynamics {
     pub compressor: CompressorParams,
     pub width: StereoParams,
     /// Zero-based external detector lane. None uses the lane's own signal.
-    pub sidechain_lane: Option<u8>,
+    pub sidechain_from_lane: Option<u8>,
 }
 
 impl LaneDynamics {
     pub fn is_valid(self, lane: usize) -> bool {
-        self.high_pass.is_valid()
-            && self.compressor.is_valid()
-            && self.width.is_valid()
-            && self.sidechain_lane.is_none_or(|source| {
-                let source = usize::from(source);
-                source < NUM_LANES && source != lane
+        self.invalid_field(lane).is_none()
+    }
+
+    pub fn invalid_field(self, lane: usize) -> Option<&'static str> {
+        self.high_pass
+            .invalid_field()
+            .or_else(|| self.compressor.invalid_field())
+            .or_else(|| self.width.invalid_field())
+            .or_else(|| {
+                self.sidechain_from_lane
+                    .map(usize::from)
+                    .filter(|&source| source >= NUM_LANES || source == lane)
+                    .map(|_| "sidechain_from_lane")
             })
     }
 
@@ -40,7 +47,7 @@ pub(crate) struct LaneDynamicsProcessor {
 
 impl LaneDynamicsProcessor {
     pub fn configure(&mut self, settings: LaneDynamics, rate: f32) {
-        let sidechain_index = settings.sidechain_lane.map(usize::from);
+        let sidechain_index = settings.sidechain_from_lane.map(usize::from);
         if self.sidechain_index != sidechain_index {
             self.sidechain_index = sidechain_index;
             self.compressor.reset();

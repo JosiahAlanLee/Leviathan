@@ -70,8 +70,8 @@ struct HighPassDef {
     slope_db_per_octave: u8,
 }
 
-#[derive(Serialize, Deserialize)]
-#[serde(remote = "LaneDynamics", default = "LaneDynamics::default", deny_unknown_fields)]
+#[derive(Default, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
 struct LaneDynamicsDef {
     #[serde(with = "HighPassDef")]
     high_pass: HighPassParams,
@@ -79,12 +79,47 @@ struct LaneDynamicsDef {
     compressor: CompressorParams,
     #[serde(with = "WidthDef")]
     width: StereoParams,
-    sidechain_lane: Option<u8>,
+    sidechain_from_lane: Option<u8>,
+    #[serde(
+        rename = "sidechain_lane",
+        skip_serializing,
+        deserialize_with = "reject_legacy_sidechain_lane"
+    )]
+    _legacy_sidechain_lane: (),
+}
+
+fn reject_legacy_sidechain_lane<'de, D: serde::Deserializer<'de>>(_: D) -> Result<(), D::Error> {
+    Err(serde::de::Error::custom(
+        "`sidechain_lane` is obsolete. Use zero-based `sidechain_from_lane`",
+    ))
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[serde(transparent)]
-pub struct StoredLaneDynamics(#[serde(with = "LaneDynamicsDef")] pub LaneDynamics);
+#[serde(from = "LaneDynamicsDef", into = "LaneDynamicsDef")]
+pub struct StoredLaneDynamics(pub LaneDynamics);
+
+impl From<LaneDynamicsDef> for StoredLaneDynamics {
+    fn from(settings: LaneDynamicsDef) -> Self {
+        Self(LaneDynamics {
+            high_pass: settings.high_pass,
+            compressor: settings.compressor,
+            width: settings.width,
+            sidechain_from_lane: settings.sidechain_from_lane,
+        })
+    }
+}
+
+impl From<StoredLaneDynamics> for LaneDynamicsDef {
+    fn from(StoredLaneDynamics(settings): StoredLaneDynamics) -> Self {
+        Self {
+            high_pass: settings.high_pass,
+            compressor: settings.compressor,
+            width: settings.width,
+            sidechain_from_lane: settings.sidechain_from_lane,
+            _legacy_sidechain_lane: (),
+        }
+    }
+}
 
 fn dynamics_are_default(settings: &[StoredLaneDynamics; NUM_LANES]) -> bool {
     *settings == [StoredLaneDynamics::default(); NUM_LANES]

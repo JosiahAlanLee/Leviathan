@@ -792,7 +792,7 @@ mod tests {
             {
                 "high_pass": {"enabled": false, "frequency_hz": 150, "slope_db_per_octave": 24},
                 "compressor": {"enabled": false, "makeup_db": 12},
-                "sidechain_lane": 0,
+                "sidechain_from_lane": 0,
                 "width": {"enabled": false, "width_pct": 37, "bass_mono": true}
             },
             {}, {}, {}, {}, {}, {}
@@ -829,7 +829,6 @@ mod tests {
     fn clips_key_and_receive_sidechains_in_project_export() {
         let temp = StagingDirectory::new(&std::env::temp_dir().join("leviathan-clip-sidechain")).unwrap();
         let input = temp.path.join("input.leviathan.json");
-        let probe_path = temp.path.join("probes.json");
         let settings = ExportSettings { tail_seconds: 0.0, ..Default::default() };
 
         let file = File::create(temp.path.join("key.wav")).unwrap();
@@ -850,26 +849,36 @@ mod tests {
         json["instruments"]["clip_lanes"] = serde_json::json!({
             "lanes": [{"lane": 0, "clips": [{"path": "key.wav"}]}],
         });
+        let bounce = |fixture: &serde_json::Value, name| {
+            let probe_path = temp.path.join(format!("{name}.json"));
+            fs::write(&input, serde_json::to_vec(fixture).unwrap()).unwrap();
+            render_with_probes(crate::project::load(&input).unwrap(), settings, None, ProbeRequest {
+                path: probe_path.clone(),
+                window: crate::probes::ProbeWindow::Pattern,
+            }).unwrap();
+            serde_json::from_slice::<serde_json::Value>(&fs::read(probe_path).unwrap()).unwrap()
+        };
+        let dry = bounce(&json, "dry");
         json["lane_dynamics"] = serde_json::json!([
-            {"sidechain_lane": 1, "compressor": {
+            {"sidechain_from_lane": 1, "compressor": {
                 "threshold_dbfs": -60, "ratio": 4, "knee_db": 0, "attack_ms": 0.1, "sidechain_hpf_hz": 0,
             }},
-            {"sidechain_lane": 0, "compressor": {
+            {"sidechain_from_lane": 0, "compressor": {
                 "threshold_dbfs": -18, "ratio": 4, "knee_db": 0, "attack_ms": 0.1, "sidechain_hpf_hz": 0,
             }},
             {}, {}, {}, {}, {}, {}
         ]);
-        fs::write(&input, serde_json::to_vec(&json).unwrap()).unwrap();
-
-        render_with_probes(crate::project::load(&input).unwrap(), settings, None, ProbeRequest {
-            path: probe_path.clone(),
-            window: crate::probes::ProbeWindow::Pattern,
-        }).unwrap();
-        let report: serde_json::Value = serde_json::from_slice(&fs::read(probe_path).unwrap()).unwrap();
+        let report = bounce(&json, "sidechained");
+        for (lane, source) in [("lane1", "instrument"), ("lane2", "clip")] {
+            let dry_db = dry["taps"][lane]["overall"]["rms_dbfs"][0].as_f64().unwrap();
+            let wet_db = report["taps"][lane]["overall"]["rms_dbfs"][0].as_f64().unwrap();
+            let drop_db = dry_db - wet_db;
+            println!("{source} sidechain reduced {lane} RMS by {drop_db:.2} dB");
+            assert!(drop_db >= 3.0 && wet_db > -180.0, "{source} sidechain: {dry_db:.2} to {wet_db:.2} dBFS");
+        }
         let clip = &report["taps"]["lane1"]["overall"];
         let synth = &report["taps"]["lane2"]["overall"];
         assert!(clip["gain_reduction"]["max_reduction_db"].as_f64().unwrap() > 3.0);
-        assert!(clip["peak_dbfs"][0].as_f64().unwrap() < -18.0);
         assert!(synth["gain_reduction"]["max_reduction_db"].as_f64().unwrap() > 8.9);
         let measured = &synth["compressor_input"];
         assert!((measured["peak_dbfs"].as_f64().unwrap() + 6.0206).abs() < 0.001);

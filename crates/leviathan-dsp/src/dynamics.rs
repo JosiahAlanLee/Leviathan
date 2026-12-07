@@ -110,14 +110,27 @@ impl Default for CompressorParams {
 
 impl CompressorParams {
     pub fn is_valid(self) -> bool {
-        (-60.0..=0.0).contains(&self.threshold_dbfs)
-            && (1.0..=20.0).contains(&self.ratio)
-            && (0.0..=24.0).contains(&self.knee_db)
-            && (0.1..=300.0).contains(&self.attack_ms)
-            && (5.0..=2_000.0).contains(&self.release_ms)
-            && (0.0..=500.0).contains(&self.sidechain_hpf_hz)
-            && (-24.0..=24.0).contains(&self.makeup_db)
-            && (0.0..=1.0).contains(&self.mix)
+        self.invalid_field().is_none()
+    }
+
+    pub(crate) fn invalid_field(self) -> Option<&'static str> {
+        [
+            ("compressor.threshold_dbfs", self.threshold_dbfs, -60.0, 0.0),
+            ("compressor.ratio", self.ratio, 1.0, 20.0),
+            ("compressor.knee_db", self.knee_db, 0.0, 24.0),
+            ("compressor.attack_ms", self.attack_ms, 0.1, 300.0),
+            ("compressor.release_ms", self.release_ms, 5.0, 2_000.0),
+            (
+                "compressor.sidechain_hpf_hz",
+                self.sidechain_hpf_hz,
+                0.0,
+                500.0,
+            ),
+            ("compressor.makeup_db", self.makeup_db, -24.0, 24.0),
+            ("compressor.mix", self.mix, 0.0, 1.0),
+        ]
+        .into_iter()
+        .find_map(|(field, value, min, max)| (!(min..=max).contains(&value)).then_some(field))
     }
 }
 
@@ -303,7 +316,17 @@ impl Default for StereoParams {
 
 impl StereoParams {
     pub fn is_valid(self) -> bool {
-        (0.0..=200.0).contains(&self.width_pct) && (20.0..=500.0).contains(&self.crossover_hz)
+        self.invalid_field().is_none()
+    }
+
+    pub(crate) fn invalid_field(self) -> Option<&'static str> {
+        if !(0.0..=200.0).contains(&self.width_pct) {
+            Some("width.width_pct")
+        } else if !(20.0..=500.0).contains(&self.crossover_hz) {
+            Some("width.crossover_hz")
+        } else {
+            None
+        }
     }
 }
 
@@ -401,8 +424,17 @@ impl Default for HighPassParams {
 
 impl HighPassParams {
     pub fn is_valid(self) -> bool {
-        (10.0..=22_000.0).contains(&self.frequency_hz)
-            && matches!(self.slope_db_per_octave, 12 | 24)
+        self.invalid_field().is_none()
+    }
+
+    pub(crate) fn invalid_field(self) -> Option<&'static str> {
+        if !(10.0..=22_000.0).contains(&self.frequency_hz) {
+            Some("high_pass.frequency_hz")
+        } else if !matches!(self.slope_db_per_octave, 12 | 24) {
+            Some("high_pass.slope_db_per_octave")
+        } else {
+            None
+        }
     }
 }
 

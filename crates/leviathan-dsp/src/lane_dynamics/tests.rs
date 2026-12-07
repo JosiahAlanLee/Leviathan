@@ -72,7 +72,7 @@ fn keyed_compressor() -> LaneDynamics {
             sidechain_hpf_hz: 0.0,
             ..Default::default()
         },
-        sidechain_lane: Some(KICK as u8),
+        sidechain_from_lane: Some(KICK as u8),
         ..Default::default()
     }
 }
@@ -221,9 +221,9 @@ fn silent_external_detector_has_no_gain_reduction() {
 }
 
 #[test]
-fn sidechain_lane_indices_are_zero_based() {
+fn sidechain_from_lane_indices_are_zero_based() {
     let config = |source| LaneDynamics {
-        sidechain_lane: source,
+        sidechain_from_lane: source,
         ..Default::default()
     };
     assert!(config(Some(0)).is_valid(1));

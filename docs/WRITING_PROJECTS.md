@@ -55,7 +55,7 @@ around and below 120 Hz.
   "lane_dynamics": [
     {},
     {
-      "sidechain_lane": 0,
+      "sidechain_from_lane": 0,
       "high_pass": {"frequency_hz": 35, "slope_db_per_octave": 24},
       "compressor": {
         "threshold_dbfs": -18,
@@ -76,7 +76,7 @@ around and below 120 Hz.
 
 | Field | Range | Default |
 | --- | --- | --- |
-| `sidechain_lane` | Another project lane number from 0–7, or `null` for self | `null` |
+| `sidechain_from_lane` | Another project lane number from 0–7, or `null` for self | `null` |
 | `high_pass.frequency_hz` | 10–22,000 Hz, capped below Nyquist at the render rate | 30 |
 | `high_pass.slope_db_per_octave` | 12 or 24 dB/octave | 12 |
 | `compressor.threshold_dbfs` | −60 to 0 dBFS | −12 |
