@@ -397,7 +397,7 @@ impl ClipWav {
                     left
                 };
                 frames.push([left, right].map(|sample| {
-                    if sample.is_finite() { sample.clamp(-1.0, 1.0) } else { 0.0 }
+                    if sample.is_finite() { sample } else { 0.0 }
                 }));
             }
         }

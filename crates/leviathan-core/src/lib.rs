@@ -392,6 +392,13 @@ pub struct CvFrame {
     pub note_on_mask: u8,
     /// Untransposed MIDI numbers for the lanes in `note_on_mask`.
     pub note_on_midi: [u8; NUM_LANES],
+    pub note_on_rows: [u8; NUM_LANES],
+    /// AIR onsets for lanes that requested score note events.
+    pub note_off_mask: u8,
+    pub score_pattern: usize,
+    /// Musical start of this occurrence of the pattern.
+    pub score_pattern_start: f64,
+    pub chain_mute_mask: u8,
     pub velocity_v: [f32; NUM_LANES],
     pub locks: [SoundLock; NUM_LANES],
     pub mixer_locks: [MixerLock; NUM_LANES],
@@ -629,6 +636,8 @@ impl TrackerEvaluator {
         let mut retrigger_mask: u8 = 0;
         let mut note_on_mask = 0;
         let mut note_on_midi = [0; NUM_LANES];
+        let mut note_on_rows = [0; NUM_LANES];
+        let mut note_off_mask = 0;
         let mut control_notes = [None; NUM_LANES];
         let mut control_pulses = [None; NUM_LANES];
 
@@ -710,11 +719,16 @@ impl TrackerEvaluator {
                 self.held_mixer_locks[lane] = cell.mix;
                 // The tracker word places lane i on ByteBus bit i.
                 hit_mask |= 1 << lane;
-                if self.note_event_lanes & (1 << lane) != 0 && !cell.air {
+                if self.note_event_lanes & (1 << lane) != 0 {
                     let key = Some((bar_count, note_row, pulse));
                     if self.last_note_on[lane] != key {
-                        note_on_mask |= 1 << lane;
-                        note_on_midi[lane] = cell.midi;
+                        if cell.air {
+                            note_off_mask |= 1 << lane;
+                        } else {
+                            note_on_mask |= 1 << lane;
+                            note_on_midi[lane] = cell.midi;
+                            note_on_rows[lane] = note_row as u8;
+                        }
                         self.last_note_on[lane] = key;
                     }
                 }
@@ -754,6 +768,11 @@ impl TrackerEvaluator {
             retrigger_mask,
             note_on_mask,
             note_on_midi,
+            note_on_rows,
+            note_off_mask,
+            score_pattern: self.active_pattern,
+            score_pattern_start: pattern_start_beat + cycle as f64 * timing.duration_beats(),
+            chain_mute_mask: overrides.mute_mask,
             velocity_v: self.held_vel_v,
             locks: self.held_locks,
             mixer_locks: self.held_mixer_locks,

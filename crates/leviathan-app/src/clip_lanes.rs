@@ -12,7 +12,7 @@ use crate::wav::ClipWav;
 const DEFAULT_MEMORY_BUDGET: u64 = 4 * 1024 * 1024 * 1024;
 const CLIP_COUNT: usize = 128;
 const POLYPHONY: usize = 4;
-const DECLICK_MS: f64 = 5.0;
+pub const DECLICK_MS: f64 = 5.0;
 const BEATS_PER_BAR: f64 = 4.0;
 const MAX_FADE_MS: f32 = 60_000.0;
 
@@ -291,64 +291,92 @@ fn lock_param(lock: &SoundLock, slot: usize, default: f32) -> f32 {
     leviathan_dsp::lock_param(lock, slot, default)
 }
 
-const TAPS: usize = 48;
-const PHASES: usize = 512;
+const BASE_TAPS: usize = 96;
+const MAX_TAPS: usize = 2048;
+const PHASES: usize = 128;
 
 struct Kernel {
     ratio: f64,
-    phases: Vec<[f32; TAPS]>,
+    taps: usize,
+    phases: Vec<f32>,
 }
 
 impl Kernel {
     fn new(source: u32, output: u32) -> Self {
         let ratio = f64::from(source) / f64::from(output);
-        let cutoff = if ratio > 1.0 { 0.94 / ratio } else { 1.0 };
-        let phases = (0..=PHASES)
-            .map(|phase| {
-                let frac = phase as f64 / PHASES as f64;
-                let mut weights = std::array::from_fn(|tap| {
-                    let x = tap as f64 - (TAPS / 2 - 1) as f64 - frac;
-                    let w = std::f64::consts::PI * x / (TAPS / 2) as f64;
-                    let window = 0.42 + 0.5 * w.cos() + 0.08 * (2.0 * w).cos();
-                    let radians = std::f64::consts::PI * x * cutoff;
-                    let sinc = if radians == 0.0 {
-                        1.0
-                    } else {
-                        radians.sin() / radians
-                    };
-                    (window * sinc) as f32
-                });
-                let sum: f32 = weights.iter().sum();
-                for weight in &mut weights {
-                    *weight /= sum;
-                }
-                weights
-            })
-            .collect();
-        Self { ratio, phases }
+        if source == output {
+            return Self {
+                ratio,
+                taps: 0,
+                phases: Vec::new(),
+            };
+        }
+        // Scale to the lower rate so downsampling keeps a narrow transition
+        // band. The limit covers even 768 kHz at all native WAV export rates.
+        let taps = (BASE_TAPS as f64 * ratio.max(1.0)).ceil() as usize;
+        let taps = taps.next_multiple_of(2).min(MAX_TAPS);
+        let cutoff = 0.96 / ratio.max(1.0);
+        let mut phases = Vec::with_capacity((PHASES + 1) * taps);
+        for phase in 0..=PHASES {
+            let frac = phase as f64 / PHASES as f64;
+            let start = phases.len();
+            for tap in 0..taps {
+                let x = tap as f64 - (taps / 2 - 1) as f64 - frac;
+                let w = std::f64::consts::PI * x / (taps / 2) as f64;
+                let window = 0.42 + 0.5 * w.cos() + 0.08 * (2.0 * w).cos();
+                let radians = std::f64::consts::PI * x * cutoff;
+                let sinc = if radians == 0.0 {
+                    1.0
+                } else {
+                    radians.sin() / radians
+                };
+                phases.push((window * sinc) as f32);
+            }
+            let weights = &mut phases[start..];
+            let sum: f32 = weights.iter().sum();
+            for weight in weights {
+                *weight /= sum;
+            }
+        }
+        Self {
+            ratio,
+            taps,
+            phases,
+        }
     }
 
-    fn sample(&self, frames: &[[f32; 2]], position: f64) -> [f32; 2] {
-        let index = position as usize;
-        let frac = position - index as f64;
-        if self.ratio == 1.0 && frac == 0.0 {
-            return frames[index.min(frames.len() - 1)];
+    fn sample(&self, frames: &[[f32; 2]], output_frame: u64, wrap: bool) -> [f32; 2] {
+        if self.taps == 0 {
+            return frames[(output_frame as usize).min(frames.len() - 1)];
         }
-        let phase = (frac * PHASES as f64).round() as usize;
-        let first = index as isize - (TAPS / 2 - 1) as isize;
-        let weights = &self.phases[phase];
+        let position = output_frame as f64 * self.ratio;
+        let index = position as usize;
+        let phase = (position - index as f64) * PHASES as f64;
+        let phase_index = (phase as usize).min(PHASES - 1);
+        let blend = (phase - phase_index as f64) as f32;
+        let pair = &self.phases[phase_index * self.taps..][..2 * self.taps];
+        let (a, b) = pair.split_at(self.taps);
+        let first = index as isize - (self.taps / 2 - 1) as isize;
         let mut sum = [0.0; 2];
-        if first >= 0 && first as usize + TAPS <= frames.len() {
-            for (frame, weight) in frames[first as usize..][..TAPS].iter().zip(weights) {
-                sum[0] += frame[0] * weight;
-                sum[1] += frame[1] * weight;
+        let mut accumulate = |frame: [f32; 2], a: f32, b: f32| {
+            let weight = a + (b - a) * blend;
+            sum[0] += frame[0] * weight;
+            sum[1] += frame[1] * weight;
+        };
+        if first >= 0 && first as usize + self.taps <= frames.len() {
+            for ((&frame, &a), &b) in frames[first as usize..].iter().zip(a).zip(b) {
+                accumulate(frame, a, b);
             }
         } else {
-            let last = frames.len() as isize - 1;
-            for (tap, weight) in weights.iter().enumerate() {
-                let frame = frames[(first + tap as isize).clamp(0, last) as usize];
-                sum[0] += frame[0] * weight;
-                sum[1] += frame[1] * weight;
+            let length = frames.len() as isize;
+            for (tap, (&a, &b)) in a.iter().zip(b).enumerate() {
+                let position = first + tap as isize;
+                let index = if wrap {
+                    position.rem_euclid(length)
+                } else {
+                    position.clamp(0, length - 1)
+                };
+                accumulate(frames[index as usize], a, b);
             }
         }
         sum
@@ -431,18 +459,158 @@ impl Decay {
     }
 }
 
+#[derive(Clone, Copy)]
+struct NoteOrigin {
+    pattern: usize,
+    row: u8,
+    start: f64,
+}
+
+impl NoteOrigin {
+    fn from_score(cv: &CvFrame, lane: usize) -> Self {
+        Self {
+            pattern: cv.score_pattern,
+            row: cv.note_on_rows[lane],
+            start: cv.score_pattern_start,
+        }
+    }
+
+    fn is_later_play_of(self, previous: Self) -> bool {
+        self.pattern == previous.pattern && self.row == previous.row && self.start != previous.start
+    }
+}
+
+struct LoopShape {
+    bpm: f64,
+    frames: u64,
+    source_end: usize,
+    audio_frames: u64,
+    gap: bool,
+    head: [f32; 2],
+    tail: [f32; 2],
+}
+
+impl LoopShape {
+    fn new(bpm: f64, beats: f64, rate: f64, source: &[[f32; 2]], kernel: &Kernel) -> Self {
+        let duration = beats * 60.0 * rate / bpm;
+        let frames = (duration as u64).max(1);
+        let source_duration = duration * kernel.ratio;
+        let source_end = (source_duration.round() as usize).clamp(1, source.len());
+        let gap = source_duration - source.len() as f64 > 0.5 + 1e-7;
+        let audio_frames = if gap {
+            ((source_end as f64 / kernel.ratio).round() as u64).min(frames)
+        } else {
+            frames
+        };
+        let source = &source[..source_end];
+        let head = if audio_frames > 0 {
+            kernel.sample(source, 0, !gap)
+        } else {
+            [0.0; 2]
+        };
+        let tail = if gap {
+            [0.0; 2]
+        } else {
+            kernel.sample(source, frames - 1, true)
+        };
+        Self {
+            bpm,
+            frames,
+            source_end,
+            audio_frames,
+            gap,
+            head,
+            tail,
+        }
+    }
+
+    fn sample(&self, frame: u64, source: &[[f32; 2]], kernel: &Kernel, declick: u32) -> [f32; 2] {
+        if frame >= self.frames {
+            // The musical boundary can land on either of two adjacent samples.
+            // Hold the last frame for the extra sample in a longer pass. A
+            // tempo change can extend this further, in which case fade it out.
+            let gain = 1.0 - fade_gain(frame - self.frames, declick);
+            return self.tail.map(|sample| sample * gain);
+        }
+        if frame >= self.audio_frames {
+            return [0.0; 2];
+        }
+        let sample = kernel.sample(&source[..self.source_end], frame, !self.gap);
+        if self.gap {
+            let gain = fade_gain(self.audio_frames - frame - 1, declick);
+            sample.map(|sample| sample * gain)
+        } else {
+            sample
+        }
+    }
+}
+
+struct LoopPlayback {
+    beats: f64,
+    origin: f64,
+    pass: u64,
+    frame: u64,
+    shape: LoopShape,
+    anchor: [f32; 2],
+    last: [f32; 2],
+}
+
+impl LoopPlayback {
+    fn step(
+        &mut self,
+        clock: Option<(f64, f64)>,
+        rate: f64,
+        source: &[[f32; 2]],
+        kernel: &Kernel,
+        declick: u32,
+    ) -> [f32; 2] {
+        if let Some((beat, bpm)) = clock {
+            let pass = ((beat - self.origin) / self.beats) as u64;
+            if pass > self.pass {
+                // Recompute from the song position on each wrap. Fractional
+                // sample periods alternate pass lengths without drifting or
+                // shifting the samples fed to the interpolation kernel.
+                let interrupted =
+                    self.frame < self.shape.frames || self.frame > self.shape.frames + 1;
+                let tempo_changed = bpm != self.shape.bpm;
+                if tempo_changed {
+                    self.shape = LoopShape::new(bpm, self.beats, rate, source, kernel);
+                }
+                self.anchor = if interrupted || tempo_changed {
+                    self.last
+                } else {
+                    self.shape.tail
+                };
+                self.pass = pass;
+                self.frame = 0;
+            }
+        }
+        let sample = if self.frame == 0 {
+            self.anchor
+        } else {
+            let raw = self.shape.sample(self.frame, source, kernel, declick);
+            let seam = 1.0 - fade_gain(self.frame, declick);
+            std::array::from_fn(|ch| raw[ch] + (self.anchor[ch] - self.shape.head[ch]) * seam)
+        };
+        self.frame += 1;
+        self.last = sample;
+        sample
+    }
+}
+
+enum Playback {
+    OneShot { offset: u64, length: u64 },
+    Loop(LoopPlayback),
+}
+
 struct Voice {
     index: u8,
     asset: usize,
-    offset: f64,
-    period: Option<f64>,
-    source_end: usize,
-    playable: f64,
+    origin: NoteOrigin,
+    epoch: u64,
+    playback: Playback,
     elapsed: u64,
-    last_phase: f64,
-    last_raw: [f32; 2],
     last_output: [f32; 2],
-    seam: Decay,
     gain: f32,
     fade_in: u32,
     fade_out: u32,
@@ -472,39 +640,42 @@ impl Voice {
     ) -> Option<Self> {
         let lock = &cv.locks[lane];
         let frames_per_beat = 60.0 * bank.rate / cv.bpm;
-        let offset = (f64::from(lock_param(lock, 0, 0.0).max(0.0)) * frames_per_beat).round();
-        let period = clip
-            .loop_bars
-            .map(|bars| f64::from(bars.get()) * BEATS_PER_BAR * frames_per_beat);
-        let frame_count = bank.library.assets[clip.asset].frames.len();
-        let ratio = bank.kernels[clip.asset].ratio;
-        let source_end = period.map_or(frame_count, |length| {
-            ((length * ratio).round() as usize).clamp(1, frame_count)
-        });
-        let playable = source_end as f64 / ratio;
-        let offset = if let Some(period) = period {
-            offset.rem_euclid(period)
+        let offset_beats = f64::from(lock_param(lock, 0, 0.0).max(0.0));
+        let source = &bank.library.assets[clip.asset].frames;
+        let kernel = &bank.kernels[clip.asset];
+        let playback = if let Some(bars) = clip.loop_bars {
+            let beats = f64::from(bars.get()) * BEATS_PER_BAR;
+            let offset = offset_beats.rem_euclid(beats);
+            let shape = LoopShape::new(cv.bpm, beats, bank.rate, source, kernel);
+            let frame = ((offset * frames_per_beat).round() as u64).min(shape.frames - 1);
+            Playback::Loop(LoopPlayback {
+                beats,
+                origin: cv.beat - offset,
+                pass: 0,
+                frame,
+                anchor: shape.tail,
+                shape,
+                last: [0.0; 2],
+            })
         } else {
-            if offset >= playable.round() {
+            let offset = (offset_beats * frames_per_beat).round() as u64;
+            let length = (source.len() as f64 / kernel.ratio).round() as u64;
+            if offset >= length {
                 return None;
             }
-            offset
+            Playback::OneShot { offset, length }
         };
         Some(Self {
             index,
             asset: clip.asset,
-            offset,
-            period,
-            source_end,
-            playable,
+            origin: NoteOrigin::from_score(cv, lane),
+            epoch: cv.transport_epoch,
+            playback,
             elapsed: 0,
-            last_phase: offset,
-            last_raw: [0.0; 2],
             last_output: [0.0; 2],
-            seam: Decay::SILENT,
             gain: lock_param(lock, 1, 1.0).clamp(0.0, 4.0),
             fade_in: ms_frames(
-                f64::from(lock_param(lock, 2, 0.0).clamp(0.0, MAX_FADE_MS)),
+                f64::from(lock_param(lock, 2, DECLICK_MS as f32).clamp(0.0, MAX_FADE_MS)),
                 bank.rate,
             )
             .max(ramp),
@@ -514,6 +685,16 @@ impl Voice {
             ),
             release: None,
         })
+    }
+
+    fn continues_on_repeat(&self, cv: &CvFrame, lane: usize) -> bool {
+        self.epoch == cv.transport_epoch
+            && self.release.is_none()
+            && NoteOrigin::from_score(cv, lane).is_later_play_of(self.origin)
+            && match self.playback {
+                Playback::OneShot { offset, length } => offset + self.elapsed < length,
+                Playback::Loop(_) => true,
+            }
     }
 
     fn release(&mut self, frames: u32) {
@@ -531,42 +712,22 @@ impl Voice {
         }
     }
 
-    fn step(&mut self, bank: &Prepared, declick: u32) -> Option<[f32; 2]> {
-        let position = self.offset + self.elapsed as f64;
+    fn step(&mut self, bank: &Prepared, cv: &CvFrame, declick: u32) -> Option<[f32; 2]> {
         let kernel = &bank.kernels[self.asset];
-        let frames = &bank.library.assets[self.asset].frames[..self.source_end];
+        let source = &bank.library.assets[self.asset].frames;
         let mut gain = self.gain * fade_gain(self.elapsed, self.fade_in);
-        let mut raw = if let Some(period) = self.period {
-            let phase = position.rem_euclid(period);
-            // A short file keeps its pitch and leaves a gap in the musical loop.
-            let has_gap = period - self.playable > 0.5 / kernel.ratio + 1e-7;
-            let sample = if has_gap && phase >= self.playable {
-                [0.0; 2]
-            } else {
-                let sample = kernel.sample(frames, phase * kernel.ratio);
-                if has_gap {
-                    let gain = fade_gain((self.playable - phase) as u64, declick);
-                    sample.map(|value| value * gain)
-                } else {
-                    sample
-                }
-            };
-            if phase < self.last_phase && self.elapsed > 0 {
-                self.seam = Decay {
-                    sample: std::array::from_fn(|ch| self.last_raw[ch] - sample[ch]),
-                    remaining: declick,
-                };
+        let mut raw = match &mut self.playback {
+            Playback::Loop(playback) => {
+                let clock = (cv.run_v > 2.5 && self.epoch == cv.transport_epoch)
+                    .then_some((cv.beat, cv.bpm));
+                playback.step(clock, bank.rate, source, kernel, declick)
             }
-            self.last_phase = phase;
-            let correction = self.seam.step(declick);
-            std::array::from_fn(|ch| sample[ch] + correction[ch])
-        } else {
-            let remaining = self.playable.round() as i64 - position as i64;
-            if remaining <= 0 {
-                return None;
+            Playback::OneShot { offset, length } => {
+                let position = *offset + self.elapsed;
+                let remaining = length.checked_sub(position + 1)?;
+                gain *= fade_gain(remaining, self.fade_out);
+                kernel.sample(source, position, false)
             }
-            gain *= fade_gain(remaining as u64 - 1, self.fade_out);
-            kernel.sample(frames, position * kernel.ratio)
         };
         if let Some(release) = &mut self.release {
             if release.remaining == 0 {
@@ -576,7 +737,6 @@ impl Voice {
             release.remaining -= 1;
         }
         self.elapsed += 1;
-        self.last_raw = raw;
         for sample in &mut raw {
             *sample *= gain;
         }
@@ -616,13 +776,13 @@ impl Slot {
         }
     }
 
-    fn step(&mut self, bank: &Prepared, declick: u32, mix: &mut [f32; 2]) {
+    fn step(&mut self, bank: &Prepared, cv: &CvFrame, declick: u32, mix: &mut [f32; 2]) {
         let residual = self.residual.step(declick);
         mix[0] += residual[0];
         mix[1] += residual[1];
         for voice in [&mut self.voice, &mut self.tail] {
             if let Some(active) = voice {
-                if let Some([left, right]) = active.step(bank, declick) {
+                if let Some([left, right]) = active.step(bank, cv, declick) {
                     mix[0] += left;
                     mix[1] += right;
                 } else {
@@ -654,11 +814,14 @@ impl Player {
                 continue;
             }
             let slots = &mut self.lanes[lane];
+            let stop_lane = (cv.chain_mute_mask | cv.note_off_mask) & (1 << lane) != 0;
             for slot in slots.iter_mut() {
-                if let Some(voice) = &mut slot.voice {
-                    if discontinuity {
+                if discontinuity || stop_lane {
+                    for voice in [&mut slot.voice, &mut slot.tail].into_iter().flatten() {
                         voice.release(declick);
-                    } else if stopped && (!export_tail || voice.period.is_some()) {
+                    }
+                } else if let Some(voice) = &mut slot.voice {
+                    if stopped && (!export_tail || matches!(voice.playback, Playback::Loop(_))) {
                         voice.release(voice.fade_out.max(declick));
                     }
                 }
@@ -678,7 +841,12 @@ impl Player {
                                 .clamp(0.0, MAX_FADE_MS);
                             voice.release(ms_frames(f64::from(ms), bank.rate).max(declick));
                         }
-                    } else {
+                    } else if !same.is_some_and(|slot| {
+                        slots[slot]
+                            .voice
+                            .as_ref()
+                            .is_some_and(|voice| voice.continues_on_repeat(cv, lane))
+                    }) {
                         let slot = same
                             .or_else(|| slots.iter().position(|slot| slot.voice.is_none()))
                             .unwrap_or_else(|| {
@@ -707,7 +875,7 @@ impl Player {
                 }
             }
             for slot in slots {
-                slot.step(bank, declick, &mut frame.stereo[lane]);
+                slot.step(bank, cv, declick, &mut frame.stereo[lane]);
             }
         }
         frame

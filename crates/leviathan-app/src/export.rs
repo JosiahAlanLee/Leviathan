@@ -176,11 +176,16 @@ impl RenderPlan {
         if frames > max_frames {
             return Err(invalid("Export exceeds RIFF/WAV size"));
         }
-        let end_fade_frames = if settings.end_fade_seconds == 0.0 {
-            0
+        let end_fade = if project.instruments.clip_lanes.is_some() {
+            settings.end_fade_seconds.max(clip_lanes::DECLICK_MS * 0.001)
         } else {
+            settings.end_fade_seconds
+        };
+        let end_fade_frames = if end_fade > 0.0 {
             // Even a positive sub-sample request silences the final sample.
-            (settings.end_fade_seconds * rate).round().max(1.0).min(f64::from(frames)) as u32
+            (end_fade * rate).round().max(1.0).min(f64::from(frames)) as u32
+        } else {
+            0
         };
         Ok(Self {
             settings,
@@ -573,6 +578,11 @@ fn write_outputs_observed(
     if plan.settings.stems {
         let lanes: Vec<_> = project.lane_patches.iter().enumerate()
             .map(|(lane, patch)| project_stem_filename(project, lane, patch)).collect();
+        let export_fade_seconds = if project.instruments.clip_lanes.is_some() {
+            f64::from(plan.end_fade_frames) / f64::from(plan.settings.sample_rate)
+        } else {
+            plan.settings.end_fade_seconds
+        };
         let manifest = serde_json::json!({
             "schema_version": 1, "master": "master.wav", "lanes": lanes,
             "fx_return": "fx_return.wav", "aux_return": "aux_return.wav",
@@ -585,7 +595,7 @@ fn write_outputs_observed(
                 "master_eq_enabled": project.instruments.mixer_eq.master.enabled,
                 "master_drive_enabled": project.instruments.mixer_drive.master.mix > 0.0,
                 "dc_blocker": true, "stereo_limiter": true,
-                "export_fade_seconds": plan.settings.end_fade_seconds,
+                "export_fade_seconds": export_fade_seconds,
             },
             "summing": [
                 "Lane files are post-fader and include each lane's independently rendered delay contribution, including the master send.",

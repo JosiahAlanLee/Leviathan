@@ -111,6 +111,21 @@ with a 10 ms fade-in and 100 ms fade-out.
 {"machine":-1,"mask":15,"values":[8,0.8,10,100,0,0,0,0]}
 ```
 
+Clips keep playing across blank rows, pattern repeats, and chain steps.
+Returning to the same pattern row leaves its still-playing clip running.
+Place a note for the same clip on a different row or pattern to retrigger
+it with a 5 ms crossfade. Different clips can overlap. Loops follow the song's
+bar timing. The default fade-in and fade-out are each 5 ms.
+
+An active AIR row sends note-off to every clip on that lane. A chain entry's
+`mute_mask` fades out current clips and blocks new triggers on those lanes.
+Set a clip note's gain lock to 0 to stop only that clip. Use a fresh trigger
+after a stop or mute to play the clip again.
+
+WAV export keeps the requested duration. Loops fade out at the start of the
+export tail and one-shots play into it. A clip project fades to silence over
+the last 5 ms of the export, or the longer time set by the end-fade option.
+
 Clip lanes support native WAV export, stems, and probes. Set
 `instruments.clip_lanes.memory_budget_bytes` to override the 4 GiB decoded
 audio limit. The [clip lane guide](CLIP_LANES.md) covers overlap, retriggers,
