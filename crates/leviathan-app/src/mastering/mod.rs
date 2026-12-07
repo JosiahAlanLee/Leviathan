@@ -8,16 +8,17 @@ mod stages;
 #[cfg(all(test, not(target_os = "android")))]
 mod tests;
 
-use crate::probes::AtomicOutput;
+use crate::probes::{AtomicOutput, GainReduction, GainStats};
 use crate::wav::{encoded_frame, StereoWav, WavEncoding};
 #[cfg(not(target_os = "android"))]
 pub(crate) use cli::run_cli;
 use leviathan_dsp::audio_analysis::StereoProbe;
+use leviathan_dsp::dynamics::{Compressor, Stereo};
 use leviathan_dsp::eq::EqProcessor;
 use nonlinear::{Nonlinear, ShaperStats};
 use serde::Serialize;
 pub(crate) use spec::Spec;
-use stages::{Compressor, GainStats, Limiter, Stereo, PEAK_MARGIN_DB};
+use stages::{Limiter, PEAK_MARGIN_DB};
 use std::io::{self, BufReader, Read, Write};
 use std::path::Path;
 
@@ -174,17 +175,20 @@ fn prepare_frames(
     };
     let eq_settings = spec.eq.settings();
     let mut eq = [EqProcessor::default(), EqProcessor::default()];
-    let mut compressor = Compressor::new(spec.compressor, rate);
+    let mut compressor = Compressor::new(spec.compressor, rate as f32);
+    let mut compressor_reduction = GainReduction::default();
     let mut front = || {
         let mut frame = input()?.map(|x| x * trim);
         for (processor, settings) in eq.iter_mut().zip(eq_settings) {
             frame = processor.process(frame, settings, rate as f32);
         }
-        finite(compressor.process(frame))
+        let frame = compressor.process(frame);
+        compressor_reduction.record(compressor.reduction_db());
+        finite(frame)
     };
     let mut saturation = Nonlinear::new(spec.saturation, spec::Clipper::default(), rate);
     let mut clipper = Nonlinear::new(spec::Saturation::default(), spec.clipper, rate);
-    let mut stereo = Stereo::new(spec.stereo, rate);
+    let mut stereo = Stereo::new(spec.stereo, rate as f32);
     let mut write = |frame| output(finite(stereo.process(frame))?);
     let mut compensation_db = 0.0;
     if saturation.delay() > 0 {
@@ -219,7 +223,7 @@ fn prepare_frames(
     let (saturation, _) = saturation.stats(frames);
     let (_, clipper) = clipper.stats(frames);
     Ok(StageStats {
-        compressor: compressor.reduction.stats(frames),
+        compressor: compressor_reduction.stats(frames),
         saturation: SaturationStats {
             activity: saturation,
             compensation_db,

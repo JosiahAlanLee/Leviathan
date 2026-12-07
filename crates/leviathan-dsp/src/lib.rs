@@ -38,6 +38,8 @@ pub mod jungle_sampler;
 pub mod esp;
 pub mod echo;
 pub mod drive;
+pub mod dynamics;
+pub mod lane_dynamics;
 mod fs77;
 pub mod lane_fx;
 mod master;
@@ -1508,6 +1510,7 @@ pub struct ReleaseTails {
 #[derive(Clone, Copy, Default)]
 pub struct MixTaps {
     pub lanes: [[f32; 2]; NUM_LANES],
+    pub lane_gain_reduction_db: [f32; NUM_LANES],
     pub fx_return: [f32; 2],
     pub aux_return: [f32; 2],
     pub master: [f32; 2],
@@ -1518,6 +1521,7 @@ pub struct SynthRack {
     mixer_drive: drive::MixerDrive,
     lane_drive: [drive::Drive; NUM_LANES],
     lane_eq: [eq::EqProcessor; NUM_LANES],
+    lane_dynamics: [lane_dynamics::LaneDynamicsProcessor; NUM_LANES],
     mix_taps: Option<MixTaps>,
     sample_rate: f32,
     voices: [VoiceState; NUM_LANES],
@@ -1587,6 +1591,18 @@ impl SynthRack {
         self.mixer_drive = settings;
     }
 
+    pub fn set_lane_dynamics(&mut self, lane: usize, settings: lane_dynamics::LaneDynamics) {
+        if let Some(processor) = self.lane_dynamics.get_mut(lane).filter(|_| settings.is_valid(lane)) {
+            processor.configure(settings, self.sample_rate);
+        }
+    }
+
+    pub fn set_all_lane_dynamics(&mut self, settings: [lane_dynamics::LaneDynamics; NUM_LANES]) {
+        for (lane, settings) in settings.into_iter().enumerate() {
+            self.set_lane_dynamics(lane, settings);
+        }
+    }
+
     pub fn enable_mix_taps(&mut self, enabled: bool) {
         if enabled != self.mix_taps.is_some() {
             self.mix_taps = enabled.then(MixTaps::default);
@@ -1647,6 +1663,7 @@ impl SynthRack {
             lane_inserts: [LaneInsert::default(); NUM_LANES],
             mixer_eq: Default::default(),
             lane_eq: Default::default(),
+            lane_dynamics => |slot| init::array(slot, |_| Default::default()),
             mixer_drive: Default::default(),
             lane_drive: Default::default(),
             mix_taps: None,
@@ -1704,6 +1721,9 @@ impl SynthRack {
 
     pub fn reset_voices(&mut self) {
         self.lane_eq = Default::default();
+        for processor in &mut self.lane_dynamics {
+            processor.reset();
+        }
         self.lane_drive = Default::default();
         self.droid_parts = Default::default();
         for (lane, voice) in self.voices.iter_mut().enumerate() {
@@ -2678,8 +2698,10 @@ impl SynthRack {
         if let Some(memory) = samples.droid_memory {
             memory.capture_frame(&lane_pre_fader, patch_aux);
         }
-        // Sum in lane order even when a source had to be rendered before its destination.
-        for lane in 0..NUM_LANES {
+        // Finish every detector source before processing any compressor.
+        // The tap includes inserts, high-pass and EQ, and sits before the
+        // compressor so cross-routed sidechains have no feedback dependency.
+        for (lane, source) in lane_pre_fader.iter_mut().enumerate() {
             let insert_morph = active_morph.filter(|(bank, _)| bank.affects(leviathan_core::control::ControlTarget::LaneInsert { lane: lane as u8, parameter: 0 }));
             let insert = if insert_morph.is_some() || !cv_for_lanes.controls.is_empty() {
                 let (bank, m) = match insert_morph {
@@ -2690,11 +2712,19 @@ impl SynthRack {
             } else {
                 self.lane_inserts[lane]
             };
-            let voice = self.insert_fx[lane].step(lane_pre_fader[lane], insert, self.sample_rate);
+            let voice = self.insert_fx[lane].step(*source, insert, self.sample_rate);
+            let voice = self.lane_dynamics[lane].high_pass.process(voice);
             let eq = eq::effective(self.mixer_eq.lanes[lane], Some(lane), &cv.controls, active_morph);
-            let voice = self.lane_eq[lane].process(voice, eq, self.sample_rate);
+            *source = self.lane_eq[lane].process(voice, eq, self.sample_rate);
+        }
+        // Sum in lane order even when routing changes voice render order.
+        for (lane, frame) in lane_pre_fader.iter().copied().enumerate() {
+            let dynamics = &mut self.lane_dynamics[lane];
+            let detector = dynamics.sidechain_index.map_or(frame, |source| lane_pre_fader[source]);
+            let voice = dynamics.compressor.process_with_detector(frame, detector);
             let drive = drive::effective(self.mixer_drive.lanes[lane], Some(lane), control::DRIVE_DB, &cv.controls, active_morph);
             let voice = self.lane_drive[lane].process(voice, drive, self.sample_rate);
+            let voice = dynamics.width.process(voice);
             let v = &self.voices[lane];
             let [pan_l, pan_r] = stereo_pan(v.channel.pan);
             let signal = voice.map(|sample| sample * v.output_gain * v.channel.level * 0.45);
@@ -2723,7 +2753,13 @@ impl SynthRack {
         self.master.echo_drive_settings = drive::effective(self.mixer_drive.echo, None, control::ECHO_DRIVE_DB, &cv.controls, active_morph);
         let ([left, right], wet) = self.master.process(cv, dry_mix, delay_mix, fx_mix, echo_storage);
         if let Some(taps) = &mut self.mix_taps {
-            *taps = MixTaps { lanes: lane_dry, fx_return: wet, aux_return: patch_aux, master: [left, right] };
+            *taps = MixTaps {
+                lanes: lane_dry,
+                lane_gain_reduction_db: self.lane_dynamics.each_ref().map(|d| d.compressor.reduction_db()),
+                fx_return: wet,
+                aux_return: patch_aux,
+                master: [left, right],
+            };
         }
         let captured = match tap {
             Some(CaptureTap::Lane(lane)) => {

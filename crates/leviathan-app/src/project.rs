@@ -509,6 +509,11 @@ impl Project {
         if !self.lane_mix.is_valid() {
             return Err("Invalid lane mixer settings".into());
         }
+        for (lane, settings) in self.lane_mix.lane_dynamics.iter().enumerate() {
+            if !settings.0.is_valid(lane) {
+                return Err(format!("Invalid lane dynamics settings for lane {}", lane + 1));
+            }
+        }
         if !(1..=PATTERN_BANK_CAPACITY).contains(&self.patterns.len())
             || self.selected_pattern >= self.patterns.len()
         {

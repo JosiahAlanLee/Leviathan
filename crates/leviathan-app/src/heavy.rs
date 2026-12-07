@@ -288,6 +288,9 @@ fn is_native_only_machine(machine: MachineKind) -> bool {
 }
 
 fn validate_request(project: &Project, request: &HeavyRequest) -> io::Result<(String, String, LaunchTarget, [usize; NUM_LANES])> {
+    if project.lane_mix.lane_dynamics.iter().any(|settings| settings.0.is_enabled()) {
+        return Err(invalid("Lane high-pass, compressor and width require native playback or WAV export. Disable these stages to export a Heavy score."));
+    }
     if project.instruments.clip_lanes.is_some() {
         return Err(invalid("Heavy export does not support clip lanes. Use native WAV or stem export."));
     }

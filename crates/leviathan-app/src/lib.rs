@@ -2614,6 +2614,7 @@ impl eframe::App for LeviathanApp {
         let selected = self.selected_pattern;
         let previous_audible = self.lane_mix.audible_mask();
         let previous_channels = self.lane_mix.channels;
+        let previous_dynamics = self.lane_mix.lane_dynamics;
         let editor_has_keys = !self.editor_input_blocked(ctx)
             && tracker_focus::owns_keyboard(ctx);
         if editor_has_keys {
@@ -3373,6 +3374,11 @@ impl eframe::App for LeviathanApp {
         }
         if self.lane_mix.channels != previous_channels {
             self.send_audio(AudioCommand::SetLaneChannels(self.lane_mix.dsp_channels()));
+        }
+        for (lane, (new, old)) in self.lane_mix.lane_dynamics.into_iter().zip(previous_dynamics).enumerate() {
+            if new != old {
+                self.send_audio(AudioCommand::SetLaneDynamics { lane, settings: new.0 });
+            }
         }
         self.sync_midi_target();
         self.histories[self.selected_pattern].end_control_frame(ctx);

@@ -66,10 +66,12 @@ fn cz_extensions_disabled_keep_all_three_backends_bit_identical() {
                 }
             }
         }
+        // The original rack plus lane dynamics processors and their probe taps.
+        // Optional CZ state must remain outside the rack.
         #[cfg(target_pointer_width = "64")]
         assert_eq!(
             core::mem::size_of::<SynthRack>(),
-            322_688,
+            322_688 + 4_832,
             "optional CZ state must add zero rack bytes"
         );
     });

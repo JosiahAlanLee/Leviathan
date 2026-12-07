@@ -1,5 +1,7 @@
 use eframe::egui;
 use leviathan_core::NUM_LANES;
+use leviathan_dsp::dynamics::{CompressorParams, HighPassParams, StereoParams};
+use leviathan_dsp::lane_dynamics::LaneDynamics;
 use leviathan_dsp::{LaneChannel, ALL_LANES_AUDIBLE, DEFAULT_LANE_CHANNELS};
 use serde::{Deserialize, Serialize};
 
@@ -30,6 +32,57 @@ fn deserialize_channels<'de, D: serde::Deserializer<'de>>(
     )
 }
 
+#[derive(Serialize, Deserialize)]
+#[serde(remote = "CompressorParams", default = "CompressorParams::default", deny_unknown_fields)]
+struct CompressorDef {
+    enabled: bool,
+    threshold_dbfs: f32,
+    ratio: f32,
+    knee_db: f32,
+    attack_ms: f32,
+    release_ms: f32,
+    sidechain_hpf_hz: f32,
+    makeup_db: f32,
+    mix: f32,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(remote = "StereoParams", default = "StereoParams::default", deny_unknown_fields)]
+struct WidthDef {
+    enabled: bool,
+    width_pct: f32,
+    bass_mono: bool,
+    crossover_hz: f32,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(remote = "HighPassParams", default = "HighPassParams::default", deny_unknown_fields)]
+struct HighPassDef {
+    enabled: bool,
+    frequency_hz: f32,
+    slope_db_per_octave: u8,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(remote = "LaneDynamics", default = "LaneDynamics::default", deny_unknown_fields)]
+struct LaneDynamicsDef {
+    #[serde(with = "HighPassDef")]
+    high_pass: HighPassParams,
+    #[serde(with = "CompressorDef")]
+    compressor: CompressorParams,
+    #[serde(with = "WidthDef")]
+    width: StereoParams,
+    sidechain_lane: Option<u8>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct StoredLaneDynamics(#[serde(with = "LaneDynamicsDef")] pub LaneDynamics);
+
+fn dynamics_are_default(settings: &[StoredLaneDynamics; NUM_LANES]) -> bool {
+    *settings == [StoredLaneDynamics::default(); NUM_LANES]
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct LaneMix {
     #[serde(default)]
@@ -38,6 +91,12 @@ pub struct LaneMix {
     pub solo_mask: u8,
     #[serde(default = "default_channels", deserialize_with = "deserialize_channels")]
     pub channels: [StoredLaneChannel; NUM_LANES],
+    #[serde(
+        default,
+        deserialize_with = "leviathan_core::lane_serde::deserialize",
+        skip_serializing_if = "dynamics_are_default"
+    )]
+    pub lane_dynamics: [StoredLaneDynamics; NUM_LANES],
 }
 
 impl Default for LaneMix {
@@ -46,6 +105,7 @@ impl Default for LaneMix {
             mute_mask: 0,
             solo_mask: 0,
             channels: default_channels(),
+            lane_dynamics: Default::default(),
         }
     }
 }

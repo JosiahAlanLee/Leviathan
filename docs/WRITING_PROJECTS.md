@@ -37,6 +37,59 @@ and BEND, `aux_return` for Patch Studio AUX, and `master` for the final mix.
 - Short automation and control arrays are padded on load. `--validate` reports
   each padded array. With `--stems`, give the CLI a folder path.
 
+
+## Lane dynamics
+
+Set the optional top-level `lane_dynamics` array in lane order. Supply all
+eight entries, using `{}` for default lanes. Six entries are also accepted
+and the last two lanes take their defaults. Each stage needs `"enabled": true`
+to turn it on. For example, this uses lane 1's kick to duck lane 2 and keeps
+the bass centred below 120 Hz.
+
+```json
+{
+  "lane_dynamics": [
+    {},
+    {
+      "sidechain_lane": 1,
+      "high_pass": {"enabled": true, "frequency_hz": 35, "slope_db_per_octave": 24},
+      "compressor": {
+        "enabled": true,
+        "threshold_dbfs": -18,
+        "ratio": 4,
+        "knee_db": 3,
+        "attack_ms": 2,
+        "release_ms": 90,
+        "sidechain_hpf_hz": 0,
+        "makeup_db": 0,
+        "mix": 1
+      },
+      "width": {"enabled": true, "width_pct": 110, "bass_mono": true, "crossover_hz": 120}
+    },
+    {}, {}, {}, {}, {}, {}
+  ]
+}
+```
+
+| Field | Range | Default |
+| --- | --- | --- |
+| `sidechain_lane` | Another lane number from 1–8, or `null` for self | `null` |
+| `high_pass.frequency_hz` | 10–22,000 Hz, capped below Nyquist at the render rate | 30 |
+| `high_pass.slope_db_per_octave` | 12 or 24 dB/octave | 12 |
+| `compressor.threshold_dbfs` | −60 to 0 dBFS | −12 |
+| `compressor.ratio` | 1–20 | 2 |
+| `compressor.knee_db` | 0–24 dB | 6 |
+| `compressor.attack_ms` | 0.1–300 ms | 15 |
+| `compressor.release_ms` | 5–2,000 ms | 120 |
+| `compressor.sidechain_hpf_hz` | 0–500 Hz | 80 |
+| `compressor.makeup_db` | −24 to 24 dB | 0 |
+| `compressor.mix` | 0–1 | 1 |
+| `width.width_pct` | 0–200% | 100 |
+| `width.bass_mono` | Boolean | false |
+| `width.crossover_hz` | 20–500 Hz | 120 |
+
+[Signal order and detector routing](LANE_DYNAMICS.md)
+
 ## Mastering the project render
 
 Add an optional top-level `mastering` object to apply an offline chain after the master bus in `--render-wav`. It uses the same fields and ranges as the [mastering spec](MASTERING.md). For example, `"mastering": {"limiter": {"ceiling_dbtp": -1}, "output": {"target_lufs": -14}}` enables the limiter and targets −14 LUFS. Each present stage is enabled by default. Leave the block out to use the standard project render. Stems, the master included in a stem bundle, and project mix probes use the pre-mastering mix.
