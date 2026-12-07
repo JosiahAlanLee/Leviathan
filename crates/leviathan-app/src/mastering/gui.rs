@@ -537,6 +537,52 @@ mod tests {
     }
 
     #[test]
+    fn mastering_render_identity_changes_with_spec_and_source() {
+        let mut ui = MasteringUi::default();
+        ui.input_path = "source.wav".into();
+        let first = ui.signature().unwrap();
+        ui.standalone.trim.gain_db = -3.0;
+        assert_ne!(first, ui.signature().unwrap());
+        ui.standalone.trim.gain_db = 0.0;
+        assert_eq!(first, ui.signature().unwrap());
+        ui.input_path = "another.wav".into();
+        assert_ne!(first, ui.signature().unwrap());
+        ui.input_path = "source.wav".into();
+        ui.match_loudness = false;
+        assert_ne!(first, ui.signature().unwrap());
+    }
+
+    #[test]
+    fn spec_save_refuses_to_overwrite_a_source_wav() {
+        use std::fs;
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let dir = std::env::temp_dir().join(format!(
+            "leviathan-master-save-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        let source = dir.join("original.wav");
+        let original = b"original bytes";
+        fs::write(&source, original).unwrap();
+        let mut ui = MasteringUi::default();
+        ui.source = Source::Standalone;
+        ui.input_path = source.to_string_lossy().into_owned();
+        ui.spec_path = source.to_string_lossy().into_owned();
+        ui.save_spec(&None);
+        assert!(ui.status.contains("failed"));
+        assert_eq!(fs::read(&source).unwrap(), original);
+        let json_path = dir.join("mastering.json");
+        ui.spec_path = json_path.to_string_lossy().into_owned();
+        ui.save_spec(&None);
+        assert!(ui.status.starts_with("Saved spec"));
+        let persisted: Spec = serde_json::from_slice(&fs::read(&json_path).unwrap()).unwrap();
+        persisted.validate().unwrap();
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn preview_keeps_the_original_stereo_samples_and_bounds_its_length() {
         // Verify the in-memory audition variant directly; file IO is tested by
         // mastering's existing end-to-end stereo WAV tests.
