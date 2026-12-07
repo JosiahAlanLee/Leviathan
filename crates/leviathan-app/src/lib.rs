@@ -2914,7 +2914,7 @@ impl eframe::App for LeviathanApp {
             self.heavy_ui.start(ctx, snapshot, self.fill_active, request);
         }
         #[cfg(not(target_os = "android"))]
-        match self.mastering_ui.draw(ctx, &mut self.instruments.mastering) {
+        match self.mastering_ui.draw(ctx, &mut self.instruments.mastering, self.project_ui.current_path()) {
             Some(mastering::Playback::Play(request)) => {
                 self.send_audio(AudioCommand::Audition(request));
             }
