@@ -89,6 +89,7 @@ impl CaptureReview {
         let len = match &sample {
             Sample::Take(take) => take.frames.len(),
             Sample::Kit(sample) => sample.pcm.len(),
+            Sample::Stereo(sample) => sample.frames.len(),
         };
         Some(Request { sample, range: 0..len, reverse: false })
     }
@@ -130,6 +131,7 @@ impl CaptureReview {
         let (rate, frames) = match &pending.sample {
             Sample::Take(take) => (take.rate, take.frames.len()),
             Sample::Kit(sample) => (sample.rate, sample.pcm.len()),
+            Sample::Stereo(sample) => (sample.rate, sample.frames.len()),
         };
         let mut action = None;
         ui.group(|ui| {
