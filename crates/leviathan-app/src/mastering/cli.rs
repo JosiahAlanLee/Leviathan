@@ -40,7 +40,7 @@ struct Report {
 
 struct Request<'a> {
     input: &'a Path,
-    spec: &'a Path,
+    spec: Option<&'a Path>,
     output: &'a Path,
     stats: Option<&'a Path>,
     matched: Option<PathBuf>,
@@ -64,12 +64,12 @@ fn normalized(path: &Path) -> io::Result<PathBuf> {
 
 impl Request<'_> {
     fn check_paths(&self) -> Result<(), String> {
-        let mut used = vec![
-            normalized(self.input)
-                .map_err(|e| format!("Input WAV {}: {e}", self.input.display()))?,
-            normalized(self.spec)
-                .map_err(|e| format!("Master spec {}: {e}", self.spec.display()))?,
-        ];
+        let mut used = vec![normalized(self.input)
+            .map_err(|e| format!("Input WAV {}: {e}", self.input.display()))?];
+        if let Some(spec) = self.spec {
+            used.push(normalized(spec)
+                .map_err(|e| format!("Master spec {}: {e}", spec.display()))?);
+        }
         for path in [Some(self.output), self.stats, self.matched.as_deref()]
             .into_iter()
             .flatten()
@@ -94,13 +94,18 @@ impl Request<'_> {
     }
 
     fn run(self) -> Result<(), String> {
-        self.check_paths()?;
-        let spec: Spec = std::fs::File::open(self.spec)
-            .map_err(|e| format!("Read master spec {}: {e}", self.spec.display()))
+        let path = self.spec.ok_or("Master spec path is required")?;
+        let spec: Spec = std::fs::File::open(path)
+            .map_err(|e| format!("Read master spec {}: {e}", path.display()))
             .and_then(|f| {
                 serde_json::from_reader(BufReader::new(f))
-                    .map_err(|e| format!("Invalid master spec {}: {e}", self.spec.display()))
+                    .map_err(|e| format!("Invalid master spec {}: {e}", path.display()))
             })?;
+        self.run_spec(&spec)
+    }
+
+    fn run_spec(self, spec: &Spec) -> Result<(), String> {
+        self.check_paths()?;
         spec.validate()?;
         let mut input = StereoWavReader::open(self.input)
             .map_err(|e| format!("Input WAV {}: {e}", self.input.display()))?;
@@ -116,7 +121,7 @@ impl Request<'_> {
         if input.frames > self.encoding.max_frames() {
             return Err("Mastering output exceeds the RIFF/WAV size limit".into());
         }
-        self.write_outputs(&spec, &mut input)
+        self.write_outputs(spec, &mut input)
             .map_err(|e| format!("Mastering failed: {e}"))
     }
 
@@ -361,7 +366,7 @@ pub(crate) fn run_cli(args: &[String]) -> Result<(), String> {
     let matched = match_loudness.then(|| output.with_extension("matched.wav"));
     Request {
         input,
-        spec,
+        spec: Some(spec),
         output,
         stats,
         matched,
@@ -369,4 +374,26 @@ pub(crate) fn run_cli(args: &[String]) -> Result<(), String> {
         rate,
     }
     .run()
+}
+
+/// The desktop GUI uses the exact same validation, DSP, reporting, and atomic
+/// publishing path as `--master`, with its in-memory (possibly unsaved) spec.
+pub(super) fn render_gui(
+    input: &Path,
+    spec: &Spec,
+    output: &Path,
+    stats: Option<&Path>,
+    matched: bool,
+    encoding: WavEncoding,
+) -> Result<(), String> {
+    Request {
+        input,
+        spec: None,
+        output,
+        stats,
+        matched: matched.then(|| output.with_extension("matched.wav")),
+        encoding,
+        rate: None,
+    }
+    .run_spec(spec)
 }
