@@ -61,3 +61,99 @@ impl LaneDynamicsProcessor {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod unit_tests {
+    use super::*;
+
+    #[test]
+    fn default_lane_dynamics_disables_all_stages() {
+        let d = LaneDynamics::default();
+        assert!(!d.high_pass.enabled);
+        assert!(!d.compressor.enabled);
+        assert!(!d.width.enabled);
+    }
+
+    #[test]
+    fn default_lane_dynamics_uses_documented_defaults() {
+        let d = LaneDynamics::default();
+        assert_eq!(d.high_pass.frequency_hz, 30.0);
+        assert_eq!(d.high_pass.slope_db_per_octave, 12);
+        assert_eq!(d.compressor.threshold_dbfs, -12.0);
+        assert_eq!(d.compressor.ratio, 2.0);
+        assert_eq!(d.width.width_pct, 100.0);
+        assert!(!d.width.bass_mono);
+        assert_eq!(d.width.crossover_hz, 120.0);
+    }
+
+    #[test]
+    fn default_lane_dynamics_is_self_equal() {
+        assert_eq!(LaneDynamics::default(), LaneDynamics::default());
+    }
+
+    #[test]
+    fn default_lane_dynamics_passes_validity_checks() {
+        let d = LaneDynamics::default();
+        assert!(d.high_pass.is_valid());
+        assert!(d.width.is_valid());
+    }
+
+    #[test]
+    fn high_pass_params_accepts_documented_range() {
+        let mut p = HighPassParams {
+            enabled: true,
+            frequency_hz: 10.0,
+            slope_db_per_octave: 12,
+        };
+        assert!(p.is_valid());
+        p.frequency_hz = 22_000.0;
+        assert!(p.is_valid());
+    }
+
+    #[test]
+    fn high_pass_params_rejects_out_of_range_inputs() {
+        let mut p = HighPassParams {
+            enabled: true,
+            frequency_hz: 9.99_f32,
+            slope_db_per_octave: 12,
+        };
+        assert!(!p.is_valid());
+        p.frequency_hz = 22_000.1_f32;
+        assert!(!p.is_valid());
+        p.frequency_hz = 100.0;
+        assert!(p.is_valid());
+    }
+
+    #[test]
+    fn stereo_params_accepts_documented_range() {
+        let mut p = StereoParams {
+            enabled: true,
+            width_pct: 0.0,
+            bass_mono: false,
+            crossover_hz: 20.0,
+        };
+        assert!(p.is_valid());
+        p.width_pct = 200.0;
+        p.crossover_hz = 500.0;
+        assert!(p.is_valid());
+    }
+
+    #[test]
+    fn stereo_params_rejects_out_of_range_inputs() {
+        let mut p = StereoParams {
+            enabled: true,
+            width_pct: 200.1_f32,
+            bass_mono: false,
+            crossover_hz: 20.0,
+        };
+        assert!(!p.is_valid());
+        p.width_pct = 100.0;
+        p.crossover_hz = 19.9_f32;
+        assert!(!p.is_valid());
+        p.crossover_hz = 500.1_f32;
+        assert!(!p.is_valid());
+        p.crossover_hz = 120.0;
+        p.width_pct = -0.1_f32;
+        assert!(!p.is_valid());
+    }
+}
