@@ -257,6 +257,8 @@ struct LeviathanApp {
     menu_bar_ids: [Option<egui::Id>; 3],
     export_ui: ExportUi,
     heavy_ui: HeavyExportUi,
+    #[cfg(not(target_os = "android"))]
+    mastering_ui: mastering::MasteringUi,
     gen_ui: GenUi,
     project_generation: u64,
     voice_calibration: bool,
@@ -435,6 +437,8 @@ impl LeviathanApp {
             menu_bar_ids: [None; 3],
             export_ui: ExportUi::default(),
             heavy_ui: HeavyExportUi::default(),
+            #[cfg(not(target_os = "android"))]
+            mastering_ui: mastering::MasteringUi::default(),
             gen_ui: GenUi::default(),
             project_generation: 0,
             // New sessions use calibrated voicing; saved projects keep theirs.
@@ -2288,6 +2292,12 @@ impl LeviathanApp {
         self.project_ui.dialog_open()
             || self.export_ui.dialog_open()
             || self.heavy_ui.dialog_open()
+            || (cfg!(not(target_os = "android")) && {
+                #[cfg(not(target_os = "android"))]
+                { self.mastering_ui.open }
+                #[cfg(target_os = "android")]
+                { false }
+            })
             || ctx.memory(|memory| memory.any_popup_open())
             || self.project_ui.menu_open(ctx)
             || self.patch_studio_ui.menu_open(ctx)
@@ -2333,6 +2343,8 @@ impl eframe::App for LeviathanApp {
         self.poll_probes(ctx);
         self.export_ui.poll(ctx);
         self.heavy_ui.poll(ctx);
+        #[cfg(not(target_os = "android"))]
+        self.mastering_ui.poll(ctx);
         #[cfg(target_os = "android")]
         if self.android_files.as_ref().is_some_and(|files| !files.pending() && !files.recovering()) {
             if let Some(stage) = self.export_ui.take_rendered() {
@@ -2492,6 +2504,12 @@ impl eframe::App for LeviathanApp {
                         self.export_ui.toolbar(ui, ready);
                         None
                     };
+                    #[cfg(not(target_os = "android"))]
+                    if ui.button("Mastering…")
+                        .on_hover_text("Edit project mastering or master a stereo WAV with the offline engine")
+                        .clicked() {
+                        self.mastering_ui.open = true;
+                    }
                     ui.separator();
                     #[cfg(target_os = "android")]
                     if self._audio_stream.is_none() && ui.button("Enable audio").clicked() {
@@ -2894,6 +2912,16 @@ impl eframe::App for LeviathanApp {
         ) {
             let snapshot = self.project_snapshot();
             self.heavy_ui.start(ctx, snapshot, self.fill_active, request);
+        }
+        #[cfg(not(target_os = "android"))]
+        match self.mastering_ui.draw(ctx, &mut self.instruments.mastering) {
+            Some(mastering::Playback::Play(request)) => {
+                self.send_audio(AudioCommand::Audition(request));
+            }
+            Some(mastering::Playback::Stop) => {
+                self.send_audio(AudioCommand::StopAudition);
+            }
+            None => {}
         }
 
         if self.deck == Deck::Samples {
