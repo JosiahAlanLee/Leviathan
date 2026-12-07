@@ -581,6 +581,9 @@ mod tests {
         assert_eq!(fs::read(&source).unwrap(), original);
         let json_path = dir.join("mastering.json");
         ui.spec_path = json_path.to_string_lossy().into_owned();
+        ui.save_spec(&None, Some(&json_path));
+        assert!(ui.status.contains("open Leviathan project"));
+        assert!(!json_path.exists());
         ui.save_spec(&None, None);
         assert!(ui.status.starts_with("Saved spec"));
         let persisted: Spec = serde_json::from_slice(&fs::read(&json_path).unwrap()).unwrap();
