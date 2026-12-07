@@ -34,26 +34,26 @@ pub(super) struct Trim {
 #[serde(default, deny_unknown_fields)]
 pub(super) struct Eq {
     #[serde(default = "enabled")]
-    enabled: bool,
-    high_pass: Option<Band>,
-    low_shelf: Option<Band>,
-    peak_1: Option<Band>,
-    peak_2: Option<Band>,
-    peak_3: Option<Band>,
-    peak_4: Option<Band>,
-    high_shelf: Option<Band>,
-    low_pass: Option<Band>,
+    pub(super) enabled: bool,
+    pub(super) high_pass: Option<Band>,
+    pub(super) low_shelf: Option<Band>,
+    pub(super) peak_1: Option<Band>,
+    pub(super) peak_2: Option<Band>,
+    pub(super) peak_3: Option<Band>,
+    pub(super) peak_4: Option<Band>,
+    pub(super) high_shelf: Option<Band>,
+    pub(super) low_pass: Option<Band>,
 }
 
 #[derive(Clone, Copy, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
-struct Band {
+pub(super) struct Band {
     #[serde(default = "enabled")]
-    enabled: bool,
-    hz: f32,
-    gain_db: f32,
-    q: f32,
-    steep: bool,
+    pub(super) enabled: bool,
+    pub(super) hz: f32,
+    pub(super) gain_db: f32,
+    pub(super) q: f32,
+    pub(super) steep: bool,
 }
 
 impl Default for Band {
