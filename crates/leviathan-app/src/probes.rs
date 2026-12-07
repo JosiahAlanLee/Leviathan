@@ -233,6 +233,44 @@ pub(crate) struct ProbePosition {
     pub in_tail: bool,
 }
 
+#[derive(Clone, Copy, Default)]
+pub(crate) struct GainReduction {
+    sum_db: f64,
+    max_db: f32,
+}
+
+#[derive(Serialize)]
+pub(crate) struct GainStats {
+    mean_reduction_db: f32,
+    max_reduction_db: f32,
+}
+
+impl GainReduction {
+    pub fn record(&mut self, db: f32) {
+        self.sum_db += f64::from(db);
+        self.max_db = self.max_db.max(db);
+    }
+
+    pub fn stats(self, frames: u32) -> GainStats {
+        GainStats {
+            mean_reduction_db: (self.sum_db / f64::from(frames.max(1))) as f32,
+            max_reduction_db: self.max_db,
+        }
+    }
+}
+
+fn offline_tap(
+    index: usize,
+    mut reading: Value,
+    gain: &[GainReduction; NUM_LANES],
+    frames: u32,
+) -> Value {
+    if let Some(gain) = gain.get(index) {
+        reading["gain_reduction"] = json!(gain.stats(frames));
+    }
+    reading
+}
+
 pub(crate) struct OfflineProbes {
     json: AtomicJson,
     window: ProbeWindow,
@@ -242,6 +280,9 @@ pub(crate) struct OfflineProbes {
     total: Vec<Box<StereoProbe>>,
     maxima: Vec<BallisticMaxima>,
     segment: Vec<Box<StereoProbe>>,
+    total_gain: [GainReduction; NUM_LANES],
+    segment_gain: [GainReduction; NUM_LANES],
+    segment_start_sample: u32,
     start: Option<WindowStart>,
     samples: u32,
     window_index: u64,
@@ -263,6 +304,9 @@ impl OfflineProbes {
         Ok(Self {
             total: analyzers(),
             segment: analyzers(),
+            total_gain: Default::default(),
+            segment_gain: Default::default(),
+            segment_start_sample: 0,
             maxima: vec![BallisticMaxima::default(); keys.len()],
             json,
             rate,
@@ -321,6 +365,10 @@ impl OfflineProbes {
                     ((index + 1) as f64 * (n * f64::from(self.rate))).round() as u64;
             }
         }
+        for (lane, db) in mix.lane_gain_reduction_db.into_iter().enumerate() {
+            self.total_gain[lane].record(db);
+            self.segment_gain[lane].record(db);
+        }
         let mix = mix_frames(mix);
         let node_frames = self.names.iter().map(|(id, _)| {
             nodes
@@ -345,19 +393,29 @@ impl OfflineProbes {
         let Some(start) = self.start else {
             return Ok(());
         };
+        let frames = self.samples - self.segment_start_sample;
         let readings: serde_json::Map<_, _> = self
             .keys
             .iter()
             .zip(&mut self.segment)
             .zip(self.total.iter_mut().zip(&mut self.maxima))
-            .map(|((key, analyzer), (total, maxima))| {
+            .enumerate()
+            .map(|(index, ((key, analyzer), (total, maxima)))| {
                 let window_maxima = total.take_ballistic_maxima();
                 maxima.merge(window_maxima);
                 let reading = analyzer.finish();
                 analyzer.reset();
-                (key.clone(), offline_reading_json(reading, window_maxima))
+                let reading = offline_tap(
+                    index,
+                    offline_reading_json(reading, window_maxima),
+                    &self.segment_gain,
+                    frames,
+                );
+                (key.clone(), reading)
             })
             .collect();
+        self.segment_gain = Default::default();
+        self.segment_start_sample = self.samples;
         let window = json!({
             "chain_index": start.chain_index, "pattern": start.pattern, "bar": start.bar, "beat": start.beat,
             "start_seconds": start.start_seconds, "duration_seconds": seconds - start.start_seconds,
@@ -380,11 +438,11 @@ impl OfflineProbes {
             .keys
             .iter()
             .zip(self.total.iter_mut().zip(self.maxima))
-            .map(|(key, (analyzer, maxima))| {
-                (
-                    key.clone(),
-                    json!({"overall": offline_reading_json(analyzer.finish(), maxima)}),
-                )
+            .enumerate()
+            .map(|(index, (key, (analyzer, maxima)))| {
+                let reading = offline_reading_json(analyzer.finish(), maxima);
+                let overall = offline_tap(index, reading, &self.total_gain, self.samples);
+                (key.clone(), json!({"overall": overall}))
             })
             .collect();
         let nodes: serde_json::Map<_, _> = self.keys[MIX_TAPS..]

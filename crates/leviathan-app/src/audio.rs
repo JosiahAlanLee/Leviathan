@@ -14,6 +14,7 @@ use leviathan_core::{
     SongPlayer, SongStatus, SoundLock, NUM_LANES, ROWS_PER_PATTERN,
 };
 use leviathan_dsp::{
+    lane_dynamics::LaneDynamics,
     lane_fx::LaneInsert,
     optical_reader::{OpticalParams, OpticalReaderSynth, OpticalWaveFrame},
     patchbay::PatchGraph,
@@ -67,6 +68,7 @@ pub enum AudioCommand {
     },
     SetLaneAudibleMask(u8),
     SetLaneChannels([LaneChannel; NUM_LANES]),
+    SetLaneDynamics { lane: usize, settings: LaneDynamics },
     SetLaneInsert { lane: usize, insert: LaneInsert },
     SetLaneSweeps([Option<LaneSweep>; NUM_LANES]),
     SetMixerEq(leviathan_dsp::eq::MixerEq),
@@ -177,6 +179,7 @@ pub struct AudioProject {
     bender_params: BenderParams,
     audible_mask: u8,
     lane_channels: [LaneChannel; NUM_LANES],
+    lane_dynamics: [LaneDynamics; NUM_LANES],
     lane_patches: [LanePatch; NUM_LANES],
     patterns: Vec<Pattern>,
     selected_pattern: usize,
@@ -227,6 +230,7 @@ impl AudioProject {
             bender_params: project.bender_params,
             audible_mask: project.lane_mix.audible_mask(),
             lane_channels: project.lane_mix.dsp_channels(),
+            lane_dynamics: project.lane_mix.lane_dynamics.map(|settings| settings.0),
             lane_patches: project.lane_patches,
             patterns: project.patterns.clone(),
             selected_pattern: project.selected_pattern,
@@ -772,6 +776,7 @@ impl RtAudioWorker {
                     self.synth.set_lane_audible_mask(mask);
                 }
                 AudioCommand::SetLaneChannels(channels) => self.synth.set_lane_channels(channels),
+                AudioCommand::SetLaneDynamics { lane, settings } => self.synth.set_lane_dynamics(lane, settings),
                 AudioCommand::SetMixerEq(eq) => self.synth.set_mixer_eq(eq),
                 AudioCommand::SetMixerDrive(drive) => self.synth.set_mixer_drive(drive),
                 AudioCommand::SetLaneSweeps(sweeps) => self.synth.set_lane_sweeps(sweeps),
@@ -940,6 +945,7 @@ impl RtAudioWorker {
                     self.synth.set_lane_audible_mask(project.audible_mask);
                     self.midi_output_audible_mask = project.audible_mask;
                     self.synth.set_lane_channels(project.lane_channels);
+                    self.synth.set_all_lane_dynamics(project.lane_dynamics);
                     self.synth.set_lane_patches(project.lane_patches);
                     self.synth.set_voice_calibration(project.voice_calibration);
                     self.synth.set_note_release_lanes(project.note_gates.release_lanes());

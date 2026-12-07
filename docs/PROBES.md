@@ -1,6 +1,6 @@
 # Meters, probes and EQ
 
-The mixer measures each lane after its insert, EQ, Drive, fader and pan. The FX tap is the shared echo/BEND return. AUX is the Patch Studio return after AUX gain. The master measures the final stereo mix, including optical audio in live playback. Monitor audition is excluded.
+The mixer measures each lane after its insert, high-pass, EQ, compressor, Drive, width, fader and pan. The FX tap is the shared echo/BEND return. AUX is the Patch Studio return after AUX gain. The master measures the final stereo mix, including optical audio in live playback. Monitor audition is excluded.
 
 In Patch Studio, **+ Probe** adds a stereo input and output. The output carries the input's original signal. Select the node to edit its name and see its meters. A running app collects mixer readings while its Mixer is open and node readings while Patch Studio is open.
 
@@ -40,6 +40,12 @@ Each reading also contains per-channel `rms_dbfs`, `clipped`, `dc_offset`, and `
 
 `max_momentary_lufs`, `max_short_term_lufs`, and `max_vu_dbfs` report the highest rolling readings. In a time-series window they use the meter updates that land in that window, including the signal history before its start. The meter updates every 100 ms, and loudness is null until a complete 400 ms or three-second measurement is available, respectively. The offline schema omits the end-state fast peak and peak hold. `peak_dbfs` and `true_peak_dbtp` report the highest peaks across the whole interval. The analyzer uses BS.1770-4 K weighting, stereo summing, gating and Annex 2 true-peak interpolation. Spectrum power is averaged across the two channels. [ITU-R BS.1770-4](https://www.itu.int/dms_pubrec/itu-r/rec/bs/R-REC-BS.1770-4-201510-S%21%21PDF-E.pdf)
 
+Each lane reading in the overall report and in each time window includes
+`gain_reduction.mean_reduction_db` and `gain_reduction.max_reduction_db`.
+These are the mean across samples and the largest compressor attenuation in
+the interval, expressed as positive dB. The reading is taken before makeup
+and mix. A bypassed compressor reports zero. [Lane dynamics](LANE_DYNAMICS.md)
+
 ## Project diagnostics
 
 `--validate project.leviathan.json` prints an `INFO` line per explicitly padded
@@ -68,7 +74,7 @@ Set `LEVIATHAN_PROBE_OUT=/path/file.json` when launching the app with an audio o
 
 ## Drive and Patch Studio
 
-The lane Drive follows EQ and feeds the lane fader, pan and sends. Master Drive follows master EQ and feeds the final DC blocker and limiter. Echo feedback Drive shapes the feedback before it is written to the delay. Mix starts at zero and preserves the input sample bits. Active dry/wet mixing aligns the two paths at 16 samples for 2× and 24 samples for 4×. Crush reduces both bit depth and sample rate at the host rate, with deliberate aliasing. The default tone rolls off the wet high end. Auto gain tracks pre- and post-drive stereo RMS. The Drive module's CV input adds 3.6 dB/V to the set drive, within 0–36 dB.
+The lane Drive follows the compressor and feeds the width stage. Master Drive follows master EQ and feeds the final DC blocker and limiter. Echo feedback Drive shapes the feedback before it is written to the delay. Mix starts at zero and preserves the input sample bits. Active dry/wet mixing aligns the two paths at 16 samples for 2× and 24 samples for 4×. Crush reduces both bit depth and sample rate at the host rate, with deliberate aliasing. The default tone rolls off the wet high end. Auto gain tracks pre- and post-drive stereo RMS. The Drive module's CV input adds 3.6 dB/V to the set drive, within 0–36 dB.
 
 Projects store lane, master and echo Drive in `instruments.mixer_drive`. For score control targets, `0x860`–`0x862` address drive in dB, mix and tone in the Mixer, Master and Patch domains. The Master domain also offers `0x870`–`0x872` for the echo's feedback Drive.
 

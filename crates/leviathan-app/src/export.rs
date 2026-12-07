@@ -294,6 +294,7 @@ fn render_observed(
     project.load_sample_bank(&mut rack.sample_bank);
     rack.set_lane_audible_mask(project.lane_mix.audible_mask());
     rack.set_lane_channels(project.lane_mix.dsp_channels());
+    rack.set_all_lane_dynamics(project.lane_mix.lane_dynamics.map(|settings| settings.0));
     rack.set_lane_patches(project.lane_patches);
     rack.set_voice_calibration(project.voice_calibration);
     rack.set_note_release_lanes(gates.release_lanes());
@@ -745,6 +746,48 @@ mod tests {
             voice_calibration: false,
             instruments: Default::default(),
         }
+    }
+
+    #[test]
+    #[cfg(not(target_os = "android"))]
+    fn disabled_lane_dynamics_preserve_legacy_wav_bytes() {
+        let temp = StagingDirectory::new(&std::env::temp_dir().join("leviathan-dynamics-bypass")).unwrap();
+        let input = temp.path.join("input.leviathan.json");
+        crate::project::save(&input, project()).unwrap();
+        let legacy = crate::project::load(&input).unwrap();
+        let mut json: serde_json::Value = serde_json::from_slice(&fs::read(&input).unwrap()).unwrap();
+        assert!(json.get("lane_dynamics").is_none());
+        json["lane_dynamics"] = serde_json::json!([
+            {},
+            {
+                "high_pass": {"frequency_hz": 150, "slope_db_per_octave": 24},
+                "compressor": {"enabled": false, "makeup_db": 12},
+                "sidechain_lane": 1,
+                "width": {"enabled": false, "width_pct": 37, "bass_mono": true}
+            },
+            {}, {}, {}, {}, {}, {}
+        ]);
+        fs::write(&input, serde_json::to_vec(&json).unwrap()).unwrap();
+        let bypassed = crate::project::load(&input).unwrap();
+        assert_eq!(bypassed.lane_mix.lane_dynamics[1].0.high_pass.frequency_hz, 150.0);
+
+        let settings = ExportSettings { tail_seconds: 0.0, ..Default::default() };
+        let bounce = |project, name| {
+            let wav = temp.path.join(format!("{name}.wav"));
+            let probes = temp.path.join(format!("{name}.json"));
+            render_with_probes(project, settings, Some(wav.clone()), ProbeRequest {
+                path: probes.clone(),
+                window: crate::probes::ProbeWindow::Pattern,
+            }).unwrap();
+            (fs::read(wav).unwrap(), fs::read(probes).unwrap())
+        };
+        let (legacy_wav, _) = bounce(legacy, "legacy");
+        let (bypassed_wav, probes) = bounce(bypassed, "bypassed");
+        assert_eq!(legacy_wav, bypassed_wav);
+        let report: serde_json::Value = serde_json::from_slice(&probes).unwrap();
+        let zero = serde_json::json!({"mean_reduction_db": 0.0, "max_reduction_db": 0.0});
+        assert_eq!(report["taps"]["lane2"]["overall"]["gain_reduction"], zero);
+        assert_eq!(report["time_series"][0]["taps"]["lane2"]["gain_reduction"], zero);
     }
 
     fn wav_payload(bytes: &[u8]) -> &[u8] {

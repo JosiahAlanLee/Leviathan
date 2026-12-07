@@ -1,5 +1,6 @@
 use eframe::egui;
 use leviathan_core::{modulation::ModulationShape, NUM_LANES};
+use leviathan_dsp::lane_dynamics::LaneDynamics;
 use leviathan_dsp::lane_fx::{InsertKind, LaneInsert};
 use leviathan_dsp::{LanePatch, LaneSweep, DEFAULT_LANE_CHANNELS};
 
@@ -85,6 +86,69 @@ fn pan_control(ui: &mut egui::Ui, value: &mut f32) -> egui::Response {
     )
 }
 
+fn draw_dynamics(ui: &mut egui::Ui, lane: usize, settings: &mut LaneDynamics) {
+    let high_pass = &mut settings.high_pass;
+    ui.checkbox(&mut high_pass.enabled, "High-pass");
+    ui.add_enabled_ui(high_pass.enabled, |ui| {
+        ui.add(
+            egui::DragValue::new(&mut high_pass.frequency_hz)
+                .range(10.0..=22_000.0)
+                .suffix(" Hz"),
+        );
+        ui.horizontal(|ui| {
+            ui.selectable_value(&mut high_pass.slope_db_per_octave, 12, "12 dB/oct");
+            ui.selectable_value(&mut high_pass.slope_db_per_octave, 24, "24 dB/oct");
+        });
+    });
+
+    ui.separator();
+    let compressor = &mut settings.compressor;
+    ui.checkbox(&mut compressor.enabled, "Compressor");
+    ui.add_enabled_ui(compressor.enabled, |ui| {
+        let detector_label = settings.sidechain_lane.map_or_else(|| "Self".to_owned(), |source| format!("Lane {source}"));
+        egui::ComboBox::from_id_salt("detector")
+            .selected_text(detector_label)
+            .show_ui(ui, |ui| {
+                ui.selectable_value(&mut settings.sidechain_lane, None, "Self");
+                for source in 1..=NUM_LANES {
+                    if source != lane + 1 {
+                        ui.selectable_value(&mut settings.sidechain_lane, Some(source as u8), format!("Lane {source}"));
+                    }
+                }
+            });
+        for (label, value, range, unit) in [
+            ("Threshold", &mut compressor.threshold_dbfs, -60.0..=0.0, " dBFS"),
+            ("Ratio", &mut compressor.ratio, 1.0..=20.0, ":1"),
+            ("Knee", &mut compressor.knee_db, 0.0..=24.0, " dB"),
+            ("Attack", &mut compressor.attack_ms, 0.1..=300.0, " ms"),
+            ("Release", &mut compressor.release_ms, 5.0..=2_000.0, " ms"),
+            ("Makeup", &mut compressor.makeup_db, -24.0..=24.0, " dB"),
+            ("Detector HPF", &mut compressor.sidechain_hpf_hz, 0.0..=500.0, " Hz"),
+        ] {
+            ui.horizontal(|ui| {
+                ui.label(label);
+                ui.add(egui::DragValue::new(value).range(range).speed(0.1).suffix(unit));
+            });
+        }
+        ui.horizontal(|ui| {
+            ui.label("Mix");
+            percent_control(ui, &mut compressor.mix, 1.0);
+        });
+    });
+
+    ui.separator();
+    let width = &mut settings.width;
+    ui.checkbox(&mut width.enabled, "Stereo width");
+    ui.add_enabled_ui(width.enabled, |ui| {
+        ui.add(egui::DragValue::new(&mut width.width_pct).range(0.0..=200.0).suffix("%"));
+        ui.checkbox(&mut width.bass_mono, "Mono bass");
+        ui.add_enabled(
+            width.bass_mono,
+            egui::DragValue::new(&mut width.crossover_hz).range(20.0..=500.0).suffix(" Hz"),
+        );
+    });
+}
+
 pub fn draw(
     ui: &mut egui::Ui, mix: &mut LaneMix, patches: &[LanePatch; NUM_LANES],
     meters: &[Option<leviathan_dsp::audio_analysis::ProbeReading>; NUM_LANES],
@@ -161,6 +225,11 @@ pub fn draw(
                                     crate::probe_ui::meter(ui, meters[lane].as_ref(), false);
                                     ui.push_id(("lane_drive", lane), |ui| {
                                         ui.menu_button("Drive", |ui| crate::drive_ui::draw(ui, &mut drive[lane]));
+                                    });
+                                    ui.push_id(("lane_dynamics", lane), |ui| {
+                                        ui.menu_button("Dynamics", |ui| {
+                                            draw_dynamics(ui, lane, &mut mix.lane_dynamics[lane].0);
+                                        });
                                     });
                                     // Pan bar + exact DragValue
                                     crate::audio_widgets::bipolar_pan_bar(

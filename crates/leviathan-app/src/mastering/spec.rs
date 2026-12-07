@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: BSD-3-Clause
+pub(super) use leviathan_dsp::dynamics::{CompressorParams as Compressor, StereoParams as Stereo};
 use leviathan_dsp::eq::{EqBand, EqSettings};
 use serde::{Deserialize, Serialize};
 
@@ -11,9 +12,11 @@ fn enabled() -> bool {
 pub(crate) struct Spec {
     pub(super) trim: Trim,
     pub(super) eq: Eq,
+    #[serde(with = "CompressorDef")]
     pub(super) compressor: Compressor,
     pub(super) saturation: Saturation,
     pub(super) clipper: Clipper,
+    #[serde(with = "StereoDef")]
     pub(super) stereo: Stereo,
     pub(super) limiter: Limiter,
     pub(super) output: Output,
@@ -110,35 +113,19 @@ impl Eq {
     }
 }
 
-#[derive(Clone, Copy, Deserialize, Serialize)]
-#[serde(default, deny_unknown_fields)]
-pub(super) struct Compressor {
+#[derive(Deserialize, Serialize)]
+#[serde(remote = "Compressor", default, deny_unknown_fields)]
+struct CompressorDef {
     #[serde(default = "enabled")]
-    pub enabled: bool,
-    pub threshold_dbfs: f32,
-    pub ratio: f32,
-    pub knee_db: f32,
-    pub attack_ms: f32,
-    pub release_ms: f32,
-    pub sidechain_hpf_hz: f32,
-    pub makeup_db: f32,
-    pub mix: f32,
-}
-
-impl Default for Compressor {
-    fn default() -> Self {
-        Self {
-            enabled: false,
-            threshold_dbfs: -12.0,
-            ratio: 2.0,
-            knee_db: 6.0,
-            attack_ms: 15.0,
-            release_ms: 120.0,
-            sidechain_hpf_hz: 80.0,
-            makeup_db: 0.0,
-            mix: 1.0,
-        }
-    }
+    enabled: bool,
+    threshold_dbfs: f32,
+    ratio: f32,
+    knee_db: f32,
+    attack_ms: f32,
+    release_ms: f32,
+    sidechain_hpf_hz: f32,
+    makeup_db: f32,
+    mix: f32,
 }
 
 #[derive(Clone, Copy, Deserialize, Serialize)]
@@ -181,25 +168,14 @@ impl Default for Clipper {
     }
 }
 
-#[derive(Clone, Copy, Deserialize, Serialize)]
-#[serde(default, deny_unknown_fields)]
-pub(super) struct Stereo {
+#[derive(Deserialize, Serialize)]
+#[serde(remote = "Stereo", default, deny_unknown_fields)]
+struct StereoDef {
     #[serde(default = "enabled")]
-    pub enabled: bool,
-    pub width_pct: f32,
-    pub bass_mono: bool,
-    pub crossover_hz: f32,
-}
-
-impl Default for Stereo {
-    fn default() -> Self {
-        Self {
-            enabled: false,
-            width_pct: 100.0,
-            bass_mono: false,
-            crossover_hz: 120.0,
-        }
-    }
+    enabled: bool,
+    width_pct: f32,
+    bass_mono: bool,
+    crossover_hz: f32,
 }
 
 #[derive(Clone, Copy, Deserialize, Serialize)]
