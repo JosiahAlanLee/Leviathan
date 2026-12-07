@@ -30,6 +30,12 @@ impl LeviathanApp {
         follow_row: Option<usize>,
     ) {
         editing_history::mark_interaction(ui, editing_history::Scope::Pattern);
+        let clip_lanes = self.instruments.clip_lanes.clone();
+        if let Some(clips) = &clip_lanes {
+            if let Some((_, warning)) = clips.tempo_warnings(self.bpm).next() {
+                ui.colored_label(crate::ui_style::ACCENT_AMBER, warning);
+            }
+        }
         self.cursor.clamp_to_pattern(self.patterns[selected].length);
         tracker_focus::register(ui);
         if let Some(selection) = &mut self.control_editor.selection {
@@ -125,7 +131,25 @@ impl LeviathanApp {
                         |ui| {
                             column(ui, row_width, header_height, |ui| ui.monospace("ROW"));
                             for (lane, patch) in self.lane_patches.iter().enumerate() {
-                                let name = format!("{} {}", lane + 1, patch.machine.short_name());
+                                let is_clip = clip_lanes.as_ref().is_some_and(|clips| clips.has_lane(lane));
+                                let sounding = self.clips_sounding[lane];
+                                let name = if is_clip {
+                                    if let Some(index) = sounding.into_iter().flatten().next() {
+                                        format!("{} C{index:02}", lane + 1)
+                                    } else {
+                                        format!("{} CLIP", lane + 1)
+                                    }
+                                } else {
+                                    format!("{} {}", lane + 1, patch.machine.short_name())
+                                };
+                                let tooltip = if let Some(clips) = clip_lanes.as_ref().filter(|_| is_clip) {
+                                    let playing = sounding.into_iter().flatten().filter_map(|index| {
+                                        clips.name(lane, index).map(|file| format!("#{index} {file}"))
+                                    }).collect::<Vec<_>>();
+                                    if playing.is_empty() { "Clip lane".into() } else { playing.join("\n") }
+                                } else {
+                                    name.clone()
+                                };
                                 column(ui, lane_width, header_height, |ui| {
                                     if portrait {
                                         let button = egui::Button::new(
@@ -136,7 +160,7 @@ impl LeviathanApp {
                                         ui.spacing_mut().button_padding.x = cell_padding;
                                         if ui
                                             .add_sized([lane_width, 28.0], button)
-                                            .on_hover_text(&name)
+                                            .on_hover_text(&tooltip)
                                             .clicked()
                                         {
                                             tracker_focus::acquire(ui.ctx());
@@ -149,7 +173,12 @@ impl LeviathanApp {
                                             );
                                         }
                                     } else {
-                                        self.lane_mix.header(ui, &name, lane);
+                                        if is_clip {
+                                            ui.scope(|ui| self.lane_mix.header(ui, &name, lane))
+                                                .response.on_hover_text(&tooltip);
+                                        } else {
+                                            self.lane_mix.header(ui, &name, lane);
+                                        }
                                     }
                                 });
                             }
@@ -279,6 +308,8 @@ impl LeviathanApp {
                                                 let note_str = if cell.active {
                                                     if cell.air {
                                                         format!("AIR{mark}")
+                                                    } else if clip_lanes.as_ref().is_some_and(|clips| clips.has_lane(lane)) {
+                                                        format!("#{:02}{mark}", cell.midi)
                                                     } else {
                                                         format!("{}{mark}", midi_label(cell.midi))
                                                     }

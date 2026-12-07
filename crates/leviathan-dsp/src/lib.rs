@@ -102,7 +102,7 @@ pub use audio_analysis::{AudioAnalysis, AudioAnalyzer};
 pub use loop_buffer::{pickup_loop_capacity, LoopBuffer, PICKUP_MAX_SECONDS};
 pub use bender::{BenderParams, SpoonBenderBus, BENDER_MAX_SHIFT_HZ};
 pub use lane_fx::{InsertKind, LaneInsert};
-pub use captured::{CaptureSample, CaptureSamples, CaptureTap};
+pub use captured::{CaptureSample, CaptureSamples, CaptureTap, ClipLanesFrame};
 pub use master::{DelayMode, MasterPeaks, StereoDelay};
 pub use otis::transwave_frame;
 pub use otis_twin::TwinLoopMode;
@@ -2397,6 +2397,7 @@ impl SynthRack {
         for lane in self.render_order {
             let v = &mut self.voices[lane];
             let bit = 1 << lane;
+            let clip = samples.clip_lanes.filter(|clips| clips.mask & bit != 0);
             if cz_layers.as_deref_mut().is_some_and(|state| state.take_reset(lane)) {
                 // Changing layer topology re-arms a held CZ note, including any
                 // sustained envelope targets previously changed by its macros.
@@ -2405,12 +2406,16 @@ impl SynthRack {
                     if tail.voices[lane].active_machine == Some(MachineKind::CzPhaseDist) { tail.mask &= !bit; }
                 }
             }
-            let gate = cv_for_lanes.gate_v[lane] > 2.5;
+            let gate = clip.is_none() && cv_for_lanes.gate_v[lane] > 2.5;
             let lane_bus = pre_patch.lane_bytebus[lane].or(bus_word);
             let lane_frame_byte = pre_patch.lane_bytebus[lane].or(held_byte);
             let attack = gate && (!v.prev_gate || cv_for_lanes.retrigger_mask & bit != 0);
-            let spill = self.spill_lanes & bit != 0 && self.routing.inputs[lane] == LaneInput::Instrument;
+            let spill = clip.is_none() && self.spill_lanes & bit != 0
+                && self.routing.inputs[lane] == LaneInput::Instrument;
             let mut tail = tails.as_deref_mut().filter(|_| spill);
+            if clip.is_some_and(|clips| clips.attacks & bit != 0) {
+                v.mixer_lock = cv.mixer_locks[lane];
+            }
             if attack {
                 v.mixer_lock = cv_for_lanes.mixer_locks[lane];
                 if let Some(tail) = tail.as_deref_mut() {
@@ -2475,7 +2480,10 @@ impl SynthRack {
                 None
             };
             let patch_ref = morph_patch.as_ref().unwrap_or(&self.lane_patches[lane]);
-            let machine = if gate {
+            let machine = if clip.is_some() {
+                // External sources do not clock the lane's synth or extensions.
+                MachineKind::KickDrum
+            } else if gate {
                 MachineKind::from_patch_and_lock(patch_ref, &cv_for_lanes.locks[lane])
             } else { v.active_machine.unwrap_or(patch_ref.machine) };
             // A part has one control/spectrum clock even with an overlapping
@@ -2512,26 +2520,30 @@ impl SynthRack {
                 let params = voice::controls(patch_ref.resolve_lock(raw_lock).values, &machine.spec().params);
                 state.prepare_a(lane, config, if v.cz_chip { v.cz_chip_voice.tone() } else { None }, &params)
             } else { None };
-            let mut voice = v.render_capture(
-                cv_for_lanes,
-                lane,
-                patch_ref,
-                self.sample_rate,
-                &self.sample_bank,
-                lane_bus,
-                self.voice_calibration,
-                self.note_release_lanes & (1 << lane) != 0,
-                samples,
-                &self.routing,
-                &lane_dry,
-                lane_frame_byte,
-                &mut self.kit_voices[lane],
-                &self.kit_slots,
-                self.kit_lanes[lane],
-                native_morph,
-                droid_part,
-                cz_override,
-            );
+            let mut voice = if let Some(clip) = clip {
+                clip.stereo[lane]
+            } else {
+                v.render_capture(
+                    cv_for_lanes,
+                    lane,
+                    patch_ref,
+                    self.sample_rate,
+                    &self.sample_bank,
+                    lane_bus,
+                    self.voice_calibration,
+                    self.note_release_lanes & (1 << lane) != 0,
+                    samples,
+                    &self.routing,
+                    &lane_dry,
+                    lane_frame_byte,
+                    &mut self.kit_voices[lane],
+                    &self.kit_slots,
+                    self.kit_lanes[lane],
+                    native_morph,
+                    droid_part,
+                    cz_override,
+                )
+            };
             if v.active_machine == Some(MachineKind::OtisKit) {
                 kit_sum[0] += voice[0];
                 kit_sum[1] += voice[1];

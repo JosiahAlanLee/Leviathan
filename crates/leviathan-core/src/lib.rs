@@ -388,6 +388,10 @@ pub struct CvFrame {
     pub gate_v: [f32; NUM_LANES],
     /// Lanes with a new nudged or ratcheted attack on this sample.
     pub retrigger_mask: u8,
+    /// Score note onsets for lanes that requested note events, including tied gates.
+    pub note_on_mask: u8,
+    /// Untransposed MIDI numbers for the lanes in `note_on_mask`.
+    pub note_on_midi: [u8; NUM_LANES],
     pub velocity_v: [f32; NUM_LANES],
     pub locks: [SoundLock; NUM_LANES],
     pub mixer_locks: [MixerLock; NUM_LANES],
@@ -462,6 +466,8 @@ pub struct TrackerEvaluator {
     held_locks: [SoundLock; NUM_LANES],
     held_mixer_locks: [MixerLock; NUM_LANES],
     last_pulse: [Option<(u32, usize, u8)>; NUM_LANES],
+    note_event_lanes: u8,
+    last_note_on: [Option<(u32, usize, u8)>; NUM_LANES],
     retrigger_held_notes: bool,
     sequence: u64,
     control_state: control::ControlState,
@@ -524,6 +530,8 @@ impl TrackerEvaluator {
             held_locks: [SoundLock::default(); NUM_LANES],
             held_mixer_locks: [MixerLock::default(); NUM_LANES],
             last_pulse: [None; NUM_LANES],
+            note_event_lanes: 0,
+            last_note_on: [None; NUM_LANES],
             retrigger_held_notes: true,
             sequence: 0,
             control_state: control::ControlState::default(),
@@ -536,6 +544,7 @@ impl TrackerEvaluator {
         self.clock = SampleClock::new(&self.config);
         self.cycle_start_beat = 0.0;
         self.last_pulse = [None; NUM_LANES];
+        self.last_note_on = [None; NUM_LANES];
         self.held_mixer_locks = [MixerLock::default(); NUM_LANES];
         self.control_state = control::ControlState::default();
         self.sample_position = 0;
@@ -545,6 +554,11 @@ impl TrackerEvaluator {
     /// Emit an attack when a new step starts on an already-high gate.
     pub fn set_retrigger_held_notes(&mut self, enabled: bool) {
         self.retrigger_held_notes = enabled;
+    }
+
+    pub fn set_note_event_lanes(&mut self, lanes: u8) {
+        self.note_event_lanes = lanes;
+        self.last_note_on = [None; NUM_LANES];
     }
 
     pub fn step_sample(&mut self, pattern: &Pattern) -> CvFrame {
@@ -572,6 +586,7 @@ impl TrackerEvaluator {
         let v_high = self.config.v_high;
         if !self.playing {
             self.last_pulse = [None; NUM_LANES];
+            self.last_note_on = [None; NUM_LANES];
             return CvFrame {
                 bpm: self.config.bpm,
                 sample_position: self.sample_position,
@@ -612,6 +627,8 @@ impl TrackerEvaluator {
         let mut gate_v = [0.0_f32; NUM_LANES];
         let mut hit_mask: u8 = 0;
         let mut retrigger_mask: u8 = 0;
+        let mut note_on_mask = 0;
+        let mut note_on_midi = [0; NUM_LANES];
         let mut control_notes = [None; NUM_LANES];
         let mut control_pulses = [None; NUM_LANES];
 
@@ -693,6 +710,14 @@ impl TrackerEvaluator {
                 self.held_mixer_locks[lane] = cell.mix;
                 // The tracker word places lane i on ByteBus bit i.
                 hit_mask |= 1 << lane;
+                if self.note_event_lanes & (1 << lane) != 0 && !cell.air {
+                    let key = Some((bar_count, note_row, pulse));
+                    if self.last_note_on[lane] != key {
+                        note_on_mask |= 1 << lane;
+                        note_on_midi[lane] = cell.midi;
+                        self.last_note_on[lane] = key;
+                    }
+                }
                 let explicit_pulse = count > 1 || cell.micro_offset != 0;
                 if explicit_pulse || self.retrigger_held_notes {
                     let pulse = Some((bar_count, note_row, pulse));
@@ -727,6 +752,8 @@ impl TrackerEvaluator {
             pitch_v: self.held_pitch_v,
             gate_v,
             retrigger_mask,
+            note_on_mask,
+            note_on_midi,
             velocity_v: self.held_vel_v,
             locks: self.held_locks,
             mixer_locks: self.held_mixer_locks,

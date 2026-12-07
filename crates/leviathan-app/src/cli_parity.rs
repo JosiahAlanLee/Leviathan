@@ -342,6 +342,13 @@ fn warn_sampler_ties(project: &Project, warnings: &mut Vec<Diagnostic>) {
 
 fn collect_warnings_for_lanes(project: &Project, lane_count: usize) -> Vec<Diagnostic> {
     let mut warnings = Vec::new();
+    if let Some(clips) = &project.instruments.clip_lanes {
+        warnings.extend(clips.tempo_warnings(project.bpm).map(|(path, message)| Diagnostic {
+            path,
+            code: "clip_tempo_mismatch",
+            message,
+        }));
+    }
     if project.instruments.optical_reader.enabled {
         warnings.push(Diagnostic {
             path: "instruments.optical_reader.enabled".into(),
@@ -411,6 +418,7 @@ fn collect_warnings_for_lanes(project: &Project, lane_count: usize) -> Vec<Diagn
     }
 
     for lane in 0..lane_count {
+        let is_clip = project.instruments.clip_lanes.as_ref().is_some_and(|clips| clips.has_lane(lane));
         let mut active_notes = 0usize;
         let mut sub_min_midi = u8::MAX;
         let mut sub_notes = 0usize;
@@ -422,6 +430,7 @@ fn collect_warnings_for_lanes(project: &Project, lane_count: usize) -> Vec<Diagn
             for cell in pattern.lanes[lane].iter().take(pattern.length) {
                 if cell.active {
                     active_notes += 1;
+                    if is_clip { continue; }
                     let eff = MachineKind::from_patch_and_lock(&project.lane_patches[lane], &cell.lock);
                     if matches!(eff, MachineKind::SubBass | MachineKind::Bass) {
                         sub_notes += 1;
