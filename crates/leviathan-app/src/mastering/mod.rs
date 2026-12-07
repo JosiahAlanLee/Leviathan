@@ -2,6 +2,10 @@
 //! Offline mastering of finished stereo WAVs.
 #[cfg(not(target_os = "android"))]
 mod cli;
+#[cfg(not(target_os = "android"))]
+mod gui;
+#[cfg(not(target_os = "android"))]
+pub(crate) use gui::{MasteringUi, Playback};
 mod nonlinear;
 mod spec;
 mod stages;
