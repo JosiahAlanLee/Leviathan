@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: BSD-3-Clause
-use super::{amplitude_db, db_gain, spec, Frame};
+use super::{amplitude_db, db_gain, flush_tail, spec, Frame};
 use serde::Serialize;
 
 const FACTOR: usize = 16;
@@ -46,7 +46,6 @@ struct Saturator {
     bias: f32,
     origin: f32,
     compensation: f32,
-    linear_gain: f32,
     mix: f32,
     dc: Frame,
     dc_coefficient: f32,
@@ -57,13 +56,12 @@ impl Saturator {
         let drive = db_gain(settings.drive_db);
         let bias = settings.bias * 0.65;
         let origin = bias.tanh();
-        let compensation = ((0.5 * drive + bias).tanh() - (-0.5 * drive + bias).tanh()).recip();
+        let compensation = (drive * (1.0 - origin * origin)).recip();
         Self {
             drive,
             bias,
             origin,
             compensation,
-            linear_gain: compensation * drive * (1.0 - origin * origin),
             mix: settings.mix,
             dc: ZERO,
             dc_coefficient: 1.0
@@ -75,12 +73,13 @@ impl Saturator {
         let wet =
             frame.map(|x| ((x * self.drive + self.bias).tanh() - self.origin) * self.compensation);
         if let Some(activity) = activity {
-            activity.record(frame.map(|x| x * self.linear_gain), wet);
+            activity.record(frame, wet);
         }
         std::array::from_fn(|ch| {
             let mut shaped = wet[ch];
             if self.bias != 0.0 {
-                self.dc[ch] += self.dc_coefficient * (shaped - self.dc[ch]);
+                self.dc[ch] =
+                    flush_tail(self.dc[ch] + self.dc_coefficient * (shaped - self.dc[ch]));
                 shaped -= self.dc[ch];
             }
             frame[ch] * (1.0 - self.mix) + shaped * self.mix
@@ -274,5 +273,26 @@ impl Nonlinear {
             self.shapers.saturator_activity.stats(frames),
             self.shapers.clipper_activity.stats(frames),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn biased_saturation_flushes_dc_filter_tails() {
+        let mut saturator = Saturator::new(
+            spec::Saturation {
+                enabled: true,
+                bias: 0.5,
+                ..Default::default()
+            },
+            48_000,
+        );
+        let tiny = f32::from_bits(17);
+        saturator.dc = [tiny, -tiny];
+        assert_eq!(saturator.process([0.0; 2], None), [0.0; 2]);
+        assert_eq!(saturator.dc, [0.0; 2]);
     }
 }

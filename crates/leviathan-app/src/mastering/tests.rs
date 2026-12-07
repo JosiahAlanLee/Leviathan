@@ -1,6 +1,10 @@
 // SPDX-License-Identifier: BSD-3-Clause
 use super::*;
+use crate::wav::StereoWavReader;
 use std::f64::consts::TAU;
+use std::fs::{self, File};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 const RATE: u32 = 48_000;
 
@@ -11,8 +15,9 @@ fn prepare(spec: &Spec, input: &[Frame]) -> Vec<Frame> {
         spec,
         RATE,
         input.len() as u32,
-        &mut || Ok(frames.next().unwrap()),
-        &mut |f| {
+        &std::env::temp_dir().join("leviathan-test.wav"),
+        || Ok(frames.next().unwrap()),
+        |f| {
             result.push(f);
             Ok(())
         },
@@ -97,7 +102,7 @@ fn limiter_holds_true_peak_with_intersample_overs() {
                 || Ok(source.next().unwrap()),
                 |frame| {
                     if (2_000..2_004).contains(&i) {
-                        centre[i - 2_000] = encoded_frame(encoding, frame)[0];
+                        centre[i - 2_000] = frame[0];
                     }
                     i += 1;
                     Ok(())
@@ -114,9 +119,12 @@ fn limiter_holds_true_peak_with_intersample_overs() {
 
 #[test]
 fn heavy_nonlinearities_keep_9_khz_aliases_below_minus_60_dbc() {
-    let period: [Frame; 16] =
-        std::array::from_fn(|i| [0.95 * (TAU * 3.0 * i as f64 / 16.0).sin() as f32; 2]);
-    let input: Vec<_> = (0..24_576).map(|i| period[i % 16]).collect();
+    const FFT: usize = 16_384;
+    const TONE: usize = 3_077;
+    const WARMUP: usize = 2 * FFT;
+    let input: Vec<_> = (0..WARMUP + FFT + 256)
+        .map(|i| [0.95 * (TAU * ((TONE * i) % FFT) as f64 / FFT as f64).sin() as f32; 2])
+        .collect();
     let configs = [
         (
             "saturator",
@@ -144,28 +152,34 @@ fn heavy_nonlinearities_keep_9_khz_aliases_below_minus_60_dbc() {
     ];
     for (stage, spec) in configs {
         let output = prepare(&spec, &input);
-        let steady = &output[16_384..24_576 - 256];
-        let energy = |bin: usize| {
-            let mut sum = [0.0; 2];
-            for (i, frame) in steady.iter().enumerate() {
-                let angle = TAU * ((i * bin) % 16) as f64 / 16.0;
-                let (s, c) = angle.sin_cos();
-                sum[0] += f64::from(frame[0]) * c;
-                sum[1] += f64::from(frame[0]) * s;
+        let mut re: Vec<_> = output[WARMUP..WARMUP + FFT].iter().map(|x| x[0]).collect();
+        let mut im = vec![0.0; FFT];
+        leviathan_dsp::seance::fft_radix2_in_place(&mut re, &mut im, FFT, false);
+        let magnitude = |bin| {
+            let magnitude = f32::hypot(re[bin], im[bin]);
+            if bin == 0 || bin == FFT / 2 {
+                magnitude * 0.5
+            } else {
+                magnitude
             }
-            sum[0].hypot(sum[1])
         };
-        let fundamental = energy(3);
-        assert!(fundamental > 0.01 * steady.len() as f64);
-        // DC and the in-band 18 kHz second harmonic are intentional.
-        let aliases: Vec<_> = [1, 2, 4, 5, 7, 8]
-            .map(|bin| (bin * 3_000, 20.0 * (energy(bin) / fundamental).log10()))
-            .into();
-        println!("mastering {stage} 9 kHz aliases (Hz, dBc): {aliases:?}");
-        assert!(
-            aliases.iter().all(|(_, dbc)| *dbc <= -60.0),
-            "{stage}: {aliases:?}"
+        let fundamental = magnitude(TONE);
+        assert!(fundamental > 0.01 * FFT as f32);
+        // The tone closes over the FFT window and its bin is coprime to the
+        // window length. Its harmonics do not fold on top of each other at
+        // the low orders that survive the shaper.
+        let (bin, alias) = (0..=FFT / 2)
+            .filter(|&bin| bin != TONE && bin != 2 * TONE)
+            .map(|bin| (bin, magnitude(bin)))
+            .max_by(|a, b| a.1.total_cmp(&b.1))
+            .unwrap();
+        let dbc = 20.0 * (alias / fundamental).log10();
+        println!(
+            "mastering {stage} {:.2} Hz tone, worst alias {dbc:.2} dBc at {:.2} Hz",
+            TONE as f64 * f64::from(RATE) / FFT as f64,
+            bin as f64 * f64::from(RATE) / FFT as f64
         );
+        assert!(dbc <= -60.0, "{stage}: {dbc:.2} dBc");
     }
 }
 
@@ -235,9 +249,385 @@ fn target_lufs_hits_music_like_signal() {
             .render_frames(gain, 1.0, || Ok(iter.next().unwrap()), |_| Ok(()))
             .map(|(levels, _)| levels)
     };
-    let gain = target_gain(target, measure).unwrap();
+    let gain = target_gain(target, spec.limiter.ceiling_dbtp, measure).unwrap();
     let reading = measure(gain).unwrap();
     let achieved = reading.integrated_lufs.unwrap();
     println!("mastering loudness target {target:.2} LUFS, achieved {achieved:.3} LUFS, true peak {:.3} dBTP", reading.true_peak_dbtp);
     assert!((achieved - target).abs() <= 0.5);
+}
+
+struct TestDir(PathBuf);
+
+impl TestDir {
+    fn new() -> Self {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let path = std::env::temp_dir().join(format!(
+            "leviathan-master-test-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        fs::create_dir(&path).unwrap();
+        Self(path)
+    }
+
+    fn path(&self, name: &str) -> PathBuf {
+        self.0.join(name)
+    }
+}
+
+impl Drop for TestDir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn read_wav(path: &Path) -> (u32, Vec<Frame>, Levels) {
+    let mut reader = StereoWavReader::open(path).unwrap();
+    let mut probe = meter(reader.rate);
+    let audio: Vec<_> = (0..reader.frames)
+        .map(|_| {
+            let frame = reader.read_frame().unwrap();
+            probe.push(frame);
+            frame
+        })
+        .collect();
+    (reader.rate, audio, levels(&mut probe))
+}
+
+fn write_input(path: &Path, rate: u32, stereo: impl Fn(f64) -> Frame) {
+    let mut writer = StereoWav::new(
+        std::io::BufWriter::new(File::create(path).unwrap()),
+        WavEncoding::Float32,
+        rate,
+        rate,
+    )
+    .unwrap();
+    for i in 0..rate {
+        writer
+            .write_frame(stereo(f64::from(i) / f64::from(rate)))
+            .unwrap();
+    }
+    writer.finish().unwrap();
+}
+
+fn path_arg(path: &Path) -> String {
+    path.to_str().unwrap().to_owned()
+}
+
+#[test]
+fn validate_enables_present_stages_and_requires_a_limiter_for_targets() {
+    let parse = |json| serde_json::from_str::<Spec>(json).unwrap();
+    let spec = parse(
+        r#"{
+        "trim": {"gain_db": 3},
+        "eq": {"low_shelf": {"hz": 90, "gain_db": 3}},
+        "compressor": {}, "saturation": {}, "clipper": {}, "stereo": {},
+        "limiter": {"ceiling_dbtp": -1}, "output": {"target_lufs": -14}
+    }"#,
+    );
+    spec.validate().unwrap();
+    assert!(spec.trim.enabled);
+    assert!(spec.eq.settings()[0].bands[1].enabled);
+    assert!(
+        spec.compressor.enabled
+            && spec.saturation.enabled
+            && spec.clipper.enabled
+            && spec.stereo.enabled
+    );
+    assert!(spec.limiter.enabled);
+    assert_eq!(spec.target_lufs(), Some(-14.0));
+    assert!(!parse("{}").limiter.enabled);
+    let explicit =
+        parse(r#"{"limiter": {"enabled": false}, "trim": {"enabled": false, "gain_db": 3}}"#);
+    assert!(!explicit.limiter.enabled && !explicit.trim.enabled);
+    for json in [
+        r#"{"output": {"target_lufs": -14}}"#,
+        r#"{"limiter": {"enabled": false}, "output": {"target_lufs": -14}}"#,
+    ] {
+        assert!(parse(json)
+            .validate()
+            .unwrap_err()
+            .contains("requires an enabled limiter"));
+    }
+    assert!(parse(r#"{"saturation": {"drive_db": 25}}"#)
+        .validate()
+        .unwrap_err()
+        .contains("drive_db"));
+    assert!(parse(r#"{"eq": {"peak_4": {"q": 20}}}"#)
+        .validate()
+        .unwrap_err()
+        .contains("EQ bands"));
+    assert!(serde_json::from_str::<Spec>(r#"{"trim": {"gain": 3}}"#).is_err());
+}
+
+#[test]
+fn target_search_retries_then_rejects_unreachable_or_unsafe_results() {
+    let reading = |lufs, true_peak_dbtp, clipped| Levels {
+        integrated_lufs: Some(lufs),
+        true_peak_dbtp,
+        clipped,
+        sample_peak_dbfs: true_peak_dbtp,
+        lra_lu: None,
+        plr_db: Some(true_peak_dbtp - lufs),
+    };
+    let mut attempts = Vec::new();
+    let hit = target_gain(-14.0, -1.0, |gain| {
+        attempts.push(gain);
+        Ok(reading(-20.0 + 0.8 * gain, -1.2, false))
+    })
+    .unwrap();
+    assert!(attempts.len() > 2);
+    assert!((hit - 7.5).abs() < 0.15);
+    attempts.clear();
+    let error = target_gain(-8.0, -1.0, |gain| {
+        attempts.push(gain);
+        Ok(reading(-30.0 + gain, -1.2, false))
+    })
+    .unwrap_err()
+    .to_string();
+    assert_eq!(attempts, [0.0, TARGET_GAIN_MAX_DB]);
+    assert!(error.contains("-18.00 LUFS") && error.contains("+12 dB"));
+    assert!(!target_hit(reading(-14.0, -1.2, true), -14.0, -1.0));
+    assert!(!target_hit(reading(-14.0, -0.8, false), -14.0, -1.0));
+
+    let mut gains = Vec::new();
+    let verified = verified_limiter(-1.0, |gain| {
+        gains.push(gain);
+        Ok(Render {
+            levels: reading(-14.0, -0.8 + amplitude_db(gain), gain == 1.0),
+            limiter: None,
+            file: None,
+            safety_trim_db: 0.0,
+        })
+    })
+    .unwrap();
+    assert_eq!(gains, [1.0, db_gain(-0.5)]);
+    assert_eq!(verified.safety_trim_db, -0.5);
+
+    let dir = TestDir::new();
+    let input = dir.path("quiet.wav");
+    let spec = dir.path("target.json");
+    let output = dir.path("unreachable.wav");
+    write_input(&input, RATE, |t| {
+        [(0.002 * (TAU * 520.0 * t).sin()) as f32; 2]
+    });
+    fs::write(&spec, r#"{"limiter": {}, "output": {"target_lufs": -8}}"#).unwrap();
+    let err = run_cli(&[
+        "--master".into(),
+        path_arg(&input),
+        "--master-spec".into(),
+        path_arg(&spec),
+        "--render-wav".into(),
+        path_arg(&output),
+    ])
+    .unwrap_err();
+    assert!(err.contains("Best achievable loudness") && !output.exists());
+}
+
+#[test]
+fn matched_copy_uses_encoded_audio_and_checks_written_peaks_and_loudness_at_44100() {
+    let dir = TestDir::new();
+    let input = dir.path("input.wav");
+    let output = dir.path("master.wav");
+    let matched = dir.path("master.matched.wav");
+    let spec = dir.path("master.json");
+    let stats = dir.path("stats.json");
+    write_input(&input, 44_100, |t| {
+        let sample = (0.84 * (TAU * 815.0 * t).sin()) as f32;
+        [sample, -sample]
+    });
+    fs::write(&spec, r#"{"trim": {"gain_db": 6}}"#).unwrap();
+    let args = [
+        "--master".into(),
+        path_arg(&input),
+        "--master-spec".into(),
+        path_arg(&spec),
+        "--render-wav".into(),
+        path_arg(&output),
+        "--match-loudness".into(),
+        "--rate".into(),
+        "44100".into(),
+        "--stats-json".into(),
+        path_arg(&stats),
+    ];
+    run_cli(&args).unwrap();
+    let (rate, _, before) = read_wav(&input);
+    let (master_rate, master, _) = read_wav(&output);
+    let (matched_rate, comparison, after) = read_wav(&matched);
+    assert_eq!((rate, master_rate, matched_rate), (44_100, 44_100, 44_100));
+    assert_eq!(master.len(), 44_100);
+    assert_eq!(comparison.len(), master.len());
+    assert!(master.iter().any(|f| f[0] == -1.0));
+    assert!(after.integrated_lufs.unwrap() <= before.integrated_lufs.unwrap());
+    assert!(after.true_peak_dbtp <= before.true_peak_dbtp);
+    println!("mastering matched 44.1 kHz: input {:.3} LUFS / {:.3} dBTP, matched {:.3} LUFS / {:.3} dBTP",
+        before.integrated_lufs.unwrap(), before.true_peak_dbtp,
+        after.integrated_lufs.unwrap(), after.true_peak_dbtp);
+    let stats: serde_json::Value = serde_json::from_slice(&fs::read(stats).unwrap()).unwrap();
+    assert_eq!(stats["output"]["clipped"], true);
+    assert_eq!(stats["matched"]["clipped"], false);
+    assert_eq!(
+        stats["matched"]["true_peak_dbtp"].as_f64().unwrap() as f32,
+        after.true_peak_dbtp
+    );
+    let gain = db_gain(stats["matched"]["gain_db"].as_f64().unwrap() as f32);
+    let mut quantized_changes = 0;
+    for (master_frame, matched_frame) in master.into_iter().zip(comparison) {
+        for (master_sample, matched_sample) in master_frame.into_iter().zip(matched_frame) {
+            let expected = master_sample * gain;
+            assert!((matched_sample - expected).abs() <= 1.5 / 32_768.0);
+            if matched_sample != encoded_frame(WavEncoding::Pcm16, [expected; 2])[0] {
+                quantized_changes += 1;
+            }
+        }
+    }
+    assert!(quantized_changes > 0);
+
+    let mut args = args;
+    args[5] = path_arg(&dir.path("silent.wav"));
+    fs::write(&spec, r#"{"stereo": {"width_pct": 0}}"#).unwrap();
+    assert!(run_cli(&args)
+        .unwrap_err()
+        .contains("encoded master has no measurable integrated LUFS"));
+    assert!(!dir.path("silent.wav").exists() && !dir.path("silent.matched.wav").exists());
+}
+
+#[test]
+fn stereo_wav_reader_keeps_pcm_left_right_and_rejects_bad_inputs() {
+    let dir = TestDir::new();
+    let path = dir.path("pcm24.wav");
+    // Two frames with different signs and magnitudes on each channel.
+    let mut wave = Vec::new();
+    wave.extend(b"RIFF");
+    wave.extend(48_u32.to_le_bytes());
+    wave.extend(b"WAVEfmt ");
+    wave.extend(16_u32.to_le_bytes());
+    wave.extend(1_u16.to_le_bytes());
+    wave.extend(2_u16.to_le_bytes());
+    wave.extend(44_100_u32.to_le_bytes());
+    wave.extend((44_100_u32 * 6).to_le_bytes());
+    wave.extend(6_u16.to_le_bytes());
+    wave.extend(24_u16.to_le_bytes());
+    wave.extend(b"data");
+    wave.extend(12_u32.to_le_bytes());
+    wave.extend([0, 0, 0x80, 0, 0, 0x40, 0, 0, 0x20, 0, 0, 0xC0]);
+    fs::write(&path, &wave).unwrap();
+    let mut reader = StereoWavReader::open(&path).unwrap();
+    assert_eq!((reader.rate, reader.frames), (44_100, 2));
+    assert_eq!(reader.read_frame().unwrap(), [-1.0, 0.5]);
+    assert_eq!(reader.read_frame().unwrap(), [0.25, -0.5]);
+    assert!(reader.read_frame().is_err());
+    drop(reader);
+
+    wave[22..24].copy_from_slice(&1_u16.to_le_bytes());
+    fs::write(&path, &wave).unwrap();
+    assert!(StereoWavReader::open(&path)
+        .err()
+        .unwrap()
+        .contains("stereo"));
+    wave[22..24].copy_from_slice(&2_u16.to_le_bytes());
+    wave.pop();
+    fs::write(&path, &wave).unwrap();
+    assert!(StereoWavReader::open(&path)
+        .err()
+        .unwrap()
+        .contains("truncated"));
+}
+
+#[test]
+fn saturation_holds_small_signal_and_programme_loudness_across_drive() {
+    let signal: Vec<_> = (0..RATE)
+        .map(|i| {
+            let t = f64::from(i) / f64::from(RATE);
+            let pulse = 0.4 + 0.6 * (-8.0 * (t * 4.0).fract()).exp();
+            let l = 0.62 * (TAU * 298.0 * t).sin() + 0.32 * (TAU * 1259.0 * t).sin();
+            let r = 0.54 * (TAU * 439.0 * t).sin() + 0.21 * (TAU * 1861.0 * t).sin();
+            [(l * pulse) as f32, (r * pulse) as f32]
+        })
+        .collect();
+    let loudness = |frames: &[Frame]| {
+        let mut probe = meter(RATE);
+        for frame in frames {
+            probe.push(*frame);
+        }
+        levels(&mut probe).integrated_lufs.unwrap()
+    };
+    for (label, signal) in [
+        (
+            "small signal",
+            signal.iter().map(|f| f.map(|s| s * 0.01)).collect(),
+        ),
+        ("programme", signal),
+    ] {
+        let before = loudness(&signal);
+        for drive_db in [0.0, 4.0, 12.0, 24.0] {
+            let spec = Spec {
+                saturation: spec::Saturation {
+                    enabled: true,
+                    drive_db,
+                    bias: 0.65,
+                    mix: 1.0,
+                },
+                ..Default::default()
+            };
+            let change = loudness(&prepare(&spec, &signal)) - before;
+            println!("mastering saturation {label} at {drive_db:.0} dB drive: {change:+.3} LU");
+            assert!(change.abs() <= 1.0);
+        }
+    }
+}
+
+#[test]
+fn project_mastering_round_trips_and_stems_remain_pre_mastering() {
+    let dir = TestDir::new();
+    let json = include_str!("../../../../examples/first-session.leviathan.json");
+    let mut fixture: serde_json::Value = serde_json::from_str(json).unwrap();
+    fixture["patterns"][0]["length"] = 4.into();
+    let plain = dir.path("plain.json");
+    fs::write(&plain, serde_json::to_vec(&fixture).unwrap()).unwrap();
+    let plain_project = crate::project::load(&plain).unwrap();
+    let plain_saved: serde_json::Value =
+        serde_json::from_slice(&crate::project::encode(plain_project).unwrap()).unwrap();
+    assert!(plain_saved.get("mastering").is_none());
+
+    fixture["mastering"] = serde_json::json!({ "trim": { "gain_db": -6 } });
+    let project = crate::project::decode(&serde_json::to_vec(&fixture).unwrap()).unwrap();
+    let mastered = dir.path("mastered.json");
+    fs::write(&mastered, crate::project::encode(project).unwrap()).unwrap();
+    let render = |project: &Path, output: &Path, stems| {
+        let mut args = vec![
+            "--render-wav".to_owned(),
+            path_arg(project),
+            path_arg(output),
+            "--float32".to_owned(),
+            "--tail".to_owned(),
+            "0".to_owned(),
+        ];
+        if stems {
+            args.push("--stems".to_owned());
+        }
+        assert!(crate::try_run_cli(args).unwrap());
+    };
+    let dry = dir.path("plain.wav");
+    let wet = dir.path("mastered.wav");
+    render(&plain, &dry, false);
+    render(&mastered, &wet, false);
+    let (_, dry_audio, _) = read_wav(&dry);
+    let (_, wet_audio, _) = read_wav(&wet);
+    assert!(dry_audio.iter().flatten().any(|s| s.abs() > 0.001));
+    assert_eq!(dry_audio.len(), wet_audio.len());
+    for (before, after) in dry_audio.into_iter().zip(wet_audio) {
+        assert_eq!(after, before.map(|s| s * db_gain(-6.0)));
+    }
+    let stems_dry = dir.path("stems-plain");
+    let stems_wet = dir.path("stems-mastering");
+    render(&plain, &stems_dry, true);
+    render(&mastered, &stems_wet, true);
+    for item in fs::read_dir(&stems_dry).unwrap() {
+        let item = item.unwrap();
+        assert_eq!(
+            fs::read(item.path()).unwrap(),
+            fs::read(stems_wet.join(item.file_name())).unwrap()
+        );
+    }
 }

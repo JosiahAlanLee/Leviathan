@@ -67,7 +67,9 @@ struct WavLayout {
     bits: u16,
     data_start: u64,
     data_size: u64,
+    #[cfg_attr(target_os = "android", allow(dead_code))]
     complete: bool,
+    #[cfg_attr(target_os = "android", allow(dead_code))]
     standard_subformat: bool,
 }
 
@@ -211,6 +213,10 @@ pub(crate) struct StereoWavReader {
 impl StereoWavReader {
     pub(crate) fn open(path: &Path) -> Result<Self, String> {
         let file = std::fs::File::open(path).map_err(|e| format!("Open error: {e}"))?;
+        Self::from_file(file)
+    }
+
+    pub(crate) fn from_file(file: std::fs::File) -> Result<Self, String> {
         let len = file.metadata().map_err(|e| format!("WAV metadata error: {e}"))?.len();
         let mut reader = io::BufReader::new(file);
         let layout = read_layout(&mut reader, len)?;
@@ -352,7 +358,6 @@ fn pcm16_sample(sample: f32) -> i16 {
     (sample.clamp(-1.0, 1.0) * 32_768.0).round() as i16
 }
 
-#[cfg(not(target_os = "android"))]
 pub(crate) fn encoded_frame(encoding: WavEncoding, frame: [f32; 2]) -> [f32; 2] {
     match encoding {
         WavEncoding::Pcm16 => frame.map(|s| f32::from(pcm16_sample(s)) * (1.0 / 32_768.0)),

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: BSD-3-Clause
-use super::{amplitude_db, db_gain, spec, Frame};
+use super::{amplitude_db, db_gain, flush_tail, spec, Frame};
 use leviathan_dsp::audio_analysis::TRUE_PEAK_PHASES;
 use serde::Serialize;
 use std::collections::VecDeque;
@@ -68,7 +68,7 @@ impl Compressor {
         let mut detector = frame;
         if settings.sidechain_hpf_hz > 0.0 {
             for (sample, lp) in detector.iter_mut().zip(&mut self.sidechain_lp) {
-                *lp += self.hpf_coefficient * (*sample - *lp);
+                *lp = flush_tail(*lp + self.hpf_coefficient * (*sample - *lp));
                 *sample -= *lp;
             }
         }
@@ -87,7 +87,7 @@ impl Compressor {
         } else {
             self.release
         };
-        self.reduction_db += speed * (desired - self.reduction_db);
+        self.reduction_db = flush_tail(self.reduction_db + speed * (desired - self.reduction_db));
         self.reduction.record(self.reduction_db);
         let wet_gain = db_gain(-self.reduction_db) * self.makeup;
         let gain = (1.0 - settings.mix) + settings.mix * wet_gain;
@@ -292,5 +292,27 @@ impl Limiter {
         };
         self.signal.push_back(frame);
         output
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn compressor_flushes_sidechain_and_gain_tails() {
+        let mut compressor = Compressor::new(
+            spec::Compressor {
+                enabled: true,
+                ..Default::default()
+            },
+            48_000,
+        );
+        let tiny = f32::from_bits(17);
+        compressor.sidechain_lp = [tiny, -tiny];
+        compressor.reduction_db = tiny;
+        assert_eq!(compressor.process([0.0; 2]), [0.0; 2]);
+        assert_eq!(compressor.sidechain_lp, [0.0; 2]);
+        assert_eq!(compressor.reduction_db, 0.0);
     }
 }

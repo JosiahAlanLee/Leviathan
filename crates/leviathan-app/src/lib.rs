@@ -43,7 +43,6 @@ mod bytebus_lan;
 mod bytebus_studio;
 mod locks_ui;
 mod master_ui;
-#[cfg(not(target_os = "android"))]
 mod mastering;
 mod midi;
 mod midi_output;
@@ -3393,7 +3392,7 @@ Usage:
   leviathan-app --validate <project.leviathan.json> [--json]
   leviathan-app --inspect <project.leviathan.json> [--pretty | --summary]
   leviathan-app --render-wav <project.leviathan.json> <out.wav|out_dir> [--chain] [--loops <n>] [--tail <sec>] [--end-fade <sec>] [--rate <hz>] [--float32|--pcm16] [--stems] [--stats-json <path>] [--probe OUT.json] [--probe-window bar|beat|pattern|seconds:N]
-  leviathan-app --master IN.wav --master-spec SPEC.json --render-wav OUT.wav [--float32|--pcm16] [--stats-json PATH] [--match-loudness]
+  leviathan-app --master IN.wav --master-spec SPEC.json --render-wav OUT.wav [--rate <hz>] [--float32|--pcm16] [--stats-json PATH] [--match-loudness]
   leviathan-app --probe OUT.json <project.leviathan.json> [--chain] [--loops <n>] [--tail <sec>] [--rate <hz>] [--probe-window bar|beat|pattern|seconds:N]
   leviathan-app --export-heavy <project.leviathan.json | --starter> <out_dir> [options]
 

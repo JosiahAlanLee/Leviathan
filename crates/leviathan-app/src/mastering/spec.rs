@@ -1,30 +1,36 @@
 // SPDX-License-Identifier: BSD-3-Clause
 use leviathan_dsp::eq::{EqBand, EqSettings};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
-#[derive(Default, Deserialize)]
-#[serde(default, deny_unknown_fields)]
-pub(super) struct Spec {
-    pub trim: Trim,
-    pub eq: Eq,
-    pub compressor: Compressor,
-    pub saturation: Saturation,
-    pub clipper: Clipper,
-    pub stereo: Stereo,
-    pub limiter: Limiter,
-    pub output: Output,
+fn enabled() -> bool {
+    true
 }
 
-#[derive(Default, Deserialize)]
+#[derive(Clone, Default, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub(crate) struct Spec {
+    pub(super) trim: Trim,
+    pub(super) eq: Eq,
+    pub(super) compressor: Compressor,
+    pub(super) saturation: Saturation,
+    pub(super) clipper: Clipper,
+    pub(super) stereo: Stereo,
+    pub(super) limiter: Limiter,
+    pub(super) output: Output,
+}
+
+#[derive(Clone, Default, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub(super) struct Trim {
+    #[serde(default = "enabled")]
     pub enabled: bool,
     pub gain_db: f32,
 }
 
-#[derive(Default, Deserialize)]
+#[derive(Clone, Default, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub(super) struct Eq {
+    #[serde(default = "enabled")]
     enabled: bool,
     high_pass: Option<Band>,
     low_shelf: Option<Band>,
@@ -36,9 +42,10 @@ pub(super) struct Eq {
     low_pass: Option<Band>,
 }
 
-#[derive(Clone, Copy, Deserialize)]
+#[derive(Clone, Copy, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 struct Band {
+    #[serde(default = "enabled")]
     enabled: bool,
     hz: f32,
     gain_db: f32,
@@ -103,9 +110,10 @@ impl Eq {
     }
 }
 
-#[derive(Clone, Copy, Deserialize)]
+#[derive(Clone, Copy, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub(super) struct Compressor {
+    #[serde(default = "enabled")]
     pub enabled: bool,
     pub threshold_dbfs: f32,
     pub ratio: f32,
@@ -133,9 +141,10 @@ impl Default for Compressor {
     }
 }
 
-#[derive(Clone, Copy, Deserialize)]
+#[derive(Clone, Copy, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub(super) struct Saturation {
+    #[serde(default = "enabled")]
     pub enabled: bool,
     pub drive_db: f32,
     pub bias: f32,
@@ -153,9 +162,10 @@ impl Default for Saturation {
     }
 }
 
-#[derive(Clone, Copy, Deserialize)]
+#[derive(Clone, Copy, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub(super) struct Clipper {
+    #[serde(default = "enabled")]
     pub enabled: bool,
     pub threshold_dbfs: f32,
     pub softness: f32,
@@ -171,9 +181,10 @@ impl Default for Clipper {
     }
 }
 
-#[derive(Clone, Copy, Deserialize)]
+#[derive(Clone, Copy, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub(super) struct Stereo {
+    #[serde(default = "enabled")]
     pub enabled: bool,
     pub width_pct: f32,
     pub bass_mono: bool,
@@ -191,9 +202,10 @@ impl Default for Stereo {
     }
 }
 
-#[derive(Clone, Copy, Deserialize)]
+#[derive(Clone, Copy, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub(super) struct Limiter {
+    #[serde(default = "enabled")]
     pub enabled: bool,
     pub ceiling_dbtp: f32,
     pub release_ms: f32,
@@ -209,9 +221,10 @@ impl Default for Limiter {
     }
 }
 
-#[derive(Default, Deserialize)]
+#[derive(Clone, Default, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub(super) struct Output {
+    #[serde(default = "enabled")]
     pub enabled: bool,
     pub target_lufs: Option<f32>,
 }
@@ -222,6 +235,9 @@ impl Spec {
     }
 
     pub fn validate(&self) -> Result<(), String> {
+        if self.output.target_lufs.is_some() && !self.limiter.enabled {
+            return Err("output.target_lufs requires an enabled limiter".into());
+        }
         let comp = self.compressor;
         let fields = [
             ("trim.gain_db", self.trim.gain_db, -60.0, 24.0),

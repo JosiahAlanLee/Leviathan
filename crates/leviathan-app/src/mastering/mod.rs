@@ -1,21 +1,25 @@
 // SPDX-License-Identifier: BSD-3-Clause
 //! Offline mastering of finished stereo WAVs.
+#[cfg(not(target_os = "android"))]
+mod cli;
 mod nonlinear;
 mod spec;
 mod stages;
-#[cfg(test)]
+#[cfg(all(test, not(target_os = "android")))]
 mod tests;
 
 use crate::probes::AtomicOutput;
-use crate::wav::{encoded_frame, StereoWav, StereoWavReader, WavEncoding};
+use crate::wav::{encoded_frame, StereoWav, WavEncoding};
+#[cfg(not(target_os = "android"))]
+pub(crate) use cli::run_cli;
 use leviathan_dsp::audio_analysis::StereoProbe;
 use leviathan_dsp::eq::EqProcessor;
 use nonlinear::{Nonlinear, ShaperStats};
 use serde::Serialize;
-use spec::Spec;
-use stages::{Compressor, GainReduction, GainStats, Limiter, Stereo, PEAK_MARGIN_DB};
+pub(crate) use spec::Spec;
+use stages::{Compressor, GainStats, Limiter, Stereo, PEAK_MARGIN_DB};
 use std::io::{self, BufReader, Read, Write};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 type Frame = [f32; 2];
 const SILENCE: Frame = [0.0; 2];
@@ -35,7 +39,9 @@ struct Levels {
     true_peak_dbtp: f32,
     plr_db: Option<f32>,
     #[serde(skip)]
+    #[cfg_attr(target_os = "android", allow(dead_code))]
     sample_peak_dbfs: f32,
+    clipped: bool,
 }
 
 fn meter(rate: u32) -> Box<StereoProbe> {
@@ -53,13 +59,14 @@ fn levels(probe: &mut StereoProbe) -> Levels {
         true_peak_dbtp,
         plr_db: reading.integrated_lufs.map(|lufs| true_peak_dbtp - lufs),
         sample_peak_dbfs: reading.peak_dbfs[0].max(reading.peak_dbfs[1]),
+        clipped: reading.peak_dbfs.iter().any(|&peak| peak > 0.0),
     }
 }
 
 #[derive(Serialize)]
 struct StageStats {
     compressor: GainStats,
-    saturation: ShaperStats,
+    saturation: SaturationStats,
     clipper: ShaperStats,
 }
 
@@ -74,45 +81,194 @@ fn finite(frame: Frame) -> io::Result<Frame> {
     }
 }
 
-fn prepare_frames(
-    spec: &Spec,
-    rate: u32,
+// Keep the same floor used by the native DSP's one-poles.
+fn flush_tail(sample: f32) -> f32 {
+    if sample.abs() < 1e-20 {
+        0.0
+    } else {
+        sample
+    }
+}
+
+pub(crate) struct Scratch(AtomicOutput);
+
+impl Scratch {
+    pub(crate) fn new(destination: &Path) -> io::Result<Self> {
+        Ok(Self(AtomicOutput::new(destination)?))
+    }
+
+    pub(crate) fn write_frame(&mut self, frame: Frame) -> io::Result<()> {
+        self.0
+            .writer()
+            .write_all(frame.map(f32::to_le_bytes).as_flattened())
+    }
+
+    pub(crate) fn reader(&mut self) -> io::Result<impl FnMut() -> io::Result<Frame> + use<>> {
+        let mut source = BufReader::new(self.0.read_back()?);
+        Ok(move || {
+            let mut bytes = [0; 8];
+            source.read_exact(&mut bytes)?;
+            Ok([
+                f32::from_le_bytes(bytes[..4].try_into().unwrap()),
+                f32::from_le_bytes(bytes[4..].try_into().unwrap()),
+            ])
+        })
+    }
+}
+
+#[derive(Serialize)]
+struct SaturationStats {
+    #[serde(flatten)]
+    activity: ShaperStats,
+    compensation_db: f32,
+}
+
+fn shape_frames(
+    shaper: &mut Nonlinear,
     frames: u32,
     input: &mut impl FnMut() -> io::Result<Frame>,
     output: &mut impl FnMut(Frame) -> io::Result<()>,
-) -> io::Result<StageStats> {
-    let trim = db_gain(spec.trim.gain_db);
-    let eq_settings = spec.eq.settings();
-    let mut eq = [EqProcessor::default(), EqProcessor::default()];
-    let mut compressor = Compressor::new(spec.compressor, rate);
-    let mut nonlinear = Nonlinear::new(spec.saturation, spec.clipper, rate);
-    let mut stereo = Stereo::new(spec.stereo, rate);
-    let delay = nonlinear.delay();
+) -> io::Result<()> {
+    let delay = shaper.delay();
     for i in 0..frames as usize + delay {
         let frame = if i < frames as usize {
-            let mut frame = input()?;
-            if spec.trim.enabled {
-                frame = frame.map(|x| x * trim);
-            }
-            for (processor, settings) in eq.iter_mut().zip(eq_settings) {
-                frame = processor.process(frame, settings, rate as f32);
-            }
-            finite(compressor.process(frame))?
+            input()?
         } else {
             SILENCE
         };
         let in_timeline = (delay / 2..frames as usize + delay / 2).contains(&i);
-        let frame = nonlinear.process(frame, in_timeline);
+        let frame = shaper.process(frame, in_timeline);
         if i >= delay {
-            output(finite(stereo.process(frame))?)?;
+            output(finite(frame)?)?;
         }
     }
-    let (saturation, clipper) = nonlinear.stats(frames);
+    Ok(())
+}
+
+fn saturation_compensation(before: &mut StereoProbe, after: &mut StereoProbe) -> f32 {
+    let before = before.finish();
+    let after = after.finish();
+    if let Some((dry, wet)) = before.integrated_lufs.zip(after.integrated_lufs) {
+        dry - wet
+    } else {
+        let rms_db = |levels: [f32; 2]| {
+            let [l, r] = levels.map(db_gain);
+            amplitude_db(l.hypot(r))
+        };
+        rms_db(before.rms_dbfs) - rms_db(after.rms_dbfs)
+    }
+}
+
+fn prepare_frames(
+    spec: &Spec,
+    rate: u32,
+    frames: u32,
+    scratch_location: &Path,
+    mut input: impl FnMut() -> io::Result<Frame>,
+    mut output: impl FnMut(Frame) -> io::Result<()>,
+) -> io::Result<StageStats> {
+    let trim = if spec.trim.enabled {
+        db_gain(spec.trim.gain_db)
+    } else {
+        1.0
+    };
+    let eq_settings = spec.eq.settings();
+    let mut eq = [EqProcessor::default(), EqProcessor::default()];
+    let mut compressor = Compressor::new(spec.compressor, rate);
+    let mut front = || {
+        let mut frame = input()?.map(|x| x * trim);
+        for (processor, settings) in eq.iter_mut().zip(eq_settings) {
+            frame = processor.process(frame, settings, rate as f32);
+        }
+        finite(compressor.process(frame))
+    };
+    let mut saturation = Nonlinear::new(spec.saturation, spec::Clipper::default(), rate);
+    let mut clipper = Nonlinear::new(spec::Saturation::default(), spec.clipper, rate);
+    let mut stereo = Stereo::new(spec.stereo, rate);
+    let mut write = |frame| output(finite(stereo.process(frame))?);
+    let mut compensation_db = 0.0;
+    if saturation.delay() > 0 {
+        let mut saturated = Scratch::new(scratch_location)?;
+        let mut before = meter(rate);
+        let mut after = meter(rate);
+        shape_frames(
+            &mut saturation,
+            frames,
+            &mut || {
+                let frame = front()?;
+                before.push(frame);
+                Ok(frame)
+            },
+            &mut |frame| {
+                after.push(frame);
+                saturated.write_frame(frame)
+            },
+        )?;
+        compensation_db = saturation_compensation(&mut before, &mut after);
+        let compensation = db_gain(compensation_db);
+        let mut read = saturated.reader()?;
+        shape_frames(
+            &mut clipper,
+            frames,
+            &mut || finite(read()?.map(|s| s * compensation)),
+            &mut write,
+        )?;
+    } else {
+        shape_frames(&mut clipper, frames, &mut front, &mut write)?;
+    }
+    let (saturation, _) = saturation.stats(frames);
+    let (_, clipper) = clipper.stats(frames);
     Ok(StageStats {
         compressor: compressor.reduction.stats(frames),
-        saturation,
+        saturation: SaturationStats {
+            activity: saturation,
+            compensation_db,
+        },
         clipper,
     })
+}
+
+struct Encoder {
+    rng: u32,
+    encoding: WavEncoding,
+    clipped: bool,
+}
+
+impl Encoder {
+    fn new(encoding: WavEncoding) -> Self {
+        Self {
+            rng: 0x2eb6_935d,
+            encoding,
+            clipped: false,
+        }
+    }
+
+    fn uniform(&mut self) -> f32 {
+        self.rng = self.rng.wrapping_add(0x9e37_79b9);
+        (leviathan_core::lowbias32(self.rng) >> 8) as f32 * (1.0 / 16_777_216.0)
+    }
+
+    fn encode(&mut self, frame: Frame) -> io::Result<Frame> {
+        let frame = finite(frame)?;
+        if self.encoding == WavEncoding::Pcm16 {
+            const LSB: f32 = 1.0 / 32_768.0;
+            let dithered = frame.map(|s| s + (self.uniform() - self.uniform()) * LSB);
+            self.clipped |= frame.iter().any(|&s| !(-1.0..=1.0 - LSB).contains(&s))
+                || dithered
+                    .iter()
+                    .any(|&s| !(-1.0 - 0.5 * LSB..1.0 - 0.5 * LSB).contains(&s));
+            Ok(encoded_frame(self.encoding, dithered))
+        } else {
+            self.clipped |= frame.iter().any(|s| s.abs() > 1.0);
+            Ok(frame)
+        }
+    }
+
+    fn finish(self, probe: &mut StereoProbe) -> Levels {
+        let mut reading = levels(probe);
+        reading.clipped |= self.clipped;
+        reading
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -138,6 +294,7 @@ impl RenderSettings {
             .then(|| Limiter::new(self.limiter, self.rate));
         let delay = limiter.as_ref().map_or(0, Limiter::delay);
         let mut probe = meter(self.rate);
+        let mut encoder = Encoder::new(self.encoding);
         for i in 0..self.frames as usize + delay {
             let frame = if i < self.frames as usize {
                 finite(input()?.map(|s| s * in_gain))?
@@ -150,46 +307,34 @@ impl RenderSettings {
                 Some(frame)
             };
             if let Some(frame) = processed {
-                let frame = finite(frame.map(|s| s * post_gain))?;
+                let frame = encoder.encode(frame.map(|s| s * post_gain))?;
                 output(frame)?;
-                probe.push(encoded_frame(self.encoding, frame));
+                probe.push(frame);
             }
         }
         let limiter_stats = limiter.map(|l| l.reduction.stats(self.frames));
-        Ok((levels(&mut probe), limiter_stats))
+        Ok((encoder.finish(&mut probe), limiter_stats))
     }
 
     fn render(
         self,
-        prepared: &mut AtomicOutput,
+        prepared: &mut Scratch,
         destination: Option<&Path>,
         gain_db: f32,
         post_gain: f32,
     ) -> io::Result<Render> {
-        let mut source = BufReader::new(prepared.read_back()?);
         let mut file = destination.map(AtomicOutput::new).transpose()?;
         let mut wav = file
             .as_mut()
             .map(|f| StereoWav::new(f.writer(), self.encoding, self.rate, self.frames))
             .transpose()?;
-        let (levels, limiter) = self.render_frames(
-            gain_db,
-            post_gain,
-            || {
-                let mut bytes = [0; 8];
-                source.read_exact(&mut bytes)?;
-                Ok([
-                    f32::from_le_bytes(bytes[..4].try_into().unwrap()),
-                    f32::from_le_bytes(bytes[4..].try_into().unwrap()),
-                ])
-            },
-            |frame| {
+        let (levels, limiter) =
+            self.render_frames(gain_db, post_gain, prepared.reader()?, |frame| {
                 if let Some(wav) = &mut wav {
                     wav.write_frame(frame)?;
                 }
                 Ok(())
-            },
-        )?;
+            })?;
         if let Some(wav) = wav {
             wav.finish()?;
         }
@@ -203,451 +348,190 @@ impl RenderSettings {
 
     fn master(
         self,
-        prepared: &mut AtomicOutput,
+        prepared: &mut Scratch,
         destination: Option<&Path>,
         gain_db: f32,
     ) -> io::Result<Render> {
-        let mut safety_trim_db = 0.0;
-        // The output gets checked after gain modulation and encoding, including
-        // the reconstructed tail. Re-render with a scalar trim if needed.
-        for _ in 0..4 {
-            let mut result =
-                self.render(prepared, destination, gain_db, db_gain(safety_trim_db))?;
-            if !self.limiter.enabled || result.levels.true_peak_dbtp <= self.limiter.ceiling_dbtp {
-                result.safety_trim_db = safety_trim_db;
-                return Ok(result);
-            }
-            safety_trim_db +=
-                self.limiter.ceiling_dbtp - result.levels.true_peak_dbtp - PEAK_MARGIN_DB;
+        if self.limiter.enabled {
+            verified_limiter(self.limiter.ceiling_dbtp, |post_gain| {
+                self.render(prepared, destination, gain_db, post_gain)
+            })
+        } else {
+            self.render(prepared, destination, gain_db, 1.0)
         }
-        Err(io::Error::other(
-            "Mastering limiter could not hold its true-peak ceiling",
-        ))
     }
 }
 
 struct Render {
     levels: Levels,
+    #[cfg_attr(target_os = "android", allow(dead_code))]
     limiter: Option<GainStats>,
     file: Option<AtomicOutput>,
     safety_trim_db: f32,
 }
 
-fn target_gain(target: f32, mut measure: impl FnMut(f32) -> io::Result<Levels>) -> io::Result<f32> {
+fn holds_ceiling(levels: Levels, ceiling: f32) -> bool {
+    !levels.clipped && levels.true_peak_dbtp <= ceiling
+}
+
+fn verified_limiter(
+    ceiling: f32,
+    mut render: impl FnMut(f32) -> io::Result<Render>,
+) -> io::Result<Render> {
+    let mut safety_trim_db = 0.0;
+    for _ in 0..4 {
+        let mut result = render(db_gain(safety_trim_db))?;
+        if holds_ceiling(result.levels, ceiling) {
+            result.safety_trim_db = safety_trim_db;
+            return Ok(result);
+        }
+        let overshoot = (result.levels.true_peak_dbtp - ceiling).max(0.0);
+        safety_trim_db -= overshoot + PEAK_MARGIN_DB;
+    }
+    Err(io::Error::other(
+        "Mastering limiter could not hold its true-peak ceiling without clipping",
+    ))
+}
+
+const TARGET_GAIN_MIN_DB: f32 = -60.0;
+const TARGET_GAIN_MAX_DB: f32 = 12.0;
+const TARGET_TOLERANCE_LU: f32 = 0.5;
+
+fn target_hit(levels: Levels, target: f32, ceiling: f32) -> bool {
+    holds_ceiling(levels, ceiling)
+        && levels
+            .integrated_lufs
+            .is_some_and(|value| (value - target).abs() <= TARGET_TOLERANCE_LU)
+}
+
+fn target_gain(
+    target: f32,
+    ceiling: f32,
+    mut measure: impl FnMut(f32) -> io::Result<Levels>,
+) -> io::Result<f32> {
+    let mut best: Option<(f32, f32)> = None;
     let mut gain = 0.0;
-    let mut best = (f32::INFINITY, 0.0);
-    let (mut low, mut high) = (-60.0, 60.0);
-    for _ in 0..8 {
-        let measured = measure(gain)?;
-        let Some(loudness) = measured.integrated_lufs else {
-            if measured.true_peak_dbtp <= -170.0 || gain >= high {
-                break;
+    let (mut low, mut high) = (TARGET_GAIN_MIN_DB, TARGET_GAIN_MAX_DB);
+    for trial in 0..12 {
+        let reading = measure(gain)?;
+        if !holds_ceiling(reading, ceiling) {
+            return Err(io::Error::other(
+                "Cannot target loudness because the limiter ceiling failed or the output clipped",
+            ));
+        }
+        let difference = if let Some(actual) = reading.integrated_lufs {
+            let difference = target - actual;
+            if best.is_none_or(|(_, loudness)| difference.abs() < (target - loudness).abs()) {
+                best = Some((gain, actual));
             }
-            low = gain;
-            gain = (gain + 20.0).min(high);
-            continue;
+            if difference.abs() <= 0.10 {
+                return Ok(gain);
+            }
+            difference
+        } else {
+            20.0
         };
-        let diff = target - loudness;
-        if diff.abs() < best.0 {
-            best = (diff.abs(), gain);
-        }
-        if best.0 <= 0.10 {
-            break;
-        }
-        if diff > 0.0 {
+        if difference > 0.0 {
             low = gain;
         } else {
             high = gain;
         }
-        let next = (gain + diff).clamp(-60.0, 60.0);
-        let next = if next > high || next < low {
+        if high - low < 0.01 {
+            break;
+        }
+        let estimate = (gain + difference).clamp(TARGET_GAIN_MIN_DB, TARGET_GAIN_MAX_DB);
+        // Check the remaining bound before giving up on a slowly responding limiter.
+        let next = if trial == 10 {
+            if difference > 0.0 {
+                high
+            } else {
+                low
+            }
+        } else if estimate > high || estimate < low {
             (low + high) * 0.5
         } else {
-            next
+            estimate
         };
-        if (gain - next).abs() < 0.01 {
+        if (gain - next).abs() < 0.001 {
             break;
         }
         gain = next;
     }
-    Ok(best.1)
+    if let Some((gain, loudness)) = best {
+        if (loudness - target).abs() <= TARGET_TOLERANCE_LU {
+            return Ok(gain);
+        }
+        return Err(io::Error::other(format!(
+            "Target {target:.2} LUFS is unreachable at {ceiling:.2} dBTP with gain capped at +{TARGET_GAIN_MAX_DB:.0} dB. Best achievable loudness measured was {loudness:.2} LUFS"
+        )));
+    }
+    Err(io::Error::other(format!(
+        "Target {target:.2} LUFS is unreachable with gain capped at +{TARGET_GAIN_MAX_DB:.0} dB. No measurable integrated loudness"
+    )))
 }
 
-fn matched_render(
-    settings: RenderSettings,
-    prepared: &mut AtomicOutput,
-    destination: &Path,
-    master: &Render,
+struct Mastered {
+    render: Render,
+    #[cfg_attr(target_os = "android", allow(dead_code))]
     gain_db: f32,
-    input_lufs: f32,
-) -> io::Result<(Render, Option<f32>)> {
-    // Stay just under the input reading to allow for the loudness gate and rounding.
-    let goal = input_lufs - 0.05;
-    let ceiling = settings
-        .limiter
-        .enabled
-        .then_some(settings.limiter.ceiling_dbtp);
-    let safe = |r: &Render| {
-        r.levels
-            .integrated_lufs
-            .is_none_or(|lufs| lufs <= input_lufs)
-            && ceiling.is_none_or(|ceiling| r.levels.true_peak_dbtp <= ceiling)
-    };
-    let mut cap = 60.0_f32;
-    if let Some(ceiling) = ceiling {
-        cap = cap
-            .min(ceiling - PEAK_MARGIN_DB - master.levels.true_peak_dbtp)
-            .max(0.0);
-    }
-    if settings.encoding == WavEncoding::Pcm16 {
-        cap = cap.min((-0.002 - master.levels.sample_peak_dbfs).max(0.0));
-    }
-    let mut change = master
-        .levels
-        .integrated_lufs
-        .map_or(20.0, |lufs| goal - lufs)
-        .min(cap);
-    let mut best: Option<(Render, f32)> = None;
-    for _ in 0..8 {
-        let result = settings.render(
-            prepared,
-            Some(destination),
-            gain_db,
-            db_gain(master.safety_trim_db + change),
-        )?;
-        let loudness = result.levels.integrated_lufs.unwrap_or(f32::NEG_INFINITY);
-        let is_safe = safe(&result);
-        let next = if let Some(ceiling) = ceiling.filter(|&c| result.levels.true_peak_dbtp > c) {
-            change + ceiling - result.levels.true_peak_dbtp - PEAK_MARGIN_DB
-        } else if loudness.is_finite() {
-            (change + (goal - loudness).clamp(-20.0, 20.0)).min(cap)
-        } else {
-            (change + 20.0).min(cap)
-        };
-        if is_safe && goal - loudness <= 0.10 {
-            return Ok((result, Some(change)));
-        }
-        if is_safe
-            && best
-                .as_ref()
-                .is_none_or(|(b, _)| result.levels.integrated_lufs > b.levels.integrated_lufs)
-        {
-            best = Some((result, change));
-        }
-        if (change - next).abs() < 0.01 {
-            break;
-        }
-        change = next;
-    }
-    if let Some((best, change)) = best {
-        return Ok((best, Some(change)));
-    }
-    let silent = settings.render(prepared, Some(destination), gain_db, 0.0)?;
-    Ok((silent, None))
-}
-
-#[derive(Serialize)]
-struct LimiterStats {
-    enabled: bool,
-    ceiling_dbtp: Option<f32>,
-    ceiling_held: Option<bool>,
-    safety_trim_db: f32,
-    #[serde(flatten)]
-    gain: GainStats,
-}
-
-#[derive(Serialize)]
-struct MatchedStats {
-    #[serde(flatten)]
-    levels: Levels,
-    gain_db: Option<f32>,
-}
-
-#[derive(Serialize)]
-struct Report {
-    schema_version: u32,
-    sample_rate_hz: u32,
-    frames: u32,
-    encoding: &'static str,
-    input: Levels,
-    output: Levels,
-    matched: Option<MatchedStats>,
-    #[serde(flatten)]
+    #[cfg_attr(target_os = "android", allow(dead_code))]
     stages: StageStats,
-    limiter: LimiterStats,
-    target_lufs: Option<f32>,
-    target_reached: Option<bool>,
-    gain_into_limiter_db: f32,
 }
 
-struct Request<'a> {
-    input: &'a Path,
-    spec: &'a Path,
-    output: &'a Path,
-    stats: Option<&'a Path>,
-    matched: Option<PathBuf>,
+fn master_audio(
+    spec: &Spec,
+    rate: u32,
+    frames: u32,
     encoding: WavEncoding,
-    rate: Option<u32>,
-}
-
-fn normalized(path: &Path) -> io::Result<PathBuf> {
-    match path.canonicalize() {
-        Ok(path) => Ok(path),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => {
-            let parent = path
-                .parent()
-                .filter(|p| !p.as_os_str().is_empty())
-                .unwrap_or(Path::new("."));
-            Ok(parent.canonicalize()?.join(path.file_name().ok_or(e)?))
-        }
-        Err(e) => Err(e),
-    }
-}
-
-impl Request<'_> {
-    fn check_paths(&self) -> Result<(), String> {
-        let mut used = vec![
-            normalized(self.input)
-                .map_err(|e| format!("Input WAV {}: {e}", self.input.display()))?,
-            normalized(self.spec)
-                .map_err(|e| format!("Master spec {}: {e}", self.spec.display()))?,
-        ];
-        for path in [Some(self.output), self.stats, self.matched.as_deref()]
-            .into_iter()
-            .flatten()
-        {
-            if path.is_dir() {
-                return Err(format!(
-                    "Mastering output needs a file path, got folder {}",
-                    path.display()
-                ));
-            }
-            let absolute =
-                normalized(path).map_err(|e| format!("Output {}: {e}", path.display()))?;
-            if used.contains(&absolute) {
-                return Err(format!(
-                    "Mastering needs separate input, spec and output paths, got {}",
-                    path.display()
-                ));
-            }
-            used.push(absolute);
-        }
-        Ok(())
-    }
-
-    fn run(self) -> Result<(), String> {
-        self.check_paths()?;
-        let spec: Spec = std::fs::File::open(self.spec)
-            .map_err(|e| format!("Read master spec {}: {e}", self.spec.display()))
-            .and_then(|f| {
-                serde_json::from_reader(BufReader::new(f))
-                    .map_err(|e| format!("Invalid master spec {}: {e}", self.spec.display()))
-            })?;
-        spec.validate()?;
-        let mut input = StereoWavReader::open(self.input)
-            .map_err(|e| format!("Input WAV {}: {e}", self.input.display()))?;
-        let rate = input.rate;
-        if !matches!(rate, 44_100 | 48_000 | 88_200 | 96_000 | 176_400 | 192_000) {
-            return Err(format!("Unsupported mastering sample rate {rate} Hz. Use 44.1, 48, 88.2, 96, 176.4 or 192 kHz"));
-        }
-        if self.rate.is_some_and(|requested| requested != rate) {
-            return Err(format!(
-                "Mastering uses the input WAV's sample rate ({rate} Hz)"
-            ));
-        }
-        if input.frames > self.encoding.max_frames() {
-            return Err("Mastering output exceeds the RIFF/WAV size limit".into());
-        }
-        self.write_outputs(&spec, &mut input)
-            .map_err(|e| format!("Mastering failed: {e}"))
-    }
-
-    fn write_outputs(self, spec: &Spec, input: &mut StereoWavReader) -> io::Result<()> {
-        let rate = input.rate;
-        let frames = input.frames;
-        let settings = RenderSettings {
-            rate,
-            frames,
-            limiter: spec.limiter,
-            encoding: self.encoding,
-        };
-        let mut before = meter(rate);
-        // Spool once so target and comparison renders can replay the chain at
-        // different limiter input levels using bounded memory.
-        let mut prepared = AtomicOutput::new(self.output)?;
-        let stages = prepare_frames(
-            spec,
-            rate,
-            frames,
-            &mut || {
-                let frame = input.read_frame()?;
-                before.push(frame);
-                Ok(frame)
-            },
-            &mut |frame| {
-                prepared
-                    .writer()
-                    .write_all(frame.map(f32::to_le_bytes).as_flattened())
-            },
-        )?;
-        let input = levels(&mut before);
-        let match_lufs = if self.matched.is_some() {
-            Some(input.integrated_lufs.ok_or_else(|| {
-                io::Error::other(
-                    "Cannot match loudness because input integrated LUFS is unavailable",
-                )
-            })?)
-        } else {
-            None
-        };
-        let target_lufs = spec.target_lufs();
-        let gain = if let Some(target) = target_lufs {
-            target_gain(target, |gain| {
-                Ok(settings.master(&mut prepared, None, gain)?.levels)
-            })?
-        } else {
-            0.0
-        };
-        let master = settings.master(&mut prepared, Some(self.output), gain)?;
-        let matched = if let Some((path, lufs)) = self.matched.as_deref().zip(match_lufs) {
-            Some(matched_render(
-                settings,
-                &mut prepared,
-                path,
-                &master,
-                gain,
-                lufs,
-            )?)
-        } else {
-            None
-        };
-        let target_reached = target_lufs.map(|t| {
-            master
-                .levels
-                .integrated_lufs
-                .is_some_and(|a| (a - t).abs() <= 0.5)
-        });
-        let stats = if let Some(path) = self.stats {
-            let mut staged = AtomicOutput::new(path)?;
-            let report = Report {
-                schema_version: 1,
-                sample_rate_hz: rate,
-                frames,
-                encoding: match self.encoding {
-                    WavEncoding::Pcm16 => "pcm16",
-                    WavEncoding::Float32 => "float32",
-                },
-                input,
-                output: master.levels,
-                matched: matched.as_ref().map(|(m, gain_db)| MatchedStats {
-                    levels: m.levels,
-                    gain_db: *gain_db,
-                }),
-                stages,
-                limiter: LimiterStats {
-                    enabled: spec.limiter.enabled,
-                    ceiling_dbtp: spec.limiter.enabled.then_some(spec.limiter.ceiling_dbtp),
-                    ceiling_held: spec
-                        .limiter
-                        .enabled
-                        .then_some(master.levels.true_peak_dbtp <= spec.limiter.ceiling_dbtp),
-                    safety_trim_db: master.safety_trim_db,
-                    gain: master
-                        .limiter
-                        .unwrap_or_else(|| GainReduction::default().stats(frames)),
-                },
-                target_lufs,
-                target_reached,
-                gain_into_limiter_db: gain,
-            };
-            serde_json::to_writer_pretty(staged.writer(), &report)?;
-            staged.writer().write_all(b"\n")?;
-            Some(staged)
-        } else {
-            None
-        };
-        master.file.expect("master WAV was staged").publish()?;
-        if let Some((matched, _)) = matched {
-            matched.file.expect("matched WAV was staged").publish()?;
-        }
-        if let Some(stats) = stats {
-            stats.publish()?;
-        }
-        println!("Mastered WAV: {}", self.output.display());
-        if let Some(path) = self.matched {
-            println!("Matched WAV: {}", path.display());
-        }
-        if let Some(target) = target_lufs {
-            if let Some(actual) = master.levels.integrated_lufs {
-                println!(
-                    "Integrated loudness: {actual:.2} LUFS (target {target:.2}, reached: {})",
-                    target_reached.unwrap_or(false)
-                );
-            } else {
-                println!("Integrated loudness unavailable (target {target:.2} LUFS)");
-            }
-        }
-        Ok(())
-    }
-}
-
-pub(crate) fn run_cli(args: &[String]) -> Result<(), String> {
-    use crate::{cli_argument, cli_parity::parse_render_wav_encoding};
-    let input = cli_argument(args, 1)
-        .map(Path::new)
-        .ok_or("--master requires an input WAV")?;
-    let (mut spec, mut output, mut stats, mut rate) = (None, None, None, None);
-    let mut match_loudness = false;
-    let mut encoding = WavEncoding::Pcm16;
-    let mut i = 2;
-    while i < args.len() {
-        let flag = args[i].as_str();
-        match flag {
-            "--master-spec" | "--render-wav" | "--stats-json" => {
-                let path = cli_argument(args, i + 1)
-                    .map(Path::new)
-                    .ok_or_else(|| format!("{flag} requires a file path"))?;
-                let slot = match flag {
-                    "--master-spec" => &mut spec,
-                    "--render-wav" => &mut output,
-                    _ => &mut stats,
-                };
-                if slot.replace(path).is_some() {
-                    return Err(format!("{flag} was given more than once"));
-                }
-                i += 2;
-            }
-            "--match-loudness" => {
-                match_loudness = true;
-                i += 1;
-            }
-            "--rate" => {
-                let value = cli_argument(args, i + 1).ok_or("--rate requires Hz")?;
-                rate = Some(
-                    value
-                        .parse()
-                        .map_err(|_| format!("Invalid --rate {value:?}"))?,
-                );
-                i += 2;
-            }
-            flag if parse_render_wav_encoding(flag).is_some() => {
-                encoding = parse_render_wav_encoding(flag).unwrap();
-                i += 1;
-            }
-            _ => return Err(format!("Unknown --master flag {flag:?}")),
-        }
-    }
-    let output = output.ok_or("--master requires --render-wav OUT.wav")?;
-    let spec = spec.ok_or("--master requires --master-spec SPEC.json")?;
-    let matched = match_loudness.then(|| output.with_extension("matched.wav"));
-    Request {
-        input,
-        spec,
-        output,
-        stats,
-        matched,
-        encoding,
+    destination: &Path,
+    input: impl FnMut() -> io::Result<Frame>,
+) -> io::Result<Mastered> {
+    spec.validate().map_err(io::Error::other)?;
+    let settings = RenderSettings {
         rate,
+        frames,
+        limiter: spec.limiter,
+        encoding,
+    };
+    let mut prepared = Scratch::new(destination)?;
+    let stages = prepare_frames(spec, rate, frames, destination, input, |f| {
+        prepared.write_frame(f)
+    })?;
+    let target = spec.target_lufs();
+    let gain_db = if let Some(target) = target {
+        target_gain(target, spec.limiter.ceiling_dbtp, |gain| {
+            Ok(settings.master(&mut prepared, None, gain)?.levels)
+        })?
+    } else {
+        0.0
+    };
+    let render = settings.master(&mut prepared, Some(destination), gain_db)?;
+    if let Some(target) =
+        target.filter(|&target| !target_hit(render.levels, target, spec.limiter.ceiling_dbtp))
+    {
+        return Err(io::Error::other(format!(
+            "Final render did not meet the {target:.2} LUFS target without clipping or exceeding the limiter ceiling"
+        )));
     }
-    .run()
+    Ok(Mastered {
+        render,
+        gain_db,
+        stages,
+    })
+}
+
+pub(crate) fn render_project(
+    spec: &Spec,
+    rate: u32,
+    frames: u32,
+    encoding: WavEncoding,
+    destination: &Path,
+    mix: &mut Scratch,
+) -> io::Result<()> {
+    let mastered = master_audio(spec, rate, frames, encoding, destination, mix.reader()?)?;
+    mastered
+        .render
+        .file
+        .expect("project master WAV was staged")
+        .publish()
 }

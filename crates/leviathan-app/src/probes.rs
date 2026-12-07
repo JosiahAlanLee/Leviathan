@@ -148,17 +148,16 @@ impl AtomicOutput {
     }
 
     pub(crate) fn writer(&mut self) -> &mut BufWriter<File> {
-        self.writer.as_mut().expect("JSON writer is open")
+        self.writer.as_mut().expect("staged writer is open")
     }
 
-    #[cfg(not(target_os = "android"))]
     pub(crate) fn read_back(&mut self) -> io::Result<File> {
         self.writer().flush()?;
         File::open(&self.temporary)
     }
 
     pub(crate) fn publish(mut self) -> io::Result<()> {
-        let mut writer = self.writer.take().expect("JSON writer is open");
+        let mut writer = self.writer.take().expect("staged writer is open");
         writer.flush()?;
         drop(writer);
         fs::rename(&self.temporary, &self.destination)

@@ -7,9 +7,9 @@ leviathan-app --master mix.wav --master-spec docs/mastering/smile-softclip.json 
   --render-wav master.wav --float32 --stats-json master.json --match-loudness
 ```
 
-The input must be a stereo RIFF/WAVE file at 44.1, 48, 88.2, 96, 176.4 or 192 kHz. The decoder accepts 16-, 24- and 32-bit PCM and 32- or 64-bit IEEE float, including standard WAVE_FORMAT_EXTENSIBLE subformats. Finite float samples above full scale are kept on input. Mastering uses the input rate and frame count. An explicit `--rate` must agree with the input. The WAV is 16-bit PCM by default. Use `--float32` for floating-point export and bit-exact bypass of a float32 input. PCM output is rounded and bounded to the PCM range.
+The input must be a stereo RIFF/WAVE file at 44.1, 48, 88.2, 96, 176.4 or 192 kHz. The decoder accepts 16-, 24- and 32-bit PCM and 32- or 64-bit IEEE float, including standard WAVE_FORMAT_EXTENSIBLE subformats. Finite float samples above full scale are kept on input. Mastering uses the input rate and frame count. An explicit `--rate` must agree with the input. The WAV is 16-bit PCM by default. Use `--float32` for floating-point export and bit-exact bypass of a float32 input. Mastered PCM16 output uses deterministic TPDF dither before rounding and bounding to the PCM range.
 
-The render uses bounded memory and temporary files in the output directory. The float scratch audio takes eight bytes per input frame. Final WAVs are bounded by RIFF's size limit. The DSP runs offline and introduces no leading delay or extra tail frames in the file.
+The render streams in bounded memory and uses temporary files in the output directory. Each float scratch stream takes eight bytes per input frame. Saturation uses an extra stream for its level measurement. Temporary files are removed at the end of a render or on a handled error. Final WAVs are bounded by RIFF's size limit. The DSP runs offline and introduces no leading delay or extra tail frames in the file.
 
 | Spec | Starting point |
 | --- | --- |
@@ -19,7 +19,7 @@ The render uses bounded memory and temporary files in the output directory. The 
 
 ## Spec fields
 
-Fields are case-sensitive. Omitted stages default to disabled, and omitted fields take the defaults below. Each stage has a Boolean `enabled` field. Disabled stages pass audio through bit for bit. Unknown fields and out-of-range values produce an error. Each range includes its endpoints.
+Fields are case-sensitive. A stage object enables the stage unless it contains `"enabled": false`. An omitted stage is disabled. This rule also applies to the named EQ band objects. Disabled stages pass samples through bit for bit before WAV encoding. Omitted controls take the defaults below. Unknown fields and out-of-range values produce an error. Each range includes its endpoints.
 
 | Stage | Field | Unit and range | Default |
 | --- | --- | --- | --- |
@@ -49,7 +49,7 @@ Each EQ band object has these fields.
 
 | Field | Unit and range | Default |
 | --- | --- | --- |
-| `enabled` | Boolean | `false` |
+| `enabled` | Boolean | `true` when the band object is present |
 | `hz` | 10 to 22000 Hz, with the filter frequency bounded to 49% of the sample rate | 1000 |
 | `gain_db` | −24 to +24 dB. Gain on the pass band for cuts | 0 |
 | `q` | 0.25 to 8, dimensionless | 0.707107 |
@@ -64,22 +64,51 @@ The table is in processing order. The target loudness stage computes a gain that
 | Trim | Applies the same gain to both channels | Utility Gain | Both apply a channel-linked gain in dB |
 | EQ | Runs eight named bands through two instances of the native parametric EQ, with shelves, four bells and optional cuts | EQ Eight frequency, gain, Q and filter type | Approximate. The mastering bands have fixed types and the cut slopes and shelf response use the native EQ design |
 | Glue compressor | Links both channels to the louder filtered detector, smooths gain in dB and blends the makeup-adjusted wet signal with dry | Glue Compressor Threshold, Ratio, Attack, Release, Makeup, Dry/Wet and sidechain EQ | Approximate. This peak detector has a continuously adjustable knee and one-pole sidechain high-pass. The gain envelope and time controls follow this implementation |
-| Saturation | Shapes the stereo signal with a biased tanh curve at 16×. Bias adds even harmonics and a 5 Hz wet-path DC blocker removes the offset over time. Compensation fixes the wet curve's output span between −0.5 and +0.5 input, then Dry/Wet blends the result | Saturator Drive, DC, Output, Dry/Wet and transfer curve | Approximate. The bias is an asymmetry control, the output compensation uses a fixed reference and the oversampling filters and curve differ |
-| Soft clipper | Blends two smooth curves at 16× toward a shared threshold. Both begin bending below that threshold. When both nonlinear stages are enabled they share the same upsampling and downsampling filters | Saturator Soft Clip and Drive/Output | Approximate. The control specifies the output asymptote, with a continuously adjustable onset shape |
+| Saturation | Shapes the stereo signal with a biased tanh curve at 16×. Bias adds even harmonics and a 5 Hz wet-path DC blocker removes the offset over time. The curve has unity gain at zero. Dry/Wet blends the result. An offline measurement then matches the blended stage to its input level before clipping | Saturator Drive, DC, Output, Dry/Wet and transfer curve | Approximate. The bias is an asymmetry control, the level compensation uses the actual programme and the oversampling filters and curve differ |
+| Soft clipper | Blends two smooth curves at 16× toward a shared threshold. A 0.1 dB reduction starts about 14.7 dB below the threshold at softness 0 and 16.3 dB below it at softness 1. A sample at the threshold is reduced by 2.4 to 3.0 dB | Saturator Soft Clip and Drive/Output | Approximate. The control specifies the output asymptote, with a continuously adjustable onset shape |
 | Stereo | Scales the side channel. Bass Mono uses an eighth-order Linkwitz–Riley split and sums both branches on the mid channel for matched phase with the retained high-passed side. At the crossover the retained side is 6 dB down. Unity width with Bass Mono off is exact | Utility Width, Bass Mono and Bass Mono Frequency | Width is a mid/side scaling here. Bass Mono is approximate because crossover order and phase behavior can differ |
 | Limiter | Links both channels, with 5 ms lookahead, a smoothed attack and 4× BS.1770 true-peak detection. The detector aims 0.30 dB below the ceiling. The render rechecks the encoded result and applies an additional trim if required | Limiter Ceiling, Lookahead, Release and True Peak where available | Approximate. The reconstruction filter, time constants, headroom and offline ceiling recheck define this behavior |
 | Output | Measures integrated loudness, adjusts gain into the limiter and measures the encoded render again | Utility Gain into Limiter, adjusted from an integrated loudness measurement | Manual correspondence. The gain search and loudness readout are offline |
 
 ## Loudness, ceiling and activity readings
 
-`--stats-json` writes a schema-versioned JSON object. `schema_version` is 1. `sample_rate_hz`, `frames` and `encoding` identify the render. `input` measures the decoded input and `output` measures the encoded master. Each includes `integrated_lufs`, `lra_lu`, `true_peak_dbtp` and `plr_db` (true peak minus integrated LUFS). Integrated loudness uses BS.1770 K-weighting and gating. LRA uses gated 3-second windows. Unavailable loudness, range and PLR values are `null`. True peak includes the reconstruction at the boundaries of the file and uses −180 dBTP as the silence floor.
+`--stats-json` writes a schema-versioned JSON object. `schema_version` is 1. `sample_rate_hz`, `frames` and `encoding` identify the render. `input` measures the decoded input and `output` measures the encoded master. Each includes `integrated_lufs`, `lra_lu`, `true_peak_dbtp`, `plr_db` (true peak minus integrated LUFS) and `clipped`. Output clipping accounts for the level before the encoder bounds samples. The input flag detects decoded samples above full scale. Integrated loudness uses BS.1770 K-weighting and gating. LRA uses gated 3-second windows. Unavailable loudness, range and PLR values are `null`. True peak includes the reconstruction at the boundaries of the file and uses −180 dBTP as the silence floor.
 
 `compressor.mean_reduction_db` and `compressor.max_reduction_db` describe the gain envelope before makeup and mix. `limiter.mean_reduction_db` and `limiter.max_reduction_db` describe the limiter gain envelope. The limiter object also reports `enabled`, `ceiling_dbtp`, `ceiling_held` and any signed `safety_trim_db` applied after the limiter. The ceiling and its result are `null` when the limiter is off. An enabled limiter publishes a WAV only after the measured output meets the ceiling. True peak is estimated by 4× reconstruction.
 
-`saturation` and `clipper` each report `working_fraction` (0 to 1) and `peak_reduction_db`. A frame counts as working when the wet curve reduces either oversampled channel by at least 0.1 dB relative to its linear reference. The peak value is the largest instantaneous reduction. Saturation uses the slope at zero after compensation and before dry/wet mix and DC filtering. Clipping uses unity gain as its reference.
+`saturation` and `clipper` each report `working_fraction` (0 to 1) and `peak_reduction_db`. A frame counts as working when the wet curve reduces either oversampled channel by at least 0.1 dB relative to its linear reference. The peak value is the largest instantaneous reduction. Saturation uses the unity slope at zero before dry/wet mix, DC filtering and programme compensation. Its `compensation_db` gives the gain applied to the saturation stage output. The stage uses integrated loudness when measurable and RMS otherwise. Clipping uses unity gain as its reference.
 
-`target_lufs` records the requested loudness, and `gain_into_limiter_db` records the applied gain. The solver tries up to eight measured input gains between −60 and +60 dB and keeps the closest reading it found. `target_reached` is true within 0.5 LU. A strong peak constraint, a very short file or gated silence can prevent reaching the target. `target_lufs` and `target_reached` are `null` when the target is off.
+A non-null `output.target_lufs` requires an enabled limiter. `target_lufs` records the active setting and `gain_into_limiter_db` records the gain applied by the solver. It tries up to twelve measured gains between −60 and **+12 dB** into the limiter. A successful targeted export is within 0.5 LU, holds the requested ceiling, and avoids clipping. An unreachable target produces an error with the best measured loudness, and the master WAV is left unpublished. Audible levels near the loudness gate, short files and strong peak constraints can all make a target unreachable. `target_lufs` and `target_reached` are `null` when the target is off.
 
-`--match-loudness` renders `OUT.matched.wav` with a separate gain after limiting and checks the encoded loudness against the input. It aims 0.05 LU below the input to provide margin. Available peak headroom may keep the matched file quieter. The input must have a measurable integrated loudness. `matched` contains the same level fields plus the signed `gain_db` applied to the master. A `null` gain represents a silent fallback if no safe measured gain is available. `matched` is `null` when the option is off.
+`--match-loudness` reads back the encoded master and applies a single gain before encoding `OUT.matched.wav` in the selected format. It aims 0.05 LU below the input and verifies the actual samples written. Both integrated loudness and true peak must be at or below the input's values. The matched file also observes the limiter ceiling when enabled, and otherwise stays at or below 0 dBTP. Available peak headroom may keep it quieter. If input or master loudness is unavailable or no measurable comparison satisfies the limits, the export fails before publishing its WAVs. `matched` contains the comparison levels plus the signed `gain_db`, or is `null` when the option is off.
 
-The regression cases measure inter-sample peaks on a phase-offset 12 kHz tone in both WAV encodings, nonlinear aliases on a 9 kHz tone at 48 kHz, side-energy attenuation at 60 Hz with a 120 Hz crossover, and integrated loudness on a changing stereo signal. The alias check uses +24 dB saturation with bias and the clipper at −24 dBFS, and requires all measured alias components to sit at least 60 dB below the fundamental.
+## Mastering inside a project
+
+A project can include a top-level `mastering` object with the same fields as a standalone spec. For example:
+
+```json
+{
+  "mastering": {
+    "limiter": { "ceiling_dbtp": -1, "release_ms": 120 },
+    "output": { "target_lufs": -14 }
+  }
+}
+```
+
+Use the usual project render command, for example `leviathan-app --render-wav session.leviathan.json master.wav --chain --float32`. The chain processes the stereo result after the master bus and export fade, at the export rate. With the block absent the ordinary WAV path is byte-identical. Stem exports, including their bundled `master.wav`, and project mix probes measure the pre-mastering mix. Project files keep the block when opened and saved. Live playback uses the project mix.
+
+## Measured behavior
+
+The regression cases measure inter-sample peaks on a phase-offset 12 kHz tone in both WAV encodings, nonlinear aliases on a roughly 9 kHz tone at 48 kHz, side-energy attenuation at 60 Hz with a 120 Hz crossover, and integrated loudness on a changing stereo signal. The alias check uses +24 dB saturation with bias and the clipper at −24 dBFS, and requires all measured alias components to sit at least 60 dB below the fundamental.
+
+| Case | Result |
+| --- | --- |
+| All stages disabled, float32 | Bit-for-bit equality |
+| Stereo width at 100% with Bass Mono off | Exact unity |
+| 60 Hz side energy with Bass Mono at 120 Hz | −48.20 dB relative to input |
+| Limiter, phase-offset 12 kHz tone | +1.297 dBTP input, −1.300 dBTP output in float32 and PCM16 against a −1.000 dBTP ceiling |
+| 9014.65 Hz tone at 48 kHz, +24 dB saturation with bias | Strongest alias −85.09 dBc at 20956.05 Hz |
+| Same tone, clipper with a −24 dBFS threshold | Strongest alias −85.07 dBc at 20956.05 Hz |
+| Small signal and changing stereo programme, saturation at 0, 4, 12 and 24 dB drive | Loudness change under 0.001 LU for both signals |
+| Integrated target of −14.000 LUFS on changing stereo signal | −14.072 LUFS, 0.072 LU below target |
+| 44.1 kHz PCM16 comparison of a master that clipped during encoding | Input −1.853 LUFS and −1.505 dBTP. Matched copy −1.903 LUFS and −3.292 dBTP, retaining the master’s clipped waveform after scaling |
