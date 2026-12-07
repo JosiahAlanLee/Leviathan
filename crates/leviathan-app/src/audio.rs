@@ -186,6 +186,7 @@ pub struct AudioProject {
     chain: PatternChain,
     sample_bank: Box<SampleBank>,
     extended_sampler: Option<Arc<ExtendedSampler>>,
+    clips: Option<Arc<crate::clip_lanes::Prepared>>,
     sampler_window: SamplerWindow,
     lane_sweeps: [Option<LaneSweep>; NUM_LANES],
     lane_inserts: [LaneInsert; NUM_LANES],
@@ -218,7 +219,12 @@ pub struct AudioProject {
 }
 
 impl AudioProject {
+    #[cfg(test)]
     pub fn prepare(project: &Project, generation: u64) -> Self {
+        Self::prepare_at_rate(project, generation, 48_000)
+    }
+
+    pub fn prepare_at_rate(project: &Project, generation: u64, rate: u32) -> Self {
         let mut sample_bank = crate::init_box(SampleBank::init);
         project.load_sample_bank(&mut sample_bank);
         Self {
@@ -237,6 +243,8 @@ impl AudioProject {
             chain: project.chain,
             sample_bank,
             extended_sampler: project.instruments.extended_sampler.clone(),
+            clips: project.instruments.clip_lanes.as_ref()
+                .map(|clips| Arc::new(crate::clip_lanes::Prepared::new(clips, rate))),
             sampler_window: project.instruments.sampler_window,
             lane_sweeps: project.instruments.lane_sweeps,
             lane_inserts: project.instruments.lane_inserts,
@@ -277,6 +285,9 @@ impl AudioProject {
             ..EngineConfig::default()
         });
         player.evaluator.set_retrigger_held_notes(self.note_gates.enabled);
+        if let Some(clips) = &self.clips {
+            player.evaluator.set_note_event_lanes(clips.mask());
+        }
         player.set_chain(self.chain);
         if count > 0 {
             player.launch(
@@ -294,6 +305,7 @@ enum RetainedSnapshot {
     PatchGraph(Arc<PatchGraph>),
     Sample(Arc<[i16]>),
     ExtendedSampler(Arc<ExtendedSampler>),
+    Clips(Arc<crate::clip_lanes::Prepared>),
     Take(Arc<Take>),
     KitSample(Arc<KitSample>),
     Kit(Arc<Kit>),
@@ -310,6 +322,7 @@ impl RetainedSnapshot {
             Self::PatchGraph(graph) => Arc::strong_count(graph) > 1,
             Self::Sample(sample) => Arc::strong_count(sample) > 1,
             Self::ExtendedSampler(sampler) => Arc::strong_count(sampler) > 1,
+            Self::Clips(clips) => Arc::strong_count(clips) > 1,
             Self::Take(take) => Arc::strong_count(take) > 1,
             Self::KitSample(sample) => Arc::strong_count(sample) > 1,
             Self::Kit(kit) => Arc::strong_count(kit) > 1,
@@ -376,6 +389,15 @@ impl AudioControl {
     }
 
     pub fn send(&mut self, command: AudioCommand) {
+        if let AudioCommand::ReplaceProject(project) = &command {
+            if let Some(clips) = &project.clips {
+                if !self.retained.iter().any(|item| {
+                    matches!(item, RetainedSnapshot::Clips(held) if Arc::ptr_eq(held, clips))
+                }) {
+                    self.retained.push(RetainedSnapshot::Clips(Arc::clone(clips)));
+                }
+            }
+        }
         let take = match &command {
             AudioCommand::InstallTake(take) => Some(take),
             AudioCommand::ReplaceProject(project) => project.take.as_ref(),
@@ -482,6 +504,7 @@ pub struct AudioTelemetry {
     pub bus_publications: u64,
     pub echo_timing: echo::Timing,
     pub kit_sounding: [u16; NUM_LANES],
+    pub clips_sounding: crate::clip_lanes::Sounding,
     /// Tempo of an incoming MIDI clock while it is followed and running.
     pub midi_clock_bpm: Option<f32>,
     pub shader: shader_bus::Status,
@@ -545,6 +568,8 @@ struct RtAudioWorker {
     takes: TakeBank,
     kit: KitBank,
     extended_sampler: Option<Arc<ExtendedSampler>>,
+    clips: Option<Arc<crate::clip_lanes::Prepared>>,
+    clip_player: crate::clip_lanes::Player,
     sampler_window: SamplerWindow,
     echo_storage: Box<[[f32; 2]]>,
     release_tails: Box<RefCell<leviathan_dsp::ReleaseTails>>,
@@ -667,6 +692,8 @@ impl RtAudioWorker {
             takes: TakeBank::default(),
             kit: KitBank::default(),
             extended_sampler: None,
+            clips: None,
+            clip_player: Default::default(),
             sampler_window: SamplerWindow::Off,
             echo_storage: vec![[0.0; 2]; echo::capacity(sample_rate as f32)].into_boxed_slice(),
             release_tails: Box::default(),
@@ -941,6 +968,8 @@ impl RtAudioWorker {
                     self.pattern_count = project.patterns.len().min(self.patterns.len());
                     self.synth.sample_bank.copy_from(&project.sample_bank);
                     self.extended_sampler.clone_from(&project.extended_sampler);
+                    self.clips.clone_from(&project.clips);
+                    self.clip_player = Default::default();
                     self.sampler_window = project.sampler_window;
                     self.synth.set_lane_audible_mask(project.audible_mask);
                     self.midi_output_audible_mask = project.audible_mask;
@@ -1387,7 +1416,9 @@ impl RtAudioWorker {
             self.shader
                 .step(&cv, self.player.evaluator.config.ppqn, self.shader_lookup);
         let shader_return = self.shader.output_frame(shader_edge);
+        let clips = self.clips.as_ref().map(|bank| self.clip_player.step(bank, &cv, false));
         let mut samples = self.takes.samples();
+        samples.clip_lanes = clips.as_ref();
         samples.kit = Some(&self.kit);
         samples.extended_sampler = self.extended_sampler.as_deref().filter(|sampler| sampler.enabled).map(|sampler| sampler as _);
         samples.sampler_window = self.sampler_window;
@@ -1492,6 +1523,7 @@ impl RtAudioWorker {
         let telemetry_due = shader_edge
             || retrigger
             || cv.retrigger_mask != 0
+            || cv.note_on_mask != 0
             || cv.gate_v != self.last_reported_gates
             || (self.tel_divider & 255) == 0;
         // Leave the FIFO, publication triggers and accumulated peaks intact.
@@ -1525,6 +1557,7 @@ impl RtAudioWorker {
                 bus_publications: self.bus_publications,
                 echo_timing: self.synth.echo_timing(),
                 kit_sounding: self.synth.kit_sounding(),
+                clips_sounding: self.clip_player.sounding(),
                 midi_clock_bpm: self.clock.bpm.filter(|_| self.clock.active(self.sample_clock)),
                 shader: self.shader.status(),
                 patch: self.patch_host.telemetry(),
@@ -1770,7 +1803,7 @@ pub fn try_start_audio(
     tel_tx: rtrb::Producer<AudioTelemetry>,
     midi_events: MidiReceiver,
     recorder: Recorder,
-) -> Result<(cpal::Stream, String), String> {
+) -> Result<(cpal::Stream, String, u32), String> {
     let shader_output = shader_cv_settings(|name| std::env::var(name))?;
     let host = cpal::default_host();
     let (device, supported) = if let Some((name, rate)) = &shader_output {
@@ -1843,7 +1876,7 @@ pub fn try_start_audio(
     if let Some((name, _)) = shader_output {
         label.push_str(&format!(" · {name} · Shader CV 3–{SHADER_CV_OUTPUT_CHANNELS}"));
     }
-    Ok((stream, label))
+    Ok((stream, label, config.sample_rate))
 }
 
 #[cfg(test)]

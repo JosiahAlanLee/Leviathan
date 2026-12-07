@@ -93,3 +93,25 @@ the bass centred below 120 Hz.
 ## Mastering the project render
 
 Add an optional top-level `mastering` object to apply an offline chain after the master bus in `--render-wav`. It uses the same fields and ranges as the [mastering spec](MASTERING.md). For example, `"mastering": {"limiter": {"ceiling_dbtp": -1}, "output": {"target_lufs": -14}}` enables the limiter and targets −14 LUFS. Each present stage is enabled by default. Leave the block out to use the standard project render. Stems, the master included in a stem bundle, and project mix probes use the pre-mastering mix.
+
+## Clip lanes
+
+Set `instruments.clip_lanes.lanes` to a list of objects with a zero-based
+`lane` and a `clips` array. Each clip has a `path` relative to the project
+file, optional `loop_bars` for a four-beat-bar loop, and optional `bpm` for
+tempo warnings. Omit `loop_bars` for a one-shot. On that lane an active pitched
+note's `midi` field selects the zero-based clip index.
+
+Use `lock.values` slots 0–3 for start offset in beats, linear gain, fade-in
+milliseconds, and fade-out milliseconds. Set the corresponding bits in
+`lock.mask`. For example, this lock enters a clip two bars in at 80% gain,
+with a 10 ms fade-in and 100 ms fade-out.
+
+```json
+{"machine":-1,"mask":15,"values":[8,0.8,10,100,0,0,0,0]}
+```
+
+Clip lanes support native WAV export, stems, and probes. Set
+`instruments.clip_lanes.memory_budget_bytes` to override the 4 GiB decoded
+audio limit. The [clip lane guide](CLIP_LANES.md) covers overlap, retriggers,
+and the [example project](clip-lanes-example.leviathan.json).

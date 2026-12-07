@@ -23,6 +23,7 @@ use leviathan_gpu::optical::{OpticalScanConfig, OpticalScanMode};
 use serde::{Deserialize, Serialize};
 
 use crate::capture::{Take, MAX_CAPTURE_FRAMES};
+use crate::clip_lanes::{ClipLanesFile, Library as ClipLibrary};
 use crate::kit::{Kit, KitSample};
 use crate::pcm;
 use crate::lane_mix::LaneMix;
@@ -68,6 +69,7 @@ pub struct Project {
 #[derive(Clone, Default)]
 pub struct InstrumentSettings {
     pub visual_mode: RunMode,
+    pub clip_lanes: Option<Arc<ClipLibrary>>,
     pub routing: RackRouting,
     pub take: Option<Arc<Take>>,
     pub kit: Kit,
@@ -519,6 +521,9 @@ impl Project {
         }
         for (id, pattern) in self.patterns.iter().enumerate() {
             validate_pattern(pattern).map_err(|error| format!("Pattern {id:02X}: {error}"))?;
+            if let Some(clips) = &self.instruments.clip_lanes {
+                clips.validate_pattern(pattern).map_err(|error| format!("Pattern {id:02X}: {error}"))?;
+            }
         }
         if self.chain.as_slice().iter().enumerate().any(|(index, &id)| {
             usize::from(id) >= self.patterns.len()
@@ -734,6 +739,8 @@ impl ChainEntryFile {
 struct InstrumentFile {
     #[serde(skip_serializing_if = "visual_mode_free")]
     visual_mode: RunMode,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    clip_lanes: Option<ClipLanesFile>,
     routing: RackRouting,
     take: Option<CaptureFile>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -793,6 +800,7 @@ struct InstrumentFile {
 impl InstrumentFile {
     fn is_default(&self) -> bool {
         self.visual_mode == RunMode::Free
+            && self.clip_lanes.is_none()
             && self.routing == RackRouting::default()
             && self.take.is_none()
             && self.kit.is_none()
@@ -1303,7 +1311,12 @@ impl From<&ExtendedSampler> for ExtendedSamplerFile {
 }
 
 impl ProjectFile {
+    #[cfg(test)]
     fn into_project(self) -> Result<Project, String> {
+        self.into_project_at(None)
+    }
+
+    fn into_project_at(self, path: Option<&Path>) -> Result<Project, String> {
         if !(1..=PROJECT_VERSION).contains(&self.version) {
             return Err(format!("Unsupported project version {}", self.version));
         }
@@ -1362,6 +1375,10 @@ impl ProjectFile {
             voice_calibration: self.voice_calibration,
             instruments: InstrumentSettings {
                 visual_mode: self.instruments.visual_mode,
+                clip_lanes: self.instruments.clip_lanes.map(|file| {
+                    let path = path.ok_or("Clip lanes require a project file path to find their WAVs")?;
+                    ClipLibrary::load(file, path).map(Arc::new)
+                }).transpose()?,
                 routing,
                 take,
                 kit,
@@ -1474,7 +1491,7 @@ pub(crate) fn validate_pattern(pattern: &Pattern) -> Result<(), &'static str> {
 }
 
 pub fn load(path: &Path) -> Result<Project, String> {
-    decode_file(&read_project_bytes(path)?)?.into_project()
+    decode_file(&read_project_bytes(path)?)?.into_project_at(Some(path))
 }
 
 #[cfg(not(target_os = "android"))]
@@ -1489,7 +1506,7 @@ pub fn load_for_validation(path: &Path) -> Result<(Project, usize, Vec<PaddedArr
     let bytes = read_project_bytes(path)?;
     let file = decode_file(&bytes)?;
     let lane_count = if file.version < PROJECT_VERSION { leviathan_core::LEGACY_NUM_LANES } else { NUM_LANES };
-    let project = file.into_project()?;
+    let project = file.into_project_at(Some(path))?;
     Ok((project, lane_count, padded_arrays(&bytes)?))
 }
 
@@ -1558,11 +1575,15 @@ fn decode_file(bytes: &[u8]) -> Result<ProjectFile, String> {
 }
 
 pub fn save(path: &Path, project: Project) -> Result<(), String> {
-    let bytes = encode(project)?;
+    let bytes = encode_at(project, Some(path))?;
     atomic_write(path, &bytes).map_err(|error| error.to_string())
 }
 
 pub fn encode(project: Project) -> Result<Vec<u8>, String> {
+    encode_at(project, None)
+}
+
+fn encode_at(project: Project, path: Option<&Path>) -> Result<Vec<u8>, String> {
     project.validate()?;
     let project = ProjectFile {
         version: PROJECT_VERSION,
@@ -1593,6 +1614,8 @@ pub fn encode(project: Project) -> Result<Vec<u8>, String> {
         mastering: project.instruments.mastering,
         instruments: Box::new(InstrumentFile {
             visual_mode: project.instruments.visual_mode,
+            clip_lanes: project.instruments.clip_lanes.as_deref()
+                .map(|clips| clips.file_for(path)).transpose()?,
             routing: project.instruments.routing,
             take: project.instruments.take.as_deref().map(|take| CaptureFile::Compact {
                 rate: take.rate,

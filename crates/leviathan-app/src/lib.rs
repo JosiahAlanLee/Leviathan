@@ -8,6 +8,7 @@ mod audio_widgets;
 mod audition;
 mod capture;
 mod capture_review;
+mod clip_lanes;
 mod control_ui;
 mod chain_edit;
 mod cz_ui;
@@ -335,6 +336,7 @@ struct LeviathanApp {
     visual_sampler: visual_sampler::VisualSampler,
     split_undo: Option<(kit::Kit, kit::Kit)>,
     kit_sounding: [u16; NUM_LANES],
+    clips_sounding: clip_lanes::Sounding,
     capture_kit_slot: Option<usize>,
     routed_byte: Option<u8>,
     latest_shader: shader_bus::Status,
@@ -344,6 +346,7 @@ struct LeviathanApp {
     offline_player: Option<SongPlayer>,
     offline_clock: Option<f64>,
     audio_status: String,
+    audio_sample_rate: u32,
     audio_render_health: audio_health::AudioRenderHealth,
     latest_cv: CvFrame,
     latest_scope: leviathan_gpu::AudioScopeSnapshot,
@@ -386,7 +389,7 @@ impl LeviathanApp {
             rtrb::Producer<AudioTelemetry>,
             MidiReceiver,
             Recorder,
-        ) -> Result<(cpal::Stream, String), String>,
+        ) -> Result<(cpal::Stream, String, u32), String>,
     ) -> Self {
         ui_style::configure(&cc.egui_ctx);
         let viewport = FeedbackViewport::new(cc);
@@ -398,14 +401,14 @@ impl LeviathanApp {
         let (midi_output, midi_output_producer) = MidiOutputControls::new();
         let (capture_port, recorder) = Recorder::channel();
 
-        let (_audio_stream, offline_player, audio_status) = match start_audio(
+        let (_audio_stream, offline_player, audio_status, audio_sample_rate) = match start_audio(
             &patterns[0],
             cmd_rx,
             tel_tx,
             midi_events,
             recorder,
         ) {
-            Ok((stream, label)) => (Some(stream), None, label),
+            Ok((stream, label, rate)) => (Some(stream), None, label, rate),
             Err(label) => (
                 None,
                 Some(SongPlayer::new(EngineConfig {
@@ -413,6 +416,7 @@ impl LeviathanApp {
                     ..EngineConfig::default()
                 })),
                 label,
+                48_000,
             ),
         };
 
@@ -525,6 +529,7 @@ impl LeviathanApp {
             visual_sampler: visual_sampler::VisualSampler::default(),
             split_undo: None,
             kit_sounding: [0; NUM_LANES],
+            clips_sounding: Default::default(),
             capture_kit_slot: None,
             routed_byte: None,
             latest_shader: shader_bus::Status::default(),
@@ -534,6 +539,7 @@ impl LeviathanApp {
             offline_player,
             offline_clock: None,
             audio_status,
+            audio_sample_rate,
             audio_render_health: Default::default(),
             latest_cv: CvFrame::default(),
             latest_scope: leviathan_gpu::AudioScopeSnapshot::default(),
@@ -569,8 +575,9 @@ impl LeviathanApp {
         let (capture_port, recorder) = Recorder::channel();
         let (_, midi_events) = MidiControls::new();
         match try_start_audio(&self.patterns[0], cmd_rx, tel_tx, midi_events, recorder) {
-            Ok((stream, label)) => {
+            Ok((stream, label, rate)) => {
                 self._audio_stream = Some(stream);
+                self.audio_sample_rate = rate;
                 self.audio = AudioControl::new(cmd_tx);
                 self.audio.enable_visual_stream();
                 if let Some(producer) = self.midi_output_pending.take() {
@@ -583,9 +590,10 @@ impl LeviathanApp {
                 self.offline_clock = None;
                 self.playing = false;
                 self.applied_play_request = self.play_request;
-                self.send_audio(AudioCommand::ReplaceProject(Arc::new(AudioProject::prepare(
+                self.send_audio(AudioCommand::ReplaceProject(Arc::new(AudioProject::prepare_at_rate(
                     &self.project_snapshot(),
                     self.project_generation,
+                    rate,
                 ))));
                 self.send_audio(AudioCommand::SetMidiTarget(self.midi_target));
                 self.send_audio(AudioCommand::SetFill(self.fill_active));
@@ -2201,7 +2209,9 @@ impl LeviathanApp {
         self.patch_studio_ui.restore(&project.instruments.patch_studio);
         self.patch_studio_ui.reserve_control_targets(&project.patterns);
         project.instruments.patch_studio = self.patch_studio_ui.snapshot();
-        let prepared = Arc::new(AudioProject::prepare(&project, self.project_generation));
+        let prepared = Arc::new(AudioProject::prepare_at_rate(
+            &project, self.project_generation, self.audio_sample_rate,
+        ));
         self.bpm = project.bpm;
         self.master_send = project.master_send;
         self.delay_mode = project.delay_mode;
@@ -2221,6 +2231,7 @@ impl LeviathanApp {
         self.rack_panel.status = "";
         self.kit_ui.status.clear();
         self.kit_sounding = [0; NUM_LANES];
+        self.clips_sounding = Default::default();
         self.rework.reset();
         self.echo_timing = Default::default();
         self.capture_kit_slot = None;
@@ -2369,6 +2380,7 @@ impl eframe::App for LeviathanApp {
                 self.latest_analysis = telemetry.analysis;
                 self.echo_timing = telemetry.echo_timing;
                 self.kit_sounding = telemetry.kit_sounding;
+                self.clips_sounding = telemetry.clips_sounding;
                 peaks.merge(telemetry.master);
             }
         }
@@ -3677,6 +3689,11 @@ pub fn try_run_cli<I: IntoIterator<Item = String>>(args: I) -> Result<bool, Stri
         }
         cli_file(&args[0], "a project file", proj_path)?;
         let proj = project::load(proj_path)?;
+        if let Some(clips) = &proj.instruments.clip_lanes {
+            for (_, warning) in clips.tempo_warnings(proj.bpm) {
+                eprintln!("Warning: {warning}");
+            }
+        }
         if let Some(path) = probe_path {
             fn absolute_output(path: &std::path::Path) -> std::path::PathBuf {
                 path.canonicalize().unwrap_or_else(|_| {
