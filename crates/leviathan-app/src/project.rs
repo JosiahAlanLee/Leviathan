@@ -92,6 +92,7 @@ pub struct InstrumentSettings {
     pub sampler_window: SamplerWindow,
     pub lane_sweeps: [Option<LaneSweep>; NUM_LANES],
     pub lane_inserts: [LaneInsert; NUM_LANES],
+    pub mastering: Option<Box<crate::mastering::Spec>>,
     pub mixer_eq: leviathan_dsp::eq::MixerEq,
     pub mixer_drive: leviathan_dsp::drive::MixerDrive,
     pub performance_morph: PerformanceMorphSettings,
@@ -493,6 +494,9 @@ impl Project {
     /// save. Inspect borrowed settings/PCM metadata without encoding and then
     /// decoding a second copy of the project's sample memory.
     fn validate(&self) -> Result<(), String> {
+        if let Some(spec) = &self.instruments.mastering {
+            spec.validate().map_err(|error| format!("Mastering: {error}"))?;
+        }
         if !(40.0..=240.0).contains(&self.bpm) {
             return Err("BPM must be between 40 and 240".into());
         }
@@ -702,6 +706,8 @@ struct ProjectFile {
     custom_shader: Option<CustomShader>,
     #[serde(default)]
     voice_calibration: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    mastering: Option<Box<crate::mastering::Spec>>,
     // Serde keeps this field live while decoding the rest of the project.
     #[serde(default, skip_serializing_if = "InstrumentFile::is_default")]
     instruments: Box<InstrumentFile>,
@@ -1390,6 +1396,7 @@ impl ProjectFile {
                 sampler_window: self.instruments.sampler_window,
                 lane_sweeps,
                 lane_inserts,
+                mastering: self.mastering,
                 mixer_eq: self.instruments.mixer_eq.as_ref().into(),
                 mixer_drive: (&self.instruments.mixer_drive).into(),
                 performance_morph: self.instruments.performance_morph,
@@ -1599,6 +1606,7 @@ fn encode_at(project: Project, path: Option<&Path>) -> Result<Vec<u8>, String> {
         sample_regions: project.sample_regions.map(StoredSampleRegion),
         custom_shader: project.custom_shader,
         voice_calibration: project.voice_calibration,
+        mastering: project.instruments.mastering,
         instruments: Box::new(InstrumentFile {
             visual_mode: project.instruments.visual_mode,
             clip_lanes: project.instruments.clip_lanes.as_deref()
@@ -2009,6 +2017,7 @@ mod tests {
             sample_regions,
             custom_shader: None,
             voice_calibration: false,
+            mastering: None,
             instruments: Box::new(instruments),
         };
         fs::write(&path, serde_json::to_vec(&legacy).unwrap()).unwrap();
@@ -2190,6 +2199,7 @@ mod tests {
             sample_regions: Default::default(),
             custom_shader: None,
             voice_calibration: false,
+            mastering: None,
             instruments: Default::default(),
         };
         let mut json = serde_json::to_value(&project).unwrap();
@@ -2223,6 +2233,7 @@ mod tests {
             sample_regions: Default::default(),
             custom_shader: None,
             voice_calibration: false,
+            mastering: None,
             instruments: Default::default(),
         };
         let json = serde_json::to_value(&project).unwrap();
@@ -2454,6 +2465,7 @@ mod tests {
             sample_regions: Default::default(),
             custom_shader: None,
             voice_calibration: false,
+            mastering: None,
             instruments: Default::default(),
         };
         let mut json = serde_json::to_value(project).unwrap();

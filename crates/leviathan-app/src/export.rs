@@ -507,7 +507,10 @@ fn write_outputs_observed(
             plan.frames,
         )
     };
-    let mut master_writer = create_writer("master.wav")?;
+    let mastering = project.instruments.mastering.as_deref().filter(|_| !plan.settings.stems);
+    let master_path = stage.path.join("master.wav");
+    let mut mix = mastering.map(|_| crate::mastering::Scratch::new(&master_path)).transpose()?;
+    let mut master_writer = if mastering.is_none() { Some(create_writer("master.wav")?) } else { None };
     let mut lane_writers = Vec::new();
     let mut bender_writer = None;
     let mut fx_writer = None;
@@ -534,7 +537,12 @@ fn write_outputs_observed(
         None
     };
     render_observed(project, fill, plan, progress, probes, |master, stems, wet, aux, return_frame| {
-        master_writer.write_frame(master)?;
+        if let Some(mix) = &mut mix {
+            mix.write_frame(master)?;
+        }
+        if let Some(writer) = &mut master_writer {
+            writer.write_frame(master)?;
+        }
         for (writer, &stem) in lane_writers.iter_mut().zip(stems) {
             writer.write_frame(stem)?;
         }
@@ -548,7 +556,14 @@ fn write_outputs_observed(
         }
         Ok(())
     })?;
-    for writer in std::iter::once(master_writer).chain(lane_writers).chain(bender_writer).chain(fx_writer).chain(aux_writer) {
+    if let Some((spec, mix)) = mastering.zip(mix.as_mut()) {
+        crate::mastering::render_project(spec, plan.settings.sample_rate, plan.frames,
+            plan.settings.encoding, &master_path, mix)?;
+        fs::OpenOptions::new().write(true).open(&master_path)?.sync_all()?;
+    }
+    // Drop the scratch file before publishing a staged directory.
+    drop(mix);
+    for writer in master_writer.into_iter().chain(lane_writers).chain(bender_writer).chain(fx_writer).chain(aux_writer) {
         writer.finish()?.get_ref().sync_all()?;
     }
     if let Some(writer) = shader_cv_writer {

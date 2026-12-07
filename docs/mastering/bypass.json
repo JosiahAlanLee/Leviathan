@@ -1,0 +1,10 @@
+{
+  "trim": { "enabled": false },
+  "eq": { "enabled": false },
+  "compressor": { "enabled": false },
+  "saturation": { "enabled": false },
+  "clipper": { "enabled": false },
+  "stereo": { "enabled": false },
+  "limiter": { "enabled": false },
+  "output": { "enabled": false }
+}

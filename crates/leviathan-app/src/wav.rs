@@ -1,4 +1,4 @@
-use std::io::{self, BufReader, Read, Seek, SeekFrom, Write};
+use std::io::{self, BufReader, Cursor, Read, Seek, SeekFrom, Write};
 use std::path::Path;
 use std::sync::Arc;
 
@@ -59,85 +59,196 @@ pub fn decode_kit_wav(name: &str, bytes: &[u8]) -> Result<(String, u32, Vec<i16>
     Ok((name.to_owned(), rate, pcm))
 }
 
-fn decode_mono(bytes: &[u8], max_frames: usize) -> Result<(u32, Vec<f32>), String> {
-    if bytes.len() < 44 || &bytes[0..4] != b"RIFF" || &bytes[8..12] != b"WAVE" {
-        return Err("Not a valid RIFF/WAVE file".to_string());
+struct WavLayout {
+    tag: u16,
+    channels: usize,
+    rate: u32,
+    bits: u16,
+    data_start: u64,
+    data_size: u64,
+    #[cfg_attr(target_os = "android", allow(dead_code))]
+    complete: bool,
+    #[cfg_attr(target_os = "android", allow(dead_code))]
+    standard_subformat: bool,
+}
+
+fn read_layout(reader: &mut (impl Read + Seek), len: u64) -> Result<WavLayout, String> {
+    let mut header = [0; 12];
+    if len < 44
+        || reader.read_exact(&mut header).is_err()
+        || &header[..4] != b"RIFF"
+        || &header[8..] != b"WAVE"
+    {
+        return Err("Expected a RIFF/WAVE file".into());
     }
 
-    let mut pos = 12usize;
-    let mut fmt_tag: u16 = 0;
-    let mut channels: usize = 0;
-    let mut sample_rate: u32 = 0;
-    let mut bits_per_sample: u16 = 0;
-    let mut data_slice: Option<&[u8]> = None;
+    let mut layout = WavLayout {
+        tag: 0, channels: 0, rate: 0, bits: 0, data_start: 0, data_size: 0,
+        complete: false, standard_subformat: true,
+    };
+    let read_error = |error| format!("WAV read error: {error}");
+    let mut pos = 12;
+    while pos + 8 <= len {
+        let mut chunk = [0; 8];
+        reader.seek(SeekFrom::Start(pos)).map_err(read_error)?;
+        reader.read_exact(&mut chunk).map_err(read_error)?;
+        let chunk_len = u64::from(u32::from_le_bytes(chunk[4..].try_into().unwrap()));
+        let start = pos + 8;
+        let available = chunk_len.min(len - start);
 
-    while pos + 8 <= bytes.len() {
-        let chunk_id = &bytes[pos..pos + 4];
-        let chunk_len = u32::from_le_bytes([
-            bytes[pos + 4],
-            bytes[pos + 5],
-            bytes[pos + 6],
-            bytes[pos + 7],
-        ]) as usize;
-        let data_start = pos + 8;
-        let data_end = data_start.saturating_add(chunk_len).min(bytes.len());
-        let chunk = &bytes[data_start..data_end];
-
-        if chunk_id == b"fmt " && chunk.len() >= 16 {
-            let raw_tag = u16::from_le_bytes([chunk[0], chunk[1]]);
-            channels = u16::from_le_bytes([chunk[2], chunk[3]]) as usize;
-            sample_rate = u32::from_le_bytes([chunk[4], chunk[5], chunk[6], chunk[7]]);
-            bits_per_sample = u16::from_le_bytes([chunk[14], chunk[15]]);
-            fmt_tag = if raw_tag == 0xFFFE && chunk.len() >= 26 {
-                u16::from_le_bytes([chunk[24], chunk[25]])
-            } else {
-                raw_tag
-            };
-        } else if chunk_id == b"data" {
-            data_slice = Some(chunk);
-            if fmt_tag != 0 {
+        if &chunk[..4] == b"fmt " && available >= 16 {
+            let mut fmt = [0; 40];
+            reader.read_exact(&mut fmt[..available.min(40) as usize]).map_err(read_error)?;
+            let word = |offset| u16::from_le_bytes([fmt[offset], fmt[offset + 1]]);
+            layout.tag = word(0);
+            layout.channels = usize::from(word(2));
+            layout.rate = u32::from_le_bytes(fmt[4..8].try_into().unwrap());
+            layout.bits = word(14);
+            layout.standard_subformat = true;
+            if layout.tag == 0xfffe && available >= 26 {
+                layout.tag = word(24);
+                layout.standard_subformat = available >= 40
+                    && word(16) >= 22
+                    && fmt[26..] == [0, 0, 0, 0, 0x10, 0, 0x80, 0, 0, 0xaa, 0, 0x38, 0x9b, 0x71];
+            }
+        } else if &chunk[..4] == b"data" {
+            layout.data_start = start;
+            layout.data_size = available;
+            layout.complete = available == chunk_len;
+            if layout.tag != 0 {
                 break;
             }
         }
+        pos = start + available + (chunk_len & 1);
+    }
+    if layout.channels == 0 || layout.rate == 0 {
+        return Err("Missing or invalid WAV fmt chunk".into());
+    }
+    if layout.data_start == 0 {
+        return Err("Missing WAV data chunk".into());
+    }
+    Ok(layout)
+}
 
-        let pad = chunk_len & 1;
-        pos = data_end.saturating_add(pad);
+#[derive(Clone, Copy)]
+enum SampleEncoding {
+    Pcm8,
+    Pcm16,
+    Pcm24,
+    Pcm32,
+    Float32,
+    Float64,
+}
+
+impl SampleEncoding {
+    fn from_layout(layout: &WavLayout) -> Result<Self, String> {
+        match (layout.tag, layout.bits) {
+            (1, 8) => Ok(Self::Pcm8),
+            (1, 16) => Ok(Self::Pcm16),
+            (1, 24) => Ok(Self::Pcm24),
+            (1, 32) => Ok(Self::Pcm32),
+            (3, 32) => Ok(Self::Float32),
+            (3, 64) => Ok(Self::Float64),
+            (tag, bits) => Err(format!("Unsupported WAV encoding (tag={tag}, bits={bits})")),
+        }
     }
 
-    if channels == 0 || sample_rate == 0 {
-        return Err("Missing or invalid WAV fmt chunk".to_string());
+    fn decode(self, bytes: &[u8]) -> f32 {
+        match self {
+            Self::Pcm8 => (f32::from(bytes[0]) - 128.0) * (1.0 / 128.0),
+            Self::Pcm16 => f32::from(i16::from_le_bytes(bytes.try_into().unwrap())) * (1.0 / 32_768.0),
+            Self::Pcm24 => {
+                let v = i32::from_le_bytes([0, bytes[0], bytes[1], bytes[2]]) >> 8;
+                v as f32 * (1.0 / 8_388_608.0)
+            }
+            Self::Pcm32 => i32::from_le_bytes(bytes.try_into().unwrap()) as f32 * (1.0 / 2_147_483_648.0),
+            Self::Float32 => f32::from_le_bytes(bytes.try_into().unwrap()),
+            Self::Float64 => f64::from_le_bytes(bytes.try_into().unwrap()) as f32,
+        }
     }
-    let raw_data = data_slice.ok_or_else(|| "Missing WAV data chunk".to_string())?;
-    let bytes_per_sample = (bits_per_sample as usize) / 8;
+}
+
+fn decode_mono(bytes: &[u8], max_frames: usize) -> Result<(u32, Vec<f32>), String> {
+    let layout = read_layout(&mut Cursor::new(bytes), bytes.len() as u64)?;
+    let raw_data = &bytes[layout.data_start as usize..][..layout.data_size as usize];
+    let bytes_per_sample = usize::from(layout.bits / 8);
     if bytes_per_sample == 0 {
-        return Err(format!("Unsupported bit depth: {bits_per_sample}"));
+        return Err(format!("Unsupported bit depth: {}", layout.bits));
     }
-    let frame_stride = bytes_per_sample * channels;
-    let num_frames = raw_data.len() / frame_stride;
-    if num_frames < 2 {
-        return Err("WAV contains fewer than 2 sample frames".to_string());
+    let stride = bytes_per_sample * layout.channels;
+    let frames = raw_data.len() / stride;
+    if frames < 2 {
+        return Err("WAV contains fewer than 2 sample frames".into());
     }
-
-    if num_frames > max_frames {
+    if frames > max_frames {
         return Err("WAV exceeds the kit frame budget".into());
     }
-    let mut mono = Vec::with_capacity(num_frames);
-    let ch_scale = 1.0 / channels as f32;
-
-    for f in 0..num_frames {
-        let base = f * frame_stride;
-        let mut sum = 0.0_f32;
-        for ch in 0..channels {
-            let off = base + ch * bytes_per_sample;
-            let s = decode_sample(raw_data, off, fmt_tag, bits_per_sample)?;
+    let encoding = SampleEncoding::from_layout(&layout)?;
+    let ch_scale = 1.0 / layout.channels as f32;
+    let mut mono = Vec::with_capacity(frames);
+    for frame in raw_data.chunks_exact(stride) {
+        let mut sum = 0.0;
+        for bytes in frame.chunks_exact(bytes_per_sample) {
+            let s = encoding.decode(bytes);
             if s.is_finite() {
                 sum += s.clamp(-1.0, 1.0);
             }
         }
         mono.push((sum * ch_scale).clamp(-1.0, 1.0));
     }
+    Ok((layout.rate, mono))
+}
 
-    Ok((sample_rate, mono))
+#[cfg(not(target_os = "android"))]
+pub(crate) struct StereoWavReader {
+    reader: io::BufReader<std::fs::File>,
+    encoding: SampleEncoding,
+    bytes_per_sample: usize,
+    pub rate: u32,
+    pub frames: u32,
+}
+
+#[cfg(not(target_os = "android"))]
+impl StereoWavReader {
+    pub(crate) fn open(path: &Path) -> Result<Self, String> {
+        let file = std::fs::File::open(path).map_err(|e| format!("Open error: {e}"))?;
+        Self::from_file(file)
+    }
+
+    pub(crate) fn from_file(file: std::fs::File) -> Result<Self, String> {
+        let len = file.metadata().map_err(|e| format!("WAV metadata error: {e}"))?.len();
+        let mut reader = io::BufReader::new(file);
+        let layout = read_layout(&mut reader, len)?;
+        if layout.channels != 2 {
+            return Err(format!("Mastering requires a stereo WAV, got {} channels", layout.channels));
+        }
+        let encoding = SampleEncoding::from_layout(&layout)?;
+        if matches!(encoding, SampleEncoding::Pcm8) || !layout.standard_subformat {
+            return Err("Mastering requires 16/24/32-bit PCM or 32/64-bit float WAV".into());
+        }
+        let bytes_per_sample = usize::from(layout.bits / 8);
+        let stride = (2 * bytes_per_sample) as u64;
+        if !layout.complete || layout.data_size % stride != 0 {
+            return Err("WAV data chunk contains an incomplete frame or is truncated".into());
+        }
+        let frames = (layout.data_size / stride) as u32;
+        if frames == 0 {
+            return Err("WAV contains no sample frames".into());
+        }
+        reader.seek(SeekFrom::Start(layout.data_start)).map_err(|e| format!("Seek error: {e}"))?;
+        Ok(Self { reader, encoding, bytes_per_sample, rate: layout.rate, frames })
+    }
+
+    pub(crate) fn read_frame(&mut self) -> io::Result<[f32; 2]> {
+        let mut bytes = [0; 16];
+        let n = self.bytes_per_sample;
+        self.reader.read_exact(&mut bytes[..2 * n])?;
+        let frame = [self.encoding.decode(&bytes[..n]), self.encoding.decode(&bytes[n..2 * n])];
+        if frame.iter().any(|sample| !sample.is_finite()) {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, "WAV contains a non-finite sample"));
+        }
+        Ok(frame)
+    }
 }
 
 fn decode_sample(raw_data: &[u8], off: usize, fmt_tag: u16, bits_per_sample: u16) -> Result<f32, String> {
@@ -396,6 +507,17 @@ impl WavEncoding {
     }
 }
 
+fn pcm16_sample(sample: f32) -> i16 {
+    (sample.clamp(-1.0, 1.0) * 32_768.0).round() as i16
+}
+
+pub(crate) fn encoded_frame(encoding: WavEncoding, frame: [f32; 2]) -> [f32; 2] {
+    match encoding {
+        WavEncoding::Pcm16 => frame.map(|s| f32::from(pcm16_sample(s)) * (1.0 / 32_768.0)),
+        WavEncoding::Float32 => frame,
+    }
+}
+
 pub type StereoWav<W> = WavWriter<W, 2>;
 
 pub struct WavWriter<W: Write, const CHANNELS: usize> {
@@ -466,9 +588,7 @@ impl<W: Write, const CHANNELS: usize> WavWriter<W, CHANNELS> {
         let frame = frame.map(|s| if s.is_finite() { s } else { 0.0 });
         match self.encoding {
             WavEncoding::Pcm16 => {
-                let bytes = frame.map(|s| {
-                    ((s.clamp(-1.0, 1.0) * 32_768.0).round() as i16).to_le_bytes()
-                });
+                let bytes = frame.map(|s| pcm16_sample(s).to_le_bytes());
                 self.writer.write_all(bytes.as_flattened())?;
             }
             WavEncoding::Float32 => {

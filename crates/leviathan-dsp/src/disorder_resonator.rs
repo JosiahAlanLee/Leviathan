@@ -656,6 +656,104 @@ fn spatial_weights(position: f32, width: f32, topology: Topology) -> [f64; SITE_
 mod tests {
     use super::*;
 
+    #[test]
+    fn default_params_are_valid_and_all_covers_three_topologies() {
+        assert!(DisorderParams::default().is_valid());
+        assert_eq!(Topology::ALL.len(), 3);
+    }
+
+    #[test]
+    fn is_valid_rejects_out_of_range_and_non_finite() {
+        let bad_coupling = DisorderParams {
+            coupling: 2.0,
+            ..DisorderParams::default()
+        };
+        assert!(!bad_coupling.is_valid());
+        let nan_decay = DisorderParams {
+            decay_s: f32::NAN,
+            ..DisorderParams::default()
+        };
+        assert!(!nan_decay.is_valid());
+    }
+
+    #[test]
+    fn sanitized_clamps_out_of_range_values() {
+        let p = DisorderParams {
+            coupling: 5.0,
+            disorder: -2.0,
+            decay_s: 100.0,
+            strike_level: -1.0,
+            input_gain: 4.0,
+            ..DisorderParams::default()
+        }
+        .sanitized();
+        assert_eq!(p.coupling, 1.0);
+        assert_eq!(p.disorder, 0.0);
+        assert_eq!(p.decay_s, 20.0);
+        assert_eq!(p.strike_level, 0.0);
+        assert_eq!(p.input_gain, 2.0);
+    }
+
+    #[test]
+    fn silent_process_keeps_zero_energy() {
+        let params = DisorderParams::default();
+        let mut body = DisorderResonator::default();
+        for _ in 0..256 {
+            let out = body.process(440.0, 48_000.0, false, 0.0, [0.0; 2], &params);
+            assert!(out.iter().all(|v| v.is_finite()));
+        }
+        assert_eq!(body.energy(), 0.0);
+    }
+
+    #[test]
+    fn process_with_extreme_base_hz_and_sample_rate_stays_finite() {
+        let params = DisorderParams::default();
+        let mut body = DisorderResonator::default();
+        for &(hz, sr) in &[(-100.0_f32, 1.0_f32), (50_000.0, 10_000_000.0), (0.0, 0.0)] {
+            for _ in 0..64 {
+                let out = body.process(hz, sr, true, 1.0, [0.5; 2], &params);
+                assert!(out.iter().all(|v| v.is_finite()));
+            }
+        }
+        assert!(body.energy().is_finite());
+    }
+
+    #[test]
+    fn reset_clears_energy_and_site_energy() {
+        let params = DisorderParams::default();
+        let mut body = DisorderResonator::default();
+        body.process(440.0, 48_000.0, true, 1.0, [0.0; 2], &params);
+        assert!(body.energy() > 0.0);
+        body.reset();
+        assert_eq!(body.energy(), 0.0);
+        assert!(body.site_energy().iter().all(|&e| e == 0.0));
+    }
+
+    #[test]
+    fn identical_inputs_produce_identical_outputs() {
+        let params = DisorderParams::default();
+        let mut a = DisorderResonator::default();
+        let mut b = DisorderResonator::default();
+        for i in 0..256 {
+            let trigger = i % 17 == 0;
+            let out_a = a.process(440.0, 48_000.0, trigger, 0.7, [0.25; 2], &params);
+            let out_b = b.process(440.0, 48_000.0, trigger, 0.7, [0.25; 2], &params);
+            assert_eq!(out_a, out_b);
+        }
+    }
+
+    #[test]
+    fn site_energy_is_finite_and_non_negative() {
+        let params = DisorderParams::default();
+        let mut body = DisorderResonator::default();
+        for i in 0..128 {
+            body.process(220.0, 44_100.0, i == 0, 1.0, [0.5; 2], &params);
+        }
+        let energies = body.site_energy();
+        assert_eq!(energies.len(), SITE_COUNT);
+        assert!(energies.iter().all(|&e| e.is_finite() && e >= 0.0));
+    }
+
     fn params_at_site_zero() -> DisorderParams {
         DisorderParams {
             topology: Topology::Chain,

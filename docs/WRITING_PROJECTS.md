@@ -37,6 +37,10 @@ and BEND, `aux_return` for Patch Studio AUX, and `master` for the final mix.
 - Short automation and control arrays are padded on load. `--validate` reports
   each padded array. With `--stems`, give the CLI a folder path.
 
+## Mastering the project render
+
+Add an optional top-level `mastering` object to apply an offline chain after the master bus in `--render-wav`. It uses the same fields and ranges as the [mastering spec](MASTERING.md). For example, `"mastering": {"limiter": {"ceiling_dbtp": -1}, "output": {"target_lufs": -14}}` enables the limiter and targets −14 LUFS. Each present stage is enabled by default. Leave the block out to use the standard project render. Stems, the master included in a stem bundle, and project mix probes use the pre-mastering mix.
+
 ## Clip lanes
 
 Set `instruments.clip_lanes.lanes` to a list of objects with a zero-based

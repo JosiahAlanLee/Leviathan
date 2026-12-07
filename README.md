@@ -24,6 +24,7 @@ Leviathan is at version **0.1.0**. You build it from source.
 - Mix with stereo meters, EQ, Drive and sends, or wire effects such as the standalone stereo chorus in Patch Studio.
 - Use control columns to automate sound and visuals, including live WGSL shaders.
 - Save the session as one project file and export a WAV or individual stems.
+- Master finished stereo WAVs from a JSON spec and render a loudness-matched comparison. [Mastering guide](docs/MASTERING.md)
 
 ## A look around
 
