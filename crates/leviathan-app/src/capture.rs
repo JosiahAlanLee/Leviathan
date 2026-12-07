@@ -124,6 +124,7 @@ impl TakeBank {
 
     pub fn samples(&self) -> CaptureSamples<'_> {
         CaptureSamples {
+            clip_lanes: None,
             kit: None,
             extended_sampler: None,
             sampler_window: Default::default(),

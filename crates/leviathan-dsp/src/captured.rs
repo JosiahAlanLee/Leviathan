@@ -13,8 +13,17 @@ pub struct CaptureSample<'a> {
     pub frames: &'a [[i16; 2]],
 }
 
+/// Host-rendered clip sources enter the native stereo lane path.
+#[derive(Default)]
+pub struct ClipLanesFrame {
+    pub mask: u8,
+    pub attacks: u8,
+    pub stereo: [[f32; 2]; NUM_LANES],
+}
+
 #[derive(Default)]
 pub struct CaptureSamples<'a> {
+    pub clip_lanes: Option<&'a ClipLanesFrame>,
     pub current: Option<CaptureSample<'a>>,
     pub kit: Option<&'a dyn crate::otis_kit::Memory>,
     pub extended_sampler: Option<&'a dyn crate::sampler::ExtendedMemory>,

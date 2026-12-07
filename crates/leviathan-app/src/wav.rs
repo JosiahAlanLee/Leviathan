@@ -1,4 +1,4 @@
-use std::io::{self, Write};
+use std::io::{self, BufReader, Read, Seek, SeekFrom, Write};
 use std::path::Path;
 use std::sync::Arc;
 
@@ -42,7 +42,6 @@ pub fn decode_sampler_wav(name: &str, bytes: &[u8], limit: usize) -> Result<Deco
 pub const MAX_WAV_BYTES: u64 = 64 * 1024 * 1024;
 
 pub fn load_kit_wav(path: &Path) -> Result<(String, u32, Vec<i16>), String> {
-    use std::io::Read;
     let name = path.file_name().and_then(|s| s.to_str()).unwrap_or("sample.wav");
     let file = std::fs::File::open(path).map_err(|e| format!("Read error: {e}"))?;
     let mut bytes = Vec::new();
@@ -130,49 +129,7 @@ fn decode_mono(bytes: &[u8], max_frames: usize) -> Result<(u32, Vec<f32>), Strin
         let mut sum = 0.0_f32;
         for ch in 0..channels {
             let off = base + ch * bytes_per_sample;
-            let s = match (fmt_tag, bits_per_sample) {
-                (1, 8) => (raw_data[off] as f32 - 128.0) * (1.0 / 128.0),
-                (1, 16) => {
-                    i16::from_le_bytes([raw_data[off], raw_data[off + 1]]) as f32
-                        * (1.0 / 32_768.0)
-                }
-                (1, 24) => {
-                    let v = (raw_data[off] as i32)
-                        | ((raw_data[off + 1] as i32) << 8)
-                        | (((raw_data[off + 2] as i8) as i32) << 16);
-                    v as f32 * (1.0 / 8_388_608.0)
-                }
-                (1, 32) => {
-                    i32::from_le_bytes([
-                        raw_data[off],
-                        raw_data[off + 1],
-                        raw_data[off + 2],
-                        raw_data[off + 3],
-                    ]) as f32
-                        * (1.0 / 2_147_483_648.0)
-                }
-                (3, 32) => f32::from_le_bytes([
-                    raw_data[off],
-                    raw_data[off + 1],
-                    raw_data[off + 2],
-                    raw_data[off + 3],
-                ]),
-                (3, 64) => f64::from_le_bytes([
-                    raw_data[off],
-                    raw_data[off + 1],
-                    raw_data[off + 2],
-                    raw_data[off + 3],
-                    raw_data[off + 4],
-                    raw_data[off + 5],
-                    raw_data[off + 6],
-                    raw_data[off + 7],
-                ]) as f32,
-                _ => {
-                    return Err(format!(
-                        "Unsupported WAV encoding (tag={fmt_tag}, bits={bits_per_sample})"
-                    ))
-                }
-            };
+            let s = decode_sample(raw_data, off, fmt_tag, bits_per_sample)?;
             if s.is_finite() {
                 sum += s.clamp(-1.0, 1.0);
             }
@@ -181,6 +138,160 @@ fn decode_mono(bytes: &[u8], max_frames: usize) -> Result<(u32, Vec<f32>), Strin
     }
 
     Ok((sample_rate, mono))
+}
+
+fn decode_sample(raw_data: &[u8], off: usize, fmt_tag: u16, bits_per_sample: u16) -> Result<f32, String> {
+    Ok(match (fmt_tag, bits_per_sample) {
+        (1, 8) => (raw_data[off] as f32 - 128.0) * (1.0 / 128.0),
+        (1, 16) => {
+            i16::from_le_bytes([raw_data[off], raw_data[off + 1]]) as f32
+                * (1.0 / 32_768.0)
+        }
+        (1, 24) => {
+            let v = (raw_data[off] as i32)
+                | ((raw_data[off + 1] as i32) << 8)
+                | (((raw_data[off + 2] as i8) as i32) << 16);
+            v as f32 * (1.0 / 8_388_608.0)
+        }
+        (1, 32) => {
+            i32::from_le_bytes([
+                raw_data[off],
+                raw_data[off + 1],
+                raw_data[off + 2],
+                raw_data[off + 3],
+            ]) as f32
+                * (1.0 / 2_147_483_648.0)
+        }
+        (3, 32) => f32::from_le_bytes([
+            raw_data[off],
+            raw_data[off + 1],
+            raw_data[off + 2],
+            raw_data[off + 3],
+        ]),
+        (3, 64) => f64::from_le_bytes([
+            raw_data[off],
+            raw_data[off + 1],
+            raw_data[off + 2],
+            raw_data[off + 3],
+            raw_data[off + 4],
+            raw_data[off + 5],
+            raw_data[off + 6],
+            raw_data[off + 7],
+        ]) as f32,
+        _ => {
+            return Err(format!(
+                "Unsupported WAV encoding (tag={fmt_tag}, bits={bits_per_sample})"
+            ))
+        }
+    })
+}
+
+/// Seek over headers before committing any decoded clip memory.
+pub struct ClipWav {
+    reader: BufReader<std::fs::File>,
+    pub rate: u32,
+    pub frames: usize,
+    stride: usize,
+    channels: usize,
+    format: u16,
+    bits: u16,
+}
+
+impl ClipWav {
+    pub fn open(path: &Path) -> Result<Self, String> {
+        Self::read_header(path).map_err(|error| error.to_string())
+    }
+
+    fn read_header(path: &Path) -> io::Result<Self> {
+        let invalid = |message: &'static str| io::Error::new(io::ErrorKind::InvalidData, message);
+        let file = std::fs::File::open(path)?;
+        let file_size = file.metadata()?.len();
+        let mut reader = BufReader::new(file);
+        let mut riff = [0; 12];
+        reader.read_exact(&mut riff)?;
+        if &riff[..4] != b"RIFF" || &riff[8..] != b"WAVE" {
+            return Err(invalid("Expected a RIFF/WAVE file"));
+        }
+        let end = 8 + u64::from(u32::from_le_bytes(riff[4..8].try_into().unwrap()));
+        if end > file_size || end < 12 {
+            return Err(invalid("Truncated WAV"));
+        }
+        let mut position = 12;
+        let mut format = None;
+        let mut data = None;
+        while position + 8 <= end {
+            let mut header = [0; 8];
+            reader.seek(SeekFrom::Start(position))?;
+            reader.read_exact(&mut header)?;
+            let bytes = u64::from(u32::from_le_bytes(header[4..].try_into().unwrap()));
+            let start = position + 8;
+            if start + bytes > end {
+                return Err(invalid("Truncated WAV chunk"));
+            }
+            if &header[..4] == b"fmt " && bytes >= 16 {
+                let mut fmt = [0; 40];
+                reader.read_exact(&mut fmt[..bytes.min(40) as usize])?;
+                let mut tag = u16::from_le_bytes([fmt[0], fmt[1]]);
+                if tag == 0xfffe {
+                    const SUBTYPE_TAIL: [u8; 14] = [0, 0, 0, 0, 16, 0, 128, 0, 0, 170, 0, 56, 155, 113];
+                    if bytes < 40 || fmt[26..40] != SUBTYPE_TAIL {
+                        return Err(invalid("Unsupported extensible WAV encoding"));
+                    }
+                    tag = u16::from_le_bytes([fmt[24], fmt[25]]);
+                }
+                let channels = usize::from(u16::from_le_bytes([fmt[2], fmt[3]]));
+                let rate = u32::from_le_bytes(fmt[4..8].try_into().unwrap());
+                let stride = usize::from(u16::from_le_bytes([fmt[12], fmt[13]]));
+                let bits = u16::from_le_bytes([fmt[14], fmt[15]]);
+                if !matches!((tag, bits), (1, 8 | 16 | 24 | 32) | (3, 32 | 64))
+                    || !matches!(channels, 1 | 2)
+                    || !(1_000..=768_000).contains(&rate)
+                    || stride != channels * usize::from(bits / 8)
+                {
+                    return Err(invalid("Clips require mono or stereo PCM or float WAV"));
+                }
+                format = Some((tag, channels, rate, stride, bits));
+            } else if &header[..4] == b"data" {
+                data = Some((start, bytes));
+            }
+            if let (Some((format, channels, rate, stride, bits)), Some((start, bytes))) = (format, data) {
+                if bytes % stride as u64 != 0 || bytes == 0 {
+                    return Err(invalid("WAV data must contain complete sample frames"));
+                }
+                reader.seek(SeekFrom::Start(start))?;
+                return Ok(Self {
+                    reader, rate, frames: (bytes / stride as u64) as usize, stride, channels, format, bits,
+                });
+            }
+            position = start + bytes + (bytes & 1);
+        }
+        Err(invalid("Missing WAV format or data chunk"))
+    }
+
+    pub fn decode(mut self) -> Result<Vec<[f32; 2]>, String> {
+        let mut frames = Vec::new();
+        frames.try_reserve_exact(self.frames)
+            .map_err(|error| format!("Could not allocate clip audio: {error}"))?;
+        let mut buffer = [0; 16 * 1024];
+        let bytes_per_sample = usize::from(self.bits / 8);
+        while frames.len() < self.frames {
+            let count = (self.frames - frames.len()).min(buffer.len() / self.stride);
+            let bytes = &mut buffer[..count * self.stride];
+            self.reader.read_exact(bytes).map_err(|error| error.to_string())?;
+            for frame in bytes.chunks_exact(self.stride) {
+                let left = decode_sample(frame, 0, self.format, self.bits)?;
+                let right = if self.channels == 2 {
+                    decode_sample(frame, bytes_per_sample, self.format, self.bits)?
+                } else {
+                    left
+                };
+                frames.push([left, right].map(|sample| {
+                    if sample.is_finite() { sample.clamp(-1.0, 1.0) } else { 0.0 }
+                }));
+            }
+        }
+        Ok(frames)
+    }
 }
 
 fn make_sample_bank(name: &str, sample_rate: u32, mono: Vec<f32>, limit: usize) -> Result<DecodedWav, String> {

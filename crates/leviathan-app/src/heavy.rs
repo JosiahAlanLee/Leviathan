@@ -288,6 +288,9 @@ fn is_native_only_machine(machine: MachineKind) -> bool {
 }
 
 fn validate_request(project: &Project, request: &HeavyRequest) -> io::Result<(String, String, LaunchTarget, [usize; NUM_LANES])> {
+    if project.instruments.clip_lanes.is_some() {
+        return Err(invalid("Heavy export does not support clip lanes. Use native WAV or stem export."));
+    }
     if project.instruments.optical_reader.enabled {
         return Err(invalid(crate::export::LIVE_OPTICAL_EXPORT_MESSAGE));
     }

@@ -8,6 +8,7 @@ use std::thread::{self, JoinHandle};
 use leviathan_core::{EngineConfig, LaunchTarget, SongPlayer, NUM_LANES};
 use leviathan_dsp::{echo, CaptureSamples, LanePatch, StereoDelay};
 
+use crate::clip_lanes;
 use crate::project::Project;
 use crate::probes::{NodeFrames, OfflineProbes, ProbePosition, ProbeRequest};
 use crate::shader_bus::{ReturnFrame, CV_CHANNELS};
@@ -21,6 +22,14 @@ const SHADER_CV_NAME: &str = "shader-bytebus.wav";
 
 fn stem_filename(lane: usize, patch: &LanePatch) -> String {
     format!("{lane}-{}.wav", patch.machine.slug())
+}
+
+fn project_stem_filename(project: &Project, lane: usize, patch: &LanePatch) -> String {
+    if project.instruments.clip_lanes.as_ref().is_some_and(|clips| clips.has_lane(lane)) {
+        format!("{lane}-clip.wav")
+    } else {
+        stem_filename(lane, patch)
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -285,6 +294,12 @@ fn render_observed(
     });
     let gates = project.instruments.note_gates;
     player.evaluator.set_retrigger_held_notes(gates.enabled);
+    let clips = project.instruments.clip_lanes.as_ref()
+        .map(|library| clip_lanes::Prepared::new(library, plan.settings.sample_rate));
+    let mut clip_player = clip_lanes::Player::default();
+    if let Some(clips) = &clips {
+        player.evaluator.set_note_event_lanes(clips.mask());
+    }
     player.set_chain(project.chain);
     player.launch(plan.target, project.patterns.len());
     player.evaluator.fill_active = fill;
@@ -337,7 +352,7 @@ fn render_observed(
     droid_memory.set_settings(project.instruments.droid_memory.runtime());
     let cz5000 = crate::cz5000_ui::new_lane_state(plan.settings.sample_rate as f32);
     project.instruments.cz.apply_extensions(&cz5000);
-    let mut samples = CaptureSamples {
+    let samples = CaptureSamples {
         cz5000: Some(&cz5000),
         droid_memory: Some(&droid_memory),
         splice_storage: splice_host.as_ref().map(|host| host as &dyn leviathan_dsp::splice_insert::LaneSpliceStorage),
@@ -384,7 +399,12 @@ fn render_observed(
         }
         let (cv, retrigger) = player.step_sample(&project.patterns);
         let return_frame = shader.step(&cv, ppqn);
-        samples.ot2_frame = return_frame.address;
+        let clip_frame = clips.as_ref().map(|clips| clip_player.step(clips, &cv, true));
+        let samples = CaptureSamples {
+            clip_lanes: clip_frame.as_ref(),
+            ot2_frame: return_frame.address,
+            ..samples
+        };
         if retrigger {
             rack.retrigger_gates();
         }
@@ -496,7 +516,7 @@ fn write_outputs_observed(
         fx_writer = Some(create_writer("fx_return.wav")?);
         aux_writer = Some(create_writer("aux_return.wav")?);
         for (lane, patch) in project.lane_patches.iter().enumerate() {
-            lane_writers.push(create_writer(&stem_filename(lane, patch))?);
+            lane_writers.push(create_writer(&project_stem_filename(project, lane, patch))?);
         }
         if project.lane_mix.channels.iter().any(|channel| channel.0.fx_send > 0.0) {
             bender_writer = Some(create_writer(BENDER_STEM_NAME)?);
@@ -536,7 +556,7 @@ fn write_outputs_observed(
     }
     if plan.settings.stems {
         let lanes: Vec<_> = project.lane_patches.iter().enumerate()
-            .map(|(lane, patch)| stem_filename(lane, patch)).collect();
+            .map(|(lane, patch)| project_stem_filename(project, lane, patch)).collect();
         let manifest = serde_json::json!({
             "schema_version": 1, "master": "master.wav", "lanes": lanes,
             "fx_return": "fx_return.wav", "aux_return": "aux_return.wav",

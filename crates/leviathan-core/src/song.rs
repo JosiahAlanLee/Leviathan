@@ -256,6 +256,7 @@ impl SongPlayer {
         let retrigger = self.evaluator.playing && core::mem::take(&mut self.needs_retrigger);
         if retrigger {
             self.evaluator.last_pulse = [None; crate::NUM_LANES];
+            self.evaluator.last_note_on = [None; crate::NUM_LANES];
         }
         let overrides = self.chain_entry.and_then(|index| self.chain.entry_overrides(index)).unwrap_or_default();
         let cv = self.evaluator.evaluate_sample(
