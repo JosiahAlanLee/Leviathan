@@ -128,6 +128,7 @@ impl ProjectUi {
         action
     }
 
+    #[cfg(not(target_os = "android"))]
     pub fn current_path(&self) -> Option<&std::path::Path> {
         self.current.as_deref()
     }
