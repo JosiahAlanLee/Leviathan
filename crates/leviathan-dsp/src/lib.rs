@@ -1511,6 +1511,8 @@ pub struct ReleaseTails {
 pub struct MixTaps {
     pub lanes: [[f32; 2]; NUM_LANES],
     pub lane_gain_reduction_db: [f32; NUM_LANES],
+    /// Linear peak of each compressor's stereo-linked detector on this frame.
+    pub lane_compressor_input_peak: [f32; NUM_LANES],
     pub fx_return: [f32; 2],
     pub aux_return: [f32; 2],
     pub master: [f32; 2],
@@ -2756,6 +2758,7 @@ impl SynthRack {
             *taps = MixTaps {
                 lanes: lane_dry,
                 lane_gain_reduction_db: self.lane_dynamics.each_ref().map(|d| d.compressor.reduction_db()),
+                lane_compressor_input_peak: self.lane_dynamics.each_ref().map(|d| d.compressor.detector_peak()),
                 fx_return: wet,
                 aux_return: patch_aux,
                 master: [left, right],

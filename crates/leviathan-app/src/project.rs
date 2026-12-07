@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::path::Path;
@@ -20,6 +21,7 @@ use leviathan_dsp::lane_fx::{InsertKind, LaneInsert};
 use leviathan_dsp::optical_reader::{OpticalMode, OpticalParams};
 use leviathan_dsp::{default_lane_patches, echo, esp, BenderParams, DelayMode, LanePatch, LaneSweep, MachineKind};
 use leviathan_gpu::optical::{OpticalScanConfig, OpticalScanMode};
+use serde::de::IgnoredAny;
 use serde::{Deserialize, Serialize};
 
 use crate::capture::{Take, MAX_CAPTURE_FRAMES};
@@ -511,7 +513,7 @@ impl Project {
         }
         for (lane, settings) in self.lane_mix.lane_dynamics.iter().enumerate() {
             if !settings.0.is_valid(lane) {
-                return Err(format!("Invalid lane dynamics settings for lane {}", lane + 1));
+                return Err(format!("Invalid lane dynamics settings at lane_dynamics[{lane}]"));
             }
         }
         if !(1..=PATTERN_BANK_CAPACITY).contains(&self.patterns.len())
@@ -716,6 +718,9 @@ struct ProjectFile {
     // Serde keeps this field live while decoding the rest of the project.
     #[serde(default, skip_serializing_if = "InstrumentFile::is_default")]
     instruments: Box<InstrumentFile>,
+    #[cfg_attr(target_os = "android", allow(dead_code))]
+    #[serde(flatten, skip_serializing)]
+    unknown_keys: BTreeMap<String, IgnoredAny>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -1502,12 +1507,15 @@ pub struct PaddedArray {
 }
 
 #[cfg(not(target_os = "android"))]
-pub fn load_for_validation(path: &Path) -> Result<(Project, usize, Vec<PaddedArray>), String> {
+pub fn load_for_validation(
+    path: &Path,
+) -> Result<(Project, usize, Vec<PaddedArray>, Vec<String>), String> {
     let bytes = read_project_bytes(path)?;
-    let file = decode_file(&bytes)?;
+    let mut file = decode_file(&bytes)?;
     let lane_count = if file.version < PROJECT_VERSION { leviathan_core::LEGACY_NUM_LANES } else { NUM_LANES };
+    let unknown_keys = std::mem::take(&mut file.unknown_keys).into_keys().collect();
     let project = file.into_project_at(Some(path))?;
-    Ok((project, lane_count, padded_arrays(&bytes)?))
+    Ok((project, lane_count, padded_arrays(&bytes)?, unknown_keys))
 }
 
 fn read_project_bytes(path: &Path) -> Result<Vec<u8>, String> {
@@ -1521,7 +1529,6 @@ fn read_project_bytes(path: &Path) -> Result<Vec<u8>, String> {
 #[cfg(not(target_os = "android"))]
 fn padded_arrays(bytes: &[u8]) -> Result<Vec<PaddedArray>, String> {
     use leviathan_core::control::MAX_CONTROL_LANES;
-    use serde::de::IgnoredAny;
 
     // Revisit only the authored lengths for diagnostics. The project loader
     // keeps no metadata about implicit defaults in its runtime arrays.
@@ -1586,6 +1593,7 @@ pub fn encode(project: Project) -> Result<Vec<u8>, String> {
 fn encode_at(project: Project, path: Option<&Path>) -> Result<Vec<u8>, String> {
     project.validate()?;
     let project = ProjectFile {
+        unknown_keys: Default::default(),
         version: PROJECT_VERSION,
         bpm: project.bpm,
         master_send: project.master_send,
@@ -2008,6 +2016,7 @@ mod tests {
         let mut instruments = InstrumentFile::default();
         instruments.routing.region = inverted;
         let legacy = ProjectFile {
+            unknown_keys: Default::default(),
             version: PROJECT_VERSION,
             bpm: 120.0,
             master_send: 0.0,
@@ -2190,6 +2199,7 @@ mod tests {
     #[test]
     fn rejects_incompatible_version_invalid_chain_and_wrong_row_count() {
         let mut project = ProjectFile {
+            unknown_keys: Default::default(),
             version: PROJECT_VERSION + 1,
             bpm: 120.0,
             master_send: 0.0,
@@ -2224,6 +2234,7 @@ mod tests {
         let mut pat = Pattern::default();
         pat.lanes[0][0].lock.machine = leviathan_dsp::MACHINE_COUNT as i16;
         let project = ProjectFile {
+            unknown_keys: Default::default(),
             version: PROJECT_VERSION,
             bpm: 120.0,
             master_send: 0.0,
@@ -2452,6 +2463,7 @@ mod tests {
     #[test]
     fn older_projects_without_channels_default_to_straight_timing_and_centered_mix() {
         let project = ProjectFile {
+            unknown_keys: Default::default(),
             version: 2,
             bpm: 120.0,
             master_send: 0.5,

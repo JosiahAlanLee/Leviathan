@@ -488,7 +488,7 @@ pub fn validate_project_file(path: &Path) -> Result<ValidationReport, String> {
         return Err(format!("Project file not found: {}", path.display()));
     }
     match project::load_for_validation(path) {
-        Ok((proj, lane_count, padded)) => {
+        Ok((proj, lane_count, padded, unknown_keys)) => {
             let mut errors = Vec::new();
             let graph = proj.instruments.patch_studio.to_graph();
             if !graph.is_empty() {
@@ -500,7 +500,12 @@ pub fn validate_project_file(path: &Path) -> Result<ValidationReport, String> {
                     });
                 }
             }
-            let warnings = collect_warnings_for_lanes(&proj, lane_count);
+            let mut warnings = collect_warnings_for_lanes(&proj, lane_count);
+            warnings.extend(unknown_keys.into_iter().map(|path| Diagnostic {
+                path,
+                code: "unknown_top_level_key",
+                message: "Unknown top-level project key".into(),
+            }));
             Ok(ValidationReport {
                 ok: errors.is_empty(),
                 errors,
@@ -1040,9 +1045,16 @@ mod tests {
         let pattern = &mut short["patterns"][0];
         pattern["automation"].as_array_mut().unwrap().truncate(10);
         pattern["controls"] = json!({ "lanes": [{ "cells": [{ "op": "set", "value": 0.5 }] }] });
+        short["lane_dynamic"] = json!({});
+        short["lane_dynamics"] = json!([{}, {}, {}, {}, {}, {}]);
         fs::write(&path, serde_json::to_vec(&short).unwrap()).unwrap();
         let report = validate_project_file(&path).unwrap();
         assert!(report.ok);
+        let unknown: Vec<_> = report.warnings.iter()
+            .filter(|entry| entry.code == "unknown_top_level_key")
+            .map(|entry| entry.path.as_str())
+            .collect();
+        assert_eq!(unknown, ["lane_dynamic"]);
         let paths: Vec<_> = report.infos.iter().map(|entry| entry.path.as_str()).collect();
         assert_eq!(paths, ["patterns[0].automation", "patterns[0].controls.lanes", "patterns[0].controls.lanes[0].cells"]);
         let loaded = project::load(&path).unwrap();

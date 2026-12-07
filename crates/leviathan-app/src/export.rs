@@ -790,9 +790,9 @@ mod tests {
         json["lane_dynamics"] = serde_json::json!([
             {},
             {
-                "high_pass": {"frequency_hz": 150, "slope_db_per_octave": 24},
+                "high_pass": {"enabled": false, "frequency_hz": 150, "slope_db_per_octave": 24},
                 "compressor": {"enabled": false, "makeup_db": 12},
-                "sidechain_lane": 1,
+                "sidechain_lane": 0,
                 "width": {"enabled": false, "width_pct": 37, "bass_mono": true}
             },
             {}, {}, {}, {}, {}, {}
@@ -818,6 +818,61 @@ mod tests {
         let zero = serde_json::json!({"mean_reduction_db": 0.0, "max_reduction_db": 0.0});
         assert_eq!(report["taps"]["lane2"]["overall"]["gain_reduction"], zero);
         assert_eq!(report["time_series"][0]["taps"]["lane2"]["gain_reduction"], zero);
+        assert_eq!(
+            report["taps"]["lane2"]["overall"]["compressor_input"],
+            serde_json::json!({"peak_dbfs": -180.0, "rms_dbfs": -180.0}),
+        );
+    }
+
+    #[test]
+    #[cfg(not(target_os = "android"))]
+    fn clips_key_and_receive_sidechains_in_project_export() {
+        let temp = StagingDirectory::new(&std::env::temp_dir().join("leviathan-clip-sidechain")).unwrap();
+        let input = temp.path.join("input.leviathan.json");
+        let probe_path = temp.path.join("probes.json");
+        let settings = ExportSettings { tail_seconds: 0.0, ..Default::default() };
+
+        let file = File::create(temp.path.join("key.wav")).unwrap();
+        let frames = 8_192;
+        let mut source = StereoWav::new(file, WavEncoding::Float32, settings.sample_rate, frames).unwrap();
+        for _ in 0..frames {
+            source.write_frame([0.5, 0.25]).unwrap();
+        }
+        source.finish().unwrap();
+
+        let mut snapshot = project();
+        snapshot.patterns[0].length = 8;
+        snapshot.patterns[0].lanes[0][0].midi = 0;
+        crate::project::save(&input, snapshot).unwrap();
+        let mut json: serde_json::Value = serde_json::from_slice(&fs::read(&input).unwrap()).unwrap();
+        json["instruments"]["clip_lanes"] = serde_json::json!({
+            "lanes": [{"lane": 0, "clips": [{"path": "key.wav"}]}],
+        });
+        json["lane_dynamics"] = serde_json::json!([
+            {"sidechain_lane": 1, "compressor": {
+                "threshold_dbfs": -60, "ratio": 4, "knee_db": 0, "attack_ms": 0.1, "sidechain_hpf_hz": 0,
+            }},
+            {"sidechain_lane": 0, "compressor": {
+                "threshold_dbfs": -18, "ratio": 4, "knee_db": 0, "attack_ms": 0.1, "sidechain_hpf_hz": 0,
+            }},
+            {}, {}, {}, {}, {}, {}
+        ]);
+        fs::write(&input, serde_json::to_vec(&json).unwrap()).unwrap();
+
+        render_with_probes(crate::project::load(&input).unwrap(), settings, None, ProbeRequest {
+            path: probe_path.clone(),
+            window: crate::probes::ProbeWindow::Pattern,
+        }).unwrap();
+        let report: serde_json::Value = serde_json::from_slice(&fs::read(probe_path).unwrap()).unwrap();
+        let clip = &report["taps"]["lane1"]["overall"];
+        let synth = &report["taps"]["lane2"]["overall"];
+        assert!(clip["gain_reduction"]["max_reduction_db"].as_f64().unwrap() > 3.0);
+        assert!(clip["peak_dbfs"][0].as_f64().unwrap() < -18.0);
+        assert!(synth["gain_reduction"]["max_reduction_db"].as_f64().unwrap() > 8.9);
+        let measured = &synth["compressor_input"];
+        assert!((measured["peak_dbfs"].as_f64().unwrap() + 6.0206).abs() < 0.001);
+        assert!((-7.0..-6.0206).contains(&measured["rms_dbfs"].as_f64().unwrap()));
+        assert_eq!(report["time_series"][0]["taps"]["lane2"]["compressor_input"], *measured);
     }
 
     fn wav_payload(bytes: &[u8]) -> &[u8] {

@@ -32,9 +32,14 @@ fn deserialize_channels<'de, D: serde::Deserializer<'de>>(
     )
 }
 
+fn enabled() -> bool {
+    true
+}
+
 #[derive(Serialize, Deserialize)]
 #[serde(remote = "CompressorParams", default = "CompressorParams::default", deny_unknown_fields)]
 struct CompressorDef {
+    #[serde(default = "enabled")]
     enabled: bool,
     threshold_dbfs: f32,
     ratio: f32,
@@ -49,6 +54,7 @@ struct CompressorDef {
 #[derive(Serialize, Deserialize)]
 #[serde(remote = "StereoParams", default = "StereoParams::default", deny_unknown_fields)]
 struct WidthDef {
+    #[serde(default = "enabled")]
     enabled: bool,
     width_pct: f32,
     bass_mono: bool,
@@ -58,6 +64,7 @@ struct WidthDef {
 #[derive(Serialize, Deserialize)]
 #[serde(remote = "HighPassParams", default = "HighPassParams::default", deny_unknown_fields)]
 struct HighPassDef {
+    #[serde(default = "enabled")]
     enabled: bool,
     frequency_hz: f32,
     slope_db_per_octave: u8,
@@ -201,6 +208,20 @@ impl LaneMix {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn each_stage_is_enabled_by_its_object_unless_explicitly_disabled() {
+        let deserialize = |json| serde_json::from_str::<StoredLaneDynamics>(json).unwrap().0;
+        let active = deserialize(r#"{"high_pass": {}, "compressor": {}, "width": {}}"#);
+        assert!(active.high_pass.enabled && active.compressor.enabled && active.width.enabled);
+        let disabled = deserialize(r#"{
+            "high_pass": {"enabled": false},
+            "compressor": {"enabled": false},
+            "width": {"enabled": false}
+        }"#);
+        assert_eq!(disabled, LaneDynamics::default());
+        assert_eq!(deserialize("{}"), LaneDynamics::default());
+    }
 
     #[test]
     fn mute_excludes_a_lane_even_when_soloed() {

@@ -71,7 +71,9 @@ fn cz_extensions_disabled_keep_all_three_backends_bit_identical() {
         #[cfg(target_pointer_width = "64")]
         assert_eq!(
             core::mem::size_of::<SynthRack>(),
-            322_688 + 4_832,
+            322_688
+                + core::mem::size_of::<[lane_dynamics::LaneDynamicsProcessor; NUM_LANES]>()
+                + 2 * core::mem::size_of::<[f32; NUM_LANES]>(),
             "optional CZ state must add zero rack bytes"
         );
     });

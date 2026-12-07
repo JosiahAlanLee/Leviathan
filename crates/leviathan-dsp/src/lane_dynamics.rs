@@ -10,7 +10,7 @@ pub struct LaneDynamics {
     pub high_pass: HighPassParams,
     pub compressor: CompressorParams,
     pub width: StereoParams,
-    /// One-based external detector lane. None uses the lane's own signal.
+    /// Zero-based external detector lane. None uses the lane's own signal.
     pub sidechain_lane: Option<u8>,
 }
 
@@ -21,7 +21,7 @@ impl LaneDynamics {
             && self.width.is_valid()
             && self.sidechain_lane.is_none_or(|source| {
                 let source = usize::from(source);
-                (1..=NUM_LANES).contains(&source) && source != lane + 1
+                source < NUM_LANES && source != lane
             })
     }
 
@@ -40,9 +40,7 @@ pub(crate) struct LaneDynamicsProcessor {
 
 impl LaneDynamicsProcessor {
     pub fn configure(&mut self, settings: LaneDynamics, rate: f32) {
-        let sidechain_index = settings
-            .sidechain_lane
-            .map(|source| usize::from(source) - 1);
+        let sidechain_index = settings.sidechain_lane.map(usize::from);
         if self.sidechain_index != sidechain_index {
             self.sidechain_index = sidechain_index;
             self.compressor.reset();
