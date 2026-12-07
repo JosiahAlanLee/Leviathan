@@ -470,9 +470,8 @@ impl MasteringUi {
                         slider(ui, "Position", &mut self.start_seconds, 0.0, 3600.0, " s");
                         ui.small(format!("{PREVIEW_SECONDS}s excerpt · native stereo audition"));
                     });
-                    let fresh = self.last_signature.as_ref()
-                        .zip(self.signature().ok().as_ref().cloned().as_ref())
-                        .is_some_and(|(rendered, current)| rendered == current);
+                    let fresh = self.signature().ok().is_some_and(|current|
+                        self.last_signature.as_ref() == Some(&current));
                     if self.last_render.is_some() && !fresh {
                         ui.colored_label(ui.visuals().warn_fg_color,
                             "Controls, paths, or output format changed since the last render. Render again before evaluating the master.");
