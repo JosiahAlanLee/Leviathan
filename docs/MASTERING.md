@@ -17,6 +17,19 @@ The render streams in bounded memory and uses temporary files in the output dire
 | [transparent.json](mastering/transparent.json) | Limiter only |
 | [bypass.json](mastering/bypass.json) | All stages off |
 
+## Desktop mastering workspace
+
+On Linux, macOS and Windows, click **Mastering…** in the main toolbar. The workspace has two modes:
+
+- **Project master:** enable/disable the project's optional mastering block and edit every stage (trim, eight EQ bands, compressor, saturation, clipper, stereo width/mono bass, true-peak limiter and target loudness). **Save Project** persists the same top-level `mastering` object used by CLI exports. Live playback, probes and stem exports (including the bundled `master.wav`) remain **pre-mastering**; ordinary stereo WAV export applies the project chain.
+- **Stereo WAV master:** choose an existing stereo input WAV, output WAV and stats JSON path, then edit the same parameters and render offline on a worker thread. Choose dithered PCM16 or float32 and optionally create a loudness-matched `OUT.matched.wav` comparison. The report includes input/output integrated LUFS, loudness range, true peak, clipping, PLR, processing activity, limiter ceiling verification and comparison measurements.
+
+In either mode, **Load** and **Save** read/write the strict JSON spec used by `--master-spec`. Desktop rendering uses the **current in-memory settings**, even when they have not been saved to a spec file, and executes the same validation, DSP and atomic publication code as the CLI. Save Project separately to retain changes in the current session.
+
+For a standalone master, **Original**, **Master** and **Matched A/B** audition the same selected position through the native stereo callback. Each preview is limited to 20 seconds of decoded audio; the playback monitor gain is the same across choices and is never included in the rendered files. Pause tracker transport during comparison to avoid simultaneous playback. A failed loudness target or matched copy causes the export to fail rather than publishing a partial master.
+
+The mastering workspace is desktop-only. It does not replace or alter Android's existing export interface.
+
 ## Spec fields
 
 Fields are case-sensitive. A stage object enables the stage unless it contains `"enabled": false`. An omitted stage is disabled. This rule also applies to the named EQ band objects. Disabled stages pass samples through bit for bit before WAV encoding. Omitted controls take the defaults below. Unknown fields and out-of-range values produce an error. Each range includes its endpoints.
