@@ -117,13 +117,15 @@ pub(crate) fn tap_keys(nodes: &[(u16, String)]) -> Vec<String> {
 type PatchFrames = [(u16, [f32; 2]); MAX_PATCH_NODES];
 pub(crate) type NodeFrames = PatchFrames;
 
-pub(crate) struct AtomicJson {
+pub(crate) type AtomicJson = AtomicOutput;
+
+pub(crate) struct AtomicOutput {
     destination: PathBuf,
     temporary: PathBuf,
     writer: Option<BufWriter<File>>,
 }
 
-impl AtomicJson {
+impl AtomicOutput {
     pub(crate) fn new(destination: &Path) -> io::Result<Self> {
         static SERIAL: AtomicU64 = AtomicU64::new(0);
         let parent = destination.parent().unwrap_or_else(|| Path::new("."));
@@ -146,18 +148,23 @@ impl AtomicJson {
     }
 
     pub(crate) fn writer(&mut self) -> &mut BufWriter<File> {
-        self.writer.as_mut().expect("JSON writer is open")
+        self.writer.as_mut().expect("staged writer is open")
+    }
+
+    pub(crate) fn read_back(&mut self) -> io::Result<File> {
+        self.writer().flush()?;
+        File::open(&self.temporary)
     }
 
     pub(crate) fn publish(mut self) -> io::Result<()> {
-        let mut writer = self.writer.take().expect("JSON writer is open");
+        let mut writer = self.writer.take().expect("staged writer is open");
         writer.flush()?;
         drop(writer);
         fs::rename(&self.temporary, &self.destination)
     }
 }
 
-impl Drop for AtomicJson {
+impl Drop for AtomicOutput {
     fn drop(&mut self) {
         drop(self.writer.take());
         let _ = fs::remove_file(&self.temporary);
