@@ -7,6 +7,7 @@ use crate::audition::{Request as AuditionRequest, Sample, StereoPreview};
 use crate::wav::{StereoWavReader, WavEncoding};
 use eframe::egui;
 use std::path::{Path, PathBuf};
+use std::io::Write;
 use std::sync::Arc;
 use std::thread::JoinHandle;
 use std::time::Duration;
@@ -25,6 +26,18 @@ pub(crate) enum Playback {
     Stop,
 }
 
+// The completed render is associated with its exact source and control values.
+// A changed spec/path/format must never be mistaken for the already-rendered audio.
+#[derive(Clone, PartialEq, Eq)]
+struct RenderSignature {
+    input: String,
+    output: String,
+    stats: String,
+    spec_json: String,
+    encoding: WavEncoding,
+    matched: bool,
+}
+
 pub(crate) struct MasteringUi {
     pub open: bool,
     source: Source,
@@ -36,11 +49,12 @@ pub(crate) struct MasteringUi {
     encoding: WavEncoding,
     match_loudness: bool,
     start_seconds: f32,
-    job: Option<JoinHandle<Result<(PathBuf, bool, serde_json::Value), String>>>,
+    job: Option<JoinHandle<Result<(PathBuf, bool, serde_json::Value, RenderSignature), String>>>,
     report: Option<serde_json::Value>,
     status: String,
     last_render: Option<PathBuf>,
     last_matched: bool,
+    last_signature: Option<RenderSignature>,
 }
 
 impl Default for MasteringUi {
@@ -61,6 +75,7 @@ impl Default for MasteringUi {
             status: String::new(),
             last_render: None,
             last_matched: false,
+            last_signature: None,
         }
     }
 }
@@ -238,11 +253,23 @@ fn report(ui: &mut egui::Ui, data: &serde_json::Value) {
 }
 
 impl MasteringUi {
+    fn signature(&self) -> Result<RenderSignature, String> {
+        Ok(RenderSignature {
+            input: self.input_path.clone(),
+            output: self.output_path.clone(),
+            stats: self.stats_path.clone(),
+            spec_json: serde_json::to_string(&self.standalone).map_err(|e| e.to_string())?,
+            encoding: self.encoding,
+            matched: self.match_loudness,
+        })
+    }
+
     pub fn poll(&mut self, ctx: &egui::Context) {
         if self.job.as_ref().is_some_and(JoinHandle::is_finished) {
             if let Some(job) = self.job.take() {
                 match job.join().unwrap_or_else(|_| Err("Mastering worker panicked".into())) {
-                    Ok((path, matched, stats)) => {
+                    Ok((path, matched, stats, signature)) => {
+                        self.last_signature = Some(signature);
                         self.status = format!("Mastered {}", path.display());
                         self.report = Some(stats);
                         self.last_matched = matched;
@@ -288,8 +315,24 @@ impl MasteringUi {
                 serde_json::to_vec_pretty(s).map_err(|e| e.to_string())
             })
             .and_then(|mut bytes| {
+                let path = Path::new(&self.spec_path);
+                if path.extension().is_none_or(|ext| !ext.eq_ignore_ascii_case("json")) {
+                    return Err("Mastering spec must use a .json filename".into());
+                }
+                let target = super::cli::normalized(path).map_err(|e| e.to_string())?;
+                // A wrongly selected spec path must not destroy a source recording,
+                // finished master, or the existing measurements.
+                for other in [&self.input_path, &self.output_path, &self.stats_path] {
+                    if !other.trim().is_empty()
+                        && super::cli::normalized(Path::new(other)).ok().as_ref() == Some(&target)
+                    {
+                        return Err(format!("Refusing to overwrite audio or report path {}", path.display()));
+                    }
+                }
                 bytes.push(b'\n');
-                std::fs::write(&self.spec_path, bytes).map_err(|e| e.to_string())
+                let mut staged = crate::probes::AtomicOutput::new(path).map_err(|e| e.to_string())?;
+                staged.writer().write_all(&bytes).map_err(|e| e.to_string())?;
+                staged.publish().map_err(|e| e.to_string())
             });
         self.status = match result {
             Ok(()) => format!("Saved spec {}", self.spec_path),
@@ -315,6 +358,10 @@ impl MasteringUi {
             PathBuf::from(&self.output_path),
             PathBuf::from(&self.stats_path),
         );
+        let signature = match self.signature() {
+            Ok(signature) => signature,
+            Err(e) => { self.status = format!("Invalid mastering spec: {e}"); return; }
+        };
         let spec = self.standalone.clone();
         let matched = self.match_loudness;
         let encoding = self.encoding;
@@ -325,7 +372,7 @@ impl MasteringUi {
             render_gui(&input, &spec, &output, Some(&stats), matched, encoding)?;
             let bytes = std::fs::read(&stats).map_err(|e| e.to_string())?;
             let report = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
-            Ok((output, matched, report))
+            Ok((output, matched, report, signature))
         }));
     }
 
@@ -423,12 +470,19 @@ impl MasteringUi {
                         slider(ui, "Position", &mut self.start_seconds, 0.0, 3600.0, " s");
                         ui.small(format!("{PREVIEW_SECONDS}s excerpt · native stereo audition"));
                     });
+                    let fresh = self.last_signature.as_ref()
+                        .zip(self.signature().ok().as_ref().cloned().as_ref())
+                        .is_some_and(|(rendered, current)| rendered == current);
+                    if self.last_render.is_some() && !fresh {
+                        ui.colored_label(ui.visuals().warn_fg_color,
+                            "Controls, paths, or output format changed since the last render. Render again before evaluating the master.");
+                    }
                     ui.horizontal_wrapped(|ui| {
                         let candidates = [
                             ("Original", Some(PathBuf::from(&self.input_path))),
-                            ("Master", self.last_render.clone()),
+                            ("Master", self.last_render.clone().filter(|_| fresh)),
                             ("Matched A/B", self.last_render.as_ref()
-                                .filter(|_| self.last_matched)
+                                .filter(|_| self.last_matched && fresh)
                                 .map(|p| p.with_extension("matched.wav"))),
                         ];
                         for (label, path) in candidates {
@@ -443,8 +497,10 @@ impl MasteringUi {
                             action = Some(Playback::Stop);
                         }
                     });
-                    if let Some(stats) = &self.report {
-                        report(ui, stats);
+                    if fresh {
+                        if let Some(stats) = &self.report {
+                            report(ui, stats);
+                        }
                     }
                 }
                 if !self.status.is_empty() {
