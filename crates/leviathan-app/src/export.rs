@@ -842,7 +842,9 @@ mod tests {
 
         let mut snapshot = project();
         snapshot.patterns[0].length = 8;
-        snapshot.patterns[0].lanes[0][0].midi = 0;
+        for pattern in &mut snapshot.patterns {
+            pattern.lanes[0][0].midi = 0;
+        }
         crate::project::save(&input, snapshot).unwrap();
         let mut json: serde_json::Value = serde_json::from_slice(&fs::read(&input).unwrap()).unwrap();
         json["instruments"]["clip_lanes"] = serde_json::json!({
