@@ -1518,6 +1518,7 @@ impl RtAudioWorker {
             || retrigger
             || cv.retrigger_mask != 0
             || cv.note_on_mask != 0
+            || cv.note_off_mask != 0
             || cv.gate_v != self.last_reported_gates
             || (self.tel_divider & 255) == 0;
         // Leave the FIFO, publication triggers and accumulated peaks intact.
