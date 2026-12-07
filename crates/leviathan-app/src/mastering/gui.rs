@@ -36,7 +36,7 @@ pub(crate) struct MasteringUi {
     encoding: WavEncoding,
     match_loudness: bool,
     start_seconds: f32,
-    job: Option<JoinHandle<Result<serde_json::Value, String>>>,
+    job: Option<JoinHandle<Result<(PathBuf, bool, serde_json::Value), String>>>,
     report: Option<serde_json::Value>,
     status: String,
     last_render: Option<PathBuf>,
@@ -176,9 +176,7 @@ fn preview(path: &Path, start_seconds: f32) -> Result<Arc<AuditionRequest>, Stri
     }
     // Read from disk on the UI thread only; the audio callback gets an immutable
     // decoded snapshot. Cap the preview to avoid loading entire long recordings.
-    for _ in 0..start {
-        input.read_frame().map_err(|e| e.to_string())?;
-    }
+    input.skip_frames(start as u32).map_err(|e| e.to_string())?;
     let count = (usize::try_from(u64::from(input.frames) - start).unwrap_or(usize::MAX))
         .min((input.rate as usize).saturating_mul(PREVIEW_SECONDS));
     let mut frames = Vec::with_capacity(count);
@@ -244,11 +242,11 @@ impl MasteringUi {
         if self.job.as_ref().is_some_and(JoinHandle::is_finished) {
             if let Some(job) = self.job.take() {
                 match job.join().unwrap_or_else(|_| Err("Mastering worker panicked".into())) {
-                    Ok(stats) => {
+                    Ok((path, matched, stats)) => {
+                        self.status = format!("Mastered {}", path.display());
                         self.report = Some(stats);
-                        self.last_render = Some(PathBuf::from(&self.output_path));
-                        self.last_matched = self.match_loudness;
-                        self.status = format!("Mastered {}", self.output_path);
+                        self.last_matched = matched;
+                        self.last_render = Some(path);
                     }
                     Err(error) => {
                         self.report = None;
@@ -326,7 +324,8 @@ impl MasteringUi {
         self.job = Some(std::thread::spawn(move || {
             render_gui(&input, &spec, &output, Some(&stats), matched, encoding)?;
             let bytes = std::fs::read(&stats).map_err(|e| e.to_string())?;
-            serde_json::from_slice(&bytes).map_err(|e| e.to_string())
+            let report = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
+            Ok((output, matched, report))
         }));
     }
 
