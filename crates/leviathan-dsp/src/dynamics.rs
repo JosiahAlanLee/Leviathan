@@ -16,8 +16,9 @@ fn amplitude_db(gain: f32) -> f32 {
     #[cfg(any(feature = "std", test))]
     return 20.0 * gain.log10();
     #[cfg(not(any(feature = "std", test)))]
-    (20.0 * core::f32::consts::LOG10_2)
-        * crate::seance::log2_f32(gain)
+    {
+        (20.0 * core::f32::consts::LOG10_2) * crate::seance::log2_f32(gain)
+    }
 }
 
 fn db_gain(db: f32) -> f32 {
