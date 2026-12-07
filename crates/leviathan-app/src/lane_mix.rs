@@ -33,7 +33,7 @@ fn deserialize_channels<'de, D: serde::Deserializer<'de>>(
 }
 
 #[derive(Serialize, Deserialize)]
-#[serde(remote = "CompressorParams", default, deny_unknown_fields)]
+#[serde(remote = "CompressorParams", default = "CompressorParams::default", deny_unknown_fields)]
 struct CompressorDef {
     enabled: bool,
     threshold_dbfs: f32,
@@ -47,7 +47,7 @@ struct CompressorDef {
 }
 
 #[derive(Serialize, Deserialize)]
-#[serde(remote = "StereoParams", default, deny_unknown_fields)]
+#[serde(remote = "StereoParams", default = "StereoParams::default", deny_unknown_fields)]
 struct WidthDef {
     enabled: bool,
     width_pct: f32,
@@ -56,7 +56,7 @@ struct WidthDef {
 }
 
 #[derive(Serialize, Deserialize)]
-#[serde(remote = "HighPassParams", default, deny_unknown_fields)]
+#[serde(remote = "HighPassParams", default = "HighPassParams::default", deny_unknown_fields)]
 struct HighPassDef {
     enabled: bool,
     frequency_hz: f32,
@@ -64,7 +64,7 @@ struct HighPassDef {
 }
 
 #[derive(Serialize, Deserialize)]
-#[serde(remote = "LaneDynamics", default, deny_unknown_fields)]
+#[serde(remote = "LaneDynamics", default = "LaneDynamics::default", deny_unknown_fields)]
 struct LaneDynamicsDef {
     #[serde(with = "HighPassDef")]
     high_pass: HighPassParams,

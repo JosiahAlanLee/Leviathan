@@ -114,7 +114,7 @@ impl Eq {
 }
 
 #[derive(Deserialize, Serialize)]
-#[serde(remote = "Compressor", default, deny_unknown_fields)]
+#[serde(remote = "Compressor", default = "Compressor::default", deny_unknown_fields)]
 struct CompressorDef {
     #[serde(default = "enabled")]
     enabled: bool,
@@ -169,7 +169,7 @@ impl Default for Clipper {
 }
 
 #[derive(Deserialize, Serialize)]
-#[serde(remote = "Stereo", default, deny_unknown_fields)]
+#[serde(remote = "Stereo", default = "Stereo::default", deny_unknown_fields)]
 struct StereoDef {
     #[serde(default = "enabled")]
     enabled: bool,

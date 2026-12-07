@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: BSD-3-Clause
 use super::*;
+use crate::probes::GainReduction;
 use crate::wav::StereoWavReader;
-use stages::GainReduction;
 use std::path::PathBuf;
 
 #[derive(Serialize)]

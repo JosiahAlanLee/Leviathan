@@ -8,7 +8,9 @@ fn exp(x: f32) -> f32 {
     #[cfg(any(feature = "std", test))]
     return x.exp();
     #[cfg(not(any(feature = "std", test)))]
-    crate::seance::exp_f32(x)
+    {
+        crate::seance::exp_f32(x)
+    }
 }
 
 fn amplitude_db(gain: f32) -> f32 {
@@ -25,7 +27,9 @@ fn db_gain(db: f32) -> f32 {
     #[cfg(any(feature = "std", test))]
     return 10.0_f32.powf(db / 20.0);
     #[cfg(not(any(feature = "std", test)))]
-    crate::seance::exp2_f32(db * (core::f32::consts::LOG2_10 / 20.0))
+    {
+        crate::seance::exp2_f32(db * (core::f32::consts::LOG2_10 / 20.0))
+    }
 }
 
 fn flush_tail(sample: f32) -> f32 {
