@@ -128,6 +128,10 @@ impl ProjectUi {
         action
     }
 
+    pub fn current_path(&self) -> Option<&std::path::Path> {
+        self.current.as_deref()
+    }
+
     pub fn dialog_open(&self) -> bool {
         self.dialog.is_some()
     }
