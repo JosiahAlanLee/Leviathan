@@ -10,9 +10,11 @@ leviathan-app --render-wav project.leviathan.json mix.wav --chain --probe mix.js
 leviathan-app --probe beats.json project.leviathan.json --chain --probe-window beat
 ```
 
+Lane numbers are zero-based in project files. Probe names `lane1` through
+`lane8` follow the mixer labels, so project lane 0 is `lane1` in a probe report.
 Compare RMS, peak and spectrum in the same timed windows before and after a
-change. Use `lane1` through `lane8` for individual tracks, `fx_return` for echo
-and BEND, `aux_return` for Patch Studio AUX, and `master` for the final mix.
+change. Use `fx_return` for echo and BEND, `aux_return` for Patch Studio AUX, and
+`master` for the final mix.
 [Probe JSON and stems](PROBES.md#headless-json)
 
 - Set `instruments.echo.space_level` to trim the BEND return. The default is 1
@@ -35,26 +37,27 @@ and BEND, `aux_return` for Patch Studio AUX, and `master` for the final mix.
   To start each slice, leave a gate gap or enable Note Gates to retrigger held
   notes. `--validate` and `--inspect` warn about different windows on such ties.
 - Short automation and control arrays are padded on load. `--validate` reports
-  each padded array. With `--stems`, give the CLI a folder path.
+  each padded array and warns about unknown top-level keys. With `--stems`,
+  give the CLI a folder path.
 
 
 ## Lane dynamics
 
 Set the optional top-level `lane_dynamics` array in lane order. Supply all
 eight entries, using `{}` for default lanes. Six entries are also accepted
-and the last two lanes take their defaults. Each stage needs `"enabled": true`
-to turn it on. For example, this uses lane 1's kick to duck lane 2 and keeps
-the bass centred below 120 Hz.
+and the last two lanes take their defaults. A stage object enables the stage
+unless it contains `"enabled": false`. Omit the stage to leave it off.
+The example uses project lane 0's kick to duck lane 1 and narrow its bass
+around and below 120 Hz.
 
 ```json
 {
   "lane_dynamics": [
     {},
     {
-      "sidechain_lane": 1,
-      "high_pass": {"enabled": true, "frequency_hz": 35, "slope_db_per_octave": 24},
+      "sidechain_from_lane": 0,
+      "high_pass": {"frequency_hz": 35, "slope_db_per_octave": 24},
       "compressor": {
-        "enabled": true,
         "threshold_dbfs": -18,
         "ratio": 4,
         "knee_db": 3,
@@ -64,7 +67,7 @@ the bass centred below 120 Hz.
         "makeup_db": 0,
         "mix": 1
       },
-      "width": {"enabled": true, "width_pct": 110, "bass_mono": true, "crossover_hz": 120}
+      "width": {"width_pct": 110, "bass_mono": true, "crossover_hz": 120}
     },
     {}, {}, {}, {}, {}, {}
   ]
@@ -73,7 +76,7 @@ the bass centred below 120 Hz.
 
 | Field | Range | Default |
 | --- | --- | --- |
-| `sidechain_lane` | Another lane number from 1–8, or `null` for self | `null` |
+| `sidechain_from_lane` | Another project lane number from 0–7, or `null` for self | `null` |
 | `high_pass.frequency_hz` | 10–22,000 Hz, capped below Nyquist at the render rate | 30 |
 | `high_pass.slope_db_per_octave` | 12 or 24 dB/octave | 12 |
 | `compressor.threshold_dbfs` | −60 to 0 dBFS | −12 |
@@ -87,6 +90,12 @@ the bass centred below 120 Hz.
 | `width.width_pct` | 0–200% | 100 |
 | `width.bass_mono` | Boolean | false |
 | `width.crossover_hz` | 20–500 Hz | 120 |
+
+Use the compressed lane's `compressor_input.peak_dbfs` in the probe report
+to set `threshold_dbfs`. The threshold is compared to the louder detector
+channel on each sample after the detector high-pass, before fader, pan and
+lane scaling. The probe peak is the highest of those comparisons in the
+window. `compressor_input.rms_dbfs` describes the typical detector level.
 
 [Signal order and detector routing](LANE_DYNAMICS.md)
 

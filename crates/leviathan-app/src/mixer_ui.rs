@@ -105,14 +105,16 @@ fn draw_dynamics(ui: &mut egui::Ui, lane: usize, settings: &mut LaneDynamics) {
     let compressor = &mut settings.compressor;
     ui.checkbox(&mut compressor.enabled, "Compressor");
     ui.add_enabled_ui(compressor.enabled, |ui| {
-        let detector_label = settings.sidechain_lane.map_or_else(|| "Self".to_owned(), |source| format!("Lane {source}"));
+        let lane_label = |index| format!("Lane {}", index + 1);
+        let detector_label = settings.sidechain_from_lane
+            .map_or_else(|| "Self".to_owned(), |source| lane_label(usize::from(source)));
         egui::ComboBox::from_id_salt("detector")
             .selected_text(detector_label)
             .show_ui(ui, |ui| {
-                ui.selectable_value(&mut settings.sidechain_lane, None, "Self");
-                for source in 1..=NUM_LANES {
-                    if source != lane + 1 {
-                        ui.selectable_value(&mut settings.sidechain_lane, Some(source as u8), format!("Lane {source}"));
+                ui.selectable_value(&mut settings.sidechain_from_lane, None, "Self");
+                for source in 0..NUM_LANES {
+                    if source != lane {
+                        ui.selectable_value(&mut settings.sidechain_from_lane, Some(source as u8), lane_label(source));
                     }
                 }
             });

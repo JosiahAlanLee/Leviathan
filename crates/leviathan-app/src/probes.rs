@@ -259,14 +259,38 @@ impl GainReduction {
     }
 }
 
+#[derive(Clone, Copy, Default)]
+struct LaneCompressorStats {
+    gain: GainReduction,
+    detector_peak: f32,
+    detector_sum_squares: f64,
+}
+
+impl LaneCompressorStats {
+    fn record(&mut self, reduction_db: f32, detector: f32) {
+        self.gain.record(reduction_db);
+        self.detector_peak = self.detector_peak.max(detector);
+        self.detector_sum_squares += f64::from(detector).powi(2);
+    }
+
+    fn add_to(self, reading: &mut Value, frames: u32) {
+        let mean_power = self.detector_sum_squares / f64::from(frames.max(1));
+        reading["compressor_input"] = json!({
+            "peak_dbfs": 20.0 * f64::from(self.detector_peak).max(1e-9).log10(),
+            "rms_dbfs": 10.0 * mean_power.max(1e-18).log10(),
+        });
+        reading["gain_reduction"] = json!(self.gain.stats(frames));
+    }
+}
+
 fn offline_tap(
     index: usize,
     mut reading: Value,
-    gain: &[GainReduction; NUM_LANES],
+    compressor: &[LaneCompressorStats; NUM_LANES],
     frames: u32,
 ) -> Value {
-    if let Some(gain) = gain.get(index) {
-        reading["gain_reduction"] = json!(gain.stats(frames));
+    if let Some(stats) = compressor.get(index) {
+        stats.add_to(&mut reading, frames);
     }
     reading
 }
@@ -280,8 +304,8 @@ pub(crate) struct OfflineProbes {
     total: Vec<Box<StereoProbe>>,
     maxima: Vec<BallisticMaxima>,
     segment: Vec<Box<StereoProbe>>,
-    total_gain: [GainReduction; NUM_LANES],
-    segment_gain: [GainReduction; NUM_LANES],
+    total_compressor: [LaneCompressorStats; NUM_LANES],
+    segment_compressor: [LaneCompressorStats; NUM_LANES],
     segment_start_sample: u32,
     start: Option<WindowStart>,
     samples: u32,
@@ -304,8 +328,8 @@ impl OfflineProbes {
         Ok(Self {
             total: analyzers(),
             segment: analyzers(),
-            total_gain: Default::default(),
-            segment_gain: Default::default(),
+            total_compressor: Default::default(),
+            segment_compressor: Default::default(),
             segment_start_sample: 0,
             maxima: vec![BallisticMaxima::default(); keys.len()],
             json,
@@ -366,8 +390,9 @@ impl OfflineProbes {
             }
         }
         for (lane, db) in mix.lane_gain_reduction_db.into_iter().enumerate() {
-            self.total_gain[lane].record(db);
-            self.segment_gain[lane].record(db);
+            let detector = mix.lane_compressor_input_peak[lane];
+            self.total_compressor[lane].record(db, detector);
+            self.segment_compressor[lane].record(db, detector);
         }
         let mix = mix_frames(mix);
         let node_frames = self.names.iter().map(|(id, _)| {
@@ -408,13 +433,13 @@ impl OfflineProbes {
                 let reading = offline_tap(
                     index,
                     offline_reading_json(reading, window_maxima),
-                    &self.segment_gain,
+                    &self.segment_compressor,
                     frames,
                 );
                 (key.clone(), reading)
             })
             .collect();
-        self.segment_gain = Default::default();
+        self.segment_compressor = Default::default();
         self.segment_start_sample = self.samples;
         let window = json!({
             "chain_index": start.chain_index, "pattern": start.pattern, "bar": start.bar, "beat": start.beat,
@@ -441,7 +466,7 @@ impl OfflineProbes {
             .enumerate()
             .map(|(index, (key, (analyzer, maxima)))| {
                 let reading = offline_reading_json(analyzer.finish(), maxima);
-                let overall = offline_tap(index, reading, &self.total_gain, self.samples);
+                let overall = offline_tap(index, reading, &self.total_compressor, self.samples);
                 (key.clone(), json!({"overall": overall}))
             })
             .collect();

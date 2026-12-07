@@ -206,6 +206,15 @@ fn stereo_is_transparent_at_unity_and_reduces_bass_side_energy() {
         },
         ..spec
     };
+    let mono: Vec<_> = [30.0, 50.0, 120.0].into_iter()
+        .flat_map(|hz| (0..4_800).map(move |i| {
+            let sample = (TAU * hz * i as f64 / f64::from(RATE)).sin() as f32;
+            [sample; 2]
+        }))
+        .collect();
+    assert_eq!(prepare(&spec, &mono), mono);
+    println!("mastering bass mono: 0 samples of mid delay at 30, 50 and 120 Hz");
+
     let output = prepare(&spec, &input);
     let side_energy = |frames: &[Frame]| {
         frames[4_800..]

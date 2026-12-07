@@ -13,7 +13,7 @@ leviathan-app --probe probes.json session.leviathan.json --chain --probe-window 
 
 The second command renders the same signal path directly into the analyzers and writes only JSON. The default export selection is the current pattern. Both commands accept `--chain`, `--loops`, `--tail`, `--rate`, and `--end-fade`. Use `--probe-window bar` (default), `beat`, `pattern`, or `seconds:N` (at least 0.01 seconds).
 
-The root contains `schema_version` (currently 2), `sample_rate`, `duration_seconds`, `window`, and `bands_hz`. Use `taps.master.overall` for the complete master measurement. Other keys under `taps` are `lane1` through `lane8`, `fx_return`, `aux_return`, and each user-named Probe. Duplicate and reserved names receive a `#<node-id>` suffix. `probe_nodes` maps each exported node key back to its ID and authored name.
+The root contains `schema_version` (currently 2), `sample_rate`, `duration_seconds`, `window`, and `bands_hz`. Use `taps.master.overall` for the complete master measurement. Other keys under `taps` are `lane1` through `lane8`, `fx_return`, `aux_return`, and each user-named Probe. Lane numbers are zero-based in project files. Probe names follow the mixer labels, so project lane 0 appears as `lane1`. Duplicate and reserved names receive a `#<node-id>` suffix. `probe_nodes` maps each exported node key back to its ID and authored name.
 
 Each `time_series` row contains `chain_index` (zero-based or null for a single pattern), `pattern` (zero-based project index), `bar` and `beat` (one-based in the pattern and bar, respectively), `start_seconds`, `duration_seconds`, `tail`, and a `taps` map. Musical windows restart at pattern boundaries. Fixed-duration windows round each absolute boundary to the nearest sample and report where they start. The release tail gets its own row.
 
@@ -41,16 +41,27 @@ Each reading also contains per-channel `rms_dbfs`, `clipped`, `dc_offset`, and `
 `max_momentary_lufs`, `max_short_term_lufs`, and `max_vu_dbfs` report the highest rolling readings. In a time-series window they use the meter updates that land in that window, including the signal history before its start. The meter updates every 100 ms, and loudness is null until a complete 400 ms or three-second measurement is available, respectively. The offline schema omits the end-state fast peak and peak hold. `peak_dbfs` and `true_peak_dbtp` report the highest peaks across the whole interval. The analyzer uses BS.1770-4 K weighting, stereo summing, gating and Annex 2 true-peak interpolation. Spectrum power is averaged across the two channels. [ITU-R BS.1770-4](https://www.itu.int/dms_pubrec/itu-r/rec/bs/R-REC-BS.1770-4-201510-S%21%21PDF-E.pdf)
 
 Each lane reading in the overall report and in each time window includes
-`gain_reduction.mean_reduction_db` and `gain_reduction.max_reduction_db`.
-These are the mean across samples and the largest compressor attenuation in
-the interval, expressed as positive dB. The reading is taken before makeup
-and mix. A bypassed compressor reports zero. [Lane dynamics](LANE_DYNAMICS.md)
+`compressor_input.peak_dbfs` and `compressor_input.rms_dbfs`. They measure
+the louder channel of the detector source on each sample, after the detector
+high-pass and before fader, pan and lane scaling. In the project file,
+`sidechain_from_lane` selects another lane by its zero-based index.
+The compressor
+compares that per-sample peak to `threshold_dbfs`. The reported peak is the
+highest comparison level in the interval, and RMS summarizes the linked
+detector over the whole interval. A disabled compressor reports −180 dBFS.
+An enabled compressor also meters its detector with mix at zero.
+
+`gain_reduction.mean_reduction_db` and `gain_reduction.max_reduction_db`
+are the mean across samples and the largest compressor attenuation in the
+interval, expressed as positive dB before makeup and mix. A bypassed
+compressor reports zero. [Lane dynamics](LANE_DYNAMICS.md)
 
 ## Project diagnostics
 
 `--validate project.leviathan.json` prints an `INFO` line per explicitly padded
 control or automation array. `--validate ... --json` includes those entries in
-`infos`, alongside `errors` and `warnings`. Validation and inspection report
+`infos`, alongside `errors` and `warnings`. Unknown top-level project keys
+appear as `unknown_top_level_key` warnings. Validation and inspection report
 `sampler_window_tie` for adjacent VarSampler notes that tie and select different
 windows. The warning includes a zero-based pattern index and one-based lane number,
 and gives rows in tracker hexadecimal. Lower the first gate or enable Note Gates
