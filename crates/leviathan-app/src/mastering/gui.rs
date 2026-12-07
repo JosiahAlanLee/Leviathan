@@ -205,9 +205,10 @@ fn report(ui: &mut egui::Ui, data: &serde_json::Value) {
     ui.separator();
     ui.strong("Measured output (encoded WAV)");
     ui.columns(2, |columns| {
+        let (left, right) = columns.split_at_mut(1);
         for (ui, name, value) in [
-            (&mut columns[0], "Input", &data["input"]),
-            (&mut columns[1], "Master", &data["output"]),
+            (&mut left[0], "Input", &data["input"]),
+            (&mut right[0], "Master", &data["output"]),
         ] {
             ui.strong(name);
             metric(ui, "Integrated loudness", value.get("integrated_lufs"), "LUFS");
