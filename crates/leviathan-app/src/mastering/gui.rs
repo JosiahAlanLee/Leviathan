@@ -304,7 +304,7 @@ impl MasteringUi {
         }
     }
 
-    fn save_spec(&mut self, project: &Option<Box<Spec>>) {
+    fn save_spec(&mut self, project: &Option<Box<Spec>>, project_path: Option<&Path>) {
         let spec = match self.source {
             Source::Project => project.as_deref(),
             Source::Standalone => Some(&self.standalone),
@@ -320,6 +320,11 @@ impl MasteringUi {
                     return Err("Mastering spec must use a .json filename".into());
                 }
                 let target = super::cli::normalized(path).map_err(|e| e.to_string())?;
+                if project_path.is_some_and(|current|
+                    super::cli::normalized(current).ok().as_ref() == Some(&target))
+                {
+                    return Err("Refusing to overwrite the open Leviathan project with a mastering spec".into());
+                }
                 // A wrongly selected spec path must not destroy a source recording,
                 // finished master, or the existing measurements.
                 for other in [&self.input_path, &self.output_path, &self.stats_path] {
@@ -380,6 +385,7 @@ impl MasteringUi {
         &mut self,
         ctx: &egui::Context,
         project: &mut Option<Box<Spec>>,
+        project_path: Option<&Path>,
     ) -> Option<Playback> {
         self.poll(ctx);
         if !self.open {
@@ -437,7 +443,7 @@ impl MasteringUi {
                         self.load_spec(project);
                     }
                     if ui.button("Save").clicked() {
-                        self.save_spec(project);
+                        self.save_spec(project, project_path);
                     }
                 });
                 ui.small("Load/Save the exact same specification used by --master-spec. Project edits persist with Save Project; standalone edits remain in this window until exported.");
@@ -570,12 +576,12 @@ mod tests {
         ui.source = Source::Standalone;
         ui.input_path = source.to_string_lossy().into_owned();
         ui.spec_path = source.to_string_lossy().into_owned();
-        ui.save_spec(&None);
+        ui.save_spec(&None, None);
         assert!(ui.status.contains("failed"));
         assert_eq!(fs::read(&source).unwrap(), original);
         let json_path = dir.join("mastering.json");
         ui.spec_path = json_path.to_string_lossy().into_owned();
-        ui.save_spec(&None);
+        ui.save_spec(&None, None);
         assert!(ui.status.starts_with("Saved spec"));
         let persisted: Spec = serde_json::from_slice(&fs::read(&json_path).unwrap()).unwrap();
         persisted.validate().unwrap();
