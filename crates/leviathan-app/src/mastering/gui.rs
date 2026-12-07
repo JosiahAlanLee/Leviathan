@@ -166,7 +166,7 @@ fn edit_spec(ui: &mut egui::Ui, spec: &mut Spec) {
     }
 }
 
-fn preview(path: &Path, start_seconds: f32) -> Result<Arc<AuditionRequest>, String> {
+pub(super) fn preview(path: &Path, start_seconds: f32) -> Result<Arc<AuditionRequest>, String> {
     let mut input = StereoWavReader::open(path)
         .map_err(|e| format!("Read preview {}: {e}", path.display()))?;
     let start = ((f64::from(start_seconds.max(0.0)) * f64::from(input.rate)) as u64)
