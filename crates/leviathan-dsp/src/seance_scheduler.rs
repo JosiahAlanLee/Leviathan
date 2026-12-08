@@ -9,6 +9,7 @@
 // helper remains portable so unrelated ByteBus engines retain their numerics.
 use super::math::sqrt_f32;
 use super::*;
+use crate::spectral_canvas::SpectralCanvasImage;
 
 const MAX_UNIT_COST: usize = 6;
 const GATE_SLOT: usize = MAX_ROW_EXPANDERS - 1;
@@ -128,6 +129,7 @@ impl SeanceRow {
                     ExpanderSpec::Cross { .. } => 0,
                     ExpanderSpec::Wipe { .. } => 3,
                     ExpanderSpec::Bridge { .. } => 3,
+                    ExpanderSpec::Canvas { replace, .. } => if replace { 5 } else { 4 },
                 };
         }
         self.job = SpectralJob {
@@ -174,14 +176,18 @@ impl SeanceRow {
         self.next_bridge_present = false;
     }
 
-    pub(super) fn process_spectral_slice(&mut self, live_chain: &[ExpanderSpec]) {
+    pub(super) fn process_spectral_slice(
+        &mut self,
+        live_chain: &[ExpanderSpec],
+        canvas: Option<SpectralCanvasImage<'_>>,
+    ) {
         self.job.last_slice_work = 0;
         if self.job.is_idle() {
             return;
         }
         let mut budget = self.job.work_per_sample;
         while budget > 0 && !self.job.is_idle() {
-            let spent = self.advance_spectral_job(budget, live_chain);
+            let spent = self.advance_spectral_job(budget, live_chain, canvas);
             debug_assert!(spent <= budget);
             budget -= spent;
             self.job.last_slice_work += spent;
@@ -199,7 +205,12 @@ impl SeanceRow {
         self.job.fft_len = 2;
     }
 
-    fn advance_spectral_job(&mut self, budget: usize, live_chain: &[ExpanderSpec]) -> usize {
+    fn advance_spectral_job(
+        &mut self,
+        budget: usize,
+        live_chain: &[ExpanderSpec],
+        canvas: Option<SpectralCanvasImage<'_>>,
+    ) -> usize {
         let n = self.size.samples();
         let bins = self.size.bins();
         match self.job.stage {
@@ -279,7 +290,7 @@ impl SeanceRow {
                     self.job.cursor = 1;
                     return 0;
                 }
-                self.advance_expander(budget, live_chain)
+                self.advance_expander(budget, live_chain, canvas)
             }
             Stage::Mirror => {
                 let end = (self.job.cursor + budget).min(bins - 1);
@@ -341,7 +352,12 @@ impl SeanceRow {
         self.job.cursor = 0;
     }
 
-    fn advance_expander(&mut self, budget: usize, live_chain: &[ExpanderSpec]) -> usize {
+    fn advance_expander(
+        &mut self,
+        budget: usize,
+        live_chain: &[ExpanderSpec],
+        canvas: Option<SpectralCanvasImage<'_>>,
+    ) -> usize {
         let slot = self.job.slot;
         let bins = self.size.bins();
         match self.job.chain[slot] {
@@ -782,6 +798,52 @@ impl SeanceRow {
                     } else {
                         self.next_expander();
                     }
+                }
+                spent
+            }
+            ExpanderSpec::Canvas { active, replace, beat } => {
+                if !active {
+                    self.next_expander();
+                    return 0;
+                }
+                let Some(image) = canvas else {
+                    self.next_expander();
+                    return 0;
+                };
+                let cost = if replace { 5 } else { 4 };
+                if budget < cost {
+                    return budget;
+                }
+                let end = (self.job.cursor + budget / cost).min(bins);
+                let column = image.playback_column(beat);
+                let bin_hz = self.job.sample_rate / self.size.samples() as f32;
+                let mag_full = crate::spectral_canvas::canvas_mag_full(self.size.samples());
+                for k in self.job.cursor..end {
+                    let band = image.band_index_for_hz(k as f32 * bin_hz);
+                    let painted = image.cell(band, column);
+                    let re = self.fft_re_a[k];
+                    let im = self.fft_im_a[k];
+                    if replace {
+                        let live_mag = sqrt_f32(re * re + im * im);
+                        // Keep the live phase above the noise floor; below it a
+                        // phase estimate is meaningless, so emit at phase zero.
+                        if live_mag > mag_full * 1.0e-6 {
+                            let scale = (painted * mag_full) / live_mag;
+                            self.fft_re_a[k] = re * scale;
+                            self.fft_im_a[k] = im * scale;
+                        } else {
+                            self.fft_re_a[k] = painted * mag_full;
+                            self.fft_im_a[k] = 0.0;
+                        }
+                    } else {
+                        self.fft_re_a[k] = re * painted;
+                        self.fft_im_a[k] = im * painted;
+                    }
+                }
+                let spent = (end - self.job.cursor) * cost;
+                self.job.cursor = end;
+                if end == bins {
+                    self.next_expander();
                 }
                 spent
             }
