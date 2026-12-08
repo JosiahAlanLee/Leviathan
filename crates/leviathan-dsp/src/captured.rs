@@ -42,6 +42,8 @@ pub struct CaptureSamples<'a> {
     pub previous: [Option<CaptureSample<'a>>; NUM_LANES],
     /// Clocked frame address for one OT2 lane, from the host or a saved take.
     pub ot2_frame: Option<(usize, u8)>,
+    /// Held shader-return word and its pulse clock, from the live clock or a saved take; `None` when unrouted.
+    pub shader_return: Option<(u8, bool)>,
 }
 
 impl<'a> CaptureSamples<'a> {

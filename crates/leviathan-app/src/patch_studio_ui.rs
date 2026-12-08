@@ -143,6 +143,7 @@ pub enum StoredSource {
     TransportRun,
     TransportFill,
     TrackerByteBus,
+    ShaderReturn,
     AutomationZ,
     AutomationRoll,
     AutomationFeedback,
@@ -162,6 +163,7 @@ impl From<PatchSource> for StoredSource {
             PatchSource::TransportRun => Self::TransportRun,
             PatchSource::TransportFill => Self::TransportFill,
             PatchSource::TrackerByteBus => Self::TrackerByteBus,
+            PatchSource::ShaderReturn => Self::ShaderReturn,
             PatchSource::AutomationZ => Self::AutomationZ,
             PatchSource::AutomationRoll => Self::AutomationRoll,
             PatchSource::AutomationFeedback => Self::AutomationFeedback,
@@ -183,6 +185,7 @@ impl From<StoredSource> for PatchSource {
             StoredSource::TransportRun => Self::TransportRun,
             StoredSource::TransportFill => Self::TransportFill,
             StoredSource::TrackerByteBus => Self::TrackerByteBus,
+            StoredSource::ShaderReturn => Self::ShaderReturn,
             StoredSource::AutomationZ => Self::AutomationZ,
             StoredSource::AutomationRoll => Self::AutomationRoll,
             StoredSource::AutomationFeedback => Self::AutomationFeedback,
@@ -3434,6 +3437,7 @@ impl PatchStudioUi {
                 PatchSource::TransportRun => (5, 0, 2),
                 PatchSource::TransportFill => (5, 0, 3),
                 PatchSource::TrackerByteBus => (5, 0, 4),
+                PatchSource::ShaderReturn => (5, 0, 9),
                 PatchSource::AutomationZ => (5, 0, 5),
                 PatchSource::AutomationRoll => (5, 0, 6),
                 PatchSource::AutomationFeedback => (5, 0, 7),
@@ -3489,6 +3493,7 @@ impl PatchStudioUi {
                 "BYTEBUS 9ch",
                 SignalKind::ByteBus,
             ),
+            (PatchSource::ShaderReturn, "SHADER RET", SignalKind::ByteBus),
             (PatchSource::AutomationZ, "Auto Z", SignalKind::Cv),
             (PatchSource::AutomationRoll, "Auto Roll", SignalKind::Cv),
             (PatchSource::KitAudio, "OtisKit Mix", SignalKind::Audio),
@@ -7108,5 +7113,18 @@ mod tests {
                 },
             );
         }
+    }
+
+    #[test]
+    fn stored_source_roundtrips_shader_return() {
+        let source = PatchSource::ShaderReturn;
+        let stored: StoredSource = source.into();
+        assert_eq!(stored, StoredSource::ShaderReturn);
+        let json = serde_json::to_string(&stored).unwrap();
+        assert!(json.contains("shader_return"));
+        let deserialized: StoredSource = serde_json::from_str(&json).unwrap();
+        assert_eq!(deserialized, StoredSource::ShaderReturn);
+        let back: PatchSource = deserialized.into();
+        assert_eq!(back, PatchSource::ShaderReturn);
     }
 }

@@ -1940,6 +1940,16 @@ impl LeviathanApp {
                     );
                 }
             });
+        // Slice 3: a lane without OT2 is allowed; the return then only feeds
+        // patches reading SHADER RET.
+        let patch_only = patch.route.lane.is_some_and(|lane| {
+            self.lane_patches.get(usize::from(lane)).is_some_and(|voice| voice.machine != MachineKind::OtisTwin)
+        });
+        if patch_only {
+            ui.small("Return → patch only").on_hover_text(
+                "This lane isn't an OT2, so nothing plays the return here. Patch Studio's SHADER RET jack still carries it.",
+            );
+        }
         if patch.route.lane.is_some() {
             ui.horizontal_wrapped(|ui| {
                 ui.add(egui::DragValue::new(&mut patch.rotation).range(0..=359).prefix("Probes ").suffix("°"));

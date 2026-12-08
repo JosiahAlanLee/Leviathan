@@ -140,6 +140,7 @@ impl TakeBank {
                 .each_ref()
                 .map(|take| take.as_deref().map(Take::sample)),
             ot2_frame: None,
+            shader_return: None,
         }
     }
 }

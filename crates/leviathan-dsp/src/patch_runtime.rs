@@ -91,6 +91,20 @@ pub trait PatchHost {
         self.process_frame_with_memory(cv, bpm, sample_rate, lane_audio, kit_audio, sample_bank, extended_sampler, morph, memory)
     }
 
+    /// Hosts that run patches reading `PatchSource::ShaderReturn` override
+    /// this to take the held return word. Other hosts ignore it.
+    fn process_frame_with_return(
+        &self, cv: &CvFrame, bpm: f64, sample_rate: f32,
+        lane_audio: &mut [[f32; 2]; NUM_LANES], kit_audio: [f32; 2],
+        sample_bank: &SampleBank, extended_sampler: Option<&dyn ExtendedMemory>,
+        morph: leviathan_core::morph_compiled::MorphInput<'_>,
+        memory: Option<&dyn crate::droid_memory_bank::Host>,
+        canvas: Option<&dyn crate::spectral_canvas::SpectralCanvasHost>,
+        _shader_return: Option<BusSignal>,
+    ) -> [f32; 2] {
+        self.process_frame_with_canvas(cv, bpm, sample_rate, lane_audio, kit_audio, sample_bank, extended_sampler, morph, memory, canvas)
+    }
+
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -475,6 +489,8 @@ pub struct PatchState {
     pub telemetry: PatchTelemetry,
     rate: f32,
     tracker_word: u8,
+    /// The held shader-return word for `PatchSource::ShaderReturn`; `None` when unrouted.
+    shader_return: Option<BusSignal>,
     seance_owner: [Option<u16>; MAX_SEANCE_SLOTS],
     k2000_owner: [Option<u16>; MAX_K2000_SLOTS],
     crt_owner: [Option<u16>; MAX_CRT_SLOTS],
@@ -602,6 +618,7 @@ impl PatchState {
             },
             rate: rate,
             tracker_word: 0,
+            shader_return: None,
             seance_owner: [None; MAX_SEANCE_SLOTS],
             k2000_owner: [None; MAX_K2000_SLOTS],
             crt_owner: [None; MAX_CRT_SLOTS],
@@ -913,6 +930,11 @@ impl PatchState {
         };
         Ok(())
     }
+    /// Sets the shader return the next frames read; the host calls it every frame.
+    pub fn set_shader_return(&mut self, v: Option<BusSignal>) {
+        self.shader_return = v;
+    }
+
     pub fn reset_transport(&mut self, rows: &mut [SeanceRow]) {
         self.last_pre_voice = PreVoiceOverrides::default();
         self.telemetry = PatchTelemetry {
@@ -920,6 +942,7 @@ impl PatchState {
             ..PatchTelemetry::default()
         };
         self.tracker_word = 0;
+        self.shader_return = None;
         for i in 0..MAX_PATCH_NODES {
             self.nodes[i] = NodeRuntime::default();
             self.prev_out[i] = PortValues::default();
@@ -1107,6 +1130,7 @@ impl PatchState {
         let input = self.input_connections(node, port, SignalKind::ByteBus)?.next()?;
         match input.source {
             PatchSource::TrackerByteBus => tracker_bus,
+            PatchSource::ShaderReturn => self.shader_return,
             PatchSource::NodeOut { port, .. } => self.input_node_values(input)
                 .and_then(|(module, values)| Self::source_as_bus(module, values, port)),
             other => {
@@ -2625,6 +2649,7 @@ impl PatchState {
     ) -> Option<BusSignal> {
         match src {
             PatchSource::TrackerByteBus => tracker_bus,
+            PatchSource::ShaderReturn => self.shader_return,
             PatchSource::NodeOut { node_id, port } => {
                 let si = self.graph.node_index(node_id)?;
                 Self::source_as_bus(&self.graph.nodes[si].module, &self.cur_out[si], port)
@@ -2637,6 +2662,92 @@ impl PatchState {
 #[cfg(test)]
 mod runtime_tests {
     use super::*;
+
+    /// One Auto-clocked counter. With `with_cable`, `ShaderReturn` feeds its
+    /// bus input and lane 0's byte bus.
+    fn shader_return_graph(with_cable: bool) -> PatchGraph {
+        let mut graph = PatchGraph::default();
+        graph.node_count = 1;
+        graph.nodes[0].id = 1;
+        graph.nodes[0].module = PatchModule::BbCounter {
+            mode: crate::bytebus_lab::CounterRunMode::Loop,
+            inc: 1,
+            modulus: 256,
+            seed: 0,
+            source: ClockSource::Auto,
+            rate_hz: 2048.0,
+        };
+        if with_cable {
+            graph.cable_count = 2;
+            graph.cables[0] = PatchCable {
+                source: PatchSource::ShaderReturn,
+                dest: PatchDest::NodeIn { node_id: 1, port: 0 },
+            };
+            graph.cables[1] = PatchCable {
+                source: PatchSource::ShaderReturn,
+                dest: PatchDest::LaneByteBus(0),
+            };
+        }
+        graph
+    }
+
+    /// 64 frames with a fixed shader return: (counter word, lane 0 byte bus) per frame.
+    fn run_shader_return_graph(
+        with_cable: bool,
+        shader_return: Option<BusSignal>,
+    ) -> std::vec::Vec<(Option<u8>, Option<u8>)> {
+        let (tx, rx) = std::sync::mpsc::channel();
+        with_host(move |state, rows| {
+            state.set_graph(shader_return_graph(with_cable), rows).unwrap();
+            let bank = SampleBank::new();
+            let cv = CvFrame::default();
+            let mut out = std::vec::Vec::new();
+            for _ in 0..64 {
+                state.set_shader_return(shader_return);
+                state.step_frame(&cv, 120.0, 48000.0, &mut [[0.0; 2]; NUM_LANES], [0.0; 2], &bank, None, rows);
+                out.push((state.telemetry.node_bus_words[0], state.pre_voice().lane_bytebus[0]));
+            }
+            tx.send(out).unwrap();
+        });
+        rx.recv().unwrap()
+    }
+
+    #[test]
+    fn shader_return_clocks_bus_inputs_and_reaches_lane_bytebus() {
+        with_host(|state, rows| {
+            state.set_graph(shader_return_graph(true), rows).unwrap();
+            let bank = SampleBank::new();
+            let cv = CvFrame::default();
+            let step = |state: &mut PatchState, rows: &mut [SeanceRow], clk: bool| {
+                state.set_shader_return(Some(BusSignal::clocked(0xA5, clk)));
+                state.step_frame(&cv, 120.0, 48000.0, &mut [[0.0; 2]; NUM_LANES], [0.0; 2], &bank, None, rows);
+            };
+            step(state, rows, false);
+            assert_eq!(state.pre_voice().lane_bytebus[0], Some(0xA5));
+            let start = state.telemetry.node_bus_words[0].expect("counter word");
+            // Port 0 is the counter's increment: each rising edge of the
+            // return's clock adds the return's word once.
+            step(state, rows, true);
+            assert_eq!(state.telemetry.node_bus_words[0], Some(start.wrapping_add(0xA5)));
+            step(state, rows, true);
+            assert_eq!(state.telemetry.node_bus_words[0], Some(start.wrapping_add(0xA5)));
+            step(state, rows, false);
+            step(state, rows, true);
+            assert_eq!(state.telemetry.node_bus_words[0], Some(start.wrapping_add(0xA5).wrapping_add(0xA5)));
+            assert_eq!(state.pre_voice().lane_bytebus[0], Some(0xA5));
+        });
+    }
+
+    #[test]
+    fn unrouted_shader_return_is_no_signal_like_an_unconnected_input() {
+        let unrouted = run_shader_return_graph(true, None);
+        let unconnected = run_shader_return_graph(false, None);
+        assert_eq!(unrouted, unconnected);
+        assert!(unrouted.iter().all(|&(_, lane)| lane.is_none()));
+        // A present zero word is a different thing: it owns the lane's byte bus.
+        let zero = run_shader_return_graph(true, Some(BusSignal::clocked(0, false)));
+        assert!(zero.iter().all(|&(_, lane)| lane == Some(0)));
+    }
 
     fn seance_graph(size: FftSize, mix: f32, bypassed: bool) -> PatchGraph {
         let mut graph = PatchGraph::default();
