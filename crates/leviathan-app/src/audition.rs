@@ -8,6 +8,14 @@ use crate::kit::KitSample;
 pub enum Sample {
     Take(Arc<Take>),
     Kit(Arc<KitSample>),
+    Stereo(Arc<StereoPreview>),
+}
+
+/// A bounded, decoded stereo preview held by the UI, not loaded on the RT thread.
+#[derive(Clone)]
+pub struct StereoPreview {
+    pub rate: u32,
+    pub frames: Vec<[f32; 2]>,
 }
 
 pub struct Request {
@@ -21,6 +29,7 @@ impl Request {
         match &self.sample {
             Sample::Take(take) => take.rate,
             Sample::Kit(sample) => sample.rate,
+            Sample::Stereo(sample) => sample.rate,
         }
     }
 
@@ -30,11 +39,11 @@ impl Request {
         } else {
             self.range.start + i
         };
-        let pair = match &self.sample {
-            Sample::Take(take) => take.frames[absolute],
-            Sample::Kit(sample) => [sample.pcm[absolute]; 2],
-        };
-        pair.map(|v| f32::from(v) * (1.0 / 32768.0))
+        match &self.sample {
+            Sample::Take(take) => take.frames[absolute].map(|v| f32::from(v) * (1.0 / 32768.0)),
+            Sample::Kit(sample) => [sample.pcm[absolute]; 2].map(|v| f32::from(v) * (1.0 / 32768.0)),
+            Sample::Stereo(sample) => sample.frames[absolute],
+        }
     }
 }
 
@@ -85,6 +94,29 @@ impl Player {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn decoded_stereo_preview_preserves_channel_identity() {
+        let samples = Arc::new(StereoPreview {
+            rate: 48_000,
+            frames: vec![[0.5, -0.25]; 1000],
+        });
+        let mut player = Player::default();
+        player.start(Some(Arc::new(Request {
+            sample: Sample::Stereo(samples),
+            range: 0..1000,
+            reverse: false,
+        })));
+        for _ in 0..200 {
+            let frame = player.step(48_000.0);
+            if frame[0].abs() > 0.01 {
+                assert!(frame[0] > 0.0 && frame[1] < 0.0);
+                assert!((frame[0] + 2.0 * frame[1]).abs() < 1e-6);
+                return;
+            }
+        }
+        panic!("preview produced no audio");
+    }
 
     #[test]
     fn short_high_rate_audition_emits_one_frame_instead_of_silence() {

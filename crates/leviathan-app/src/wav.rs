@@ -239,6 +239,14 @@ impl StereoWavReader {
         Ok(Self { reader, encoding, bytes_per_sample, rate: layout.rate, frames })
     }
 
+    /// Skip complete stereo frames from the current reader position without
+    /// decoding them. Used for bounded mastering previews.
+    pub(crate) fn skip_frames(&mut self, frames: u32) -> io::Result<()> {
+        let bytes = i64::from(frames) * self.bytes_per_sample as i64 * 2;
+        self.reader.seek(SeekFrom::Current(bytes))?;
+        Ok(())
+    }
+
     pub(crate) fn read_frame(&mut self) -> io::Result<[f32; 2]> {
         let mut bytes = [0; 16];
         let n = self.bytes_per_sample;

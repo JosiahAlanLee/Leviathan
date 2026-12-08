@@ -640,3 +640,69 @@ fn project_mastering_round_trips_and_stems_remain_pre_mastering() {
         );
     }
 }
+
+#[test]
+fn desktop_and_cli_mastering_are_byte_identical_with_the_same_spec() {
+    let dir = TestDir::new();
+    let input = dir.path("original.wav");
+    write_input(&input, RATE, |t| {
+        let l = 0.32 * (TAU * 151.0 * t).sin() + 0.11 * (TAU * 1409.0 * t).sin();
+        let r = 0.24 * (TAU * 203.0 * t).sin() - 0.08 * (TAU * 1201.0 * t).sin();
+        [l as f32, r as f32]
+    });
+    let spec_text = r#"{
+        "trim": {"gain_db": -3},
+        "eq": {"low_shelf": {"hz": 100, "gain_db": 1.5}},
+        "compressor": {"threshold_dbfs": -20, "ratio": 2.5, "mix": 0.6},
+        "stereo": {"width_pct": 110},
+        "limiter": {"ceiling_dbtp": -1}
+    }"#;
+    let spec_path = dir.path("spec.json");
+    fs::write(&spec_path, spec_text).unwrap();
+    let spec: Spec = serde_json::from_str(spec_text).unwrap();
+
+    let cli = dir.path("cli.wav");
+    let gui = dir.path("gui.wav");
+    let cli_stats = dir.path("cli-stats.json");
+    let gui_stats = dir.path("gui-stats.json");
+    run_cli(&[
+        "--master".into(), path_arg(&input),
+        "--master-spec".into(), path_arg(&spec_path),
+        "--render-wav".into(), path_arg(&cli),
+        "--float32".into(),
+        "--match-loudness".into(),
+        "--stats-json".into(), path_arg(&cli_stats),
+    ]).unwrap();
+    super::cli::render_gui(
+        &input, &spec, &gui, Some(&gui_stats), true, WavEncoding::Float32,
+    ).unwrap();
+    assert_eq!(fs::read(&cli).unwrap(), fs::read(&gui).unwrap());
+    assert_eq!(
+        fs::read(cli.with_extension("matched.wav")).unwrap(),
+        fs::read(gui.with_extension("matched.wav")).unwrap(),
+    );
+    let cli_report: serde_json::Value =
+        serde_json::from_slice(&fs::read(cli_stats).unwrap()).unwrap();
+    let gui_report: serde_json::Value =
+        serde_json::from_slice(&fs::read(gui_stats).unwrap()).unwrap();
+    assert_eq!(cli_report, gui_report);
+}
+
+#[test]
+fn stereo_mastering_preview_seeks_to_same_offset_for_both_channels() {
+    let dir = TestDir::new();
+    let path = dir.path("original.wav");
+    write_input(&path, RATE, |t| {
+        [(t * 0.4) as f32, -(t * 0.2) as f32]
+    });
+    let request = super::gui::preview(&path, 0.5).unwrap();
+    assert_eq!(request.range.end, (RATE / 2) as usize);
+    match &request.sample {
+        crate::audition::Sample::Stereo(sample) => {
+            assert_eq!(sample.rate, RATE);
+            assert!((sample.frames[0][0] - 0.2).abs() < 1e-6);
+            assert!((sample.frames[0][1] + 0.1).abs() < 1e-6);
+        }
+        _ => panic!("mastering preview must preserve decoded stereo"),
+    }
+}
