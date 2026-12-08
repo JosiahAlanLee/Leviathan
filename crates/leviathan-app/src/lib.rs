@@ -61,6 +61,7 @@ mod pcm;
 mod project;
 mod probes;
 mod live_probes;
+mod luma_keyer_ui;
 mod probe_ui;
 #[cfg(all(test, not(target_os = "android")))]
 mod probe_tests;
@@ -1728,41 +1729,13 @@ impl LeviathanApp {
             let accepted = self.latest_shader.latched;
             let rotation =
                 accepted.map_or(self.instruments.shader_bus.rotation, |reply| reply.rotation);
+            let centre = accepted.map_or_else(
+                || self.instruments.shader_bus.keying().centre_norm(),
+                |reply| reply.request.centre.map(|c| f32::from(c) / 65535.0),
+            );
             let painter = ui.painter_at(field_rect);
-            let points = shader_bus::Probe::points(rotation);
-            for (bit, ([x, y], label)) in points
-                .into_iter()
-                .zip(["0", "1", "2", "3", "4", "5", "6", "7"])
-                .enumerate()
-            {
-                let position =
-                    field_rect.min + egui::vec2(x * field_rect.width(), y * field_rect.height());
-                let lit = accepted.is_some_and(|reply| reply.word & (1 << bit) != 0);
-                let fill = if lit {
-                    egui::Color32::from_rgb(212, 233, 157)
-                } else {
-                    egui::Color32::BLACK
-                };
-                let text = if lit {
-                    egui::Color32::BLACK
-                } else {
-                    egui::Color32::WHITE
-                };
-                painter.circle(
-                    position,
-                    8.0,
-                    fill,
-                    egui::Stroke::new(1.0_f32, egui::Color32::WHITE),
-                );
-                painter.text(
-                    position,
-                    egui::Align2::CENTER_CENTER,
-                    label,
-                    egui::FontId::monospace(10.0),
-                    text,
-                );
-            }
-            field.on_hover_text("The numbered probes show the bits of the last latched return.");
+            luma_keyer_ui::paint_wedges(&painter, field_rect, centre, rotation, accepted.map(|reply| reply.word));
+            field.on_hover_text("Each numbered wedge is one bit of the last latched return. Lit wedges are set.");
         }
         if let Some(opt) = self.viewport.optical_scan_config() {
             let painter = ui.painter_at(field_rect);
@@ -1951,6 +1924,7 @@ impl LeviathanApp {
     fn draw_shader_bus(&mut self, ui: &mut egui::Ui) {
         let patch = &mut self.instruments.shader_bus;
         let previous = patch.route;
+        let previous_keying = patch.keying();
         let route_label = previous
             .lane
             .map_or("Off".into(), |lane| format!("Lane {}", lane + 1));
@@ -1970,9 +1944,15 @@ impl LeviathanApp {
             ui.horizontal_wrapped(|ui| {
                 ui.add(egui::DragValue::new(&mut patch.rotation).range(0..=359).prefix("Probes ").suffix("°"));
                 ui.add(egui::DragValue::new(&mut patch.threshold).prefix("Threshold "))
-                    .on_hover_text("A probe sets its bit when the sampled field reaches this brightness.");
+                    .on_hover_text("A wedge sets its bit when its mean brightness reaches this level.");
                 ui.checkbox(&mut patch.route.feedback, "Return → Lookup")
                     .on_hover_text("Feed the held return through Lookup into the next shader step. The reset word seeds the loop.");
+            });
+            ui.horizontal(|ui| {
+                luma_keyer_ui::centre_pad(ui, &mut patch.centre);
+                ui.vertical(|ui| {
+                    luma_keyer_ui::hysteresis_controls(ui, &mut patch.hysteresis);
+                });
             });
         }
         let route = patch.route;
@@ -1981,6 +1961,10 @@ impl LeviathanApp {
                 self.latest_shader = shader_bus::Status::default();
             }
             self.send_audio(AudioCommand::SetShaderRoute(route));
+        }
+        let keying = self.instruments.shader_bus.keying();
+        if keying != previous_keying {
+            self.send_audio(AudioCommand::SetShaderKeying(keying));
         }
         let Some(lane) = route.lane else { return };
         let input = self
@@ -2736,7 +2720,6 @@ impl eframe::App for LeviathanApp {
             .map(|request| shader_bus::Probe {
                 request,
                 rotation: patch.rotation,
-                threshold: patch.threshold,
             });
         let eff_morph = if self.offline_player.is_some() {
             leviathan_dsp::control::resolve_morph_value(
@@ -3059,6 +3042,7 @@ impl eframe::App for LeviathanApp {
                 space_level: self.instruments.echo.space_level,
                 bender_params: self.bender_params,
                 optical: self.instruments.optical_reader,
+                shader_return_centre: self.instruments.shader_bus.keying().centre_norm(),
                 visual_z: live_uniforms.z_norm,
                 visual_roll: live_uniforms.roll_rad,
                 visual_feedback: live_uniforms.feedback_norm,

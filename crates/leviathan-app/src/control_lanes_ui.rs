@@ -7,7 +7,8 @@ use leviathan_dsp::control::{
     INSERT_DEPTH, INSERT_MIX, INSERT_RATE, INSERT_TONE, MASTER_BEND_DECAY, MASTER_BEND_FEEDBACK,
     MASTER_BEND_FREEZE, MASTER_BEND_SHIFT, MASTER_DELAY_SEND, MASTER_SPACE_LEVEL, MIXER_DELAY_SEND, MIXER_FX_SEND,
     MIXER_LEVEL, MIXER_PAN, OPTICAL_GAIN, OPTICAL_SCAN_HZ, OPTICAL_SLIT_SPREAD, OPTICAL_SLIT_X,
-    OPTICAL_THRESHOLD, OPTICAL_TONE_HZ, PERFORMANCE_MORPH, VOICE_MACRO_BASE,
+    OPTICAL_THRESHOLD, OPTICAL_TONE_HZ, PERFORMANCE_MORPH, RETURN_CENTRE_X, RETURN_CENTRE_Y,
+    RETURN_THRESHOLD_OFFSET, VOICE_MACRO_BASE,
 };
 use leviathan_dsp::LanePatch;
 use leviathan_gpu::visual_control::VISUAL_PARAMETERS;
@@ -151,6 +152,9 @@ impl ControlGroup {
                 (OPTICAL_SLIT_X, "Slit X"),
                 (OPTICAL_SLIT_SPREAD, "Slit Spread"),
                 (OPTICAL_THRESHOLD, "Threshold"),
+                (RETURN_THRESHOLD_OFFSET, "Return · Threshold offset"),
+                (RETURN_CENTRE_X, "Return · Centre X"),
+                (RETURN_CENTRE_Y, "Return · Centre Y"),
             ],
             Self::Visual => &[
                 (0, "Reset feedback"),
