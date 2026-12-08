@@ -529,6 +529,7 @@ mod tests {
             lane_inserts: &instruments.lane_inserts, mixer_eq: instruments.mixer_eq, mixer_drive: instruments.mixer_drive, master_send: 0.13,
             space_level: instruments.echo.space_level,
             bender_params: Default::default(), optical: instruments.optical_reader,
+            shader_return_centre: instruments.shader_bus.keying().centre_norm(),
             visual_z: 0.0, visual_roll: 0.0, visual_feedback: 0.0,
         };
         catalog.add_performance_targets(&live, instruments.performance_morph.live_morph);

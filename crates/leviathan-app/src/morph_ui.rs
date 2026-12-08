@@ -6,7 +6,8 @@ use leviathan_dsp::control::{
     self, INSERT_DEPTH, INSERT_MIX, INSERT_RATE, INSERT_TONE, MASTER_BEND_DECAY,
     MASTER_BEND_FEEDBACK, MASTER_BEND_FREEZE, MASTER_BEND_SHIFT, MASTER_DELAY_SEND, MASTER_SPACE_LEVEL,
     MIXER_DELAY_SEND, MIXER_FX_SEND, MIXER_LEVEL, MIXER_PAN, OPTICAL_GAIN, OPTICAL_SCAN_HZ,
-    OPTICAL_SLIT_SPREAD, OPTICAL_SLIT_X, OPTICAL_THRESHOLD, OPTICAL_TONE_HZ, VOICE_MACRO_BASE,
+    OPTICAL_SLIT_SPREAD, OPTICAL_SLIT_X, OPTICAL_THRESHOLD, OPTICAL_TONE_HZ,
+    RETURN_CENTRE_X, RETURN_CENTRE_Y, RETURN_THRESHOLD_OFFSET, VOICE_MACRO_BASE,
 };
 use leviathan_dsp::lane_fx::LaneInsert;
 use leviathan_dsp::{BenderParams, LaneChannel, LanePatch};
@@ -90,6 +91,9 @@ impl TargetGroup {
                 (OPTICAL_SLIT_X, "Slit X"),
                 (OPTICAL_SLIT_SPREAD, "Slit Spread"),
                 (OPTICAL_THRESHOLD, "Threshold"),
+                (RETURN_THRESHOLD_OFFSET, "Return · Threshold offset"),
+                (RETURN_CENTRE_X, "Return · Centre X"),
+                (RETURN_CENTRE_Y, "Return · Centre Y"),
             ],
             Self::Visual => &[
                 (1, "Zoom (z_norm)"),
@@ -123,6 +127,7 @@ pub struct LiveMorphSnapshot<'a> {
     pub space_level: f32,
     pub bender_params: BenderParams,
     pub optical: OpticalReaderSettings,
+    pub shader_return_centre: [f32; 2],
     pub visual_z: f32,
     /// Radians as published by VisualUniforms; convert to native parameter
     /// units (multiples of PI) only when capturing the roll target.
@@ -202,6 +207,9 @@ impl LiveMorphSnapshot<'_> {
                 OPTICAL_SLIT_X => self.optical.slit_x,
                 OPTICAL_SLIT_SPREAD => self.optical.slit_spread,
                 OPTICAL_THRESHOLD => self.optical.threshold,
+                RETURN_THRESHOLD_OFFSET => 0.0,
+                RETURN_CENTRE_X => self.shader_return_centre[0],
+                RETURN_CENTRE_Y => self.shader_return_centre[1],
                 _ => 0.5,
             },
             ControlTarget::Visual { parameter } => match parameter {
@@ -813,6 +821,9 @@ pub fn capture_visual_optical_into(entries: &mut Vec<MorphEntry>, live: &LiveMor
         OPTICAL_SLIT_X,
         OPTICAL_SLIT_SPREAD,
         OPTICAL_THRESHOLD,
+        RETURN_THRESHOLD_OFFSET,
+        RETURN_CENTRE_X,
+        RETURN_CENTRE_Y,
     ] {
         let target = ControlTarget::Optical { parameter: param };
         upsert_entry(entries, target, live.current_value(target));
@@ -840,7 +851,8 @@ mod tests {
             lane_channels: crate::lane_mix::LaneMix::default().dsp_channels(),
             lane_inserts: &inserts, mixer_eq: Default::default(), mixer_drive: Default::default(),
             master_send: 0.0, space_level: 1.0, bender_params: Default::default(),
-            optical: Default::default(), visual_z: 0.0, visual_roll: 0.0, visual_feedback: 0.0,
+            optical: Default::default(), shader_return_centre: [0.5, 0.5],
+            visual_z: 0.0, visual_roll: 0.0, visual_feedback: 0.0,
         };
         let mut entries = Vec::new();
         capture_lane_into(&mut entries, 0, &live);
@@ -877,6 +889,7 @@ mod tests {
                 space_level: 1.0,
                 bender_params: BenderParams::default(),
                 optical: OpticalReaderSettings::default(),
+                shader_return_centre: [0.5, 0.5],
                 visual_z: original.z_norm,
                 visual_roll: original.roll_rad,
                 visual_feedback: original.feedback_norm,
@@ -911,6 +924,7 @@ mod tests {
             space_level: 1.0,
             bender_params: BenderParams::default(),
             optical: OpticalReaderSettings::default(),
+            shader_return_centre: [0.5, 0.5],
             visual_z: 0.3,
             visual_roll: 0.2,
             visual_feedback: 0.7,

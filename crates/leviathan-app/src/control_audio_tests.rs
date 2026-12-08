@@ -295,3 +295,150 @@ fn worker_visual_ticks_capture_effective_morph_analysis_and_optical_before_later
     assert!(snapshots[1].audio.level > 0.0, "the retained analysis contains the rendered music");
     assert_eq!(snapshots[2].audio, leviathan_gpu::AudioUniforms::default());
 }
+
+#[test]
+fn return_centre_x_lane_reaches_the_published_request() {
+    use leviathan_dsp::control::RETURN_CENTRE_X;
+
+    let mut project = fixture();
+    project.instruments.shader_bus.route.lane = Some(0);
+    project.instruments.optical_reader.enabled = true;
+    project.instruments.audio_reactive = true;
+
+    let lane_index = 4;
+    project.patterns[0].controls.lanes[lane_index].enabled = true;
+    project.patterns[0].controls.lanes[lane_index].target = ControlTarget::Optical { parameter: RETURN_CENTRE_X };
+    project.patterns[0].controls.lanes[lane_index].cells[0] = cell(ControlOp::Set, 0.25, 1.0);
+
+    let (_, mut worker) = worker_for(&project, false);
+    let mut block = vec![[0.0_f32; 2]; 48000];
+
+    let mut request = None;
+    for chunk in block.chunks_mut(512) {
+        worker.render_output(chunk.as_flattened_mut(), 2, false, |sample| sample, 0.0);
+        if let Some(req) = worker.shader.status().request {
+            request = Some(req);
+            break;
+        }
+    }
+
+    assert!(request.is_some(), "No shader request was published - ByteBus clock did not fire");
+    let request = request.unwrap();
+
+    let expected_x: u16 = ((0.25 * 65535.0) + 0.5) as u16;
+    assert_eq!(request.centre[0], expected_x, "centre[0] should be {expected_x}");
+    assert_eq!(request.centre[1], 32768, "centre[1] should be 32768 (default)");
+
+    let mut project_no_lane = fixture();
+    project_no_lane.instruments.shader_bus.route.lane = Some(0);
+    project_no_lane.instruments.optical_reader.enabled = true;
+    project_no_lane.instruments.audio_reactive = true;
+
+    let (_, mut worker_no_lane) = worker_for(&project_no_lane, false);
+    let mut block_no_lane = vec![[0.0_f32; 2]; 48000];
+
+    let mut request_no_lane = None;
+    for chunk in block_no_lane.chunks_mut(512) {
+        worker_no_lane.render_output(chunk.as_flattened_mut(), 2, false, |sample| sample, 0.0);
+        if let Some(req) = worker_no_lane.shader.status().request {
+            request_no_lane = Some(req);
+            break;
+        }
+    }
+
+    assert!(request_no_lane.is_some(), "No shader request was published in control case");
+    let request_no_lane = request_no_lane.unwrap();
+    assert_eq!(request_no_lane.centre, [32768, 32768], "Control case should have default centre [32768, 32768]");
+}
+
+#[test]
+fn return_threshold_offset_lane_changes_the_latched_word() {
+    use leviathan_dsp::control::RETURN_THRESHOLD_OFFSET;
+
+    let mut project = fixture();
+    project.instruments.shader_bus.route.lane = Some(0);
+    project.instruments.optical_reader.enabled = true;
+    project.instruments.audio_reactive = true;
+
+    let lane_index = 4;
+    project.patterns[0].controls.lanes[lane_index].enabled = true;
+    project.patterns[0].controls.lanes[lane_index].target = ControlTarget::Optical { parameter: RETURN_THRESHOLD_OFFSET };
+    project.patterns[0].controls.lanes[lane_index].cells[0] = cell(ControlOp::Set, 0.6, 1.0);
+
+    let (mut audio, mut worker) = worker_for(&project, false);
+    let mut block = vec![[0.0_f32; 2]; 48000];
+
+    let mut responded = None;
+    for chunk in block.chunks_mut(512) {
+        worker.render_output(chunk.as_flattened_mut(), 2, false, |sample| sample, 0.0);
+        if let Some(req) = worker.shader.status().request.filter(|&r| Some(r) != responded) {
+            responded = Some(req);
+            audio.send(AudioCommand::ShaderReply(shader_bus::LumaReply {
+                request: req,
+                wedges: [0.9; 8],
+                rotation: 0,
+            }));
+        }
+    }
+
+    assert!(responded.is_some(), "No shader request was published - ByteBus clock did not fire");
+
+    worker.drain_commands();
+
+    let latched = worker.shader.frame();
+    assert!(latched.is_some(), "No word was latched");
+    let (_, latched_word) = latched.unwrap();
+    assert_eq!(latched_word, 0x00, "With offset 0.6, threshold becomes 1.0, so wedges at 0.9 should not pass, word should be 0x00");
+
+    let mut project_no_lane = fixture();
+    project_no_lane.instruments.shader_bus.route.lane = Some(0);
+    project_no_lane.instruments.optical_reader.enabled = true;
+    project_no_lane.instruments.audio_reactive = true;
+
+    let (mut audio_no_lane, mut worker_no_lane) = worker_for(&project_no_lane, false);
+    let mut block_no_lane = vec![[0.0_f32; 2]; 48000];
+
+    for chunk in block_no_lane.chunks_mut(512) {
+        worker_no_lane.render_output(chunk.as_flattened_mut(), 2, false, |sample| sample, 0.0);
+        if let Some(req) = worker_no_lane.shader.status().request {
+            audio_no_lane.send(AudioCommand::ShaderReply(shader_bus::LumaReply {
+                request: req,
+                wedges: [0.9; 8],
+                rotation: 0,
+            }));
+        }
+    }
+
+    worker_no_lane.drain_commands();
+
+    let latched_no_lane = worker_no_lane.shader.frame();
+    assert!(latched_no_lane.is_some(), "No word was latched in control case");
+    let (_, latched_word_no_lane) = latched_no_lane.unwrap();
+    assert_eq!(latched_word_no_lane, 0xFF, "Without offset, threshold is default 0.44 (112/255), wedges at 0.9 should pass, word should be 0xFF");
+}
+
+#[test]
+fn return_centre_follows_the_patch_base_when_no_lane() {
+    let mut project = fixture();
+    project.instruments.shader_bus.route.lane = Some(0);
+    project.instruments.shader_bus.centre = [16384, 49152];
+    project.instruments.optical_reader.enabled = true;
+    project.instruments.audio_reactive = true;
+
+    let (_, mut worker) = worker_for(&project, false);
+    let mut block = vec![[0.0_f32; 2]; 48000];
+
+    let mut request = None;
+    for chunk in block.chunks_mut(512) {
+        worker.render_output(chunk.as_flattened_mut(), 2, false, |sample| sample, 0.0);
+        if let Some(req) = worker.shader.status().request {
+            request = Some(req);
+            break;
+        }
+    }
+
+    assert!(request.is_some(), "No shader request was published - ByteBus clock did not fire");
+    let request = request.unwrap();
+
+    assert_eq!(request.centre, [16384, 49152], "centre should match the project's shader_bus.centre [16384, 49152]");
+}

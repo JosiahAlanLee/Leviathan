@@ -165,6 +165,9 @@ pub const PARAMETERS: &[ParameterDescriptor] = &[
     ParameterDescriptor { id: 0x833, key: "optical.slit_x", name: "Optical slit X", unit: "", min: 0.0, max: 1.0, default: 0.5, update: ParameterUpdate::Continuous },
     ParameterDescriptor { id: 0x834, key: "optical.slit_spread", name: "Optical slit spread", unit: "", min: 0.0, max: 0.45, default: 0.2, update: ParameterUpdate::Continuous },
     ParameterDescriptor { id: 0x835, key: "optical.threshold", name: "Optical threshold", unit: "", min: 0.05, max: 0.95, default: 0.5, update: ParameterUpdate::Continuous },
+    ParameterDescriptor { id: 0x836, key: "optical.return_threshold_offset", name: "Return threshold offset", unit: "", min: -1.0, max: 1.0, default: 0.0, update: ParameterUpdate::Continuous },
+    ParameterDescriptor { id: 0x837, key: "optical.return_centre_x", name: "Return centre X", unit: "", min: 0.0, max: 1.0, default: 0.5, update: ParameterUpdate::Continuous },
+    ParameterDescriptor { id: 0x838, key: "optical.return_centre_y", name: "Return centre Y", unit: "", min: 0.0, max: 1.0, default: 0.5, update: ParameterUpdate::Continuous },
     ParameterDescriptor { id: 0x840, key: "performance.morph", name: "Performance morph", unit: "", min: 0.0, max: 1.0, default: 0.0, update: ParameterUpdate::Continuous },
     ParameterDescriptor { id: 0x841, key: "performance.snapshot_a", name: "Snapshot A", unit: "", min: 0.0, max: 7.0, default: 0.0, update: ParameterUpdate::Continuous },
     ParameterDescriptor { id: 0x842, key: "performance.snapshot_b", name: "Snapshot B", unit: "", min: 0.0, max: 7.0, default: 1.0, update: ParameterUpdate::Continuous },
@@ -292,6 +295,9 @@ pub const OPTICAL_TONE_HZ: u16 = 0x832;
 pub const OPTICAL_SLIT_X: u16 = 0x833;
 pub const OPTICAL_SLIT_SPREAD: u16 = 0x834;
 pub const OPTICAL_THRESHOLD: u16 = 0x835;
+pub const RETURN_THRESHOLD_OFFSET: u16 = 0x836;
+pub const RETURN_CENTRE_X: u16 = 0x837;
+pub const RETURN_CENTRE_Y: u16 = 0x838;
 pub const PERFORMANCE_MORPH: u16 = 0x840;
 pub const PERFORMANCE_SNAPSHOT_A: u16 = 0x841;
 pub const PERFORMANCE_SNAPSHOT_B: u16 = 0x842;
@@ -539,6 +545,49 @@ pub fn resolve_optical_params(
         ),
     }
     .sanitized()
+}
+
+/// Resolved return control values for the LumaKeyer comparator stage.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ReturnControlValues {
+    pub offset: f32,
+    pub centre: [f32; 2],
+}
+
+/// Resolve return control values (threshold offset and centre) through control + morph.
+/// The offset's base is always 0.0. The centre's base comes from the patch's centre.
+#[inline]
+pub fn resolve_return_controls(
+    base_centre: [f32; 2],
+    frame: &ControlFrame,
+    bank: Option<&dyn MorphLookup>,
+    m: f32,
+) -> ReturnControlValues {
+    ReturnControlValues {
+        offset: resolve_scalar(
+            0.0,
+            ControlTarget::Optical { parameter: RETURN_THRESHOLD_OFFSET },
+            frame,
+            bank,
+            m,
+        ),
+        centre: [
+            resolve_scalar(
+                base_centre[0],
+                ControlTarget::Optical { parameter: RETURN_CENTRE_X },
+                frame,
+                bank,
+                m,
+            ),
+            resolve_scalar(
+                base_centre[1],
+                ControlTarget::Optical { parameter: RETURN_CENTRE_Y },
+                frame,
+                bank,
+                m,
+            ),
+        ],
+    }
 }
 
 /// Apply each assigned morph target once, after its score overlay. Lookups and
@@ -1835,6 +1884,40 @@ mod morph_resolution_tests {
         assert!(bender.shift_norm > 0.75 && bender.freeze);
         let opt = resolve_optical_params(crate::optical_reader::OpticalParams::default(), &ControlFrame::default(), Some(&bank), 1.0);
         assert!((opt.gain - 0.85).abs() < 1e-6);
+    }
+
+    #[test]
+    fn resolve_return_controls_empty_frame_no_bank_returns_bases() {
+        let base_centre = [0.5, 0.5];
+        let frame = ControlFrame::default();
+        let result = resolve_return_controls(base_centre, &frame, None, 0.0);
+        assert_eq!(result.offset, 0.0);
+        assert_eq!(result.centre, base_centre);
+    }
+
+    #[test]
+    fn resolve_return_controls_offset_from_frame_and_clamped() {
+        let base_centre = [0.5, 0.5];
+        let mut frame = ControlFrame::default();
+        frame.values[0] = ControlValue {
+            target: ControlTarget::Optical { parameter: RETURN_THRESHOLD_OFFSET },
+            base_mix: 1.0,
+            offset: 0.3,
+            ..Default::default()
+        };
+        let result = resolve_return_controls(base_centre, &frame, None, 0.0);
+        assert!((result.offset - 0.3).abs() < 1e-6);
+        assert_eq!(result.centre, base_centre);
+
+        let mut frame2 = ControlFrame::default();
+        frame2.values[0] = ControlValue {
+            target: ControlTarget::Optical { parameter: RETURN_THRESHOLD_OFFSET },
+            base_mix: 1.0,
+            offset: 5.0,
+            ..Default::default()
+        };
+        let result2 = resolve_return_controls(base_centre, &frame2, None, 0.0);
+        assert_eq!(result2.offset, 1.0);
     }
 
     #[test]

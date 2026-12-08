@@ -204,10 +204,10 @@ impl ProbeReadback {
         Some((probe, width, height, grid))
     }
 
-    fn poll(&mut self, device: &wgpu::Device) -> Option<crate::shader_bus::Reply> {
+    fn poll(&mut self, device: &wgpu::Device) -> Option<crate::shader_bus::LumaReply> {
         let result = self.poll_grid(device)?;
         let (probe, width, height, grid) = result;
-        Some(probe.reply_from_grid(&grid, width, height))
+        Some(probe.luma_reply_from_grid(&grid, width, height))
     }
 }
 
@@ -1011,7 +1011,7 @@ pub struct FeedbackViewport {
     show_audio_scope: bool,
     sampled: Option<crate::shader_bus::Request>,
     probe_epoch: Option<u64>,
-    probe_result: Option<crate::shader_bus::Reply>,
+    probe_result: Option<crate::shader_bus::LumaReply>,
     optical_config: Option<OpticalScanConfig>,
     optical_result: Option<OpticalScanResult>,
     latest_optical: Option<OpticalScanResult>,
@@ -1693,7 +1693,7 @@ impl FeedbackViewport {
                 if let Some(probe) = probe {
                     let grid = crate::shader_bus::luma_grid_from_rgba(&rgba, surf_w, surf_h);
                     self.sampled = Some(probe.request);
-                    self.probe_result = Some(probe.reply_from_grid(&grid, surf_w as u32, surf_h as u32));
+                    self.probe_result = Some(probe.luma_reply_from_grid(&grid, surf_w as u32, surf_h as u32));
                 }
                 if let Some(config) = self.optical_config {
                     let scan = extract_optical_scan(rgba, surf_w, surf_h, config);
@@ -1714,7 +1714,7 @@ impl FeedbackViewport {
         }
     }
 
-    pub fn take_probe_result(&mut self) -> Option<crate::shader_bus::Reply> {
+    pub fn take_probe_result(&mut self) -> Option<crate::shader_bus::LumaReply> {
         self.probe_result.take()
     }
 
@@ -1987,8 +1987,8 @@ mod tests {
         let (mut producer, mut stream) = crate::visual_timeline::channel();
         let mut viewport = composition_viewport();
         let probe = crate::shader_bus::Probe {
-            request: crate::shader_bus::Request { epoch: 1, pulse: 0, word: 255 },
-            rotation: 0, threshold: 96,
+            request: crate::shader_bus::Request { epoch: 1, pulse: 0, word: 255, centre: [32768, 32768] },
+            rotation: 0,
         };
         producer.observe(RunMode::Composition, 1, 0, 48_000, composition_input(0), AudioScopeSnapshot::default);
         viewport.render_with_timeline(&ctx, 1.0, &CvFrame::default(), &AudioScopeSnapshot::default(), Some(probe),
@@ -2115,9 +2115,9 @@ mod tests {
                 epoch,
                 pulse: 0,
                 word,
+                centre: [32768, 32768],
             },
             rotation: 0,
-            threshold: 96,
         };
         let dark = probe(1, 0);
         viewport.render_frame(&ctx, 0.0, &cv, &scope, Some(dark));
@@ -2130,10 +2130,10 @@ mod tests {
         viewport.render_frame(&ctx, 2.0 * FRAME_PERIOD, &cv, &scope, Some(bright));
         let with_input = viewport.take_probe_result().unwrap();
         assert_eq!(with_input.request, bright.request);
-        assert_ne!(sampled.word, with_input.word);
+        assert_ne!(sampled.threshold_word(96), with_input.threshold_word(96));
 
         viewport.render_frame(&ctx, 3.0 * FRAME_PERIOD, &cv, &scope, Some(probe(3, 0)));
-        assert_eq!(viewport.take_probe_result().unwrap().word, sampled.word);
+        assert_eq!(viewport.take_probe_result().unwrap().threshold_word(96), sampled.threshold_word(96));
     }
 
     fn software_byte_pixels(cv: &CvFrame, word: Option<u8>) -> Vec<u8> {
@@ -2141,9 +2141,8 @@ mod tests {
 
         let mut viewport = FeedbackViewport::new_software();
         let probe = word.map(|word| Probe {
-            request: Request { epoch: 1, pulse: 0, word },
+            request: Request { epoch: 1, pulse: 0, word, centre: [32768, 32768] },
             rotation: 0,
-            threshold: 96,
         });
         viewport.render_frame(
             &egui::Context::default(), 0.0, cv, &AudioScopeSnapshot::default(), probe,
@@ -2196,7 +2195,7 @@ mod tests {
             let mut viewport = FeedbackViewport::new_software();
             viewport.set_visual_morph(&bank, 0.0);
             let probe = probe_word.map(|word| crate::shader_bus::Probe {
-                request: crate::shader_bus::Request { epoch: 1, pulse: 0, word }, rotation: 0, threshold: 96,
+                request: crate::shader_bus::Request { epoch: 1, pulse: 0, word, centre: [32768, 32768] }, rotation: 0,
             });
             viewport.render_frame(&egui::Context::default(), 0.0, &cv, &AudioScopeSnapshot::default(), probe);
             assert_eq!(pixels(&viewport), software_byte_pixels(&CvFrame::default(), Some(255)),
@@ -2225,8 +2224,8 @@ mod tests {
                 let ctx = egui::Context::default();
                 let mut viewport = FeedbackViewport::new_software();
                 let probe = word.map(|word| crate::shader_bus::Probe {
-                    request: crate::shader_bus::Request { epoch: 1, pulse: 0, word },
-                    rotation: 0, threshold: 96,
+                    request: crate::shader_bus::Request { epoch: 1, pulse: 0, word, centre: [32768, 32768] },
+                    rotation: 0,
                 });
                 if composition {
                     let (mut producer, mut stream) = crate::visual_timeline::channel();
@@ -2328,9 +2327,9 @@ mod tests {
                 epoch: 2,
                 pulse: 8,
                 word: 1,
+                centre: [32768, 32768],
             },
             rotation: 13,
-            threshold: 128,
         };
         let uniforms = VisualUniforms {
             width: 64.0,
@@ -2351,15 +2350,16 @@ mod tests {
         let _ = rs.device.poll(wgpu::Maintain::Wait);
         let first = gpu.readback.as_mut().unwrap().poll(&rs.device).unwrap();
         assert_eq!(first.request, probe.request);
-        assert_eq!(first.word, 0xc3);
+        assert_eq!(first.threshold_word(128), 0xc3);
 
         let dark = Probe {
             request: Request {
                 pulse: 9,
                 word: 0,
+                centre: [32768, 32768],
                 ..probe.request
             },
-            ..probe
+            rotation: 13,
         };
         let second_id = gpu.step(
             &VisualUniforms {
@@ -2375,7 +2375,7 @@ mod tests {
         let _ = rs.device.poll(wgpu::Maintain::Wait);
         let second = gpu.readback.as_mut().unwrap().poll(&rs.device).unwrap();
         assert_eq!(second.request, dark.request);
-        assert_eq!(second.word, 0);
+        assert_eq!(second.threshold_word(128), 0);
 
         // Read the previous completed target on successive frames. Replacing
         // a shader keeps both bindings and the accumulated feedback field.
@@ -2399,9 +2399,8 @@ mod tests {
         for (index, (id, word)) in [(ids[1], 0), (ids[0], 0), (ids[1], 255)].into_iter().enumerate() {
             if index == 2 { gpu.replace_shader(accumulation_shader).unwrap(); }
             let next = Probe {
-                request: Request { pulse: 10 + index as u64, ..probe.request },
-                threshold: 160,
-                ..probe
+                request: Request { pulse: 10 + index as u64, centre: [32768, 32768], ..probe.request },
+                rotation: 13,
             };
             assert_eq!(
                 gpu.step(
@@ -2414,7 +2413,8 @@ mod tests {
                 id
             );
             let _ = rs.device.poll(wgpu::Maintain::Wait);
-            assert_eq!(gpu.readback.as_mut().unwrap().poll(&rs.device).unwrap().word, word);
+            let reply = gpu.readback.as_mut().unwrap().poll(&rs.device).unwrap();
+            assert_eq!(reply.threshold_word(160), word);
             assert_eq!(gpu.texture_ids, ids);
             for id in &ids { assert!(rs.renderer.read().texture(id).is_some()); }
         }
@@ -2430,7 +2430,7 @@ mod tests {
             ids[0]
         );
         let _ = rs.device.poll(wgpu::Maintain::Wait);
-        assert_eq!(gpu.readback.as_mut().unwrap().poll(&rs.device).unwrap().word, 0);
+        assert_eq!(gpu.readback.as_mut().unwrap().poll(&rs.device).unwrap().threshold_word(160), 0);
         drop(gpu);
         for id in &ids { assert!(rs.renderer.read().texture(id).is_none(), "native binding leaked after drop"); }
     }
@@ -2504,9 +2504,9 @@ mod tests {
                 epoch: 1,
                 pulse: 0,
                 word: 0,
+                centre: [32768, 32768],
             },
             rotation: 0,
-            threshold: 128,
         };
 
         let _id = gpu.step(
@@ -2554,9 +2554,10 @@ mod tests {
         assert!(gpu_grid[0] > 0.98, "top-left cell should be > 0.98: {}", gpu_grid[0]);
         assert!(gpu_grid[17 * LUMA_GRID_W] < 0.02, "bottom-left cell should be < 0.02: {}", gpu_grid[17 * LUMA_GRID_W]);
 
-        // the reply word equals probe.reply_from_grid(&cpu_grid, 256, 144).word
-        let expected_reply = gpu_probe.reply_from_grid(&cpu_grid, width, height);
-        assert_eq!(expected_reply.word, gpu_probe.reply_from_grid(&gpu_grid, gpu_w, gpu_h).word);
+        // the reply word equals probe.luma_reply_from_grid(&cpu_grid, width, height).threshold_word(112)
+        let expected_reply = gpu_probe.luma_reply_from_grid(&cpu_grid, width, height);
+        let gpu_reply = gpu_probe.luma_reply_from_grid(&gpu_grid, gpu_w, gpu_h);
+        assert_eq!(expected_reply.threshold_word(112), gpu_reply.threshold_word(112));
     }
 
     #[test]

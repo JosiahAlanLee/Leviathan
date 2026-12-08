@@ -18,12 +18,71 @@ pub struct Route {
     pub feedback: bool,
 }
 
+/// Keying parameters for the LumaKeyer comparator stage.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Keying {
+    pub threshold: u8,
+    pub hysteresis: [u8; 8],
+    pub centre: [u16; 2],
+}
+
+impl Default for Keying {
+    fn default() -> Self {
+        Self {
+            threshold: 112,
+            hysteresis: [5; 8],
+            centre: [32768, 32768],
+        }
+    }
+}
+
+impl Keying {
+    /// Return the centre as normalised f32 values (0.0..1.0).
+    pub fn centre_norm(&self) -> [f32; 2] {
+        [
+            f32::from(self.centre[0]) / 65535.0,
+            f32::from(self.centre[1]) / 65535.0,
+        ]
+    }
+}
+
+/// Controls passed to Clock::step for resolved offset and centre.
+#[derive(Clone, Copy, Debug)]
+pub struct ReturnControls {
+    pub offset: f32,
+    pub centre: [u16; 2],
+}
+
+impl ReturnControls {
+    /// Create controls from the base Keying values: offset 0, centre from keying.
+    pub fn base(k: &Keying) -> Self {
+        Self {
+            offset: 0.0,
+            centre: k.centre,
+        }
+    }
+
+    /// Create controls from resolved ReturnControlValues.
+    pub fn from_values(v: &leviathan_dsp::control::ReturnControlValues) -> Self {
+        Self {
+            offset: v.offset,
+            centre: [
+                (v.centre[0].clamp(0.0, 1.0) * 65535.0).round() as u16,
+                (v.centre[1].clamp(0.0, 1.0) * 65535.0).round() as u16,
+            ],
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Patch {
     pub route: Route,
     pub rotation: u16,
     pub threshold: u8,
+    pub hysteresis: [u8; 8],
+    pub centre: [u16; 2],
     pub take: Option<Take>,
 }
 
@@ -33,6 +92,8 @@ impl Default for Patch {
             route: Route::default(),
             rotation: 0,
             threshold: 112,
+            hysteresis: [5; 8],
+            centre: [32768, 32768],
             take: None,
         }
     }
@@ -53,6 +114,14 @@ impl Patch {
                 .take
                 .as_ref()
                 .is_none_or(|take| take.is_valid(pattern_count))
+    }
+
+    pub fn keying(&self) -> Keying {
+        Keying {
+            threshold: self.threshold,
+            hysteresis: self.hysteresis,
+            centre: self.centre,
+        }
     }
 
     pub fn take_for(&self, target: LaunchTarget) -> Option<&Take> {
@@ -177,6 +246,7 @@ pub struct Request {
     pub epoch: u64,
     pub pulse: u64,
     pub word: u8,
+    pub centre: [u16; 2],
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -184,6 +254,40 @@ pub struct Reply {
     pub request: Request,
     pub word: u8,
     pub rotation: u16,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LumaReply {
+    pub request: Request,
+    pub wedges: [f32; 8],
+    pub rotation: u16,
+}
+
+impl LumaReply {
+    /// Stateless compare for tests: bit k = `wedges[k] >= threshold/255`.
+    #[cfg(test)]
+    pub fn threshold_word(&self, threshold: u8) -> u8 {
+        self.wedges.iter().enumerate().fold(0u8, |word, (bit, &mean)| {
+            word | (u8::from(mean >= f32::from(threshold) / 255.0) << bit)
+        })
+    }
+
+    /// Create a LumaReply with wedges set to 1.0 for bits set in `word` and 0.0 for clear bits.
+    /// For tests that previously sent a `Reply` with a chosen word.
+    #[cfg(test)]
+    pub fn for_word(request: Request, word: u8, rotation: u16) -> Self {
+        let mut wedges = [0.0f32; 8];
+        for bit in 0..8 {
+            if (word & (1 << bit)) != 0 {
+                wedges[bit] = 1.0;
+            }
+        }
+        Self {
+            request,
+            wedges,
+            rotation,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Default)]
@@ -207,16 +311,34 @@ fn new_pulse(last: &mut Option<u64>, cv: &CvFrame, ppqn: u32) -> Option<u64> {
     Some(pulse)
 }
 
-#[derive(Default)]
 pub struct Clock {
     route: Route,
     epoch: u64,
     pulse: Option<u64>,
     status: Status,
-    pending: Option<Reply>,
+    pending: Option<LumaReply>,
     clear_at_edge: bool,
     reset_pending: bool,
     recorder: Option<Arc<Recorder>>,
+    keyer: leviathan_dsp::LumaKeyer,
+    keying: Keying,
+}
+
+impl Default for Clock {
+    fn default() -> Self {
+        Self {
+            route: Route::default(),
+            epoch: 0,
+            pulse: None,
+            status: Status::default(),
+            pending: None,
+            clear_at_edge: false,
+            reset_pending: false,
+            recorder: None,
+            keyer: leviathan_dsp::LumaKeyer::default(),
+            keying: Keying::default(),
+        }
+    }
 }
 
 impl Clock {
@@ -227,8 +349,13 @@ impl Clock {
             self.status.latched = None;
             self.status.missed = 0;
             self.reset_pending = true;
+            self.keyer.reset();
         }
         self.route = route;
+    }
+
+    pub fn set_keying(&mut self, k: Keying) {
+        self.keying = k;
     }
 
     fn invalidate(&mut self) {
@@ -250,6 +377,7 @@ impl Clock {
         self.status.missed = 0;
         self.clear_at_edge = false;
         self.reset_pending |= self.route.lane.is_some();
+        self.keyer.reset();
     }
 
     pub fn record(&mut self, recorder: Arc<Recorder>) {
@@ -267,14 +395,14 @@ impl Clock {
         }
     }
 
-    pub fn reply(&mut self, reply: Reply) {
+    pub fn reply(&mut self, reply: LumaReply) {
         if self.status.request == Some(reply.request) && self.pending.is_none() {
             self.pending = Some(reply);
         }
     }
 
     /// Returns true on a published request, to send telemetry at the edge.
-    pub fn step(&mut self, cv: &CvFrame, ppqn: u32, lookup: ByteRoute) -> bool {
+    pub fn step(&mut self, cv: &CvFrame, ppqn: u32, lookup: ByteRoute, controls: ReturnControls) -> bool {
         if self.route.lane.is_none() {
             return false;
         }
@@ -283,10 +411,24 @@ impl Clock {
         };
         if std::mem::take(&mut self.clear_at_edge) {
             self.reset_pending |= self.status.latched.take().is_some();
+            self.keyer.reset();
         }
         let due = pulse.checked_sub(1);
         if let Some(reply) = self.pending.take().filter(|r| Some(r.request.pulse) == due) {
-            self.status.latched = Some(reply);
+            // Process the LumaReply through the keyer
+            self.keyer.set_threshold(f32::from(self.keying.threshold) / 255.0);
+            self.keyer.set_offset(controls.offset);
+            for k in 0..8 {
+                self.keyer.set_hysteresis(k, f32::from(self.keying.hysteresis[k]) / 255.0);
+            }
+            let word = self.keyer.update(leviathan_dsp::LumaProbe {
+                wedges: reply.wedges,
+            });
+            self.status.latched = Some(Reply {
+                request: reply.request,
+                word,
+                rotation: reply.rotation,
+            });
         } else if self.status.request.is_some_and(|r| Some(r.pulse) == due) {
             self.status.missed = self.status.missed.saturating_add(1);
         }
@@ -303,6 +445,7 @@ impl Clock {
             epoch: self.epoch,
             pulse,
             word: lookup.lookup.map(input),
+            centre: controls.centre,
         });
         if self
             .recorder
@@ -483,7 +626,6 @@ pub fn wedge_means(grid: &LumaGrid, centre: [f32; 2], rotation: u16, width: u32,
 pub struct Probe {
     pub request: Request,
     pub rotation: u16,
-    pub threshold: u8,
 }
 
 impl Probe {
@@ -495,18 +637,15 @@ impl Probe {
         })
     }
 
-    pub fn reply_from_grid(self, grid: &LumaGrid, width: u32, height: u32) -> Reply {
-        let wedges = wedge_means(grid, [0.5, 0.5], self.rotation, width, height);
-        let threshold = f32::from(self.threshold) / 255.0;
-        let word = wedges
-            .iter()
-            .enumerate()
-            .fold(0u8, |word, (bit, &wedge_mean)| {
-                word | (u8::from(wedge_mean >= threshold) << bit)
-            });
-        Reply {
+    pub fn luma_reply_from_grid(self, grid: &LumaGrid, width: u32, height: u32) -> LumaReply {
+        let centre_norm = [
+            f32::from(self.request.centre[0]) / 65535.0,
+            f32::from(self.request.centre[1]) / 65535.0,
+        ];
+        let wedges = wedge_means(grid, centre_norm, self.rotation, width, height);
+        LumaReply {
             request: self.request,
-            word,
+            wedges,
             rotation: self.rotation,
         }
     }
@@ -540,42 +679,31 @@ mod tests {
             lookup: ByteLookup::Invert,
             ..Default::default()
         };
-        assert!(clock.step(&edge(0, 0xff), 4, lookup));
+        let controls = ReturnControls::base(&Keying::default());
+        assert!(clock.step(&edge(0, 0xff), 4, lookup, controls));
         let first = clock.status().request.unwrap();
         assert_eq!(first.word, 0);
-        let zero = Reply {
-            request: first,
-            word: 0,
-            rotation: 34,
-        };
+        let zero = LumaReply::for_word(first, 0, 34);
         clock.reply(zero);
         assert_eq!(clock.frame(), None);
-        assert!(!clock.step(&CvFrame::default(), 4, lookup));
-        assert!(!clock.step(&edge(0, 0), 4, lookup));
-        assert!(clock.step(&edge(1, 19), 4, lookup));
-        assert_eq!(clock.status().latched, Some(zero));
+        assert!(!clock.step(&CvFrame::default(), 4, lookup, controls));
+        assert!(!clock.step(&edge(0, 0), 4, lookup, controls));
+        assert!(clock.step(&edge(1, 19), 4, lookup, controls));
+        assert_eq!(clock.status().latched, Some(Reply { request: first, word: 0, rotation: 34 }));
         assert_eq!(clock.frame(), Some((2, 0)));
 
         let missed = clock.status().request.unwrap();
-        assert!(clock.step(&edge(2, 19), 4, lookup));
+        assert!(clock.step(&edge(2, 19), 4, lookup, controls));
         assert_eq!(clock.status().missed, 1);
-        clock.reply(Reply {
-            request: missed,
-            word: 127,
-            rotation: 0,
-        });
-        assert!(clock.step(&edge(3, 19), 4, lookup));
+        clock.reply(LumaReply::for_word(missed, 127, 0));
+        assert!(clock.step(&edge(3, 19), 4, lookup, controls));
         assert_eq!(clock.frame(), Some((2, 0)));
 
         let before_clear = clock.status().request.unwrap();
         clock.clear_field();
-        clock.reply(Reply {
-            request: before_clear,
-            word: 255,
-            rotation: 0,
-        });
+        clock.reply(LumaReply::for_word(before_clear, 255, 0));
         assert_eq!(clock.frame(), Some((2, 0)));
-        assert!(clock.step(&edge(4, 19), 4, lookup));
+        assert!(clock.step(&edge(4, 19), 4, lookup, controls));
         assert_eq!(clock.frame(), None);
         assert_ne!(clock.status().request.unwrap().epoch, first.epoch);
         clock.finish_recording();
@@ -616,41 +744,38 @@ mod tests {
             lookup: ByteLookup::Invert,
             ..Default::default()
         };
-        assert!(clock.step(&edge(0, 0), 4, lookup));
+        let controls = ReturnControls::base(&Keying::default());
+        assert!(clock.step(&edge(0, 0), 4, lookup, controls));
         let startup = clock.output_frame(true).cv_samples();
         assert_eq!(startup[..9], [0.0; 9]);
         assert_eq!(startup[9], 1.0);
         let sent = clock.status().request.unwrap();
         assert_eq!(sent.word, 0xbb);
-        let reply = Reply {
-            request: sent,
-            word: 0x55,
-            rotation: 0,
-        };
+        let reply = LumaReply::for_word(sent, 0x55, 0);
         clock.reply(reply);
-        assert!(clock.step(&edge(1, 0), 4, lookup));
+        assert!(clock.step(&edge(1, 0), 4, lookup, controls));
         let published = clock.output_frame(true).cv_samples();
         assert_eq!(published, [1.0, 0.0, 1.0, 0.0, 1.0, 0.0, 1.0, 0.0, 1.0, 0.0]);
         assert_eq!(clock.status().request.unwrap().word, 0xaa);
 
-        assert!(!clock.step(&CvFrame::default(), 4, lookup));
+        assert!(!clock.step(&CvFrame::default(), 4, lookup, controls));
         let paused = clock.output_frame(false).cv_samples();
         assert_eq!(paused[..8], published[..8]);
         assert_eq!(paused[8..], [0.0; 2]);
-        assert!(!clock.step(&edge(1, 0), 4, lookup));
+        assert!(!clock.step(&edge(1, 0), 4, lookup, controls));
         assert_eq!(clock.output_frame(false).cv_samples(), paused);
 
         clock.reset_transport();
-        assert!(clock.step(&edge(0, 0), 4, lookup));
+        assert!(clock.step(&edge(0, 0), 4, lookup, controls));
         assert_eq!(clock.output_frame(true).cv_samples(), startup);
         assert_eq!(clock.output_frame(false).cv_samples(), [0.0; CV_CHANNELS]);
-        clock.reply(reply);
-        assert!(clock.step(&edge(1, 0), 4, lookup));
+        clock.reply(LumaReply::for_word(sent, 0x55, 0));
+        assert!(clock.step(&edge(1, 0), 4, lookup, controls));
         assert_eq!(clock.frame(), None);
         assert_eq!(clock.status().request.unwrap().word, 0xbb);
 
         clock.set_route(Route::default());
-        assert!(!clock.step(&edge(2, 0), 4, lookup));
+        assert!(!clock.step(&edge(2, 0), 4, lookup, controls));
         assert_eq!(clock.output_frame(false).cv_samples(), startup);
         assert_eq!(clock.output_frame(false).cv_samples(), [0.0; CV_CHANNELS]);
     }
@@ -722,20 +847,18 @@ mod tests {
     fn wedge_means_uniform_grey_threshold_test() {
         let grid = [0.5f32; LUMA_GRID_W * LUMA_GRID_H];
         let probe = Probe {
-            request: Request { epoch: 1, pulse: 0, word: 0 },
+            request: Request { epoch: 1, pulse: 0, word: 0, centre: [32768, 32768] },
             rotation: 0,
-            threshold: 112,
         };
-        let reply = probe.reply_from_grid(&grid, 1920, 1080);
-        assert_eq!(reply.word, 0xFF);
+        let luma_reply = probe.luma_reply_from_grid(&grid, 1920, 1080);
+        assert_eq!(luma_reply.threshold_word(112), 0xFF);
 
         let probe2 = Probe {
-            request: Request { epoch: 1, pulse: 0, word: 0 },
+            request: Request { epoch: 1, pulse: 0, word: 0, centre: [32768, 32768] },
             rotation: 0,
-            threshold: 140,
         };
-        let reply2 = probe2.reply_from_grid(&grid, 1920, 1080);
-        assert_eq!(reply2.word, 0x00);
+        let luma_reply2 = probe2.luma_reply_from_grid(&grid, 1920, 1080);
+        assert_eq!(luma_reply2.threshold_word(140), 0x00);
     }
 
     #[test]
@@ -775,12 +898,11 @@ mod tests {
         }
 
         let probe = Probe {
-            request: Request { epoch: 1, pulse: 0, word: 0 },
+            request: Request { epoch: 1, pulse: 0, word: 0, centre: [32768, 32768] },
             rotation: 0,
-            threshold: 1,
         };
-        let reply = probe.reply_from_grid(&grid, width, height);
-        assert_eq!(reply.word, 0b0000_0001, "expected word 1 at rotation 0, got {}", reply.word);
+        let luma_reply = probe.luma_reply_from_grid(&grid, width, height);
+        assert_eq!(luma_reply.threshold_word(1), 0b0000_0001, "expected word 1 at rotation 0, got {}", luma_reply.threshold_word(1));
     }
 
     #[test]
@@ -822,12 +944,11 @@ mod tests {
         }
 
         let probe = Probe {
-            request: Request { epoch: 1, pulse: 0, word: 0 },
+            request: Request { epoch: 1, pulse: 0, word: 0, centre: [32768, 32768] },
             rotation: 45,
-            threshold: 1,
         };
-        let reply = probe.reply_from_grid(&grid, width, height);
-        assert_eq!(reply.word, 0b1000_0000, "expected word 128 at rotation 45, got {}", reply.word);
+        let luma_reply = probe.luma_reply_from_grid(&grid, width, height);
+        assert_eq!(luma_reply.threshold_word(1), 0b1000_0000, "expected word 128 at rotation 45, got {}", luma_reply.threshold_word(1));
     }
 
     #[test]
@@ -888,12 +1009,11 @@ mod tests {
         }
 
         let probe = Probe {
-            request: Request { epoch: 1, pulse: 0, word: 0 },
+            request: Request { epoch: 1, pulse: 0, word: 0, centre: [32768, 32768] },
             rotation: 0,
-            threshold: 1,
         };
-        let reply = probe.reply_from_grid(&grid, width, height);
-        assert_eq!(reply.word, 0, "word should be 0 with all wedges at 0");
+        let luma_reply = probe.luma_reply_from_grid(&grid, width, height);
+        assert_eq!(luma_reply.threshold_word(1), 0, "word should be 0 with all wedges at 0");
     }
 
     #[test]
@@ -902,5 +1022,608 @@ mod tests {
         let wedges = wedge_means(&grid, [0.02, 0.02], 0, 1920, 1080);
         let has_zero = wedges.iter().any(|&w| w == 0.0);
         assert!(has_zero, "at least one wedge should read 0.0 with centre near corner");
+    }
+
+    // --- The six new tests from slice 2a ---
+
+    /// Helper to drive a routed Clock through due pulses, returning the request for each step.
+    fn step_clock(
+        clock: &mut Clock,
+        cv: &CvFrame,
+        lookup: ByteRoute,
+        controls: ReturnControls,
+    ) -> Option<Request> {
+        clock.step(cv, 4, lookup, controls);
+        clock.status().request
+    }
+
+    #[test]
+    fn chatter_with_hysteresis_bit_flips_at_most_once() {
+        let route = Route {
+            lane: Some(0),
+            feedback: false,
+        };
+        let mut clock = Clock::default();
+        clock.set_route(route);
+        let lookup = ByteRoute::default();
+
+        let keying = Keying {
+            threshold: 112, // 0.439
+            hysteresis: [5; 8],
+            centre: [32768, 32768],
+        };
+        let controls = ReturnControls::base(&keying);
+
+        let mut flip_count = 0;
+        let mut last_word = 0u8;
+
+        for pulse in 0..20 {
+            let cv = edge(pulse, 0);
+            let request = step_clock(&mut clock, &cv, lookup, controls);
+
+            if let Some(req) = request {
+                let wedges = if pulse % 2 == 0 { [0.45, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0] }
+                            else { [0.43, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0] };
+                let reply = LumaReply {
+                    request: req,
+                    wedges,
+                    rotation: 0,
+                };
+                clock.reply(reply);
+            }
+
+            if let Some((_, word)) = clock.frame() {
+                if word != last_word {
+                    flip_count += 1;
+                    last_word = word;
+                }
+            }
+        }
+
+        assert!(flip_count <= 1, "bit 0 should flip at most once with hysteresis, but flipped {flip_count} times");
+    }
+
+    #[test]
+    fn chatter_without_hysteresis_bit_flips_on_many_pulses() {
+        let route = Route {
+            lane: Some(0),
+            feedback: false,
+        };
+        let mut clock = Clock::default();
+        clock.set_route(route);
+        let lookup = ByteRoute::default();
+
+        let keying = Keying {
+            threshold: 112, // 0.439
+            hysteresis: [0; 8],
+            centre: [32768, 32768],
+        };
+        clock.set_keying(keying);
+        let controls = ReturnControls::base(&keying);
+
+        let mut flip_count = 0;
+        let mut last_word = 0u8;
+
+        for pulse in 0..20 {
+            let cv = edge(pulse, 0);
+            let request = step_clock(&mut clock, &cv, lookup, controls);
+
+            if let Some(req) = request {
+                let wedges = if pulse % 2 == 0 { [0.45, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0] }
+                            else { [0.43, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0] };
+                let reply = LumaReply {
+                    request: req,
+                    wedges,
+                    rotation: 0,
+                };
+                clock.reply(reply);
+            }
+
+            if let Some((_, word)) = clock.frame() {
+                if word != last_word {
+                    flip_count += 1;
+                    last_word = word;
+                }
+            }
+        }
+
+        assert!(flip_count >= 8, "bit 0 should flip on >= 8 pulses without hysteresis, but flipped {flip_count} times");
+    }
+
+    #[test]
+    fn offset_moves_all_bits() {
+        let route = Route {
+            lane: Some(0),
+            feedback: false,
+        };
+        let lookup = ByteRoute::default();
+
+        let keying = Keying {
+            threshold: 112, // 0.439
+            hysteresis: [5; 8],
+            centre: [32768, 32768],
+        };
+
+        let wedges = [0.5; 8];
+
+        let mut clock = Clock::default();
+        clock.set_route(route);
+        clock.set_keying(keying);
+        let controls = ReturnControls {
+            offset: 0.0,
+            centre: keying.centre,
+        };
+
+        let cv0 = edge(0, 0);
+        let request = step_clock(&mut clock, &cv0, lookup, controls);
+        if let Some(req) = request {
+            let reply = LumaReply { request: req, wedges, rotation: 0 };
+            clock.reply(reply);
+        }
+
+        let cv1 = edge(1, 0);
+        step_clock(&mut clock, &cv1, lookup, controls);
+
+        let result_offset_0 = clock.frame().map(|(_, w)| w);
+        assert_eq!(result_offset_0, Some(0xFF), "offset 0.0 with all wedges at 0.5 should give 0xFF");
+
+        let mut clock2 = Clock::default();
+        clock2.set_route(route);
+        clock2.set_keying(keying);
+        let controls2 = ReturnControls {
+            offset: 0.2,
+            centre: keying.centre,
+        };
+
+        let cv2 = edge(2, 0);
+        let request2 = step_clock(&mut clock2, &cv2, lookup, controls2);
+        if let Some(req) = request2 {
+            let reply = LumaReply { request: req, wedges, rotation: 0 };
+            clock2.reply(reply);
+        }
+
+        let cv3 = edge(3, 0);
+        step_clock(&mut clock2, &cv3, lookup, controls2);
+
+        let result_offset_02 = clock2.frame().map(|(_, w)| w);
+        assert_eq!(result_offset_02, Some(0x00), "offset 0.2 with all wedges at 0.5 should give 0x00");
+    }
+
+    #[test]
+    fn missed_pulse_holds_latched_word() {
+        let route = Route {
+            lane: Some(0),
+            feedback: false,
+        };
+        let mut clock = Clock::default();
+        clock.set_route(route);
+        clock.set_keying(Keying::default());
+        let lookup = ByteRoute::default();
+        let controls = ReturnControls::base(&Keying::default());
+
+        let cv0 = edge(0, 0);
+        let request1 = step_clock(&mut clock, &cv0, lookup, controls);
+        if let Some(req) = request1 {
+            let reply = LumaReply::for_word(req, 0b1000_0000, 0);
+            clock.reply(reply);
+        }
+
+        let cv1 = edge(1, 0);
+        step_clock(&mut clock, &cv1, lookup, controls);
+
+        assert_eq!(clock.frame(), Some((0, 0b1000_0000)));
+
+        let cv2 = edge(2, 0);
+        step_clock(&mut clock, &cv2, lookup, controls);
+
+        let status = clock.status();
+        assert_eq!(status.missed, 1, "missed should be 1 after skipping reply for pulse 1");
+        assert_eq!(status.latched, Some(Reply { request: request1.unwrap(), word: 0b1000_0000, rotation: 0 }));
+
+        let cv3 = edge(3, 0);
+        let request3 = step_clock(&mut clock, &cv3, lookup, controls);
+        if let Some(req) = request3 {
+            let mut wedges = [0.0; 8];
+            wedges[7] = 0.43;
+            let reply = LumaReply { request: req, wedges, rotation: 0 };
+            clock.reply(reply);
+        }
+
+        let cv4 = edge(4, 0);
+        step_clock(&mut clock, &cv4, lookup, controls);
+
+        let frame = clock.frame();
+        assert_eq!(frame, Some((0, 0b1000_0000)), "word should still be 0b1000_0000 (bit 7 high) after missed pulse, with wedge 7 at 0.43 inside the hysteresis band");
+    }
+
+    #[test]
+    fn reset_clears_comparator_state() {
+        let route = Route {
+            lane: Some(0),
+            feedback: false,
+        };
+        let lookup = ByteRoute::default();
+        let controls = ReturnControls::base(&Keying::default());
+
+        let mut clock = Clock::default();
+        clock.set_route(route);
+        clock.set_keying(Keying::default());
+
+        let cv0 = edge(0, 0);
+        let request1 = step_clock(&mut clock, &cv0, lookup, controls);
+        if let Some(req) = request1 {
+            let reply = LumaReply::for_word(req, 0b0000_0001, 0);
+            clock.reply(reply);
+        }
+
+        let cv1 = edge(1, 0);
+        step_clock(&mut clock, &cv1, lookup, controls);
+        assert_eq!(clock.frame(), Some((0, 0b0000_0001)));
+
+        clock.reset_transport();
+
+        let cv2 = edge(2, 0);
+        let request2 = step_clock(&mut clock, &cv2, lookup, controls);
+        if let Some(req) = request2 {
+            let wedges = [0.43, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
+            let reply = LumaReply { request: req, wedges, rotation: 0 };
+            clock.reply(reply);
+        }
+
+        let cv3 = edge(3, 0);
+        step_clock(&mut clock, &cv3, lookup, controls);
+
+        let frame_after_reset = clock.frame();
+        assert_eq!(frame_after_reset, Some((0, 0)), "after reset, bit 0 should read low with 0.43 inside the band");
+
+        let mut clock2 = Clock::default();
+        clock2.set_route(route);
+        clock2.set_keying(Keying::default());
+
+        let cv4 = edge(4, 0);
+        let request3 = step_clock(&mut clock2, &cv4, lookup, controls);
+        if let Some(req) = request3 {
+            let reply = LumaReply::for_word(req, 0b0000_0001, 0);
+            clock2.reply(reply);
+        }
+
+        let cv5 = edge(5, 0);
+        step_clock(&mut clock2, &cv5, lookup, controls);
+        assert_eq!(clock2.frame(), Some((0, 0b0000_0001)));
+
+        let cv6 = edge(6, 0);
+        let request4 = step_clock(&mut clock2, &cv6, lookup, controls);
+        if let Some(req) = request4 {
+            let wedges = [0.43, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
+            let reply = LumaReply { request: req, wedges, rotation: 0 };
+            clock2.reply(reply);
+        }
+
+        let cv7 = edge(7, 0);
+        step_clock(&mut clock2, &cv7, lookup, controls);
+
+        let frame_without_reset = clock2.frame();
+        assert_eq!(frame_without_reset, Some((0, 0b0000_0001)), "without reset, 0.43 should keep bit 0 high");
+    }
+
+    #[test]
+    fn reset_via_set_route_clears_comparator_state() {
+        let route = Route {
+            lane: Some(0),
+            feedback: false,
+        };
+        let lookup = ByteRoute::default();
+        let controls = ReturnControls::base(&Keying::default());
+
+        let mut clock = Clock::default();
+        clock.set_route(route);
+        clock.set_keying(Keying::default());
+
+        let cv0 = edge(0, 0);
+        let request1 = step_clock(&mut clock, &cv0, lookup, controls);
+        if let Some(req) = request1 {
+            let reply = LumaReply::for_word(req, 0b0000_0001, 0);
+            clock.reply(reply);
+        }
+
+        let cv1 = edge(1, 0);
+        step_clock(&mut clock, &cv1, lookup, controls);
+        assert_eq!(clock.frame(), Some((0, 0b0000_0001)));
+
+        clock.set_route(Route { lane: Some(1), feedback: false });
+        clock.set_route(Route { lane: Some(0), feedback: false });
+
+        let cv2 = edge(2, 0);
+        let request2 = step_clock(&mut clock, &cv2, lookup, controls);
+        if let Some(req) = request2 {
+            let wedges = [0.43, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
+            let reply = LumaReply { request: req, wedges, rotation: 0 };
+            clock.reply(reply);
+        }
+
+        let cv3 = edge(3, 0);
+        step_clock(&mut clock, &cv3, lookup, controls);
+
+        let frame_after_route_change = clock.frame();
+        assert_eq!(frame_after_route_change, Some((0, 0)), "after lane change, bit 0 should read low with 0.43 inside the band");
+    }
+
+    #[test]
+    fn reset_via_clear_field_and_edge_clears_comparator_state() {
+        let route = Route {
+            lane: Some(0),
+            feedback: false,
+        };
+        let lookup = ByteRoute::default();
+        let controls = ReturnControls::base(&Keying::default());
+
+        let mut clock = Clock::default();
+        clock.set_route(route);
+        clock.set_keying(Keying::default());
+
+        let cv0 = edge(0, 0);
+        let request1 = step_clock(&mut clock, &cv0, lookup, controls);
+        if let Some(req) = request1 {
+            let reply = LumaReply::for_word(req, 0b0000_0001, 0);
+            clock.reply(reply);
+        }
+
+        let cv1 = edge(1, 0);
+        step_clock(&mut clock, &cv1, lookup, controls);
+        assert_eq!(clock.frame(), Some((0, 0b0000_0001)));
+
+        clock.clear_field();
+
+        let cv2 = edge(2, 0);
+        let _request2 = step_clock(&mut clock, &cv2, lookup, controls);
+
+        let cv3 = edge(3, 0);
+        let request3 = step_clock(&mut clock, &cv3, lookup, controls);
+        if let Some(req) = request3 {
+            let wedges = [0.43, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
+            let reply = LumaReply { request: req, wedges, rotation: 0 };
+            clock.reply(reply);
+        }
+
+        let cv4 = edge(4, 0);
+        step_clock(&mut clock, &cv4, lookup, controls);
+
+        let frame_after_clear = clock.frame();
+        assert_eq!(frame_after_clear, Some((0, 0)), "after clear_field and next edge, bit 0 should read low with 0.43 inside the band");
+    }
+
+    #[test]
+    fn step_publishes_custom_centre() {
+        let route = Route {
+            lane: Some(0),
+            feedback: false,
+        };
+        let mut clock = Clock::default();
+        clock.set_route(route);
+        let lookup = ByteRoute::default();
+
+        let controls = ReturnControls {
+            offset: 0.0,
+            centre: [1000, 2000],
+        };
+
+        let cv = edge(0, 0);
+        step_clock(&mut clock, &cv, lookup, controls);
+
+        let request = clock.status().request.unwrap();
+        assert_eq!(request.centre, [1000, 2000], "step should publish custom centre [1000, 2000]");
+    }
+
+    #[test]
+    fn centre_changes_threshold_word() {
+        let width = 1920u32;
+        let height = 1080u32;
+
+        let mut grid = [0.0f32; LUMA_GRID_W * LUMA_GRID_H];
+        for i in 0..LUMA_GRID_H {
+            for j in 0..LUMA_GRID_W {
+                if j < 16 && i < 9 {
+                    grid[i * LUMA_GRID_W + j] = 1.0;
+                }
+            }
+        }
+
+        let request_32768 = Request {
+            epoch: 1,
+            pulse: 0,
+            word: 0,
+            centre: [32768, 32768],
+        };
+        let probe_32768 = Probe {
+            request: request_32768,
+            rotation: 0,
+        };
+        let reply_32768 = probe_32768.luma_reply_from_grid(&grid, width, height);
+        let word_32768 = reply_32768.threshold_word(1);
+
+        let request_0 = Request {
+            epoch: 1,
+            pulse: 0,
+            word: 0,
+            centre: [0, 0],
+        };
+        let probe_0 = Probe {
+            request: request_0,
+            rotation: 0,
+        };
+        let reply_0 = probe_0.luma_reply_from_grid(&grid, width, height);
+        let word_0 = reply_0.threshold_word(1);
+
+        // Worked out from the geometry (Claude): y points down, bit k is centred on k*45 deg.
+        // Middle centre: the lit top-left quadrant spans 180..270 deg, so wedge 5
+        // (202.5..247.5) is fully lit and wedges 4 and 6 are half lit: bits 4, 5, 6.
+        assert_eq!(word_32768, 0b0111_0000, "middle centre: got {word_32768:#010b}");
+        // Corner centre: every lit cell lies at 0..90 deg from (0, 0), so wedges 0, 1, 2;
+        // the corner cell itself (42.4 px away) sits inside the 43.2 px dead zone.
+        assert_eq!(word_0, 0b0000_0111, "corner centre: got {word_0:#010b}");
+    }
+
+    #[test]
+    fn parity_record_take_replay() {
+        let route = Route {
+            lane: Some(0),
+            feedback: false,
+        };
+        let lookup = ByteRoute::default();
+
+        let keying = Keying {
+            threshold: 112,
+            hysteresis: [5; 8],
+            centre: [32768, 32768],
+        };
+        let controls = ReturnControls::base(&keying);
+
+        let recorder = Arc::new(Recorder::new(LaunchTarget::Chain, 0));
+
+        let mut clock = Clock::default();
+        clock.set_route(route);
+        clock.record(recorder.clone());
+
+        let mut frames = Vec::new();
+
+        for pulse in 0..30 {
+            let cv = edge(pulse, 0);
+            let request = step_clock(&mut clock, &cv, lookup, controls);
+
+            if let Some(req) = request {
+                let wedges = match pulse % 3 {
+                    0 => [0.45, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+                    1 => [0.43, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+                    2 => [0.40, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+                    _ => [0.0; 8],
+                };
+                let reply = LumaReply {
+                    request: req,
+                    wedges,
+                    rotation: 0,
+                };
+                clock.reply(reply);
+            }
+
+            frames.push(clock.output_frame(true));
+        }
+
+        clock.finish_recording();
+        assert!(recorder.is_done());
+
+        let take = recorder.snapshot().unwrap();
+        let patch = Patch {
+            route,
+            take: Some(take),
+            ..Default::default()
+        };
+
+        let mut replay = patch.replay(LaunchTarget::Chain);
+
+        let mut replay_frames = Vec::new();
+        for pulse in 0..30 {
+            let cv = edge(pulse, 0);
+            replay_frames.push(replay.step(&cv, 4));
+        }
+
+        assert_eq!(frames.len(), replay_frames.len(), "both should have 30 frames");
+
+        for (i, (frame, replay_frame)) in frames.iter().zip(replay_frames.iter()).enumerate() {
+            assert_eq!(
+                frame.address, replay_frame.address,
+                "frame {} should match: {:?} vs {:?}", i, frame.address, replay_frame.address
+            );
+        }
+    }
+
+    #[test]
+    fn return_controls_centre_x_from_resolved_value() {
+        use leviathan_dsp::control::{RETURN_CENTRE_X, resolve_return_controls};
+        use leviathan_core::control::{ControlFrame, ControlTarget, ControlValue};
+
+        let base_centre = [0.5, 0.5];
+        let mut frame = ControlFrame::default();
+        // base_mix=0.0 means the value is just offset, so 0.25 directly
+        frame.values[0] = ControlValue {
+            target: ControlTarget::Optical { parameter: RETURN_CENTRE_X },
+            base_mix: 0.0,
+            offset: 0.25,
+            ..Default::default()
+        };
+        let values = resolve_return_controls(base_centre, &frame, None, 0.0);
+        let controls = ReturnControls::from_values(&values);
+
+        let expected_x = (0.25f32 * 65535.0).round() as u16;
+        assert_eq!(controls.centre[0], expected_x, "centre x should be {}", expected_x);
+        assert_eq!(controls.centre[1], 32768, "centre y should remain at base 0.5");
+    }
+
+    #[test]
+    fn return_controls_offset_affects_threshold() {
+        use leviathan_dsp::control::{RETURN_THRESHOLD_OFFSET, resolve_return_controls};
+        use leviathan_core::control::{ControlFrame, ControlTarget, ControlValue};
+
+        let route = Route { lane: Some(0), feedback: false };
+        let lookup = ByteRoute::default();
+
+        let keying = Keying {
+            threshold: 112, // 0.439
+            hysteresis: [5; 8],
+            centre: [32768, 32768],
+        };
+
+        // Test with offset +0.6
+        // The effective threshold is (0.439 + 0.6).clamp(0.0, 1.0) = 1.0
+        let mut frame = ControlFrame::default();
+        frame.values[0] = ControlValue {
+            target: ControlTarget::Optical { parameter: RETURN_THRESHOLD_OFFSET },
+            base_mix: 0.0,
+            offset: 0.6,
+            ..Default::default()
+        };
+        let values = resolve_return_controls(keying.centre_norm(), &frame, None, 0.0);
+        let controls = ReturnControls::from_values(&values);
+
+        let mut clock = Clock::default();
+        clock.set_route(route);
+        clock.set_keying(keying);
+
+        let cv0 = edge(0, 0);
+        let _request1 = clock.step(&cv0, 4, lookup, controls);
+
+        if let Some(req) = clock.status().request {
+            // With offset 0.6, effective threshold is 1.0
+            // Wedges at 0.99 are below threshold 1.0
+            let wedges = [0.99; 8];
+            let reply = LumaReply { request: req, wedges, rotation: 0 };
+            clock.reply(reply);
+        }
+
+        let cv1 = edge(1, 0);
+        clock.step(&cv1, 4, lookup, controls);
+
+        let result_with_offset = clock.frame().map(|(_, w)| w);
+        assert_eq!(result_with_offset, Some(0x00), "with offset +0.6 (threshold=1.0), wedges at 0.99 should all be low");
+
+        // Test without offset (base 0.0), threshold = 0.439
+        let controls_no_offset = ReturnControls::base(&keying);
+        let mut clock2 = Clock::default();
+        clock2.set_route(route);
+        clock2.set_keying(keying);
+
+        let cv2 = edge(2, 0);
+        let _request2 = clock2.step(&cv2, 4, lookup, controls_no_offset);
+
+        if let Some(req) = clock2.status().request {
+            let wedges = [0.99; 8];
+            let reply = LumaReply { request: req, wedges, rotation: 0 };
+            clock2.reply(reply);
+        }
+
+        let cv3 = edge(3, 0);
+        clock2.step(&cv3, 4, lookup, controls_no_offset);
+
+        let result_no_offset = clock2.frame().map(|(_, w)| w);
+        assert_eq!(result_no_offset, Some(0xFF), "without offset (threshold=0.439), wedges at 0.99 should all be high");
     }
 }

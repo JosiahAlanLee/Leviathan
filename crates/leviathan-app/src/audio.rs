@@ -91,7 +91,8 @@ pub enum AudioCommand {
     SetRackRouting(RackRouting),
     SetLanWord(Option<u8>),
     SetShaderRoute(shader_bus::Route),
-    ShaderReply(shader_bus::Reply),
+    ShaderReply(shader_bus::LumaReply),
+    SetShaderKeying(shader_bus::Keying),
     ClearShaderField,
     SetOpticalReader(OpticalParams),
     OpticalFrame(OpticalWaveFrame),
@@ -208,6 +209,7 @@ pub struct AudioProject {
     droid_memory: leviathan_dsp::droid_memory_bank::Settings,
     routing: RackRouting,
     shader_route: shader_bus::Route,
+    shader_keying: shader_bus::Keying,
     optical_reader: OpticalParams,
     morph_bank: Box<MorphBank>,
     live_morph: f32,
@@ -266,6 +268,7 @@ impl AudioProject {
             droid_memory: project.instruments.droid_memory.runtime(),
             routing: project.instruments.routing,
             shader_route: project.instruments.shader_bus.route,
+            shader_keying: project.instruments.shader_bus.keying(),
             optical_reader: project.instruments.optical_reader.to_dsp_params(),
             morph_bank: Box::new(project.instruments.performance_morph.to_bank()),
             live_morph: project.instruments.performance_morph.live_morph.clamp(0.0, 1.0),
@@ -581,6 +584,7 @@ struct RtAudioWorker {
     recorder: Option<Recorder>,
     last_playing_beat: Option<f64>,
     shader: shader_bus::Clock,
+    shader_keying: shader_bus::Keying,
     shader_lookup: ByteRoute,
     optical_reader: OpticalReaderSynth,
     optical_base_params: OpticalParams,
@@ -705,6 +709,7 @@ impl RtAudioWorker {
             recorder: None,
             last_playing_beat: None,
             shader: shader_bus::Clock::default(),
+            shader_keying: shader_bus::Keying::default(),
             shader_lookup: ByteRoute::default(),
             optical_reader: OpticalReaderSynth::new(),
             optical_base_params: OpticalParams::default(),
@@ -844,6 +849,10 @@ impl RtAudioWorker {
                 AudioCommand::SetShaderRoute(route) => {
                     self.shader.set_route(route);
                     self.tel_divider = 255;
+                }
+                AudioCommand::SetShaderKeying(keying) => {
+                    self.shader_keying = keying;
+                    self.shader.set_keying(keying);
                 }
                 AudioCommand::ShaderReply(reply) => self.shader.reply(reply),
                 AudioCommand::ClearShaderField => {
@@ -1001,6 +1010,8 @@ impl RtAudioWorker {
                     self.synth.set_routing(project.routing);
                     self.shader.reset_transport();
                     self.shader.set_route(project.shader_route);
+                    self.shader_keying = project.shader_keying;
+                    self.shader.set_keying(project.shader_keying);
                     self.shader_lookup = project.routing.bytebus;
                     self.optical_reader.reset();
                     self.optical_base_params = project.optical_reader;
@@ -1412,9 +1423,37 @@ impl RtAudioWorker {
             )
         });
         self.last_playing_beat = self.player.evaluator.playing.then_some(cv.beat);
+        let morph_delta = self.live_morph - self.smooth_morph;
+        if morph_delta.abs() < 1e-6 {
+            self.smooth_morph = self.live_morph;
+        } else {
+            self.smooth_morph += self.morph_slew * morph_delta;
+        }
+        let eff_morph = leviathan_dsp::control::resolve_morph_value(
+            self.smooth_morph,
+            &render_cv.controls,
+        );
+        self.last_effective_morph = eff_morph;
+        let morph_arg: MorphInput<'_> = self.compiled_morph.has_active_targets()
+            .then_some((&*self.compiled_morph, eff_morph));
+        let return_controls = {
+            let bank = morph_arg.map(|(bank, _)| bank);
+            if bank.as_ref().is_some_and(|b| b.affects(leviathan_core::control::ControlTarget::Optical { parameter: 0 }))
+                || !render_cv.controls.is_empty() {
+                let values = leviathan_dsp::control::resolve_return_controls(
+                    self.shader_keying.centre_norm(),
+                    &render_cv.controls,
+                    bank,
+                    eff_morph,
+                );
+                shader_bus::ReturnControls::from_values(&values)
+            } else {
+                shader_bus::ReturnControls::base(&self.shader_keying)
+            }
+        };
         let shader_edge =
             self.shader
-                .step(&cv, self.player.evaluator.config.ppqn, self.shader_lookup);
+                .step(&cv, self.player.evaluator.config.ppqn, self.shader_lookup, return_controls);
         let shader_return = self.shader.output_frame(shader_edge);
         let clips = self.clips.as_ref().map(|bank| self.clip_player.step(bank, &cv, false));
         let mut samples = self.takes.samples();
@@ -1430,19 +1469,6 @@ impl RtAudioWorker {
             samples.patch_host = Some(&self.patch_host);
         }
         samples.ot2_frame = shader_return.address;
-        let morph_delta = self.live_morph - self.smooth_morph;
-        if morph_delta.abs() < 1e-6 {
-            self.smooth_morph = self.live_morph;
-        } else {
-            self.smooth_morph += self.morph_slew * morph_delta;
-        }
-        let eff_morph = leviathan_dsp::control::resolve_morph_value(
-            self.smooth_morph,
-            &render_cv.controls,
-        );
-        self.last_effective_morph = eff_morph;
-        let morph_arg: MorphInput<'_> = self.compiled_morph.has_active_targets()
-            .then_some((&*self.compiled_morph, eff_morph));
         let (pair, capture) = self.synth.render_session_with_lan_word_and_morph(
             &render_cv, &samples, tap, &mut self.echo_storage, self.lan_word, morph_arg,
         );
@@ -3669,11 +3695,9 @@ mod tests {
                         audio.send(AudioCommand::ClearShaderField);
                     } else if request.pulse != 2 {
                         let word = if request.pulse % 2 == 0 { 0 } else { 255 };
-                        audio.send(AudioCommand::ShaderReply(shader_bus::Reply {
-                            request,
-                            word,
-                            rotation: 0,
-                        }));
+                        audio.send(AudioCommand::ShaderReply(shader_bus::LumaReply::for_word(
+                            request, word, 0,
+                        )));
                     }
                 }
             }
@@ -3778,7 +3802,7 @@ mod tests {
         assert_eq!(fresh.pulse, 0);
         assert_ne!(fresh.epoch, old.epoch);
         for (request, word) in [(old, 255), (fresh, 0)] {
-            audio.send(AudioCommand::ShaderReply(shader_bus::Reply { request, word, rotation: 0 }));
+            audio.send(AudioCommand::ShaderReply(shader_bus::LumaReply::for_word(request, word, 0)));
         }
         worker.drain_commands();
         for _ in 0..5_999 {
@@ -4607,7 +4631,7 @@ mod tests {
         for block in 0..128 {
             assert_eq!(ready.shader.status().request, blocked.shader.status().request);
             if let Some(request) = ready.shader.status().request {
-                let reply = shader_bus::Reply { request, word: 0xa5, rotation: 0 };
+                let reply = shader_bus::LumaReply::for_word(request, 0xa5, 0);
                 assert!(ready_tx.push(AudioCommand::ShaderReply(reply)).is_ok());
                 assert!(blocked_tx.push(AudioCommand::ShaderReply(reply)).is_ok());
             }

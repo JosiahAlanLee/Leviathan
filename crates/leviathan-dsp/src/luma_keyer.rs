@@ -125,6 +125,15 @@ impl LumaKeyer {
         self.held = word;
         word
     }
+
+    /// Reset the keyer: every comparator low, held = 0.
+    /// Threshold, offset and hysteresis values are preserved.
+    pub fn reset(&mut self) {
+        for comparator in &mut self.comparators {
+            comparator.high = false;
+        }
+        self.held = 0;
+    }
 }
 
 #[cfg(test)]
@@ -365,5 +374,29 @@ mod tests {
     #[ignore = "possible bug: LumaProbe::mean documents 0..=1 but returns NaN for NaN wedges"]
     fn mean_is_always_in_unit_range() {
         assert!(probe([f32::NAN; 8]).mean().is_finite());
+    }
+
+    #[test]
+    fn reset_clears_all_comparators_and_held_word() {
+        let mut keyer = LumaKeyer::new(0.5, 0.0);
+        // Set all bits high
+        keyer.update(probe([1.0; 8]));
+        assert_eq!(keyer.word(), 0xff);
+        // Reset should clear all bits
+        keyer.reset();
+        assert_eq!(keyer.word(), 0);
+        // Verify comparators are low: feeding the same high probe should set bits again
+        assert_eq!(keyer.update(probe([1.0; 8])), 0xff);
+        // Verify threshold, offset, and hysteresis are preserved
+        keyer.set_threshold(0.25);
+        keyer.set_offset(0.1);
+        keyer.set_hysteresis(0, 0.4);
+        keyer.reset();
+        // After reset, the threshold should still be 0.25 + 0.1 = 0.35
+        let word = keyer.update(probe([0.4; 8]));
+        assert_eq!(word, 0xff);
+        // Bit 0 should still have its wide hysteresis
+        let word = keyer.update(probe([0.1; 8]));
+        assert_eq!(word, 0b0000_0001);
     }
 }
