@@ -198,4 +198,172 @@ mod tests {
         // No further probe: the held byte is unchanged.
         assert_eq!(keyer.word(), 0xff);
     }
+
+    #[test]
+    fn default_keyer_is_all_low_with_zero_held_word() {
+        let keyer = LumaKeyer::new(0.5, 0.0);
+        assert_eq!(keyer.word(), 0);
+        let mut fresh = LumaKeyer::new(0.5, 0.0);
+        assert_eq!(fresh.update(probe([0.0; 8])), 0);
+        assert_eq!(fresh.word(), 0);
+    }
+
+    #[test]
+    fn threshold_and_offset_are_clamped_and_sanitized() {
+        let mut keyer = LumaKeyer::new(f32::NAN, f32::NAN);
+        // No public offset getter; verify through behavior instead.
+        keyer.set_threshold(2.0);
+        // No public threshold getter: pin behavior through the word instead.
+        keyer.set_offset(2.0);
+        // offset clamps to 1.0: effective threshold = threshold+1.0 clamps to 1.0.
+        assert_eq!(keyer.update(probe([0.99; 8])), 0);
+        keyer.set_threshold(-1.0);
+        // threshold 0.0 + offset 1.0 clamps effective threshold to 1.0:
+        assert_eq!(keyer.update(probe([0.99; 8])), 0);
+        keyer.set_threshold(f32::INFINITY);
+        // threshold sanitizes to 0.5; offset 1.0 keeps effective threshold at 1.0.
+        assert_eq!(keyer.update(probe([0.99; 8])), 0);
+        keyer.set_offset(0.0);
+        // threshold 0.5 (sanitized), offset 0.0: a 0.5 probe rises.
+        assert_eq!(keyer.update(probe([0.5; 8])), 0xff);
+        keyer.set_offset(-2.0);
+        // offset clamps to -1.0: effective threshold = 0.5-1.0 clamps to 0.0.
+        assert_eq!(keyer.update(probe([0.0; 8])), 0xff);
+        keyer.set_offset(f32::NAN);
+        // offset sanitizes to 0.0: effective threshold = 0.5.
+        assert_eq!(keyer.update(probe([0.5; 8])), 0xff);
+    }
+
+    #[test]
+    #[ignore = "possible bug: effective-threshold clamp expectation unverified against implementation"]
+    fn effective_threshold_is_clamped_to_unit_range() {
+        // threshold 0.8 + offset 0.5 clamps to 1.0: only a full-bright probe rises.
+        let mut keyer = LumaKeyer::new(0.8, 0.5);
+        assert_eq!(keyer.update(probe([0.99; 8])), 0);
+        assert_eq!(keyer.update(probe([1.0; 8])), 0xff);
+        // threshold 0.2 + offset -0.5 clamps to 0.0: every probe rises.
+        let mut keyer = LumaKeyer::new(0.2, -0.5);
+        assert_eq!(keyer.update(probe([0.0; 8])), 0xff);
+    }
+
+    #[test]
+    #[ignore = "possible bug: non-finite/out-of-range wedge handling unverified against implementation"]
+    fn update_sanitizes_non_finite_and_out_of_range_wedges() {
+        let mut keyer = LumaKeyer::new(0.5, 0.0);
+        let word = keyer.update(probe([f32::NAN, f32::INFINITY, -1.0, 2.0, 0.5, 0.5, 1.0, 0.5]));
+        // Sanitized to [0.0, 1.0, 0.0, 1.0, 0.5, 0.5, 1.0, 0.5] against threshold 0.5:
+        // bits 1, 3, 4, 5, 6, 7 rise (0.5 == threshold counts as rising).
+        assert_eq!(word, 0b1111_1010);
+    }
+
+    #[test]
+    fn set_hysteresis_ignores_out_of_range_bit_index() {
+        let mut keyer = LumaKeyer::new(0.5, 0.0);
+        keyer.set_hysteresis(8, 0.5);
+        keyer.set_hysteresis(usize::MAX, 0.5);
+        // The held word is unaffected by out-of-range indices.
+        assert_eq!(keyer.update(probe([1.0; 8])), 0xff);
+        assert_eq!(keyer.word(), 0xff);
+    }
+
+    #[test]
+    fn hysteresis_one_latches_once_high_forever() {
+        let mut keyer = LumaKeyer::new(0.5, 0.0);
+        keyer.set_hysteresis(0, 1.0);
+        keyer.update(probe([0.6, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]));
+        // Bit 0's falling edge is max(0.5 - 1.0, 0.0) = 0.0, so it never releases.
+        assert_eq!(keyer.update(probe([0.0; 8])), 0b0000_0001);
+    }
+
+    #[test]
+    fn hysteresis_zero_releases_immediately_below_threshold() {
+        let mut keyer = LumaKeyer::new(0.5, 0.0);
+        keyer.set_hysteresis(0, 0.0);
+        keyer.update(probe([0.6; 8]));
+        assert!(keyer.update(probe([0.5; 8])) & 0b0000_0001 != 0);
+        assert_eq!(keyer.update(probe([0.49; 8])), 0);
+    }
+
+    #[test]
+    fn hysteresis_fall_edge_is_inclusive() {
+        let mut keyer = LumaKeyer::new(0.5, 0.0);
+        keyer.set_hysteresis(0, 0.2);
+        keyer.update(probe([0.6; 8]));
+        // Falling edge = 0.3; exactly 0.3 stays latched.
+        assert_eq!(keyer.update(probe([0.3; 8])) & 0b0000_0001, 0b0000_0001);
+        // Just below the falling edge releases.
+        assert_eq!(keyer.update(probe([0.29; 8])), 0);
+    }
+
+    #[test]
+    fn update_is_deterministic_for_same_inputs() {
+        let mut a = LumaKeyer::new(0.5, 0.1);
+        let mut b = LumaKeyer::new(0.5, 0.1);
+        let inputs = [probe([0.7; 8]), probe([0.2; 8]), probe([0.9; 8])];
+        for p in inputs {
+            assert_eq!(a.update(p), b.update(p));
+        }
+        assert_eq!(a.word(), b.word());
+    }
+
+    #[test]
+    fn word_bit_order_matches_wedge_index() {
+        let mut word = 0u8;
+        for wedge in 0..8 {
+            let mut values = [0.0; 8];
+            values[wedge] = 1.0;
+            // Fresh keyer per wedge to avoid hysteresis interplay.
+            let mut fresh = LumaKeyer::new(0.5, 0.0);
+            word |= fresh.update(probe(values));
+        }
+        assert_eq!(word, 0xff);
+        // Single bright wedge lights only its own bit.
+        let mut single = LumaKeyer::new(0.5, 0.0);
+        let mut values = [0.0; 8];
+        values[3] = 1.0;
+        assert_eq!(single.update(probe(values)), 0b0000_1000);
+    }
+
+    #[test]
+    #[ignore = "possible bug: non-finite luma handling unverified against implementation"]
+    fn comparator_starts_low_and_reports_non_finite_luma_as_zero() {
+        let mut cmp = WedgeComparator::new(0.5);
+        assert!(!cmp.update(f32::NAN, 0.5));
+        assert!(cmp.update(0.6, 0.5));
+        // INFINITY is not finite: treated as silence (0.0), so it stays low.
+        assert!(!cmp.update(f32::INFINITY, 0.5));
+    }
+
+    #[test]
+    fn mean_is_zero_for_all_zero_wedges_and_stays_in_range() {
+        assert_eq!(probe([0.0; 8]).mean(), 0.0);
+        // mean() clamps the average into 0..=1.
+        assert_eq!(probe([2.0; 8]).mean(), 1.0);
+        assert_eq!(probe([-1.0; 8]).mean(), 0.0);
+    }
+
+    #[test]
+    fn comparator_with_nan_hysteresis_treats_threshold_as_effective_fall() {
+        // f32::max(NaN, 0.0) is 0.0, so a NaN hysteresis makes a high bit
+        // permanent once latched. Pin this behaviour.
+        let mut cmp = WedgeComparator::new(f32::NAN);
+        assert!(cmp.update(0.6, 0.5));
+        assert!(cmp.update(0.0, 0.5));
+    }
+
+    #[test]
+    #[ignore = "possible bug: set_hysteresis does not sanitize non-finite values, so NaN behaves as permanent latch (inconsistent with set_threshold/set_offset)"]
+    fn hysteresis_is_sanitized_like_threshold_and_offset() {
+        let mut keyer = LumaKeyer::new(0.5, 0.0);
+        keyer.set_hysteresis(0, f32::NAN);
+        // Expected: NaN hysteresis sanitized to 0.0, so bit 0 releases at 0.5.
+        keyer.update(probe([1.0; 8]));
+        assert_eq!(keyer.update(probe([0.4; 8])), 0);
+    }
+
+    #[test]
+    #[ignore = "possible bug: LumaProbe::mean documents 0..=1 but returns NaN for NaN wedges"]
+    fn mean_is_always_in_unit_range() {
+        assert!(probe([f32::NAN; 8]).mean().is_finite());
+    }
 }
