@@ -28,7 +28,7 @@ pub(crate) enum Playback {
 
 // The completed render is associated with its exact source and control values.
 // A changed spec/path/format must never be mistaken for the already-rendered audio.
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 struct RenderSignature {
     input: String,
     output: String,
