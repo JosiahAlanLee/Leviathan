@@ -493,6 +493,11 @@ impl ReturnFrame {
         }
     }
 
+    /// Returns the held word and its pulse clock, or `None` when unrouted.
+    pub fn patch_word(&self) -> Option<(u8, bool)> {
+        self.address.map(|(_, word)| (word, self.clock))
+    }
+
     /// Channels 1–9 carry the Rack cable at normalized levels and channel
     /// 10 carries the separate reset strobe. Both rails use 0.0 or 1.0.
     pub fn cv_samples(self) -> [f32; CV_CHANNELS] {
@@ -1533,6 +1538,28 @@ mod tests {
                 frame.address, replay_frame.address,
                 "frame {} should match: {:?} vs {:?}", i, frame.address, replay_frame.address
             );
+            // Slice 3: a patch reading ShaderReturn sees the same word and clock live and in export.
+            assert_eq!(frame.patch_word(), replay_frame.patch_word(), "patch word, frame {i}");
+        }
+        assert!(
+            frames.iter().any(|frame| matches!(frame.patch_word(), Some((_, true)))),
+            "the run must contain clocked words"
+        );
+    }
+
+    #[test]
+    fn unrouted_return_gives_no_patch_word() {
+        let mut clock = Clock::default();
+        let lookup = ByteRoute::default();
+        let controls = ReturnControls::base(&Keying::default());
+        for pulse in 0..8 {
+            clock.step(&edge(pulse, 0), 4, lookup, controls);
+            assert_eq!(clock.output_frame(true).patch_word(), None);
+        }
+        let patch = Patch::default();
+        let mut replay = patch.replay(LaunchTarget::Chain);
+        for pulse in 0..8 {
+            assert_eq!(replay.step(&edge(pulse, 0), 4).patch_word(), None);
         }
     }
 

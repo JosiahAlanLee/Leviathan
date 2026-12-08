@@ -409,6 +409,7 @@ fn render_observed(
         let samples = CaptureSamples {
             clip_lanes: clip_frame.as_ref(),
             ot2_frame: return_frame.address,
+            shader_return: return_frame.patch_word(),
             ..samples
         };
         if retrigger {

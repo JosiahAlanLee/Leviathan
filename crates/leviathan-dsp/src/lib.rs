@@ -2698,7 +2698,7 @@ impl SynthRack {
         // A return cannot retroactively change an earlier legacy source tap.
         let mut patch_aux = [0.0; 2];
         if let Some(host) = samples.patch_host {
-            let aux = host.process_frame_with_canvas(cv,cv.bpm,self.sample_rate,&mut lane_pre_fader,kit_sum,&self.sample_bank,samples.extended_sampler,active_morph,samples.droid_memory,samples.canvas);
+            let aux = host.process_frame_with_return(cv,cv.bpm,self.sample_rate,&mut lane_pre_fader,kit_sum,&self.sample_bank,samples.extended_sampler,active_morph,samples.droid_memory,samples.canvas,samples.shader_return.map(|(word, clk)| bytebus_lab::BusSignal::clocked(word, clk)));
             patch_aux = aux;
             dry_mix[0]+=aux[0];dry_mix[1]+=aux[1];
         }
@@ -4882,6 +4882,70 @@ mod tests {
             let b = compiled.render_session_with_morph(&cv, &CaptureSamples::default(), None, Some((&plan, m)));
             assert_eq!(a, b, "frame {frame}");
         }
+    }
+
+    #[test]
+    fn synth_rack_delivers_shader_return_to_patch_host() {
+        use crate::patchbay::{PatchHost, PreVoiceOverrides};
+        use crate::bytebus_lab::BusSignal;
+        use crate::sampler::SampleBank;
+        use std::cell::RefCell;
+
+        struct TestHost {
+            received: RefCell<Vec<Option<BusSignal>>>,
+        }
+
+        impl PatchHost for TestHost {
+            fn pre_voice(&self) -> PreVoiceOverrides { Default::default() }
+            fn process_frame(
+                &self, _cv: &CvFrame, _bpm: f64, _rate: f32,
+                _lanes: &mut [[f32; 2]; NUM_LANES], _kit: [f32; 2],
+                _bank: &SampleBank, _extended: Option<&dyn sampler::ExtendedMemory>,
+            ) -> [f32; 2] {
+                [0.0; 2]
+            }
+            fn process_frame_with_return(
+                &self, _cv: &CvFrame, _bpm: f64, _rate: f32,
+                _lanes: &mut [[f32; 2]; NUM_LANES], _kit: [f32; 2],
+                _bank: &SampleBank, _extended: Option<&dyn sampler::ExtendedMemory>,
+                _morph: MorphInput<'_>,
+                _memory: Option<&dyn droid_memory_bank::Host>,
+                _canvas: Option<&dyn spectral_canvas::SpectralCanvasHost>,
+                shader_return: Option<BusSignal>,
+            ) -> [f32; 2] {
+                self.received.borrow_mut().push(shader_return);
+                [0.0; 2]
+            }
+        }
+
+        let host = TestHost { received: RefCell::new(vec![]) };
+        let samples = CaptureSamples {
+            patch_host: Some(&host),
+            shader_return: Some((0x3C, true)),
+            ..Default::default()
+        };
+        let mut rack = SynthRack::new(48_000.0);
+        let cv = CvFrame::default();
+        rack.render_session(&cv, &samples, None);
+
+        let received = host.received.borrow();
+        assert!(!received.is_empty(), "host should have been called");
+        // The host's process_frame_with_return should have been called
+        // and it should have received the BusSignal from samples.shader_return
+        assert_eq!(received[0], Some(BusSignal::clocked(0x3C, true)));
+
+        // Also test with None
+        let host2 = TestHost { received: RefCell::new(vec![]) };
+        let samples2 = CaptureSamples {
+            patch_host: Some(&host2),
+            shader_return: None,
+            ..Default::default()
+        };
+        rack.render_session(&cv, &samples2, None);
+
+        let received2 = host2.received.borrow();
+        assert!(!received2.is_empty(), "host should have been called");
+        assert_eq!(received2[0], None);
     }
 
 }

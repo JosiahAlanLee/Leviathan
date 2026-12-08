@@ -1469,6 +1469,7 @@ impl RtAudioWorker {
             samples.patch_host = Some(&self.patch_host);
         }
         samples.ot2_frame = shader_return.address;
+        samples.shader_return = shader_return.patch_word();
         let (pair, capture) = self.synth.render_session_with_lan_word_and_morph(
             &render_cv, &samples, tap, &mut self.echo_storage, self.lan_word, morph_arg,
         );

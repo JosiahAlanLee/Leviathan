@@ -72,6 +72,7 @@ pub enum PatchSource {
     TransportRun,
     TransportFill,
     TrackerByteBus,
+    ShaderReturn,
     AutomationZ,
     AutomationRoll,
     AutomationFeedback,
@@ -1207,7 +1208,7 @@ impl PatchGraph {
             LaneGate(l) if (l as usize) < NUM_LANES => Some(Gate),
             KitAudio => Some(Audio),
             TransportClock | TransportReset | TransportRun | TransportFill => Some(Gate),
-            TrackerByteBus => Some(ByteBus),
+            TrackerByteBus | ShaderReturn => Some(ByteBus),
             AutomationZ | AutomationRoll | AutomationFeedback => Some(Cv),
             NodeOut { node_id, port } => self.node_index(node_id).and_then(|i| {
                 self.nodes[i]

@@ -128,6 +128,20 @@ impl PatchHost for PatchHostBox {
             cv, bpm, rate, lanes, kit, bank, extended, rows, loop_storage, delay_storage, morph, memory, None,
         )
     }
+    /// Stores this frame's shader return for `PatchSource::ShaderReturn`, then
+    /// runs the frame on the usual path (the canvas handling is unchanged).
+    fn process_frame_with_return(
+        &self, cv: &CvFrame, bpm: f64, rate: f32,
+        lanes: &mut [[f32; 2]; NUM_LANES], kit: [f32; 2], bank: &SampleBank,
+        extended: Option<&dyn ExtendedMemory>,
+        morph: leviathan_core::morph_compiled::MorphInput<'_>,
+        memory: Option<&dyn leviathan_dsp::droid_memory_bank::Host>,
+        canvas: Option<&dyn leviathan_dsp::spectral_canvas::SpectralCanvasHost>,
+        shader_return: Option<leviathan_dsp::bytebus_lab::BusSignal>,
+    ) -> [f32; 2] {
+        self.storage.borrow_mut().state.set_shader_return(shader_return);
+        self.process_frame_with_canvas(cv, bpm, rate, lanes, kit, bank, extended, morph, memory, canvas)
+    }
 }
 
 #[cfg(test)]
