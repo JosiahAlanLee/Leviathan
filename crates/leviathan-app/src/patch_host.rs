@@ -125,7 +125,7 @@ impl PatchHost for PatchHostBox {
             delay_storage,
         } = &mut *storage;
         state.step_frame_with_storage_and_memory(
-            cv, bpm, rate, lanes, kit, bank, extended, rows, loop_storage, delay_storage, morph, memory,
+            cv, bpm, rate, lanes, kit, bank, extended, rows, loop_storage, delay_storage, morph, memory, None,
         )
     }
 }

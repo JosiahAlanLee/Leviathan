@@ -6,6 +6,7 @@ mod bbus;
 pub mod audio_analysis;
 pub mod eq;
 pub mod loop_buffer;
+pub mod spectral_canvas;
 mod bender;
 mod byte_route;
 mod captured;
@@ -102,6 +103,10 @@ pub use sweep::LaneSweep;
 pub use bbus::{ByteBusReceiver, ByteBusSource};
 pub use audio_analysis::{AudioAnalysis, AudioAnalyzer};
 pub use loop_buffer::{pickup_loop_capacity, LoopBuffer, PICKUP_MAX_SECONDS};
+pub use spectral_canvas::{
+    canvas_mag_full, from_canvas_scale, to_canvas_scale, PaintMode, SpectralCanvas,
+    SpectralCanvasHost, SpectralCanvasImage,
+};
 pub use bender::{BenderParams, SpoonBenderBus, BENDER_MAX_SHIFT_HZ};
 pub use lane_fx::{InsertKind, LaneInsert};
 pub use captured::{CaptureSample, CaptureSamples, CaptureTap, ClipLanesFrame};
@@ -2691,7 +2696,7 @@ impl SynthRack {
         // A return cannot retroactively change an earlier legacy source tap.
         let mut patch_aux = [0.0; 2];
         if let Some(host) = samples.patch_host {
-            let aux = host.process_frame_with_memory(cv,cv.bpm,self.sample_rate,&mut lane_pre_fader,kit_sum,&self.sample_bank,samples.extended_sampler,active_morph,samples.droid_memory);
+            let aux = host.process_frame_with_canvas(cv,cv.bpm,self.sample_rate,&mut lane_pre_fader,kit_sum,&self.sample_bank,samples.extended_sampler,active_morph,samples.droid_memory,samples.canvas);
             patch_aux = aux;
             dry_mix[0]+=aux[0];dry_mix[1]+=aux[1];
         }

@@ -37,6 +37,8 @@ pub struct CaptureSamples<'a> {
     pub droid_memory: Option<&'a dyn crate::droid_memory_bank::Host>,
     /// Optional preallocated CZ Tone Mix/chorus state; no rack-size increase.
     pub cz5000: Option<&'a dyn crate::cz_lane::Host>,
+    /// Host-owned painted canvas images for the Séance `Canvas` expander.
+    pub canvas: Option<&'a dyn crate::spectral_canvas::SpectralCanvasHost>,
     pub previous: [Option<CaptureSample<'a>>; NUM_LANES],
     /// Clocked frame address for one OT2 lane, from the host or a saved take.
     pub ot2_frame: Option<(usize, u8)>,

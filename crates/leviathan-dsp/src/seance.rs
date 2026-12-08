@@ -14,6 +14,8 @@
 
 use core::f32::consts::{PI, TAU};
 
+use crate::spectral_canvas::SpectralCanvasImage;
+
 #[path = "seance_math.rs"]
 mod math;
 #[path = "seance_scheduler.rs"]
@@ -359,6 +361,14 @@ pub enum ExpanderSpec {
         /// `None` when `MASK IN` is unpatched (`0xFF` all open); `Some(mask)` when patched.
         mask_in: Option<u8>,
     },
+    /// Scale (multiply) or replace the live spectral frame with a beat-tied
+    /// painted image. `beat` is transport time and is filled in at runtime;
+    /// the image itself arrives as a borrowed `SpectralCanvasImage`.
+    Canvas {
+        active: bool,
+        replace: bool,
+        beat: f32,
+    },
 }
 
 impl Default for ExpanderSpec {
@@ -630,6 +640,7 @@ impl SeanceRow {
         sample_rate: f32,
         core: SeanceCoreParams,
         chain: &[ExpanderSpec],
+        canvas: Option<SpectralCanvasImage<'_>>,
     ) -> SeanceStepOutput {
         let sr = if sample_rate.is_finite() && sample_rate >= 1000.0_f32 {
             sample_rate
@@ -702,7 +713,7 @@ impl SeanceRow {
             self.begin_spectral_hop(sr, core, chain);
             self.frame_index = self.frame_index.wrapping_add(1);
         }
-        self.process_spectral_slice(chain);
+        self.process_spectral_slice(chain, canvas);
 
         // Pop the already completed, latency-aligned overlap-add output.
         let sum = self.ola_sum[self.ola_cursor];
@@ -791,7 +802,7 @@ mod tests {
             ];
             for t in 0..2048 {
                 let sample = (t as f32 * 0.08).sin() * 0.5;
-                row.step(sample, 0.0, false, 48_000.0, core, &chain);
+                row.step(sample, 0.0, false, 48_000.0, core, &chain, None);
             }
             let owner = row
                 .freeze_owners
@@ -802,7 +813,7 @@ mod tests {
             assert!(captured.iter().any(|&x| x > 0.1));
             chain[0] = ExpanderSpec::Bypassed;
             for _ in 0..256 {
-                row.step(0.0, 0.0, false, 48_000.0, core, &chain);
+                row.step(0.0, 0.0, false, 48_000.0, core, &chain, None);
             }
             let after = row
                 .freeze_owners
@@ -869,7 +880,7 @@ mod tests {
                     let (s1, c2) = sin_cos_turns((t as f32) * 440.0 / 48_000.0);
                     let x = 0.45 * s1 + 0.2 * c2;
                     input.push(x);
-                    let out = row.step(x, 0.0, false, 48_000.0, core, &[]);
+                    let out = row.step(x, 0.0, false, 48_000.0, core, &[], None);
                     // After `latency + size.samples()` warmup, window sum is steady-state full overlap.
                     if t >= latency + size.samples() {
                         let expected = input[t - latency];
@@ -927,7 +938,7 @@ mod tests {
                         mask_in: Some(0b0000_0010), // keep only Band 1 open!
                     },
                 ];
-                let out = row.step(a, b, t == 0, 48_000.0, core, &chain);
+                let out = row.step(a, b, t == 0, 48_000.0, core, &chain, None);
                 assert!(out.sample.is_finite());
                 assert!(out.bridge_present);
                 if out.bridge_clk {

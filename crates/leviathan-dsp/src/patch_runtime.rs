@@ -77,6 +77,20 @@ pub trait PatchHost {
         self.process_frame_with_morph(cv, bpm, sample_rate, lane_audio, kit_audio, sample_bank, extended_sampler, morph)
     }
 
+    /// Hosts that also own painted spectral-canvas images override this to
+    /// pass them into the Séance `Canvas` expander. Other hosts inherit the
+    /// memory-only path and simply run without a canvas.
+    fn process_frame_with_canvas(
+        &self, cv: &CvFrame, bpm: f64, sample_rate: f32,
+        lane_audio: &mut [[f32; 2]; NUM_LANES], kit_audio: [f32; 2],
+        sample_bank: &SampleBank, extended_sampler: Option<&dyn ExtendedMemory>,
+        morph: leviathan_core::morph_compiled::MorphInput<'_>,
+        memory: Option<&dyn crate::droid_memory_bank::Host>,
+        _canvas: Option<&dyn crate::spectral_canvas::SpectralCanvasHost>,
+    ) -> [f32; 2] {
+        self.process_frame_with_memory(cv, bpm, sample_rate, lane_audio, kit_audio, sample_bank, extended_sampler, morph, memory)
+    }
+
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -1195,7 +1209,7 @@ impl PatchState {
         memory: Option<&dyn crate::droid_memory_bank::Host>,
     ) -> [f32; 2] {
         self.step_frame_with_storage_and_memory(cv, bpm, sample_rate, lane_audio, kit_audio,
-            sample_bank, extended_sampler, rows, loop_storage, &mut [], morph, memory)
+            sample_bank, extended_sampler, rows, loop_storage, &mut [], morph, memory, None)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1214,7 +1228,7 @@ impl PatchState {
         morph: leviathan_core::morph_compiled::MorphInput<'_>,
     ) -> [f32; 2] {
         self.step_frame_with_storage_and_memory(cv, bpm, sample_rate, lane_audio, kit_audio,
-            sample_bank, extended_sampler, rows, loop_storage, delay_storage, morph, None)
+            sample_bank, extended_sampler, rows, loop_storage, delay_storage, morph, None, None)
     }
 
     /// One frame with every caller-owned store: looper slots, Delay lines and
@@ -1234,6 +1248,7 @@ impl PatchState {
         delay_storage: &mut [[f32; 2]],
         morph: leviathan_core::morph_compiled::MorphInput<'_>,
         memory: Option<&dyn crate::droid_memory_bank::Host>,
+        canvas: Option<&dyn crate::spectral_canvas::SpectralCanvasHost>,
     ) -> [f32; 2] {
         let sr = if sample_rate.is_finite() && sample_rate >= 8000.0_f32 {
             sample_rate
@@ -1509,6 +1524,7 @@ impl PatchState {
                     rt.seance_freeze_seen |= overlay.freeze.is_some();
 
                     if let Some(i) = self.seance_owner.iter().position(|&id| id == Some(def.id)) {
+                        let canvas_image = canvas.and_then(|host| host.image(i));
                         let mut word = 0u8;
                         let mut clk = false;
                         let mut present = false;
@@ -1530,6 +1546,7 @@ impl PatchState {
                                     sidechain_connected: has_b,
                                 },
                                 &chain[..slots.len()],
+                                canvas_image,
                             );
                             out.audio[0][ch] = step.sample;
                             if step.bridge_present {
