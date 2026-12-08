@@ -14,10 +14,11 @@ pub struct LumaProbe {
 }
 
 impl LumaProbe {
-    /// Mean wedge luminance, `0..=1`.
+    /// Mean wedge luminance, `0..=1`, over the sanitized wedges: a
+    /// non-finite wedge counts as zero, as in [`Self::sanitized`].
     pub fn mean(&self) -> f32 {
-        let sum: f32 = self.wedges.iter().sum();
-        (sum / self.wedges.len() as f32).clamp(0.0, 1.0)
+        let sum: f32 = self.sanitized().wedges.iter().sum();
+        sum / self.wedges.len() as f32
     }
 
     /// Clamp every wedge to `0..=1` and drop non-finite values to zero.
@@ -371,9 +372,12 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "possible bug: LumaProbe::mean documents 0..=1 but returns NaN for NaN wedges"]
     fn mean_is_always_in_unit_range() {
-        assert!(probe([f32::NAN; 8]).mean().is_finite());
+        assert_eq!(probe([f32::NAN; 8]).mean(), 0.0);
+        assert_eq!(probe([f32::INFINITY; 8]).mean(), 0.0);
+        // A non-finite wedge counts as zero; the others still average.
+        assert_eq!(probe([f32::NAN, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0]).mean(), 7.0 / 8.0);
+        assert_eq!(probe([f32::NEG_INFINITY, 2.0, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5]).mean(), 4.0 / 8.0);
     }
 
     #[test]
