@@ -387,6 +387,98 @@ impl Replay<'_> {
     }
 }
 
+pub const LUMA_GRID_W: usize = 32;
+pub const LUMA_GRID_H: usize = 18;
+pub type LumaGrid = [f32; LUMA_GRID_W * LUMA_GRID_H];
+
+/// Exact box means of luma over a 32x18 grid of cells covering the frame.
+/// Luma formula: (54*r + 183*g + 19*b) as f32 / (256.0 * 255.0)
+pub fn luma_grid_from_rgba(rgba: &[u8], width: usize, height: usize) -> LumaGrid {
+    let mut grid = [0.0f32; LUMA_GRID_W * LUMA_GRID_H];
+
+    for i in 0..LUMA_GRID_H {
+        for j in 0..LUMA_GRID_W {
+            let x_start = (j * width) / LUMA_GRID_W;
+            let x_end = ((j + 1) * width) / LUMA_GRID_W;
+            let y_start = (i * height) / LUMA_GRID_H;
+            let y_end = ((i + 1) * height) / LUMA_GRID_H;
+
+            let mut sum_luma = 0u64;
+            let mut count = 0usize;
+            for y in y_start..y_end {
+                for x in x_start..x_end {
+                    let offset = (y * width + x) * 4;
+                    if offset + 3 < rgba.len() {
+                        let r = rgba[offset] as u64;
+                        let g = rgba[offset + 1] as u64;
+                        let b = rgba[offset + 2] as u64;
+                        sum_luma += 54 * r + 183 * g + 19 * b;
+                        count += 1;
+                    }
+                }
+            }
+            let idx = i * LUMA_GRID_W + j;
+            grid[idx] = if count > 0 {
+                sum_luma as f32 / (count as f32 * 256.0 * 255.0)
+            } else {
+                0.0
+            };
+        }
+    }
+    grid
+}
+
+/// Mean luma of the eight wedges around `centre` (normalised x, y; y down).
+pub fn wedge_means(grid: &LumaGrid, centre: [f32; 2], rotation: u16, width: u32, height: u32) -> [f32; 8] {
+    let mut wedges = [0.0f32; 8];
+    let mut counts = [0usize; 8];
+    let width_f = width as f32;
+    let height_f = height as f32;
+    let dead_zone = 0.04 * height_f;
+
+    for i in 0..LUMA_GRID_H {
+        for j in 0..LUMA_GRID_W {
+            let px = (j as f32 + 0.5) * width_f / LUMA_GRID_W as f32;
+            let py = (i as f32 + 0.5) * height_f / LUMA_GRID_H as f32;
+
+            let dx = px - centre[0] * width_f;
+            let dy = py - centre[1] * height_f;
+
+            let dist = dx.hypot(dy);
+            if dist < dead_zone {
+                continue;
+            }
+
+            let theta_deg = dy.atan2(dx).to_degrees();
+            let mut theta_wrapped = theta_deg % 360.0;
+            if theta_wrapped < 0.0 {
+                theta_wrapped += 360.0;
+            }
+
+            let rotation_f = rotation as f32;
+            let k = ((theta_wrapped - rotation_f + 22.5) / 45.0).floor() % 8.0;
+            let k_idx: usize = if k < 0.0 {
+                ((k % 8.0) + 8.0) as usize % 8
+            } else {
+                (k % 8.0) as usize % 8
+            };
+
+            if k_idx < 8 {
+                let luma = grid[i * LUMA_GRID_W + j];
+                wedges[k_idx] += luma;
+                counts[k_idx] += 1;
+            }
+        }
+    }
+
+    for i in 0..8 {
+        if counts[i] > 0 {
+            wedges[i] /= counts[i] as f32;
+        }
+    }
+    wedges
+}
+
 #[derive(Clone, Copy)]
 pub struct Probe {
     pub request: Request,
@@ -403,20 +495,14 @@ impl Probe {
         })
     }
 
-    pub fn positions(self, width: u32, height: u32) -> [(u32, u32); 8] {
-        Self::points(self.rotation)
-            .map(|[x, y]| ((x * width as f32) as u32, (y * height as f32) as u32))
-    }
-
-    pub fn reply(self, pixels: &[[u8; 4]]) -> Reply {
-        debug_assert_eq!(pixels.len(), 8);
-        let threshold = u32::from(self.threshold) * 256;
-        let word = pixels
+    pub fn reply_from_grid(self, grid: &LumaGrid, width: u32, height: u32) -> Reply {
+        let wedges = wedge_means(grid, [0.5, 0.5], self.rotation, width, height);
+        let threshold = f32::from(self.threshold) / 255.0;
+        let word = wedges
             .iter()
             .enumerate()
-            .fold(0, |word, (bit, &[r, g, b, _])| {
-                let luma = 54 * u32::from(r) + 183 * u32::from(g) + 19 * u32::from(b);
-                word | (u8::from(luma >= threshold) << bit)
+            .fold(0u8, |word, (bit, &wedge_mean)| {
+                word | (u8::from(wedge_mean >= threshold) << bit)
             });
         Reply {
             request: self.request,
@@ -567,5 +653,254 @@ mod tests {
         assert!(!clock.step(&edge(2, 0), 4, lookup));
         assert_eq!(clock.output_frame(false).cv_samples(), startup);
         assert_eq!(clock.output_frame(false).cv_samples(), [0.0; CV_CHANNELS]);
+    }
+
+    // --- Luma grid and wedge means tests ---
+
+    #[test]
+    fn luma_grid_320x180_left_half_white_right_half_black() {
+        let width = 320;
+        let height = 180;
+        let mut rgba = vec![0u8; width * height * 4];
+        for y in 0..height {
+            for x in 0..width / 2 {
+                let offset = (y * width + x) * 4;
+                rgba[offset] = 255;
+                rgba[offset + 1] = 255;
+                rgba[offset + 2] = 255;
+                rgba[offset + 3] = 255;
+            }
+        }
+        let grid = luma_grid_from_rgba(&rgba, width, height);
+        for i in 0..LUMA_GRID_H {
+            for j in 0..LUMA_GRID_W {
+                let luma = grid[i * LUMA_GRID_W + j];
+                if j < 16 {
+                    assert!((luma - 1.0).abs() < 1e-6, "cell ({},{}) should be white: {}", i, j, luma);
+                } else {
+                    assert!((luma - 0.0).abs() < 1e-6, "cell ({},{}) should be black: {}", i, j, luma);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn luma_grid_uniform_grey_05() {
+        let width = 320;
+        let height = 180;
+        let grey_val = 128u8;
+        let mut rgba = vec![0u8; width * height * 4];
+        for y in 0..height {
+            for x in 0..width {
+                let offset = (y * width + x) * 4;
+                rgba[offset] = grey_val;
+                rgba[offset + 1] = grey_val;
+                rgba[offset + 2] = grey_val;
+                rgba[offset + 3] = 255;
+            }
+        }
+        let grid = luma_grid_from_rgba(&rgba, width, height);
+        let expected = 128.0f32 / 255.0;
+        for i in 0..LUMA_GRID_H {
+            for j in 0..LUMA_GRID_W {
+                let luma = grid[i * LUMA_GRID_W + j];
+                assert!((luma - expected).abs() < 1e-6, "cell ({},{}) should be {}: {}", i, j, expected, luma);
+            }
+        }
+    }
+
+    #[test]
+    fn wedge_means_uniform_grey_all_wedges_equal() {
+        let grid = [0.5f32; LUMA_GRID_W * LUMA_GRID_H];
+        let wedges = wedge_means(&grid, [0.5, 0.5], 0, 1920, 1080);
+        for (i, &w) in wedges.iter().enumerate() {
+            assert!((w - 0.5).abs() < 1e-6, "wedge {} should be 0.5: {}", i, w);
+        }
+    }
+
+    #[test]
+    fn wedge_means_uniform_grey_threshold_test() {
+        let grid = [0.5f32; LUMA_GRID_W * LUMA_GRID_H];
+        let probe = Probe {
+            request: Request { epoch: 1, pulse: 0, word: 0 },
+            rotation: 0,
+            threshold: 112,
+        };
+        let reply = probe.reply_from_grid(&grid, 1920, 1080);
+        assert_eq!(reply.word, 0xFF);
+
+        let probe2 = Probe {
+            request: Request { epoch: 1, pulse: 0, word: 0 },
+            rotation: 0,
+            threshold: 140,
+        };
+        let reply2 = probe2.reply_from_grid(&grid, 1920, 1080);
+        assert_eq!(reply2.word, 0x00);
+    }
+
+    #[test]
+    fn wedge_means_one_lit_sector_rotation_0() {
+        let mut grid = [0.0f32; LUMA_GRID_W * LUMA_GRID_H];
+        let width = 1920u32;
+        let height = 1080u32;
+        let centre_x = width as f32 / 2.0;
+        let centre_y = height as f32 / 2.0;
+        let half_angle_tan = 10f32.to_radians().tan();
+        let dead_zone = 0.04 * height as f32;
+
+        for i in 0..LUMA_GRID_H {
+            for j in 0..LUMA_GRID_W {
+                let px = (j as f32 + 0.5) * width as f32 / LUMA_GRID_W as f32;
+                let py = (i as f32 + 0.5) * height as f32 / LUMA_GRID_H as f32;
+                let dx = px - centre_x;
+                let dy = py - centre_y;
+                let dist = dx.hypot(dy);
+
+                if dist < dead_zone {
+                    continue;
+                }
+
+                if dx > 0.0 && dy.abs() <= dx * half_angle_tan {
+                    grid[i * LUMA_GRID_W + j] = 1.0;
+                }
+            }
+        }
+
+        // With equal-sized cells, the +/-10° band lights multiple cells
+        // The key is that only wedge 0 is lit
+        let wedges = wedge_means(&grid, [0.5, 0.5], 0, width, height);
+        assert!(wedges[0] > 0.0, "wedge 0 should be lit: {}", wedges[0]);
+        for i in 1..8 {
+            assert!(wedges[i] == 0.0, "wedge {} should be dark: {}", i, wedges[i]);
+        }
+
+        let probe = Probe {
+            request: Request { epoch: 1, pulse: 0, word: 0 },
+            rotation: 0,
+            threshold: 1,
+        };
+        let reply = probe.reply_from_grid(&grid, width, height);
+        assert_eq!(reply.word, 0b0000_0001, "expected word 1 at rotation 0, got {}", reply.word);
+    }
+
+    #[test]
+    fn wedge_means_one_lit_sector_rotation_45() {
+        // Same as rotation 0 test, but with rotation=45.
+        // The band is still at 0° in absolute coordinates, but the wedges are rotated.
+        // At rotation 45, wedge 7 covers the 0° band.
+        let mut grid = [0.0f32; LUMA_GRID_W * LUMA_GRID_H];
+        let width = 1920u32;
+        let height = 1080u32;
+        let centre_x = width as f32 / 2.0;
+        let centre_y = height as f32 / 2.0;
+        let half_angle_tan = 10f32.to_radians().tan();
+        let dead_zone = 0.04 * height as f32;
+
+        for i in 0..LUMA_GRID_H {
+            for j in 0..LUMA_GRID_W {
+                let px = (j as f32 + 0.5) * width as f32 / LUMA_GRID_W as f32;
+                let py = (i as f32 + 0.5) * height as f32 / LUMA_GRID_H as f32;
+                let dx = px - centre_x;
+                let dy = py - centre_y;
+                let dist = dx.hypot(dy);
+
+                if dist < dead_zone {
+                    continue;
+                }
+
+                // Band at 0° in absolute coordinates
+                if dx > 0.0 && dy.abs() <= dx * half_angle_tan {
+                    grid[i * LUMA_GRID_W + j] = 1.0;
+                }
+            }
+        }
+
+        let wedges = wedge_means(&grid, [0.5, 0.5], 45, width, height);
+        assert!(wedges[7] > 0.0, "wedge 7 should be lit at rotation 45: {}", wedges[7]);
+        for i in 0..7 {
+            assert!(wedges[i] == 0.0, "wedge {} should be dark at rotation 45: {}", i, wedges[i]);
+        }
+
+        let probe = Probe {
+            request: Request { epoch: 1, pulse: 0, word: 0 },
+            rotation: 45,
+            threshold: 1,
+        };
+        let reply = probe.reply_from_grid(&grid, width, height);
+        assert_eq!(reply.word, 0b1000_0000, "expected word 128 at rotation 45, got {}", reply.word);
+    }
+
+    #[test]
+    fn wedge_means_uniform_image_1000x563_gives_576_cells() {
+        let width = 1000;
+        let height = 563;
+        let grey_val = 128u8;
+        let mut rgba = vec![0u8; width * height * 4];
+        for y in 0..height {
+            for x in 0..width {
+                let offset = (y * width + x) * 4;
+                rgba[offset] = grey_val;
+                rgba[offset + 1] = grey_val;
+                rgba[offset + 2] = grey_val;
+                rgba[offset + 3] = 255;
+            }
+        }
+        let grid = luma_grid_from_rgba(&rgba, width, height);
+
+        let expected = 128.0f32 / 255.0;
+        for i in 0..LUMA_GRID_H {
+            for j in 0..LUMA_GRID_W {
+                let luma = grid[i * LUMA_GRID_W + j];
+                assert!((luma - expected).abs() < 1e-6, "cell ({},{}) should be {}: {}", i, j, expected, luma);
+                assert!(luma > 0.0, "cell ({},{}) should not be empty: {}", i, j, luma);
+            }
+        }
+    }
+
+    #[test]
+    fn wedge_means_dead_zone_exclusion() {
+        let mut grid = [0.0f32; LUMA_GRID_W * LUMA_GRID_H];
+        let width = 1920u32;
+        let height = 1080u32;
+        let centre_x = width as f32 / 2.0;
+        let centre_y = height as f32 / 2.0;
+        let dead_zone = 0.04 * height as f32;
+
+        let mut lit = 0;
+        for i in 0..LUMA_GRID_H {
+            for j in 0..LUMA_GRID_W {
+                let px = (j as f32 + 0.5) * width as f32 / LUMA_GRID_W as f32;
+                let py = (i as f32 + 0.5) * height as f32 / LUMA_GRID_H as f32;
+                let dx = px - centre_x;
+                let dy = py - centre_y;
+                let dist = dx.hypot(dy);
+                if dist < dead_zone {
+                    grid[i * LUMA_GRID_W + j] = 1.0;
+                    lit += 1;
+                }
+            }
+        }
+
+        assert_eq!(lit, 4, "Expected exactly 4 cells inside dead zone at 1920x1080");
+        let wedges = wedge_means(&grid, [0.5, 0.5], 0, width, height);
+        for (i, &w) in wedges.iter().enumerate() {
+            assert!(w == 0.0, "wedge {} should be 0 due to dead zone exclusion: {}", i, w);
+        }
+
+        let probe = Probe {
+            request: Request { epoch: 1, pulse: 0, word: 0 },
+            rotation: 0,
+            threshold: 1,
+        };
+        let reply = probe.reply_from_grid(&grid, width, height);
+        assert_eq!(reply.word, 0, "word should be 0 with all wedges at 0");
+    }
+
+    #[test]
+    fn wedge_means_empty_wedge_near_corner() {
+        let grid = [1.0f32; LUMA_GRID_W * LUMA_GRID_H];
+        let wedges = wedge_means(&grid, [0.02, 0.02], 0, 1920, 1080);
+        let has_zero = wedges.iter().any(|&w| w == 0.0);
+        assert!(has_zero, "at least one wedge should read 0.0 with centre near corner");
     }
 }
