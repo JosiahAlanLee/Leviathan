@@ -164,11 +164,11 @@ The morph and control-lane UIs list them next to the optical parameters (`morph_
 ## Slices
 Each slice is one PR, and builds on the one before.
 
-1. **Wedge probe.**
-   - The 32 × 18 luma grid pass and single readback (GPU); the grid from the software surface; `wedge_means`.
-   - `LumaReply`, and `Request.centre`.
-   - For this slice only, the **clock still thresholds without hysteresis**, so this slice changes only the probe.
+1. **Wedge probe.** This slice changes only what is measured; the reply format and the thresholding stay where they are.
+   - **1a, software backend:** `luma_grid_from_rgba`, `wedge_means` and `Probe::reply_from_grid` in `shader_bus.rs`. The visual side still thresholds, now on wedge means, and still returns today's `Reply { word }`.
+   - **1b, GPU backend:** the 32 × 18 luma grid pass and its single readback, feeding the same `reply_from_grid`.
 2. **Comparator stage.**
+   - `LumaReply` and `Request.centre`; thresholding moves from the visual side to the audio clock;
    - `LumaKeyer` in `Clock`; `Patch.hysteresis` and `Patch.centre`;
    - the reset rules;
    - the three control-lane parameters and `ReturnControls`;
