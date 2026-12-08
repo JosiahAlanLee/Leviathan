@@ -6,6 +6,7 @@ mod bbus;
 pub mod audio_analysis;
 pub mod eq;
 pub mod loop_buffer;
+pub mod luma_keyer;
 pub mod spectral_canvas;
 mod bender;
 mod byte_route;
@@ -103,6 +104,7 @@ pub use sweep::LaneSweep;
 pub use bbus::{ByteBusReceiver, ByteBusSource};
 pub use audio_analysis::{AudioAnalysis, AudioAnalyzer};
 pub use loop_buffer::{pickup_loop_capacity, LoopBuffer, PICKUP_MAX_SECONDS};
+pub use luma_keyer::{LumaKeyer, LumaProbe, WedgeComparator};
 pub use spectral_canvas::{
     canvas_mag_full, from_canvas_scale, to_canvas_scale, PaintMode, SpectralCanvas,
     SpectralCanvasHost, SpectralCanvasImage,
