@@ -63,7 +63,7 @@ fn block_on_wgpu_error(
 }
 
 /// Grid readback: reads a 32x18 luma grid from the GPU.
-/// The grid texture is 32x18 Rgba8Unorm, copied into a buffer with
+/// The grid texture is 32x18 R32Float, copied into a buffer with
 /// bytes_per_row = COPY_BYTES_PER_ROW_ALIGNMENT (256) and rows_per_image = 18,
 /// giving a 256 x 18 = 4608 byte buffer.
 struct ProbeReadback {
@@ -190,11 +190,9 @@ impl ProbeReadback {
 
         for i in 0..LUMA_GRID_H {
             for j in 0..LUMA_GRID_W {
-                let row_start = i * bytes_per_row;
-                let pixel_start = row_start + j * 4; // Each texel is 4 bytes (RGBA8)
-                let r = mapped[pixel_start] as f32 / 255.0;
-                // R channel contains the luma mean
-                grid[i * LUMA_GRID_W + j] = r;
+                let start = i * bytes_per_row + j * 4;
+                grid[i * LUMA_GRID_W + j] =
+                    f32::from_le_bytes(mapped[start..start + 4].try_into().unwrap());
             }
         }
 
@@ -212,18 +210,15 @@ impl ProbeReadback {
 }
 
 /// Luma grid render pass: reduces the source texture to a 32x18 grid of mean luma values.
-/// Each grid cell is computed by averaging 16 bilinear taps (4x4 grid) across the source cell.
 struct LumaGridPass {
-    /// 32x18 Rgba8Unorm target texture for the grid
+    /// 32x18 R32Float target texture for the grid
     target: wgpu::Texture,
     /// View of the target texture
     target_view: wgpu::TextureView,
     /// Pipeline for rendering the grid
     pipeline: wgpu::RenderPipeline,
-    /// Bind group layout for source texture + sampler
+    /// Bind group layout for the source texture
     bind_group_layout: wgpu::BindGroupLayout,
-    /// Clamp-to-edge linear sampler for the source texture
-    sampler: wgpu::Sampler,
 }
 
 /// Module-level WGSL shader for the luma grid pass.
@@ -240,29 +235,27 @@ const LUMA_GRID_WGSL: &str = r#"
 
     @group(0) @binding(0)
     var source_tex: texture_2d<f32>;
-    @group(0) @binding(1)
-    var source_sampler: sampler;
 
     @fragment
-    fn fs_main(@builtin(position) in_position: vec4<f32>) -> @location(0) vec4<f32> {
-        let cell = floor(in_position.xy);
-        let cx = f32(cell.x);
-        let cy = f32(cell.y);
+    fn fs_main(@builtin(position) in_position: vec4<f32>) -> @location(0) f32 {
+        // These integer box bounds match shader_bus::luma_grid_from_rgba.
+        let cell = vec2<u32>(in_position.xy);
+        let grid_size = vec2<u32>(32u, 18u);
+        let size = textureDimensions(source_tex);
+        let start = cell * size / grid_size;
+        let end = (cell + vec2<u32>(1u)) * size / grid_size;
 
-        var sum_luma = 0.0;
-        for (var a: u32 = 0; a < 4; a = a + 1) {
-            for (var b: u32 = 0; b < 4; b = b + 1) {
-                let uv = vec2<f32>(
-                    (cx + (f32(a) + 0.5) / 4.0) / 32.0,
-                    (cy + (f32(b) + 0.5) / 4.0) / 18.0
-                );
-                let color = textureSample(source_tex, source_sampler, uv);
-                let luma = dot(color.rgb, vec3<f32>(54.0, 183.0, 19.0) / 256.0);
-                sum_luma = sum_luma + luma;
+        // Recover the RGBA8 channel values before summing to avoid rounding each pixel's luma.
+        var sum_rgb = vec3<u32>(0u);
+        for (var y = start.y; y < end.y; y += 1u) {
+            for (var x = start.x; x < end.x; x += 1u) {
+                let rgb = textureLoad(source_tex, vec2<u32>(x, y), 0).rgb;
+                sum_rgb += vec3<u32>(round(rgb * 255.0));
             }
         }
-        let mean = sum_luma / 16.0;
-        return vec4<f32>(mean, mean, mean, 1.0);
+        let count = (end.x - start.x) * (end.y - start.y);
+        let sum_luma = dot(vec3<f32>(sum_rgb), vec3<f32>(54.0, 183.0, 19.0));
+        return sum_luma / (f32(max(count, 1u)) * 256.0 * 255.0);
     }
 "#;
 
@@ -282,45 +275,25 @@ impl LumaGridPass {
             mip_level_count: 1,
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
-            format: wgpu::TextureFormat::Rgba8Unorm,
+            format: wgpu::TextureFormat::R32Float,
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
             view_formats: &[],
         });
         let target_view = target.create_view(&wgpu::TextureViewDescriptor::default());
 
-        // Sampler: linear filtering, clamp to edge
-        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
-            label: Some("luma grid sampler"),
-            address_mode_u: wgpu::AddressMode::ClampToEdge,
-            address_mode_v: wgpu::AddressMode::ClampToEdge,
-            address_mode_w: wgpu::AddressMode::ClampToEdge,
-            mag_filter: wgpu::FilterMode::Linear,
-            min_filter: wgpu::FilterMode::Linear,
-            ..Default::default()
-        });
-
-        // Bind group layout: texture + sampler
         let bind_group_layout =
             device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
                 label: Some("luma grid bgl"),
-                entries: &[
-                    wgpu::BindGroupLayoutEntry {
-                        binding: 0,
-                        visibility: wgpu::ShaderStages::FRAGMENT,
-                        ty: wgpu::BindingType::Texture {
-                            sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                            view_dimension: wgpu::TextureViewDimension::D2,
-                            multisampled: false,
-                        },
-                        count: None,
+                entries: &[wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
                     },
-                    wgpu::BindGroupLayoutEntry {
-                        binding: 1,
-                        visibility: wgpu::ShaderStages::FRAGMENT,
-                        ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
-                        count: None,
-                    },
-                ],
+                    count: None,
+                }],
             });
 
         // Pipeline layout
@@ -352,8 +325,8 @@ impl LumaGridPass {
                 module: &shader,
                 entry_point: Some("fs_main"),
                 targets: &[Some(wgpu::ColorTargetState {
-                    format: wgpu::TextureFormat::Rgba8Unorm,
-                    blend: Some(wgpu::BlendState::REPLACE),
+                    format: wgpu::TextureFormat::R32Float,
+                    blend: None,
                     write_mask: wgpu::ColorWrites::ALL,
                 })],
                 compilation_options: wgpu::PipelineCompilationOptions::default(),
@@ -372,7 +345,6 @@ impl LumaGridPass {
             target_view,
             pipeline,
             bind_group_layout,
-            sampler,
         })
     }
 
@@ -385,16 +357,10 @@ impl LumaGridPass {
         device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("luma grid bg"),
             layout: &self.bind_group_layout,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: wgpu::BindingResource::TextureView(source_view),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: wgpu::BindingResource::Sampler(&self.sampler),
-                },
-            ],
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: wgpu::BindingResource::TextureView(source_view),
+            }],
         })
     }
 
@@ -2271,11 +2237,7 @@ mod tests {
         );
     }
 
-    #[test]
-    #[ignore = "requires a wgpu adapter"]
-    fn wgpu_shader_probe_reads_rendered_texels_in_bit_order() {
-        use crate::shader_bus::{Probe, Request};
-
+    fn headless_render_state() -> egui_wgpu::RenderState {
         fn wait<F: Future>(future: F) -> F::Output {
             let mut future = std::pin::pin!(future);
             let waker = Waker::from(Arc::new(NoopWake));
@@ -2296,14 +2258,22 @@ mod tests {
             wait(adapter.request_device(&wgpu::DeviceDescriptor::default(), None)).unwrap();
         let format = wgpu::TextureFormat::Rgba8Unorm;
         let renderer = egui_wgpu::Renderer::new(&device, format, None, 1, false);
-        let rs = egui_wgpu::RenderState {
+        egui_wgpu::RenderState {
             adapter,
             available_adapters: Vec::new(),
             device,
             queue,
             target_format: format,
             renderer: Arc::new(egui::mutex::RwLock::new(renderer)),
-        };
+        }
+    }
+
+    #[test]
+    #[ignore = "requires a wgpu adapter"]
+    fn wgpu_shader_probe_reads_rendered_texels_in_bit_order() {
+        use crate::shader_bus::{Probe, Request};
+
+        let rs = headless_render_state();
         let mut gpu = GpuPingPong::new(&rs, 64, 36);
         let ids = gpu.texture_ids;
         assert_ne!(ids[0], ids[1]);
@@ -2440,37 +2410,8 @@ mod tests {
     fn gpu_luma_grid_matches_cpu_grid() {
         use crate::shader_bus::{luma_grid_from_rgba, Probe, Request, LUMA_GRID_W, LUMA_GRID_H};
 
-        fn wait<F: Future>(future: F) -> F::Output {
-            let mut future = std::pin::pin!(future);
-            let waker = Waker::from(Arc::new(NoopWake));
-            let mut context = Context::from_waker(&waker);
-            for _ in 0..500 {
-                if let Poll::Ready(output) = future.as_mut().poll(&mut context) {
-                    return output;
-                }
-                std::thread::sleep(Duration::from_millis(10));
-            }
-            panic!("wgpu setup timed out");
-        }
-
-        let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor::from_env_or_default());
-        let adapter = wait(instance.request_adapter(&wgpu::RequestAdapterOptions::default()))
-            .expect("wgpu adapter");
-        let (device, queue) =
-            wait(adapter.request_device(&wgpu::DeviceDescriptor::default(), None)).unwrap();
-        let format = wgpu::TextureFormat::Rgba8Unorm;
-        let renderer = egui_wgpu::Renderer::new(&device, format, None, 1, false);
-        let rs = egui_wgpu::RenderState {
-            adapter,
-            available_adapters: Vec::new(),
-            device,
-            queue,
-            target_format: format,
-            renderer: Arc::new(egui::mutex::RwLock::new(renderer)),
-        };
-
-        // Texture: 256 x 144, so cells are 8 x 8 px
-        // The 4 x 4 bilinear taps (at 1, 3, 5, 7 px into a cell) never cross a cell edge.
+        let rs = headless_render_state();
+        // Texture: 256 x 144, so cells are 8 x 8 px.
         let width = 256u32;
         let height = 144u32;
         let mut gpu = GpuPingPong::new(&rs, width, height);
@@ -2558,6 +2499,51 @@ mod tests {
         let expected_reply = gpu_probe.luma_reply_from_grid(&cpu_grid, width, height);
         let gpu_reply = gpu_probe.luma_reply_from_grid(&gpu_grid, gpu_w, gpu_h);
         assert_eq!(expected_reply.threshold_word(112), gpu_reply.threshold_word(112));
+    }
+
+    #[test]
+    #[ignore = "requires a wgpu adapter"]
+    fn gpu_luma_grid_averages_one_in_five_grating() {
+        use crate::shader_bus::{Probe, Request};
+
+        let rs = headless_render_state();
+        let mut gpu = GpuPingPong::new(&rs, GPU_WIDTH, GPU_HEIGHT);
+        gpu.replace_shader(r#"
+            struct VisualUniforms { beat: f32, z_norm: f32, roll_rad: f32, feedback_norm: f32,
+                gate_energy: vec4<f32>, pitch_norm: vec4<f32>, byte_mask: u32, frame_index: u32,
+                width: f32, height: f32 };
+            @group(0) @binding(0) var<uniform> u: VisualUniforms;
+            @vertex fn vs_main(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
+                let corners = array<vec2<f32>, 3>(vec2(-1.0, -1.0), vec2(3.0, -1.0), vec2(-1.0, 3.0));
+                return vec4<f32>(corners[i], 0.0, 1.0);
+            }
+            @fragment fn fs_main(@builtin(position) p: vec4<f32>) -> @location(0) vec4<f32> {
+                let bright = select(0.0, 1.0, u32(p.x) % 5u == 2u);
+                return vec4<f32>(bright, bright, bright, 1.0);
+            }
+        "#).unwrap();
+        let uniforms = VisualUniforms {
+            width: GPU_WIDTH as f32,
+            height: GPU_HEIGHT as f32,
+            ..Default::default()
+        };
+        let probe = Probe {
+            request: Request { epoch: 1, pulse: 0, word: 0, centre: [32768, 32768] },
+            rotation: 0,
+        };
+        gpu.step(
+            &uniforms,
+            &AudioUniforms::default(),
+            &AudioScopeSnapshot::default(),
+            Some(probe),
+            None,
+        );
+
+        let _ = rs.device.poll(wgpu::Maintain::Wait);
+        let (probe, width, height, grid) =
+            gpu.readback.as_mut().unwrap().poll_grid(&rs.device).unwrap();
+        assert!(grid.iter().all(|&luma| (luma - 0.20).abs() < 1e-6));
+        assert_eq!(probe.luma_reply_from_grid(&grid, width, height).threshold_word(112), 0x00);
     }
 
     #[test]

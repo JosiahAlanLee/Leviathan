@@ -788,6 +788,24 @@ mod tests {
     // --- Luma grid and wedge means tests ---
 
     #[test]
+    fn luma_grid_averages_one_in_five_grating() {
+        let (width, height) = (640, 360);
+        let mut rgba = vec![0; width * height * 4];
+        for (index, pixel) in rgba.chunks_exact_mut(4).enumerate() {
+            let bright = if (index % width) % 5 == 2 { 255 } else { 0 };
+            pixel.copy_from_slice(&[bright, bright, bright, 255]);
+        }
+
+        let grid = luma_grid_from_rgba(&rgba, width, height);
+        assert!(grid.iter().all(|&luma| (luma - 0.20).abs() < 1e-6));
+        let probe = Probe {
+            request: Request { epoch: 1, pulse: 0, word: 0, centre: [32768, 32768] },
+            rotation: 0,
+        };
+        assert_eq!(probe.luma_reply_from_grid(&grid, width as u32, height as u32).threshold_word(112), 0x00);
+    }
+
+    #[test]
     fn luma_grid_320x180_left_half_white_right_half_black() {
         let width = 320;
         let height = 180;

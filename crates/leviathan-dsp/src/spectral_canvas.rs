@@ -117,8 +117,15 @@ impl<'a> SpectralCanvasImage<'a> {
     /// `f_min_hz` map to band 0; those above `f_max_hz` map to the top band.
     #[inline]
     pub fn band_index_for_hz(&self, hz: f32) -> usize {
-        let hz = if hz.is_finite() && hz > 0.0 { hz } else { self.f_min_hz };
-        let span = log2_f32(self.f_max_hz / self.f_min_hz).max(1.0);
+        let span = log2_f32(self.f_max_hz / self.f_min_hz);
+        if span <= 0.0 {
+            return 0;
+        }
+        let hz = if hz.is_finite() {
+            hz.clamp(self.f_min_hz, self.f_max_hz)
+        } else {
+            self.f_min_hz
+        };
         let pos = log2_f32(hz / self.f_min_hz) / span;
         let band = floor_f32(pos * self.bands as f32) as isize;
         band.clamp(0, self.bands as isize - 1) as usize
@@ -322,11 +329,33 @@ mod tests {
         let image = image(&data);
         assert_eq!(image.band_index_for_hz(20.0), 0);
         assert_eq!(image.band_index_for_hz(20_000.0), 3);
-        // Four log bands across 20 Hz..20 kHz: each decade is two bands.
+        // Four bands over three decades put 200 Hz in band 1 and 2 kHz in band 2.
         assert_eq!(image.band_index_for_hz(200.0), 1);
         assert_eq!(image.band_index_for_hz(2_000.0), 2);
         assert_eq!(image.band_index_for_hz(10.0), 0);
         assert_eq!(image.band_index_for_hz(40_000.0), 3);
+    }
+
+    #[test]
+    fn image_band_index_spans_a_sub_octave_range() {
+        let data = [0.0; 48];
+        let image = SpectralCanvasImage::new(48, 1, 4, 100.0, 150.0, &data).unwrap();
+        assert_eq!(image.band_index_for_hz(100.0), 0);
+        assert_eq!(image.band_index_for_hz(150.0), 47);
+        assert_eq!(image.band_index_for_hz(151.0), 47);
+    }
+
+    #[test]
+    fn image_band_index_preserves_the_full_range_mapping() {
+        let data = [0.0; 48];
+        let image = SpectralCanvasImage::new(48, 1, 4, 20.0, 20_000.0, &data).unwrap();
+        let legacy_span = log2_f32(20_000.0 / 20.0).max(1.0);
+        for bin in 0..=1024 {
+            let hz = bin as f32 * 48_000.0 / 2048.0;
+            let legacy_pos = log2_f32(hz.max(20.0) / 20.0) / legacy_span;
+            let legacy_band = (floor_f32(legacy_pos * 48.0) as usize).min(47);
+            assert_eq!(image.band_index_for_hz(hz), legacy_band, "{hz} Hz");
+        }
     }
 
     #[test]
