@@ -265,10 +265,10 @@ fn target_lufs_hits_music_like_signal() {
     assert!((achieved - target).abs() <= 0.5);
 }
 
-struct TestDir(PathBuf);
+pub(super) struct TestDir(PathBuf);
 
 impl TestDir {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         static NEXT: AtomicU64 = AtomicU64::new(0);
         let path = std::env::temp_dir().join(format!(
             "leviathan-master-test-{}-{}",
@@ -279,7 +279,7 @@ impl TestDir {
         Self(path)
     }
 
-    fn path(&self, name: &str) -> PathBuf {
+    pub(super) fn path(&self, name: &str) -> PathBuf {
         self.0.join(name)
     }
 }
@@ -303,7 +303,7 @@ fn read_wav(path: &Path) -> (u32, Vec<Frame>, Levels) {
     (reader.rate, audio, levels(&mut probe))
 }
 
-fn write_input(path: &Path, rate: u32, stereo: impl Fn(f64) -> Frame) {
+pub(super) fn write_input(path: &Path, rate: u32, stereo: impl Fn(f64) -> Frame) {
     let mut writer = StereoWav::new(
         std::io::BufWriter::new(File::create(path).unwrap()),
         WavEncoding::Float32,
@@ -674,7 +674,7 @@ fn desktop_and_cli_mastering_are_byte_identical_with_the_same_spec() {
         "--stats-json".into(), path_arg(&cli_stats),
     ]).unwrap();
     super::cli::render_gui(
-        &input, &spec, &gui, Some(&gui_stats), true, WavEncoding::Float32,
+        &input, &spec, Some(&spec_path), None, &gui, Some(&gui_stats), true, WavEncoding::Float32,
     ).unwrap();
     assert_eq!(fs::read(&cli).unwrap(), fs::read(&gui).unwrap());
     assert_eq!(

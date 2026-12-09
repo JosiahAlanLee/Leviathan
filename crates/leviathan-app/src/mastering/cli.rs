@@ -41,6 +41,7 @@ struct Report {
 struct Request<'a> {
     input: &'a Path,
     spec: Option<&'a Path>,
+    project: Option<&'a Path>,
     output: &'a Path,
     stats: Option<&'a Path>,
     matched: Option<PathBuf>,
@@ -52,11 +53,25 @@ pub(super) fn normalized(path: &Path) -> io::Result<PathBuf> {
     match path.canonicalize() {
         Ok(path) => Ok(path),
         Err(e) if e.kind() == io::ErrorKind::NotFound => {
-            let parent = path
-                .parent()
-                .filter(|p| !p.as_os_str().is_empty())
-                .unwrap_or(Path::new("."));
-            Ok(parent.canonicalize()?.join(path.file_name().ok_or(e)?))
+            let absolute = std::path::absolute(path)?;
+            // Resolve symlinks in the existing prefix before normalizing the suffix.
+            for ancestor in absolute.ancestors().skip(1) {
+                match ancestor.canonicalize() {
+                    Ok(mut resolved) => {
+                        for component in absolute.strip_prefix(ancestor).unwrap().components() {
+                            match component {
+                                std::path::Component::ParentDir => { resolved.pop(); }
+                                std::path::Component::Normal(name) => resolved.push(name),
+                                _ => {}
+                            }
+                        }
+                        return Ok(resolved);
+                    }
+                    Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+                    Err(e) => return Err(e),
+                }
+            }
+            Err(e)
         }
         Err(e) => Err(e),
     }
@@ -64,16 +79,24 @@ pub(super) fn normalized(path: &Path) -> io::Result<PathBuf> {
 
 impl Request<'_> {
     fn check_paths(&self) -> Result<(), String> {
-        let mut used = vec![normalized(self.input)
-            .map_err(|e| format!("Input WAV {}: {e}", self.input.display()))?];
-        if let Some(spec) = self.spec {
-            used.push(normalized(spec)
-                .map_err(|e| format!("Master spec {}: {e}", spec.display()))?);
+        let mut used = Vec::new();
+        for (kind, path) in [
+            ("input WAV", Some(self.input)),
+            ("loaded mastering spec", self.spec),
+            ("open Leviathan project", self.project),
+        ] {
+            if let Some(path) = path {
+                let absolute = normalized(path)
+                    .map_err(|e| format!("Resolve {kind} {}: {e}", path.display()))?;
+                used.push((kind, absolute));
+            }
         }
-        for path in [Some(self.output), self.stats, self.matched.as_deref()]
-            .into_iter()
-            .flatten()
-        {
+        for (kind, path) in [
+            ("master WAV", Some(self.output)),
+            ("matched WAV", self.matched.as_deref()),
+            ("report JSON", self.stats),
+        ] {
+            let Some(path) = path else { continue };
             if path.is_dir() {
                 return Err(format!(
                     "Mastering output needs a file path, got folder {}",
@@ -82,13 +105,13 @@ impl Request<'_> {
             }
             let absolute =
                 normalized(path).map_err(|e| format!("Output {}: {e}", path.display()))?;
-            if used.contains(&absolute) {
+            if let Some((existing, _)) = used.iter().find(|(_, used)| *used == absolute) {
                 return Err(format!(
-                    "Mastering needs separate input, spec and output paths, got {}",
+                    "Refusing to overwrite the {existing} with the {kind} at {}",
                     path.display()
                 ));
             }
-            used.push(absolute);
+            used.push((kind, absolute));
         }
         Ok(())
     }
@@ -367,6 +390,7 @@ pub(crate) fn run_cli(args: &[String]) -> Result<(), String> {
     Request {
         input,
         spec: Some(spec),
+        project: None,
         output,
         stats,
         matched,
@@ -381,6 +405,8 @@ pub(crate) fn run_cli(args: &[String]) -> Result<(), String> {
 pub(super) fn render_gui(
     input: &Path,
     spec: &Spec,
+    spec_path: Option<&Path>,
+    project_path: Option<&Path>,
     output: &Path,
     stats: Option<&Path>,
     matched: bool,
@@ -388,7 +414,8 @@ pub(super) fn render_gui(
 ) -> Result<(), String> {
     Request {
         input,
-        spec: None,
+        spec: spec_path,
+        project: project_path,
         output,
         stats,
         matched: matched.then(|| output.with_extension("matched.wav")),

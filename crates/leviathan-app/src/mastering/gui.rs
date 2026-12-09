@@ -1,16 +1,16 @@
 // SPDX-License-Identifier: BSD-3-Clause
 //! Desktop controls for the same offline mastering spec and renderer as the CLI.
 //! The UI never runs mastering DSP on the egui or real-time audio thread.
-use super::cli::render_gui;
+use super::cli::{normalized, render_gui};
 use super::spec::{Band, Spec};
 use crate::audition::{Request as AuditionRequest, Sample, StereoPreview};
 use crate::wav::{StereoWavReader, WavEncoding};
 use eframe::egui;
-use std::path::{Path, PathBuf};
 use std::io::Write;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::thread::JoinHandle;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 const PREVIEW_SECONDS: usize = 20;
 
@@ -26,11 +26,33 @@ pub(crate) enum Playback {
     Stop,
 }
 
-// The completed render is associated with its exact source and control values.
-// A changed spec/path/format must never be mistaken for the already-rendered audio.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct InputIdentity {
+    len: u64,
+    modified: SystemTime,
+    #[cfg(unix)]
+    file_id: (u64, u64),
+}
+
+impl InputIdentity {
+    fn read(path: &Path) -> std::io::Result<Self> {
+        #[cfg(unix)]
+        use std::os::unix::fs::MetadataExt;
+
+        let metadata = std::fs::metadata(path)?;
+        Ok(Self {
+            len: metadata.len(),
+            modified: metadata.modified()?,
+            #[cfg(unix)]
+            file_id: (metadata.dev(), metadata.ino()),
+        })
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct RenderSignature {
     input: String,
+    input_identity: InputIdentity,
     output: String,
     stats: String,
     spec_json: String,
@@ -43,6 +65,7 @@ pub(crate) struct MasteringUi {
     source: Source,
     standalone: Spec,
     spec_path: String,
+    loaded_standalone_spec_path: Option<PathBuf>,
     input_path: String,
     output_path: String,
     stats_path: String,
@@ -64,6 +87,7 @@ impl Default for MasteringUi {
             source: Source::Project,
             standalone: Spec::default(),
             spec_path: "mastering.json".into(),
+            loaded_standalone_spec_path: None,
             input_path: String::new(),
             output_path: "master.wav".into(),
             stats_path: "master.stats.json".into(),
@@ -256,12 +280,22 @@ impl MasteringUi {
     fn signature(&self) -> Result<RenderSignature, String> {
         Ok(RenderSignature {
             input: self.input_path.clone(),
+            input_identity: InputIdentity::read(Path::new(&self.input_path))
+                .map_err(|e| format!("Input WAV {}: {e}", self.input_path))?,
             output: self.output_path.clone(),
             stats: self.stats_path.clone(),
-            spec_json: serde_json::to_string(&self.standalone).map_err(|e| e.to_string())?,
+            spec_json: serde_json::to_string(&self.standalone)
+                .map_err(|e| format!("Invalid mastering spec: {e}"))?,
             encoding: self.encoding,
             matched: self.match_loudness,
         })
+    }
+
+    fn render_is_fresh(&self) -> bool {
+        self.last_render.is_some()
+            && self.last_signature.as_ref().is_some_and(|last| {
+                self.signature().is_ok_and(|current| current == *last)
+            })
     }
 
     pub fn poll(&mut self, ctx: &egui::Context) {
@@ -288,15 +322,21 @@ impl MasteringUi {
     }
 
     fn load_spec(&mut self, project: &mut Option<Box<Spec>>) {
-        let result = std::fs::read_to_string(&self.spec_path)
-            .map_err(|e| e.to_string())
-            .and_then(|s| serde_json::from_str::<Spec>(&s).map_err(|e| e.to_string()))
-            .and_then(|s| s.validate().map(|()| s));
+        let result = (|| {
+            let path = Path::new(&self.spec_path).canonicalize().map_err(|e| e.to_string())?;
+            let json = std::fs::read_to_string(&path).map_err(|e| e.to_string())?;
+            let spec: Spec = serde_json::from_str(&json).map_err(|e| e.to_string())?;
+            spec.validate()?;
+            Ok::<_, String>((spec, path))
+        })();
         match result {
-            Ok(spec) => {
+            Ok((spec, path)) => {
                 match self.source {
                     Source::Project => *project = Some(Box::new(spec)),
-                    Source::Standalone => self.standalone = spec,
+                    Source::Standalone => {
+                        self.standalone = spec;
+                        self.loaded_standalone_spec_path = Some(path);
+                    }
                 }
                 self.status = "Mastering spec loaded".into();
             }
@@ -319,9 +359,9 @@ impl MasteringUi {
                 if path.extension().is_none_or(|ext| !ext.eq_ignore_ascii_case("json")) {
                     return Err("Mastering spec must use a .json filename".into());
                 }
-                let target = super::cli::normalized(path).map_err(|e| e.to_string())?;
+                let target = normalized(path).map_err(|e| e.to_string())?;
                 if project_path.is_some_and(|current|
-                    super::cli::normalized(current).ok().as_ref() == Some(&target))
+                    normalized(current).ok().as_ref() == Some(&target))
                 {
                     return Err("Refusing to overwrite the open Leviathan project with a mastering spec".into());
                 }
@@ -329,7 +369,7 @@ impl MasteringUi {
                 // finished master, or the existing measurements.
                 for other in [&self.input_path, &self.output_path, &self.stats_path] {
                     if !other.trim().is_empty()
-                        && super::cli::normalized(Path::new(other)).ok().as_ref() == Some(&target)
+                        && normalized(Path::new(other)).ok().as_ref() == Some(&target)
                     {
                         return Err(format!("Refusing to overwrite audio or report path {}", path.display()));
                     }
@@ -345,7 +385,7 @@ impl MasteringUi {
         };
     }
 
-    fn start_render(&mut self) {
+    fn start_render(&mut self, project_path: Option<&Path>) {
         if self.job.is_some() {
             return;
         }
@@ -365,16 +405,30 @@ impl MasteringUi {
         );
         let signature = match self.signature() {
             Ok(signature) => signature,
-            Err(e) => { self.status = format!("Invalid mastering spec: {e}"); return; }
+            Err(e) => {
+                self.status = e;
+                return;
+            }
         };
         let spec = self.standalone.clone();
+        let spec_path = self.loaded_standalone_spec_path.clone();
+        let project_path = project_path.map(Path::to_path_buf);
         let matched = self.match_loudness;
         let encoding = self.encoding;
         self.report = None;
         self.last_render = None;
         self.status = "Rendering offline master…".into();
         self.job = Some(std::thread::spawn(move || {
-            render_gui(&input, &spec, &output, Some(&stats), matched, encoding)?;
+            render_gui(
+                &input,
+                &spec,
+                spec_path.as_deref(),
+                project_path.as_deref(),
+                &output,
+                Some(&stats),
+                matched,
+                encoding,
+            )?;
             let bytes = std::fs::read(&stats).map_err(|e| e.to_string())?;
             let report = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
             Ok((output, matched, report, signature))
@@ -465,7 +519,7 @@ impl MasteringUi {
                     ui.separator();
                     if ui.add_enabled(self.job.is_none(), egui::Button::new("Render master"))
                         .clicked() {
-                        self.start_render();
+                        self.start_render(project_path);
                     }
                     if self.job.is_some() {
                         ui.spinner();
@@ -476,11 +530,10 @@ impl MasteringUi {
                         slider(ui, "Position", &mut self.start_seconds, 0.0, 3600.0, " s");
                         ui.small(format!("{PREVIEW_SECONDS}s excerpt · native stereo audition"));
                     });
-                    let fresh = self.signature().ok().is_some_and(|current|
-                        self.last_signature.as_ref() == Some(&current));
+                    let fresh = self.render_is_fresh();
                     if self.last_render.is_some() && !fresh {
                         ui.colored_label(ui.visuals().warn_fg_color,
-                            "Controls, paths, or output format changed since the last render. Render again before evaluating the master.");
+                            "The input WAV or mastering settings changed since the last render. Render again before evaluating the master.");
                     }
                     ui.horizontal_wrapped(|ui| {
                         let candidates = [
@@ -521,6 +574,15 @@ impl MasteringUi {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use super::super::tests::{write_input, TestDir};
+    use std::fs;
+
+    fn write_tone(path: &Path, hz: f64) {
+        write_input(path, 48_000, |seconds| {
+            let sample = (0.1 * (seconds * hz * std::f64::consts::TAU).sin()) as f32;
+            [sample, -0.5 * sample]
+        });
+    }
 
     #[test]
     fn every_stage_and_eq_band_roundtrip_through_the_cli_spec() {
@@ -544,18 +606,86 @@ mod tests {
 
     #[test]
     fn mastering_render_identity_changes_with_spec_and_source() {
-        let mut ui = MasteringUi::default();
-        ui.input_path = "source.wav".into();
+        let dir = TestDir::new();
+        let input = dir.path("source.wav");
+        let another = dir.path("another.wav");
+        fs::write(&input, b"source").unwrap();
+        fs::write(&another, b"source").unwrap();
+        let mut ui = MasteringUi {
+            input_path: input.to_string_lossy().into_owned(),
+            ..MasteringUi::default()
+        };
         let first = ui.signature().unwrap();
         ui.standalone.trim.gain_db = -3.0;
         assert_ne!(first, ui.signature().unwrap());
         ui.standalone.trim.gain_db = 0.0;
         assert_eq!(first, ui.signature().unwrap());
-        ui.input_path = "another.wav".into();
+        ui.input_path = another.to_string_lossy().into_owned();
         assert_ne!(first, ui.signature().unwrap());
-        ui.input_path = "source.wav".into();
+        ui.input_path = input.to_string_lossy().into_owned();
         ui.match_loudness = false;
         assert_ne!(first, ui.signature().unwrap());
+    }
+
+    #[test]
+    fn mastering_report_refuses_to_overwrite_the_open_project() {
+        let dir = TestDir::new();
+        let input = dir.path("source.wav");
+        write_tone(&input, 440.0);
+        let project = dir.path("song.leviathan.json");
+        let original = include_bytes!("../../../../examples/first-session.leviathan.json");
+        assert!(crate::project::decode(original).is_ok());
+        fs::write(&project, original).unwrap();
+        let output = dir.path("master.wav");
+        let mut ui = MasteringUi {
+            source: Source::Standalone,
+            input_path: input.to_string_lossy().into_owned(),
+            output_path: output.to_string_lossy().into_owned(),
+            stats_path: project.to_string_lossy().into_owned(),
+            ..MasteringUi::default()
+        };
+
+        ui.start_render(Some(&project));
+        let error = ui.job.take().unwrap().join().unwrap().unwrap_err();
+        assert!(error.starts_with("Refusing to overwrite the open Leviathan project"));
+        assert_eq!(fs::read(&project).unwrap(), original.as_slice());
+        assert!(!output.exists());
+        assert!(!output.with_extension("matched.wav").exists());
+    }
+
+    #[test]
+    fn same_path_rebounce_marks_mastering_previews_stale() {
+        let dir = TestDir::new();
+        let input = dir.path("mix.wav");
+        write_tone(&input, 440.0);
+        let mut ui = MasteringUi {
+            source: Source::Standalone,
+            input_path: input.to_string_lossy().into_owned(),
+            output_path: dir.path("master.wav").to_string_lossy().into_owned(),
+            stats_path: dir.path("report.json").to_string_lossy().into_owned(),
+            ..MasteringUi::default()
+        };
+
+        ui.start_render(None);
+        let (master, matched, report, signature) = ui.job.take().unwrap().join().unwrap().unwrap();
+        assert!(matched && master.with_extension("matched.wav").is_file());
+        let old_modified = signature.input_identity.modified;
+        ui.last_render = Some(master);
+        ui.last_matched = matched;
+        ui.report = Some(report);
+        ui.last_signature = Some(signature);
+        assert!(ui.render_is_fresh());
+
+        let original = fs::read(&input).unwrap();
+        write_tone(&input, 660.0);
+        // Force a distinct timestamp even on filesystems with coarse mtime resolution.
+        fs::OpenOptions::new().write(true).open(&input).unwrap()
+            .set_times(fs::FileTimes::new().set_modified(old_modified + Duration::from_secs(10)))
+            .unwrap();
+        let rebounced = fs::read(&input).unwrap();
+        assert_eq!(original.len(), rebounced.len());
+        assert_ne!(original, rebounced);
+        assert!(!ui.render_is_fresh());
     }
 
     #[test]
