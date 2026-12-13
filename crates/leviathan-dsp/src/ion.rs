@@ -3173,6 +3173,110 @@ mod tests {
     use super::*;
 
     #[test]
+    fn floor_wrap_clamp_basic_behavior() {
+        assert_eq!(floor_f32(2.7_f32), 2.0_f32);
+        assert_eq!(floor_f32(-0.5_f32), -1.0_f32);
+        assert_eq!(wrap_unit(1.25_f32), 0.25_f32);
+        assert_eq!(wrap_unit(-0.25_f32), 0.75_f32);
+        assert_eq!(clamp_f32(5.0_f32, 0.0_f32, 1.0_f32), 1.0_f32);
+        assert_eq!(clamp_f32(-5.0_f32, 0.0_f32, 1.0_f32), 0.0_f32);
+        assert_eq!(clamp_f32(0.5_f32, 0.0_f32, 1.0_f32), 0.5_f32);
+    }
+
+    #[test]
+    fn fast_sin_turns_bounded_and_deterministic() {
+        for i in 0..64 {
+            let phi = i as f32 * 0.03125_f32;
+            let a = fast_sin_turns(phi);
+            let b = fast_sin_turns(phi);
+            assert_eq!(a, b);
+            assert!(a.is_finite());
+            // 5th-degree polynomial approximation; bounded with small tolerance.
+            assert!(a.abs() <= 1.05_f32);
+        }
+    }
+
+    #[test]
+    fn fast_exp2_finite_on_moderate_inputs() {
+        for i in -20..=20 {
+            let x = i as f32 * 0.1_f32;
+            assert!(fast_exp2(x).is_finite());
+        }
+    }
+
+    #[test]
+    fn flush_denormal_zero_is_zero() {
+        assert_eq!(flush_denormal(0.0_f32), 0.0_f32);
+        assert!(flush_denormal(1.0_f32).is_finite());
+    }
+
+    fn make_lane() -> Box<IonLaneMachine> {
+        unsafe {
+            let layout = std::alloc::Layout::new::<IonLaneMachine>();
+            let ptr = std::alloc::alloc_zeroed(layout) as *mut IonLaneMachine;
+            IonLaneMachine::init_in_place(ptr, 48_000.0_f32);
+            Box::from_raw(ptr)
+        }
+    }
+
+    fn make_synth() -> Box<IonSynth> {
+        unsafe {
+            let layout = std::alloc::Layout::new::<IonSynth>();
+            let ptr = std::alloc::alloc_zeroed(layout) as *mut IonSynth;
+            IonSynth::init_in_place(ptr, 48_000.0_f32);
+            Box::from_raw(ptr)
+        }
+    }
+
+    #[test]
+    fn ion_lane_machine_note_on_produces_finite_output() {
+        let mut s = make_lane();
+        s.note_on(60, 1.0_f32);
+        for _ in 0..256 {
+            let (l, r) = s.tick_sample(0.0_f32);
+            assert!(l.is_finite() && r.is_finite());
+        }
+    }
+
+    #[test]
+    fn ion_lane_machine_deterministic_same_input_sequence() {
+        let mut a = make_lane();
+        let mut b = make_lane();
+        a.note_on(60, 1.0_f32);
+        b.note_on(60, 1.0_f32);
+        for _ in 0..256 {
+            let (al, ar) = a.tick_sample(0.0_f32);
+            let (bl, br) = b.tick_sample(0.0_f32);
+            assert_eq!(al, bl);
+            assert_eq!(ar, br);
+        }
+    }
+
+    #[test]
+    fn ion_lane_machine_note_off_keeps_output_finite() {
+        let mut s = make_lane();
+        s.note_on(60, 1.0_f32);
+        for _ in 0..64 {
+            let _ = s.tick_sample(0.0_f32);
+        }
+        s.note_off(60, 1.0_f32);
+        for _ in 0..512 {
+            let (l, r) = s.tick_sample(0.0_f32);
+            assert!(l.is_finite() && r.is_finite());
+        }
+    }
+
+    #[test]
+    fn ion_synth_part_trigger_and_tick_finite() {
+        let mut s = make_synth();
+        s.note_on(0, 60, 1.0_f32);
+        for _ in 0..256 {
+            let (l, r) = s.tick_sample(0.0_f32, 0.0_f32);
+            assert!(l.is_finite() && r.is_finite());
+        }
+    }
+
+    #[test]
     fn verify_exact_byte_budgets_and_heap_in_place_init() {
         assert_eq!(size_of::<IonProgram>(), 664);
         assert_eq!(size_of::<IonAdssrState>(), 12);
