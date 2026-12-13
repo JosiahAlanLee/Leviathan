@@ -26,8 +26,8 @@ The version-1 instruments.opm block is extended additively with opz_lanes
 and opz_patches; older files omit these and remain OPM/legacy. Backend
 masks must not overlap, and patch fields must fit their register widths.
 Older builds cannot play OPZ settings; do not expect an older executable
-to reproduce an OPZ project. Both native FM modes retain old macro locks
-but do not apply them to explicit register patches. No hardware SysEx
+to reproduce an OPZ project. In both native FM modes the FM4 knobs
+bend the register patch, neutral at their defaults (see LANE_KNOBS.md). No hardware SysEx
 import, TX81Z performance mode, shared eight-channel chip simulation,
 or per-hit register patch automation is added here.
 

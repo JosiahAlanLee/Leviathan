@@ -1117,8 +1117,8 @@ impl LeviathanApp {
         }
         if machine == MachineKind::FourOpFm {
             self.opm_ui.button(ui,lane,&self.instruments.opm);
-            if self.instruments.opm.opz(lane) { ui.small("Native OPZ / TX81Z · register patch owns the sound; legacy FM macro locks are inactive."); }
-            else if !self.instruments.opm.legacy(lane) { ui.small("Native OPM · register patch owns the sound; legacy FM macro locks are inactive."); }
+            if self.instruments.opm.opz(lane) { ui.small("Native OPZ / TX81Z · the FM4 knobs bend the register patch."); }
+            else if !self.instruments.opm.legacy(lane) { ui.small("Native OPM · the FM4 knobs bend the register patch."); }
         }
         if machine == MachineKind::VarSampler {
             self.jungle_ui.button(ui,lane,&self.instruments.jungle);

@@ -43,8 +43,7 @@ pub fn draw_lane_patch_inspector(
         });
         let spec = crate::perc_ui::macro_spec(patch.machine, perc_engine);
         if native_fm && spec.kind == leviathan_dsp::MachineKind::FourOpFm {
-            ui.label("Use the OPM register editor for this lane. Legacy macro values are stored but inactive.");
-            return;
+            ui.small("Native OPM/OPZ: these knobs bend the register patch (edit it in the OPM editor) and leave it as it is at their defaults.");
         }
         let grain = grain_sampler && spec.kind == leviathan_dsp::MachineKind::VarSampler;
         for slot in 0..SOUND_PARAMS {

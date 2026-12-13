@@ -1,5 +1,6 @@
 use leviathan_core::SoundLock;
 
+use crate::lane_knobs::{LoopMode, SamplerKnobs};
 use crate::{fast_sin_turns, lock_param};
 
 pub const ROM_WAVE_LEN: usize = 1024;
@@ -86,6 +87,24 @@ pub(crate) struct ExtendedVoice {
     finished: bool,
     gain: f32,
     window: core::ops::Range<usize>,
+    reverse: bool,
+    env: f32,
+    scan_phase: f32,
+    hold_phase: f32,
+    held: f32,
+}
+
+/// The Off window from LpStart (where playback begins) and LpWindow (how much
+/// of the rest plays); the whole sample at their defaults.
+fn off_window(len: usize, start: f32, window: f32) -> core::ops::Range<usize> {
+    let first = ((start.clamp(0.0, 0.8) * len as f32) as usize).min(len.saturating_sub(1));
+    let rest = len - first;
+    let span = if window >= 0.85 {
+        rest
+    } else {
+        ((window.max(0.0) / 0.85 * rest as f32) as usize).clamp(32.min(rest), rest)
+    };
+    first..first + span
 }
 
 impl ExtendedVoice {
@@ -95,6 +114,7 @@ impl ExtendedVoice {
         pitch: f32,
         rate: f32,
         lock: &SoundLock,
+        own: &SoundLock,
         attack: Option<f32>,
         gate: bool,
         mode: SamplerWindow,
@@ -102,39 +122,89 @@ impl ExtendedVoice {
         let bank = window_bank(lock, memory.bank_count());
         let Some(sample) = memory.bank(bank) else { return 0.0 };
         let bank_pcm = &sample.pcm[sample.region.frames(sample.pcm.len())];
+        let knobs = SamplerKnobs::from_lock(own, rate);
         if let Some(gain) = attack {
             self.position = 0.0;
             self.finished = false;
+            self.reverse = false;
             self.gain = gain;
-            self.window = mode.range(bank_pcm.len(), lock_param(lock, 4, 0.0), lock_param(lock, 5, 0.85));
+            self.env = 1.0;
+            self.scan_phase = 0.0;
+            self.hold_phase = 1.0;
+            self.window = if mode == SamplerWindow::Off {
+                off_window(bank_pcm.len(), lock_param(own, 4, 0.0), lock_param(own, 5, 0.85))
+            } else {
+                mode.range(bank_pcm.len(), lock_param(lock, 4, 0.0), lock_param(lock, 5, 0.85))
+            };
         }
         if self.finished || self.window.is_empty() || self.window.end > bank_pcm.len() {
             return 0.0;
         }
         let pcm = &bank_pcm[self.window.clone()];
-        let looping = mode == SamplerWindow::Off && gate && sample.region.loop_enabled;
-        let index = self.position as usize;
-        let next = if index + 1 < pcm.len() { pcm[index + 1] } else if looping { pcm[0] }
-            else if mode == SamplerWindow::Off { 0 } else { pcm[index] };
-        let first = f32::from(pcm[index]);
-        let fraction = (self.position - index as f64) as f32;
+        let whole = mode == SamplerWindow::Off && self.window.len() == bank_pcm.len();
+        let looping = gate && match knobs.loop_mode {
+            LoopMode::OneShot => false,
+            LoopMode::Region => mode == SamplerWindow::Off && sample.region.loop_enabled,
+            LoopMode::Forward | LoopMode::PingPong => true,
+        };
         let advance = f64::from(sample.c4_rate) * f64::from(pitch / C4_HZ) / f64::from(rate);
-        let gain = if mode == SamplerWindow::Off {
+        let read = match knobs.scan {
+            None => self.position,
+            Some((depth, hz)) => {
+                self.scan_phase = (self.scan_phase + hz / rate) % 1.0;
+                let wobble = f64::from(depth * fast_sin_turns(self.scan_phase)) * advance * f64::from(rate);
+                (self.position + wobble).clamp(0.0, (pcm.len() - 1) as f64)
+            }
+        };
+        let index = read as usize;
+        let next = if index + 1 < pcm.len() { pcm[index + 1] } else if looping { pcm[0] }
+            else if whole { 0 } else { pcm[index] };
+        let first = f32::from(pcm[index]);
+        let fraction = (read - index as f64) as f32;
+        let gain = if whole {
             self.gain
         } else {
             let fade_frames = 0.002 * f64::from(rate) * advance;
             let remaining = pcm.len() as f64 - self.position;
             self.gain * (self.position.min(remaining) / fade_frames).clamp(0.0, 1.0) as f32
         };
-        self.position += advance;
-        if self.position >= pcm.len() as f64 {
-            if looping {
-                self.position %= pcm.len() as f64;
-            } else {
-                self.finished = true;
+        let len = pcm.len() as f64;
+        if self.reverse {
+            self.position -= advance;
+            if self.position < 0.0 {
+                if looping {
+                    self.reverse = false;
+                    self.position = (-self.position).min(len - 1.0);
+                } else {
+                    self.finished = true;
+                }
+            }
+        } else {
+            self.position += advance;
+            if self.position >= len {
+                if looping && knobs.loop_mode == LoopMode::PingPong {
+                    self.reverse = true;
+                    self.position = (2.0 * len - self.position).max(0.0);
+                } else if looping {
+                    self.position %= len;
+                } else {
+                    self.finished = true;
+                }
             }
         }
-        (first + (f32::from(next) - first) * fraction) * (gain / 32_768.0)
+        let out = (first + (f32::from(next) - first) * fraction) * (gain * self.env / 32_768.0);
+        self.env *= knobs.decay;
+        match knobs.hold_hz {
+            None => out,
+            Some(hz) => {
+                self.hold_phase += hz / rate;
+                if self.hold_phase >= 1.0 {
+                    self.hold_phase %= 1.0;
+                    self.held = out;
+                }
+                self.held
+            }
+        }
     }
 }
 

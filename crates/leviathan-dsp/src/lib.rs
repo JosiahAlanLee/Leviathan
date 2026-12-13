@@ -24,6 +24,7 @@ pub mod es5505;
 pub mod fm;
 pub mod ym2151;
 pub mod ym2414;
+pub mod lane_knobs;
 pub mod genesis_dac;
 pub mod genesis_board;
 pub mod crt_speaker;
@@ -1007,12 +1008,27 @@ impl VoiceState {
             // or fourfold oversampling. The rack mixer still owns stereo pan.
             let trigger = attack.then(|| if velocity.is_finite() { (velocity / 10.0).clamp(0.0,1.0) } else { 0.0 });
             let hz=v_oct_to_hz(self.note_pitch);
+            // The lane knobs bend the chip patch; each is neutral at its default.
+            let lock = lane_knobs::own_knobs(patch, &self.note_lock, MachineKind::FourOpFm);
             let sample = if self.opz_fm {
-                let patch = control::opz_overlay_with_morph(self.opz_patch, lane, &cv.controls, morph);
-                self.cz_chip_voice.step_opz(hz,sample_rate,gate,trigger,patch)
+                let chip = control::opz_overlay_with_morph(self.opz_patch, lane, &cv.controls, morph);
+                self.cz_chip_voice.step_opz(hz,sample_rate,gate,trigger,lane_knobs::opz_fm4_knobs(chip, &lock))
             } else {
-                let patch = control::opm_overlay_with_morph(self.cz_chip_voice.opm_patch(), lane, &cv.controls, morph);
-                self.cz_chip_voice.step_opm(hz,sample_rate,gate,trigger,patch)
+                let chip = control::opm_overlay_with_morph(self.cz_chip_voice.opm_patch(), lane, &cv.controls, morph);
+                self.cz_chip_voice.step_opm(hz,sample_rate,gate,trigger,lane_knobs::opm_fm4_knobs(chip, &lock))
+            };
+            let sample = match lane_knobs::native_fm_cutoff(lock_param(&lock, 2, 0.5), sample_rate) {
+                None => sample,
+                Some((g, high)) => {
+                    let k = core::f32::consts::SQRT_2;
+                    let a1 = 1.0 / (1.0 + g * (g + k));
+                    let (a2, v3) = (g * a1, sample - self.ic2eq);
+                    let v1 = a1 * self.ic1eq + a2 * v3;
+                    let v2 = self.ic2eq + a2 * self.ic1eq + g * a2 * v3;
+                    self.ic1eq = 2.0 * v1 - self.ic1eq;
+                    self.ic2eq = 2.0 * v2 - self.ic2eq;
+                    if high { sample - k * v1 - v2 } else { v2 }
+                }
             };
             return if cv.controls.is_empty() && morph.is_none() { sample } else { sample * control::voice_gain(lane, 0x700, &cv.controls, morph) };
         }
@@ -1217,7 +1233,8 @@ impl VoiceState {
                 if extended_sampler.is_some() || sampler_window != sampler::SamplerWindow::Off {
                     let memory = extended_sampler.unwrap_or(sample_bank);
                     let gain = attack.then(|| (velocity / 10.0).clamp(0.1, 1.0));
-                    self.extended_sampler.step(memory, base_hz, sample_rate, &lock, gain, gate, sampler_window)
+                    let own = lane_knobs::own_knobs(patch, raw_lock, MachineKind::VarSampler);
+                    self.extended_sampler.step(memory, base_hz, sample_rate, &lock, &own, gain, gate, sampler_window)
                 } else {
                     self.sampler.step_sample_gated(sample_bank, base_hz, sample_rate, &lock, gate) * self.env
                 }

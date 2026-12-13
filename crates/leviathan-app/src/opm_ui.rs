@@ -127,7 +127,7 @@ impl OpmUi {
                 }
             });
             if edit!=Edit::read(settings,lane){ui.label("Unapplied draft");}
-            ui.small("Apply restarts this lane's held FM note. Register settings are lane-wide; old macro locks are retained but inactive in native mode.");
+            ui.small("Apply restarts this lane's held FM note. Register settings are lane-wide; the FM4 macro knobs and locks bend this patch, and leave it as it is at their defaults.");
             egui::ScrollArea::vertical().max_height((ctx.screen_rect().height()*0.68).max(120.0)).show(ui,|ui|{
                 if edit.opz{opz_editor(ui,&mut edit.opz_patch);}else if edit.legacy{ui.label("Legacy macro controls are available in the Voice deck.");}else{patch_editor(ui,&mut edit.patch);}
             });

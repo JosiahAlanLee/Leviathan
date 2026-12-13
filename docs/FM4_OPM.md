@@ -3,9 +3,9 @@
 FM4 now selects the native YM2151-derived integer channel renderer by default.
 The machine ID and slug remain unchanged. The old float FM4 is available only
 by choosing **Legacy FM4** explicitly for a lane in the OPM register editor.
-Projects without OPM settings intentionally select native FM4; older FM4 macro
-locks are preserved in their original fields for legacy playback but do not
-override the native register tone.
+Projects without OPM settings intentionally select native FM4. The eight FM4
+knobs bend the native register patch and leave it unchanged at their defaults;
+see [LANE_KNOBS.md](LANE_KNOBS.md).
 
 ## Voice deck
 

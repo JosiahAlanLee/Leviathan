@@ -435,6 +435,25 @@ fn validate_request(project: &Project, request: &HeavyRequest) -> io::Result<(St
     if jungle {
         return Err(invalid("Heavy/hvcc does not yet implement Jungle grain/converter/filter settings. Use native WAV export or reset the sampler settings explicitly."));
     }
+    // The extended sampler's Decay, ChipClk, LpScan and Mode/Bit knobs (and
+    // LpStart/LpWindow without a window) are native-only for now.
+    let windowed = project.instruments.sampler_window != SamplerWindow::Off;
+    if windowed || project.instruments.active_extended_sampler().is_some() {
+        let moved = |pattern: &Pattern| (0..NUM_LANES).any(|lane| {
+            let patch = &project.lane_patches[lane];
+            pattern.lanes[lane].iter().take(pattern.length as usize).any(|cell| cell.active
+                && MachineKind::from_patch_and_lock(patch, &cell.lock) == MachineKind::VarSampler
+                && !leviathan_dsp::lane_knobs::extended_sampler_knobs_neutral(
+                    &leviathan_dsp::lane_knobs::own_knobs(patch, &cell.lock, MachineKind::VarSampler).values, windowed))
+        });
+        let played = match target {
+            LaunchTarget::Pattern(i) => moved(&project.patterns[i]),
+            LaunchTarget::Chain => project.chain.as_slice().iter().any(|&i| moved(&project.patterns[usize::from(i)])),
+        };
+        if played {
+            return Err(invalid("Heavy/hvcc does not yet implement the extended sampler's Decay, ChipClk, LpScan and Mode/Bit knobs, or LpStart/LpWindow without a sampler window. Use native WAV export or return them to their defaults."));
+        }
+    }
     // Heavy's PERC generator implements Classic only. Stored model settings
     // on other machines are dormant unless an exported step selects PERC.
     let modeled_perc_in_pattern = |pattern: &Pattern| {
