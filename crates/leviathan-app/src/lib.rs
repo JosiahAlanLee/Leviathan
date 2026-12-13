@@ -25,6 +25,8 @@ mod disorder_ui;
 mod esq1_ui;
 mod cz5000_ui;
 mod ion_host;
+mod ion_panel;
+mod ion_ui;
 mod dual_av_osc_ui;
 mod eq_file;
 mod drive_file;
@@ -319,6 +321,7 @@ struct LeviathanApp {
     patch_studio_ui: Box<patch_studio_ui::PatchStudioUi>,
     droid_memory_ui: droid_memory_host::MemoryUi,
     esq1_ui: esq1_ui::Esq1Ui,
+    ion_ui: ion_ui::IonUi,
     droid_memory_seconds: [f32; NUM_LANES],
     morph_ui: morph_ui::MorphUiState,
     control_lanes_ui: control_lanes_ui::ControlLanesUiState,
@@ -512,6 +515,7 @@ impl LeviathanApp {
             patch_studio_ui: Box::default(),
             droid_memory_ui: droid_memory_host::MemoryUi::default(),
             esq1_ui: esq1_ui::Esq1Ui::default(),
+            ion_ui: ion_ui::IonUi::default(),
             droid_memory_seconds: [0.0; NUM_LANES],
             morph_ui: morph_ui::MorphUiState::default(),
             control_lanes_ui: control_lanes_ui::ControlLanesUiState::default(),
@@ -1115,6 +1119,9 @@ impl LeviathanApp {
         };
         if machine == MachineKind::Esq1Hybrid {
             self.esq1_ui.button(ui, &self.instruments.esq1);
+        }
+        if machine == MachineKind::Ion {
+            self.ion_ui.button(ui, lane);
         }
         if machine == MachineKind::FourOpFm {
             self.opm_ui.button(ui,lane,&self.instruments.opm);
@@ -2225,6 +2232,7 @@ impl LeviathanApp {
         self.splice_ui.reset();
         self.droid_memory_ui.reset();
         self.esq1_ui.reset();
+        self.ion_ui.reset();
         self.droid_memory_seconds = [0.0; NUM_LANES];
         self.perc_ui.reset();
         self.rack_panel.status = "";
@@ -3384,6 +3392,9 @@ impl eframe::App for LeviathanApp {
         }
         if !modal_open && self.esq1_ui.draw(ctx, &mut self.instruments.esq1) {
             self.send_audio(AudioCommand::SetEsq1(self.instruments.esq1));
+        }
+        if let Some(lane) = self.ion_ui.draw(ctx, &mut self.instruments.ion).filter(|_| !modal_open) {
+            self.send_audio(AudioCommand::SetIonProgram { lane, program: Box::new(self.instruments.ion.program(lane)) });
         }
         if !modal_open && self.opm_ui.draw(ctx, &mut self.instruments.opm) {
             self.send_audio(AudioCommand::SetOpm(self.instruments.opm));

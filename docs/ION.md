@@ -11,19 +11,19 @@ slots and a single-program SysEx parser (`IonSynth::load_program_sysex`).
 ## As a tracker machine
 
 `ion` (id 35, badge `ION`) plays one Ion lane machine (two voices) per lane, folded
-from the Ion's init program. Its eight knobs bend that program; at their defaults
-it is the init program.
+from that lane's program: the init program unless it was edited in the Ion panel.
+Its eight knobs bend the lane's program; at their defaults it plays unchanged.
 
 | Knob | Default | Effect |
 | --- | --- | --- |
-| Decay | 0.5 | amp decay and release, 1/16 to 16 times the init times |
-| Cutoff | 0.5 | filter 1 cutoff, five octaves either way of 950 Hz |
-| Resonance | 0.35 | filter 1 resonance, 0 to 0.97 |
-| Filter | 0.0 | filter 1 type, the 20 types in order from MG 4-pole low-pass |
-| Shape | 0.5 | oscillator 1 and 2 shape, -1 to +1 |
-| FM | 0.0 | linear FM from oscillator 2 to 1 |
-| Drive | 0.2 | drive level |
-| Filt Env | 0.5 | filter 1 envelope amount, -1 to +1 |
+| Decay | 0.5 | amp decay and release, 1/16 to 16 times the program's |
+| Cutoff | 0.5 | filter 1 cutoff, five octaves either way of the program's |
+| Resonance | 0.35 | filter 1 resonance, 0 through the program's to 0.97 |
+| Filter | 0.0 | filter 1 type: the program's at 0, then the 20 types in order from MG 4-pole low-pass |
+| Shape | 0.5 | oscillator 1 and 2 shape, -1 through the program's to +1 |
+| FM | 0.0 | FM amount from the program's to 1 (linear 2→1 if the program has no FM) |
+| Drive | 0.2 | drive level, 0 through the program's to 1 |
+| Filt Env | 0.5 | filter 1 envelope amount, -1 through the program's to +1 |
 
 The lane machines (about 10 KB each) live in host storage passed through
 `CaptureSamples::ion`, outside `SynthRack`'s 360 KiB budget, as the CZ Tone Mix
@@ -31,5 +31,17 @@ state does. Live playback and WAV/stem export provide it; a render without it is
 silent on Ion lanes. Heavy export refuses the Ion. A lane that switches away from
 the Ion mid-note cuts its release tail.
 
-Not included yet: the 30-knob panel, saving edited programs with the project,
-and the eight-part `IonSynth` with its effects in a song.
+## The Ion panel
+
+An Ion lane's inspector has an **Ion panel…** button. It opens the 30-knob panel
+(`ion_panel.rs`) in a window, on that lane's program; parts A–H are lanes 1–8.
+Edits play at once and are saved with the project, under `instruments.ion`, as
+each program's fields in order (`ion_lane::program_words`). A project with a
+number out of range in a saved program fails to load. **LOAD .SYX** reads a
+single-program Ion/Micron dump from a path into the lane. **MICRON PULL**, which
+would ask hardware for its edit buffer, is not wired up yet.
+
+The lane machine plays the program's oscillators, filters, drive, envelopes,
+LFOs and mod matrix. The program's two effects slots belong to the eight-part
+`IonSynth`, which nothing in a song plays yet, so effects edits are saved but not
+heard.

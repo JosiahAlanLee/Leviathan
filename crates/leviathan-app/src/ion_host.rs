@@ -15,6 +15,14 @@ impl IonLaneHost {
     pub fn reset(&self) {
         self.state.borrow_mut().reset();
     }
+
+    pub fn set_program(&self, lane: usize, program: &leviathan_dsp::ion::IonProgram) {
+        self.state.borrow_mut().set_program(lane, Some(program));
+    }
+
+    pub fn set_programs(&self, programs: Option<&leviathan_dsp::ion_lane::IonPrograms>) {
+        self.state.borrow_mut().set_programs(programs);
+    }
 }
 
 impl ion_lane::Host for IonLaneHost {

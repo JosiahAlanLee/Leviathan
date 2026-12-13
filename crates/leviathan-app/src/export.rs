@@ -359,6 +359,7 @@ fn render_observed(
     let cz5000 = crate::cz5000_ui::new_lane_state(plan.settings.sample_rate as f32);
     project.instruments.cz.apply_extensions(&cz5000);
     let ion = crate::ion_host::IonLaneHost::new(plan.settings.sample_rate as f32);
+    project.instruments.ion.apply(&ion);
     let samples = CaptureSamples {
         cz5000: Some(&cz5000),
         ion: Some(&ion),
