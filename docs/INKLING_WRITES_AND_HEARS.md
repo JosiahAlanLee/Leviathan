@@ -192,7 +192,7 @@ The hearing is real but coarse, and three limits shape everything built on it.
 
 Next is practice instead of single jobs: long sessions in which the model plays short studies on one sound machine at
 a time, hears each take within seconds and keeps a page of lessons in its own words. The aim is a player's feel for
-the instrument.
+the instrument. What happened next is in [Practice](INKLING_PRACTICE.md).
 
 ## Where the code is
 
