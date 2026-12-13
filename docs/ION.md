@@ -48,3 +48,8 @@ The lane machine plays the program's oscillators, filters, drive, envelopes,
 LFOs and mod matrix. The program's two effects slots belong to the eight-part
 `IonSynth`, which nothing in a song plays yet, so effects edits are saved but not
 heard.
+
+## In Patch Studio
+
+The Ion's filter, oscillator bank, drive, envelope and LFO are also patch
+modules; see [Modular Patch Studio](MODULAR_PATCH_STUDIO.md#ion-modules).

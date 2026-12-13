@@ -130,6 +130,38 @@ The [triplet demo](../examples/delay-triplets-demo.leviathan.json) sends dark
 eighth-note triplets and ping-pong quarter-note triplets to AUX through
 separate Probe nodes.
 
+## Ion modules
+
+The **+ Ion** menu adds five modules built from the [Ion](ION.md) engine's own
+DSP. Hardware parity has not been established.
+
+| Module | Inputs | Outputs |
+| --- | --- | --- |
+| Ion Filter | Audio In, Cutoff V/Oct, Resonance CV | Audio |
+| Ion Oscillators | V/Oct, FM CV, Shape CV | Osc 1, Osc 2, Osc 3, Ring |
+| Ion Drive | Stereo in, Drive CV | Stereo |
+| Ion Envelope | Gate, Velocity CV | Envelope |
+| Ion LFO | Rate V/Oct, Reset | Sine, Cosine, Triangle, Cos Triangle, Saw, Cos Saw, Square, Cos Square |
+
+- **Filter:** all 20 Ion filter types (low-, band- and high-pass, phase warp, four
+  combs, three vocal formants, band limit), one filter per channel. Cutoff CV is
+  1 V/oct and resonance CV adds V/10. Up to four per patch, including bypassed
+  ones: each holds about 16 KB of comb delay, set aside with the patch.
+- **Oscillators:** the Ion's three oscillators with their sync and FM routings;
+  0 V is C4. FM CV adds V/10 to the FM amount and Shape CV adds V/5 to every
+  oscillator's shape. Outputs are mono on both channels.
+- **Drive:** compressor, RMS limiter, tube overdrive, distortion, tube amp and
+  fuzz; Drive CV adds V/10.
+- **Envelope:** the Ion's five-stage curved envelope, 0–10 V. Gate opens it and
+  its falling edge starts the release; Velocity CV is 0–10 V and unpatched plays
+  full velocity. Gate takes gate sources (lane gates, the transport clock), not
+  CV.
+- **LFO:** eight shapes at ±5 V in quadrature pairs. Rate CV is 1 V/oct; a rising
+  edge on Reset restarts the cycle.
+
+Their enum settings are saved by table index (`ion_lane`); an unknown filter
+index fails the patch check. Control lanes don't reach these modules yet.
+
 ## Engines, storage, and export
 
 K2000 graph instruments reuse the reviewed `MultiChannelPool<24>` and its mono/poly
