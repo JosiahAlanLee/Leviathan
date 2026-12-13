@@ -83,6 +83,7 @@ pub struct InstrumentSettings {
     pub cz: crate::cz_ui::CzSettings,
     pub opm: crate::opm_ui::OpmSettings,
     pub esq1: crate::esq1_ui::Settings,
+    pub ion: crate::ion_ui::IonSettings,
     pub jungle: crate::jungle_ui::JungleSettings,
     pub splice: crate::splice_ui::SpliceSettings,
     pub perc: crate::perc_ui::PercSettings,
@@ -766,6 +767,8 @@ struct InstrumentFile {
     opm: Box<crate::opm_ui::OpmSettings>,
     #[serde(skip_serializing_if = "crate::esq1_ui::Settings::is_default")]
     esq1: crate::esq1_ui::Settings,
+    #[serde(default, skip_serializing_if = "crate::ion_ui::IonFile::is_default")]
+    ion: crate::ion_ui::IonFile,
     #[serde(skip_serializing_if = "crate::jungle_ui::JungleSettings::is_default")]
     jungle: crate::jungle_ui::JungleSettings,
     #[serde(skip_serializing_if = "crate::splice_ui::SpliceSettings::is_default")]
@@ -817,6 +820,7 @@ impl InstrumentFile {
             && self.cz.is_default()
             && self.opm.is_default()
             && self.esq1.is_default()
+            && self.ion.is_default()
             && self.jungle.is_default()
             && self.splice.is_default()
             && self.perc.is_default()
@@ -1395,6 +1399,7 @@ impl ProjectFile {
                 cz: *self.instruments.cz,
                 opm: *self.instruments.opm,
                 esq1: self.instruments.esq1,
+                ion: crate::ion_ui::IonSettings::from_file(&self.instruments.ion).ok_or("Invalid Ion program")?,
                 jungle: self.instruments.jungle,
                 splice: self.instruments.splice,
                 perc: *self.instruments.perc,
@@ -1639,6 +1644,7 @@ fn encode_at(project: Project, path: Option<&Path>) -> Result<Vec<u8>, String> {
             cz: Box::new(project.instruments.cz),
             opm: Box::new(project.instruments.opm),
             esq1: project.instruments.esq1,
+            ion: project.instruments.ion.to_file(),
             jungle: project.instruments.jungle,
             splice: project.instruments.splice,
             perc: Box::new(project.instruments.perc),
@@ -2367,6 +2373,24 @@ mod tests {
         let mut invalid: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
         invalid["instruments"]["cz"]["extensions"][0]["chorus"]["depth"] = 1.1.into();
         assert!(decode(&serde_json::to_vec(&invalid).unwrap()).is_err());
+    }
+
+    #[test]
+    fn ion_programs_round_trip_and_bad_ones_are_refused() {
+        let mut project = control_project();
+        let mut program = leviathan_dsp::ion_lane::init_program();
+        program.filters[0].cutoff_hz = 1234.5;
+        program.fx2_type = leviathan_dsp::ion::IonFx2Type::PlateReverb;
+        program.mod_matrix[3].dst = 11;
+        project.instruments.ion.set(2, program);
+        let bytes = encode(project).unwrap();
+        let restored = decode(&bytes).unwrap();
+        let words = |program| leviathan_dsp::ion_lane::program_words(&program);
+        assert_eq!(words(restored.instruments.ion.program(2)), words(program));
+        assert_eq!(words(restored.instruments.ion.program(0)), words(leviathan_dsp::ion_lane::init_program()));
+        let mut bad: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        bad["instruments"]["ion"]["programs"][2][0] = 9.into();
+        assert!(decode(&serde_json::to_vec(&bad).unwrap()).is_err());
     }
 
     #[test]

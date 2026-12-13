@@ -545,6 +545,23 @@ pub const MACHINE_SPECS: [MachineSpec; MACHINE_COUNT] = [
             ParamSpec::new("LFO / Pan", 0.5),
         ],
     },
+    MachineSpec {
+        kind: MachineKind::Ion,
+        id: 35,
+        slug: "ion",
+        badge: "ION",
+        name: "Ion Virtual Analog",
+        params: [
+            ParamSpec::new("Decay", 0.5),
+            ParamSpec::new("Cutoff", 0.5),
+            ParamSpec::new("Resonance", 0.35),
+            ParamSpec::new("Filter", 0.0),
+            ParamSpec::new("Shape", 0.5),
+            ParamSpec::new("FM", 0.0),
+            ParamSpec::new("Drive", 0.2),
+            ParamSpec::new("Filt Env", 0.5),
+        ],
+    },
 ];
 
 const fn droid_params(x_name: &'static str, y_name: &'static str) -> [ParamSpec; SOUND_PARAMS] {

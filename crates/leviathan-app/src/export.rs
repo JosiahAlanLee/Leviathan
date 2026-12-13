@@ -358,8 +358,11 @@ fn render_observed(
     droid_memory.set_settings(project.instruments.droid_memory.runtime());
     let cz5000 = crate::cz5000_ui::new_lane_state(plan.settings.sample_rate as f32);
     project.instruments.cz.apply_extensions(&cz5000);
+    let ion = crate::ion_host::IonLaneHost::new(plan.settings.sample_rate as f32);
+    project.instruments.ion.apply(&ion);
     let samples = CaptureSamples {
         cz5000: Some(&cz5000),
+        ion: Some(&ion),
         droid_memory: Some(&droid_memory),
         splice_storage: splice_host.as_ref().map(|host| host as &dyn leviathan_dsp::splice_insert::LaneSpliceStorage),
         patch_host: patch_host.as_ref().map(|host| host as &dyn leviathan_dsp::patchbay::PatchHost),

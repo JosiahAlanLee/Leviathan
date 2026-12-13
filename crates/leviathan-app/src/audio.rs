@@ -82,6 +82,7 @@ pub enum AudioCommand {
     SetCz(crate::cz_ui::CzSettings),
     SetOpm(crate::opm_ui::OpmSettings),
     SetEsq1(crate::esq1_ui::Settings),
+    SetIonProgram { lane: usize, program: Box<leviathan_dsp::ion::IonProgram> },
     SetJungle(crate::jungle_ui::JungleSettings),
     SetSplice(crate::splice_ui::SpliceSettings),
     SetPerc(crate::perc_ui::PercSettings),
@@ -202,6 +203,7 @@ pub struct AudioProject {
     cz: crate::cz_ui::CzSettings,
     opm: crate::opm_ui::OpmSettings,
     esq1: crate::esq1_ui::Settings,
+    ion: crate::ion_ui::IonSettings,
     jungle: crate::jungle_ui::JungleSettings,
     splice: crate::splice_ui::SpliceSettings,
     perc: crate::perc_ui::PercSettings,
@@ -261,6 +263,7 @@ impl AudioProject {
             cz: project.instruments.cz,
             opm: project.instruments.opm,
             esq1: project.instruments.esq1,
+            ion: project.instruments.ion.clone(),
             jungle: project.instruments.jungle,
             splice: project.instruments.splice,
             perc: project.instruments.perc,
@@ -579,6 +582,7 @@ struct RtAudioWorker {
     splice_host: crate::splice_ui::SpliceHost,
     patch_host: crate::patch_host::PatchHostBox,
     cz5000: crate::cz5000_ui::CzLaneHost,
+    ion: crate::ion_host::IonLaneHost,
     droid_memory: crate::droid_memory_host::MemoryHost,
     audition: audition::Player,
     recorder: Option<Recorder>,
@@ -704,6 +708,7 @@ impl RtAudioWorker {
             splice_host: crate::splice_ui::SpliceHost::new(sample_rate as f32),
             patch_host: crate::patch_host::PatchHostBox::new(sample_rate as f32),
             cz5000: crate::cz5000_ui::new_lane_state(sample_rate as f32),
+            ion: crate::ion_host::IonLaneHost::new(sample_rate as f32),
             droid_memory: crate::droid_memory_host::MemoryHost::new(sample_rate as f32),
             audition: audition::Player::default(),
             recorder: None,
@@ -831,6 +836,7 @@ impl RtAudioWorker {
                 }
                 AudioCommand::SetOpm(settings) => settings.apply(&mut self.synth),
                 AudioCommand::SetEsq1(settings) => settings.apply(&mut self.synth),
+                AudioCommand::SetIonProgram { lane, program } => self.ion.set_program(lane, &program),
                 AudioCommand::SetJungle(settings) => settings.apply(&mut self.synth),
                 AudioCommand::SetSplice(settings) => settings.apply(&mut self.synth),
                 AudioCommand::SetPerc(settings) => settings.apply(&mut self.synth),
@@ -920,6 +926,7 @@ impl RtAudioWorker {
                     self.synth.reset_transport_clocks();
                     self.patch_host.reset_transport();
                     self.cz5000.borrow_mut().reset();
+                    self.ion.reset();
                     self.shader.reset_transport();
                     self.tel_divider = 255;
                 }
@@ -997,6 +1004,8 @@ impl RtAudioWorker {
                     self.synth.set_alias_grit_lanes(project.oversample.grit_lanes());
                     project.cz.apply(&mut self.synth);
                     self.cz5000.borrow_mut().reset();
+                    self.ion.reset();
+                    project.ion.apply(&self.ion);
                     project.cz.apply_extensions(&self.cz5000);
                     project.opm.apply(&mut self.synth);
                     project.esq1.apply(&mut self.synth);
@@ -1093,6 +1102,7 @@ impl RtAudioWorker {
                     self.synth.reset_transport_clocks();
                     self.patch_host.reset_transport();
                     self.cz5000.borrow_mut().reset();
+                    self.ion.reset();
                     self.shader.reset_transport();
                     self.tel_divider = 255;
                 }
@@ -1238,6 +1248,7 @@ impl RtAudioWorker {
                             self.synth.reset_transport_clocks();
                             self.patch_host.reset_transport();
                             self.cz5000.borrow_mut().reset();
+                            self.ion.reset();
                             self.shader.reset_transport();
                         }
                         self.tel_divider = 255;
@@ -1276,6 +1287,7 @@ impl RtAudioWorker {
                 self.synth.reset_transport_clocks();
                 self.patch_host.reset_transport();
                 self.cz5000.borrow_mut().reset();
+                self.ion.reset();
                 self.shader.reset_transport();
             } else {
                 self.player.evaluator.playing = true;
@@ -1465,6 +1477,7 @@ impl RtAudioWorker {
         samples.splice_storage = Some(&self.splice_host);
         samples.droid_memory = Some(&self.droid_memory);
         samples.cz5000 = Some(&self.cz5000);
+        samples.ion = Some(&self.ion);
         if self.patch_host.is_active() {
             samples.patch_host = Some(&self.patch_host);
         }
