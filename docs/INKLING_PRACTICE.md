@@ -24,8 +24,11 @@ when.
   in the new lessons matched the takes.
 - **Practice found bugs in the instrument.** A sweep that grew out of the practice found 57 of 256 knobs with no
   measurable effect. Two engines that ignored most of their knobs were fixed.
-- **The same pattern already writes tests.** A queue built the same way has run 120 test-writing jobs on this
-  repository. Those produced 80 draft pull requests, and the owner merged 77 of them.
+- **The same pattern already writes tests.** A queue built the same way has run 121 test-writing jobs on this
+  repository. Those produced 81 draft pull requests, and the owner merged 77 of them.
+- **It can be checked.** The scripts, the full practice log and the queue's record are in
+  [`tools/inkling-practice/`](../tools/inkling-practice/README.md). Leviathan renders the same etude to the same audio,
+  so any logged take can be re-rendered and measured again.
 
 ## The setup
 
@@ -230,11 +233,13 @@ A job queue keeps the same model busy on this repository between practice sessio
 
 | | Count |
 |---|---|
-| Job runs | 120 |
-| Draft pull requests opened | 80 |
+| Job runs | 121 |
+| Draft pull requests opened | 81 |
 | Merged by the owner | 77 (about 9,800 added lines; median 116 per pull request) |
 | Closed unmerged | 3 |
+| Still open | 1 (tests for the newest module, opened while this was written) |
 | Runs that did not publish | 39 |
+| Runs that passed but could not be pushed | 1 |
 
 Of the 39 runs that did not publish:
 
@@ -278,7 +283,7 @@ kept locally with its reasons.
    model studying a module by calling it, one argument at a time, will find dead parameters and surprising edges in the
    same way. The atlas is a sweep test.
 9. **Keep the person at the gate.** Draft pull requests only, a scope check on every diff, a cap on open reviews, and
-   the owner merges. The scope check alone stopped 11 diffs that strayed outside a tests-only brief. That kept 120
+   the owner merges. The scope check alone stopped 11 diffs that strayed outside a tests-only brief. That kept 121
    unattended runs safe to leave running.
 
 ### A next step for code
@@ -301,14 +306,20 @@ whether jobs on studied modules pass the gate in fewer rounds than jobs on modul
 - **Lessons are still uneven.** The changes above make the evidence hard to miss; they do not make the model read it
   well.
 - **Most numbers come from single runs** on one machine and one model.
+- **The ears cannot be replicated exactly.** Their adapters are not published, so anyone rerunning the room gets the
+  measurements but not the ears' sentences.
 
 ## Where things are
 
 | What | Where |
 |---|---|
+| The room and queue scripts, the practice log (5,836 events), every lesson, the knob atlas and the queue's record | [`tools/inkling-practice/`](../tools/inkling-practice/README.md), which also explains how to run them and re-render a take |
 | The instrument, its manual and the guide to writing projects | This repository; see [Writing projects as an agent](WRITING_PROJECTS.md) |
 | The ears' code and process records | [HydraPy_Diffusion](https://github.com/JosiahAlanLee/HydraPy_Diffusion), `pipeline/ears/` |
 | Zap | [tkellogg/zap](https://github.com/tkellogg/zap) |
 | The model | [Inkling 2 Mini](https://huggingface.co/thinkingmachines/Inkling-2-Mini) |
 
-Not published: the practice room's driver and queue scripts, the takes, the log, and the version 4 adapter weights.
+Not published: the audio, which the etudes rebuild except for takes that use the sample pack; the 16-sample pack itself;
+and the ears adapters. Version 3 was trained partly on private recordings, and version 4 continued from it. Every take
+in the log that does not use the pack can be rebuilt: Leviathan renders the same etude to the same audio, and three
+takes re-rendered from the published log matched their logged measurements exactly.

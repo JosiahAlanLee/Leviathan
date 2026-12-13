@@ -1,0 +1,351 @@
+{"time": "2026-11-24 06:50:12", "event": "brief", "slug": "tests-core-pattern-serde", "file": "crates/leviathan-core/src/pattern_serde.rs", "tests": 0, "lines": 79}
+{"time": "2026-11-24 06:50:37", "event": "job", "slug": "region-inverted-trim", "scope": "code", "base": "inkling/rack-routing-tests"}
+{"time": "2026-11-24 07:26:45", "event": "published", "slug": "region-inverted-trim", "pr": 46}
+{"time": "2026-11-24 07:26:46", "event": "job", "slug": "tests-core-pattern-serde", "scope": "tests", "base": "main"}
+{"time": "2026-11-24 08:25:03", "event": "failed", "slug": "tests-core-pattern-serde", "reasons": ["job state failed: stopped: reached 60 rounds", "no changes"]}
+{"time": "2026-11-24 08:25:15", "event": "brief", "slug": "tests-dsp-spec", "file": "crates/leviathan-dsp/src/spec.rs", "tests": 0, "lines": 457}
+{"time": "2026-11-24 08:25:16", "event": "job", "slug": "tests-dsp-spec", "scope": "tests", "base": "main"}
+{"time": "2026-11-24 09:20:08", "event": "failed", "slug": "tests-dsp-spec", "reasons": ["job state failed: runner error: HTTPError: HTTP Error 500: Internal Server Error", "no changes"]}
+{"time": "2026-11-24 09:20:20", "event": "brief", "slug": "tests-dsp-sampler", "file": "crates/leviathan-dsp/src/sampler.rs", "tests": 2, "lines": 379}
+{"time": "2026-11-24 09:20:21", "event": "job", "slug": "tests-dsp-sampler", "scope": "tests", "base": "main"}
+{"time": "2026-11-24 09:52:53", "event": "published", "slug": "tests-dsp-sampler", "pr": 47}
+{"time": "2026-11-24 09:53:05", "event": "brief", "slug": "tests-dsp-captured", "file": "crates/leviathan-dsp/src/captured.rs", "tests": 2, "lines": 316}
+{"time": "2026-11-24 09:53:06", "event": "job", "slug": "tests-dsp-captured", "scope": "tests", "base": "main"}
+{"time": "2026-11-24 10:34:08", "event": "failed", "slug": "tests-dsp-captured", "reasons": ["job state failed: runner error: HTTPError: HTTP Error 500: Internal Server Error", "final gate did not pass"]}
+{"time": "2026-11-24 10:34:20", "event": "brief", "slug": "tests-dsp-bender", "file": "crates/leviathan-dsp/src/bender.rs", "tests": 4, "lines": 541}
+{"time": "2026-11-24 10:34:21", "event": "job", "slug": "tests-dsp-bender", "scope": "tests", "base": "main"}
+{"time": "2026-11-24 11:19:58", "event": "failed", "slug": "tests-dsp-bender", "reasons": ["job state failed: stopped: reached 60 rounds", "no changes"]}
+{"time": "2026-11-24 11:20:10", "event": "brief", "slug": "tests-dsp-echo", "file": "crates/leviathan-dsp/src/echo.rs", "tests": 4, "lines": 512}
+{"time": "2026-11-24 11:20:11", "event": "job", "slug": "tests-dsp-echo", "scope": "tests", "base": "main"}
+{"time": "2026-11-24 12:11:20", "event": "failed", "slug": "tests-dsp-echo", "reasons": ["job state failed: stopped: reached 60 rounds", "no changes"]}
+{"time": "2026-11-24 12:11:32", "event": "brief", "slug": "tests-dsp-otis-kit", "file": "crates/leviathan-dsp/src/otis_kit.rs", "tests": 6, "lines": 760}
+{"time": "2026-11-24 12:11:33", "event": "job", "slug": "tests-dsp-otis-kit", "scope": "tests", "base": "main"}
+{"time": "2026-11-24 12:37:39", "event": "failed", "slug": "tests-dsp-otis-kit", "reasons": ["leviathan-job exited 143:", "job state running: None", "final gate did not pass", "no changes"]}
+{"time": "2026-11-24 12:39:40", "event": "job", "slug": "tests-core-pattern-serde", "scope": "tests", "base": "main"}
+{"time": "2026-11-24 13:42:58", "event": "failed", "slug": "tests-core-pattern-serde", "reasons": ["job state failed: stopped: reached 60 rounds", "no changes"]}
+{"time": "2026-11-24 13:43:00", "event": "job", "slug": "tests-dsp-bender", "scope": "tests", "base": "main"}
+{"time": "2026-11-24 13:44:06", "event": "failed", "slug": "tests-dsp-bender", "reasons": ["leviathan-job exited 143:", "job state running: None", "final gate did not pass", "no changes"]}
+{"time": "2026-11-24 13:45:12", "event": "job", "slug": "tests-dsp-bender", "scope": "tests", "base": "main"}
+{"time": "2026-11-24 14:19:26", "event": "published", "slug": "tests-dsp-bender", "pr": 48}
+{"time": "2026-11-24 14:19:27", "event": "job", "slug": "tests-dsp-captured", "scope": "tests", "base": "main"}
+{"time": "2026-11-24 15:24:06", "event": "failed", "slug": "tests-dsp-captured", "reasons": ["job state failed: runner error: HTTPError: HTTP Error 500: Internal Server Error", "final gate did not pass"]}
+{"time": "2026-11-24 15:24:07", "event": "job", "slug": "tests-dsp-echo", "scope": "tests", "base": "main"}
+{"time": "2026-11-24 15:42:18", "event": "published", "slug": "tests-dsp-echo", "pr": 49}
+{"time": "2026-11-24 15:42:19", "event": "job", "slug": "tests-dsp-otis-kit", "scope": "tests", "base": "main"}
+{"time": "2026-11-24 16:34:44", "event": "failed", "slug": "tests-dsp-otis-kit", "reasons": ["job state failed: runner error: HTTPError: HTTP Error 500: Internal Server Error", "final gate did not pass"]}
+{"time": "2026-11-24 16:34:45", "event": "job", "slug": "tests-dsp-spec", "scope": "tests", "base": "main"}
+{"time": "2026-11-24 17:25:28", "event": "failed", "slug": "tests-dsp-spec", "reasons": ["job state failed: stopped: reached 60 rounds", "no changes"]}
+{"time": "2026-11-24 17:25:39", "event": "brief", "slug": "tests-dsp-esp", "file": "crates/leviathan-dsp/src/esp.rs", "tests": 2, "lines": 237}
+{"time": "2026-11-24 17:25:40", "event": "job", "slug": "tests-dsp-esp", "scope": "tests", "base": "main"}
+{"time": "2026-11-24 17:47:32", "event": "published", "slug": "tests-dsp-esp", "pr": 50}
+{"time": "2026-11-24 17:47:33", "event": "job", "slug": "tests-dsp-captured", "scope": "tests", "base": "main"}
+{"time": "2026-11-24 18:34:09", "event": "failed", "slug": "tests-dsp-captured", "reasons": ["job state failed: stopped: reached 60 rounds", "final gate did not pass"]}
+{"time": "2026-11-24 18:34:10", "event": "job", "slug": "tests-dsp-otis-kit", "scope": "tests", "base": "main"}
+{"time": "2026-11-24 19:26:53", "event": "published", "slug": "tests-dsp-otis-kit", "pr": 52}
+{"time": "2026-11-25 08:27:00", "event": "job", "slug": "tests-dsp-spec", "scope": "tests", "base": "main"}
+{"time": "2026-11-25 09:18:29", "event": "failed", "slug": "tests-dsp-spec", "reasons": ["job state failed: stopped: reached 60 rounds", "crates/leviathan-dsp/src/spec.rs: change at line 458 is outside the test module (starts 459)"]}
+{"time": "2026-11-25 09:31:42", "event": "brief", "slug": "tests-dsp-master", "file": "crates/leviathan-dsp/src/master.rs", "tests": 4, "lines": 436}
+{"time": "2026-11-25 09:31:43", "event": "job", "slug": "tests-dsp-master", "scope": "tests", "base": "main"}
+{"time": "2026-11-25 10:28:26", "event": "failed", "slug": "tests-dsp-master", "reasons": ["job state failed: stopped: reached 60 rounds", "final gate did not pass"]}
+{"time": "2026-11-25 10:52:03", "event": "brief", "slug": "tests-dsp-voice", "file": "crates/leviathan-dsp/src/voice.rs", "tests": 4, "lines": 430}
+{"time": "2026-11-25 10:52:04", "event": "job", "slug": "tests-dsp-voice", "scope": "tests", "base": "main"}
+{"time": "2026-11-25 11:45:38", "event": "failed", "slug": "tests-dsp-voice", "reasons": ["job state failed: stopped: reached 60 rounds"]}
+{"time": "2026-11-25 11:45:49", "event": "brief", "slug": "tests-dsp-oversample", "file": "crates/leviathan-dsp/src/oversample.rs", "tests": 1, "lines": 107}
+{"time": "2026-11-25 11:45:50", "event": "job", "slug": "tests-dsp-oversample", "scope": "tests", "base": "main"}
+{"time": "2026-11-25 11:57:23", "event": "published", "slug": "tests-dsp-oversample", "pr": 54}
+{"time": "2026-11-25 11:57:34", "event": "brief", "slug": "tests-dsp-vast", "file": "crates/leviathan-dsp/src/vast.rs", "tests": 3, "lines": 295}
+{"time": "2026-11-25 11:57:35", "event": "job", "slug": "tests-dsp-vast", "scope": "tests", "base": "main"}
+{"time": "2026-11-25 12:33:27", "event": "published", "slug": "tests-dsp-vast", "pr": 55}
+{"time": "2026-11-25 12:33:39", "event": "brief", "slug": "tests-dsp-rework", "file": "crates/leviathan-dsp/src/rework.rs", "tests": 2, "lines": 181}
+{"time": "2026-11-25 12:33:40", "event": "job", "slug": "tests-dsp-rework", "scope": "tests", "base": "main"}
+{"time": "2026-11-25 13:09:28", "event": "failed", "slug": "tests-dsp-rework", "reasons": ["job state failed: stopped: model ended without calling finish", "no changes"]}
+{"time": "2026-11-25 13:09:39", "event": "brief", "slug": "tests-dsp-otis", "file": "crates/leviathan-dsp/src/otis.rs", "tests": 5, "lines": 449}
+{"time": "2026-11-25 13:09:39", "event": "job", "slug": "tests-dsp-otis", "scope": "tests", "base": "main"}
+{"time": "2026-11-25 14:13:24", "event": "failed", "slug": "tests-dsp-otis", "reasons": ["job state failed: stopped: reached 60 rounds", "final gate did not pass"]}
+{"time": "2026-11-25 14:13:35", "event": "brief", "slug": "tests-dsp-otis-twin", "file": "crates/leviathan-dsp/src/otis_twin.rs", "tests": 9, "lines": 782}
+{"time": "2026-11-25 14:13:36", "event": "job", "slug": "tests-dsp-otis-twin", "scope": "tests", "base": "main"}
+{"time": "2026-11-25 15:02:24", "event": "published", "slug": "tests-dsp-otis-twin", "pr": 56}
+{"time": "2026-11-25 15:02:35", "event": "brief", "slug": "tests-dsp-pvx", "file": "crates/leviathan-dsp/src/pvx.rs", "tests": 2, "lines": 162}
+{"time": "2026-11-25 15:02:36", "event": "job", "slug": "tests-dsp-pvx", "scope": "tests", "base": "main"}
+{"time": "2026-11-25 15:43:59", "event": "published", "slug": "tests-dsp-pvx", "pr": 57}
+{"time": "2026-11-25 15:44:10", "event": "brief", "slug": "tests-dsp-fs77", "file": "crates/leviathan-dsp/src/fs77.rs", "tests": 9, "lines": 679}
+{"time": "2026-11-25 15:44:11", "event": "job", "slug": "tests-dsp-fs77", "scope": "tests", "base": "main"}
+{"time": "2026-11-25 16:32:56", "event": "published", "slug": "tests-dsp-fs77", "pr": 58}
+{"time": "2026-11-25 17:13:10", "event": "brief", "slug": "tests-core-song", "file": "crates/leviathan-core/src/song.rs", "tests": 8, "lines": 586}
+{"time": "2026-11-25 17:13:10", "event": "job", "slug": "tests-core-song", "scope": "tests", "base": "main"}
+{"time": "2026-11-25 17:37:29", "event": "published", "slug": "tests-core-song", "pr": 59}
+{"time": "2026-11-25 17:37:40", "event": "brief", "slug": "tests-dsp-fm", "file": "crates/leviathan-dsp/src/fm.rs", "tests": 3, "lines": 217}
+{"time": "2026-11-25 17:37:40", "event": "job", "slug": "tests-dsp-fm", "scope": "tests", "base": "main"}
+{"time": "2026-11-25 18:43:46", "event": "failed", "slug": "tests-dsp-fm", "reasons": ["job state failed: stopped: reached 60 rounds", "final gate did not pass"]}
+{"time": "2026-11-25 18:43:57", "event": "brief", "slug": "tests-dsp-cz", "file": "crates/leviathan-dsp/src/cz.rs", "tests": 4, "lines": 287}
+{"time": "2026-11-25 18:43:58", "event": "job", "slug": "tests-dsp-cz", "scope": "tests", "base": "main"}
+{"time": "2026-11-25 19:40:06", "event": "failed", "slug": "tests-dsp-cz", "reasons": ["job state failed: stopped: reached 60 rounds", "final gate did not pass"]}
+{"time": "2026-11-25 19:40:18", "event": "brief", "slug": "tests-dsp-perc", "file": "crates/leviathan-dsp/src/perc.rs", "tests": 3, "lines": 193}
+{"time": "2026-11-25 19:40:19", "event": "job", "slug": "tests-dsp-perc", "scope": "tests", "base": "main"}
+{"time": "2026-11-25 20:30:08", "event": "published", "slug": "tests-dsp-perc", "pr": 62}
+{"time": "2026-11-25 20:30:19", "event": "brief", "slug": "tests-dsp-bbus", "file": "crates/leviathan-dsp/src/bbus.rs", "tests": 5, "lines": 321}
+{"time": "2026-11-25 20:30:20", "event": "job", "slug": "tests-dsp-bbus", "scope": "tests", "base": "main"}
+{"time": "2026-11-25 21:21:48", "event": "published", "slug": "tests-dsp-bbus", "pr": 63}
+{"time": "2026-11-25 21:21:59", "event": "brief", "slug": "tests-dsp-vast-k26", "file": "crates/leviathan-dsp/src/vast_k26.rs", "tests": 9, "lines": 543}
+{"time": "2026-11-25 21:22:00", "event": "job", "slug": "tests-dsp-vast-k26", "scope": "tests", "base": "main"}
+{"time": "2026-11-25 22:01:42", "event": "published", "slug": "tests-dsp-vast-k26", "pr": 66}
+{"time": "2026-11-25 22:01:53", "event": "brief", "slug": "tests-dsp-dac", "file": "crates/leviathan-dsp/src/dac.rs", "tests": 8, "lines": 433}
+{"time": "2026-11-25 22:01:54", "event": "job", "slug": "tests-dsp-dac", "scope": "tests", "base": "main"}
+{"time": "2026-11-25 22:43:42", "event": "published", "slug": "tests-dsp-dac", "pr": 68}
+{"time": "2026-11-25 22:43:53", "event": "brief", "slug": "tests-dsp-west", "file": "crates/leviathan-dsp/src/west.rs", "tests": 4, "lines": 202}
+{"time": "2026-11-25 22:43:54", "event": "job", "slug": "tests-dsp-west", "scope": "tests", "base": "main"}
+{"time": "2026-11-25 23:08:12", "event": "published", "slug": "tests-dsp-west", "pr": 69}
+{"time": "2026-11-25 23:08:23", "event": "brief", "slug": "tests-dsp-byte-route", "file": "crates/leviathan-dsp/src/byte_route.rs", "tests": 2, "lines": 91}
+{"time": "2026-11-25 23:08:24", "event": "job", "slug": "tests-dsp-byte-route", "scope": "tests", "base": "main"}
+{"time": "2026-11-25 23:40:56", "event": "published", "slug": "tests-dsp-byte-route", "pr": 72}
+{"time": "2026-11-25 23:41:07", "event": "brief", "slug": "tests-core-rack-routing", "file": "crates/leviathan-core/src/rack_routing.rs", "tests": 22, "lines": 336}
+{"time": "2026-11-25 23:41:08", "event": "job", "slug": "tests-core-rack-routing", "scope": "tests", "base": "main"}
+{"time": "2026-11-26 00:44:33", "event": "failed", "slug": "tests-core-rack-routing", "reasons": ["job state failed: stopped: model ended without calling finish", "final gate did not pass"]}
+{"time": "2026-12-03 18:57:30", "event": "brief", "slug": "tests-dsp-polyphase", "file": "crates/leviathan-dsp/src/polyphase.rs", "tests": 0, "lines": 83}
+{"time": "2026-12-03 18:57:31", "event": "job", "slug": "tests-dsp-polyphase", "scope": "tests", "base": "main"}
+{"time": "2026-12-03 19:04:50", "event": "published", "slug": "tests-dsp-polyphase", "pr": 82}
+{"time": "2026-12-03 19:10:03", "event": "brief", "slug": "tests-dsp-es5505", "file": "crates/leviathan-dsp/src/es5505.rs", "tests": 21, "lines": 1838}
+{"time": "2026-12-03 19:16:55", "event": "job", "slug": "tests-dsp-es5505", "scope": "tests", "base": "main"}
+{"time": "2026-12-03 19:29:39", "event": "published", "slug": "tests-dsp-es5505", "pr": 83}
+{"time": "2026-12-03 21:08:33", "event": "brief", "slug": "tests-dsp-upd933", "file": "crates/leviathan-dsp/src/upd933.rs", "tests": 6, "lines": 1815}
+{"time": "2026-12-03 21:08:34", "event": "job", "slug": "tests-dsp-upd933", "scope": "tests", "base": "main"}
+{"time": "2026-12-03 21:25:38", "event": "published", "slug": "tests-dsp-upd933", "pr": 88}
+{"time": "2026-12-03 23:15:47", "event": "brief", "slug": "tests-dsp-ym2151", "file": "crates/leviathan-dsp/src/ym2151.rs", "tests": 12, "lines": 2932}
+{"time": "2026-12-03 23:17:59", "event": "job", "slug": "tests-dsp-ym2151", "scope": "tests", "base": "main"}
+{"time": "2026-12-04 05:43:24", "event": "brief", "slug": "tests-dsp-cz-env", "file": "crates/leviathan-dsp/src/cz_env.rs", "tests": 5, "lines": 1807}
+{"time": "2026-12-04 05:43:25", "event": "job", "slug": "tests-dsp-cz-env", "scope": "tests", "base": "main"}
+{"time": "2026-12-04 05:55:23", "event": "published", "slug": "tests-dsp-cz-env", "pr": 95}
+{"time": "2026-12-04 05:55:38", "event": "brief", "slug": "tests-dsp-genesis-dac", "file": "crates/leviathan-dsp/src/genesis_dac.rs", "tests": 2, "lines": 157}
+{"time": "2026-12-04 05:55:39", "event": "job", "slug": "tests-dsp-genesis-dac", "scope": "tests", "base": "main"}
+{"time": "2026-12-04 06:02:29", "event": "published", "slug": "tests-dsp-genesis-dac", "pr": 96}
+{"time": "2026-12-04 06:02:44", "event": "brief", "slug": "tests-dsp-opn2-source", "file": "crates/leviathan-dsp/src/opn2_source.rs", "tests": 1, "lines": 75}
+{"time": "2026-12-04 06:02:45", "event": "job", "slug": "tests-dsp-opn2-source", "scope": "tests", "base": "main"}
+{"time": "2026-12-04 06:14:55", "event": "published", "slug": "tests-dsp-opn2-source", "pr": 97}
+{"time": "2026-12-04 06:15:10", "event": "brief", "slug": "tests-dsp-jungle-sampler", "file": "crates/leviathan-dsp/src/jungle_sampler.rs", "tests": 2, "lines": 133}
+{"time": "2026-12-04 06:15:10", "event": "job", "slug": "tests-dsp-jungle-sampler", "scope": "tests", "base": "main"}
+{"time": "2026-12-04 06:30:53", "event": "published", "slug": "tests-dsp-jungle-sampler", "pr": 99}
+{"time": "2026-12-04 06:32:08", "event": "brief", "slug": "tests-dsp-ym2414", "file": "crates/leviathan-dsp/src/ym2414.rs", "tests": 7, "lines": 3189}
+{"time": "2026-12-04 06:32:09", "event": "job", "slug": "tests-dsp-ym2414", "scope": "tests", "base": "main"}
+{"time": "2026-12-04 06:44:16", "event": "published", "slug": "tests-dsp-ym2414", "pr": 100}
+{"time": "2026-12-04 06:44:31", "event": "brief", "slug": "tests-dsp-genesis-board", "file": "crates/leviathan-dsp/src/genesis_board.rs", "tests": 1, "lines": 61}
+{"time": "2026-12-04 06:44:31", "event": "job", "slug": "tests-dsp-genesis-board", "scope": "tests", "base": "main"}
+{"time": "2026-12-04 06:52:58", "event": "published", "slug": "tests-dsp-genesis-board", "pr": 101}
+{"time": "2026-12-04 06:53:14", "event": "brief", "slug": "tests-dsp-jungle-splice", "file": "crates/leviathan-dsp/src/jungle_splice.rs", "tests": 2, "lines": 107}
+{"time": "2026-12-04 06:53:14", "event": "job", "slug": "tests-dsp-jungle-splice", "scope": "tests", "base": "main"}
+{"time": "2026-12-04 06:59:15", "event": "published", "slug": "tests-dsp-jungle-splice", "pr": 102}
+{"time": "2026-12-04 06:59:31", "event": "brief", "slug": "tests-dsp-jungle-converter", "file": "crates/leviathan-dsp/src/jungle_converter.rs", "tests": 2, "lines": 101}
+{"time": "2026-12-04 06:59:31", "event": "job", "slug": "tests-dsp-jungle-converter", "scope": "tests", "base": "main"}
+{"time": "2026-12-04 07:06:42", "event": "published", "slug": "tests-dsp-jungle-converter", "pr": 104}
+{"time": "2026-12-04 07:06:59", "event": "brief", "slug": "tests-dsp-jungle-stretch", "file": "crates/leviathan-dsp/src/jungle_stretch.rs", "tests": 6, "lines": 266}
+{"time": "2026-12-04 07:07:00", "event": "job", "slug": "tests-dsp-jungle-stretch", "scope": "tests", "base": "main"}
+{"time": "2026-12-04 07:16:21", "event": "published", "slug": "tests-dsp-jungle-stretch", "pr": 105}
+{"time": "2026-12-04 07:16:38", "event": "brief", "slug": "tests-dsp-splice-insert", "file": "crates/leviathan-dsp/src/splice_insert.rs", "tests": 2, "lines": 87}
+{"time": "2026-12-04 07:16:39", "event": "job", "slug": "tests-dsp-splice-insert", "scope": "tests", "base": "main"}
+{"time": "2026-12-04 07:24:25", "event": "published", "slug": "tests-dsp-splice-insert", "pr": 107}
+{"time": "2026-12-04 07:24:41", "event": "brief", "slug": "tests-dsp-jungle-filter", "file": "crates/leviathan-dsp/src/jungle_filter.rs", "tests": 2, "lines": 85}
+{"time": "2026-12-04 07:24:42", "event": "job", "slug": "tests-dsp-jungle-filter", "scope": "tests", "base": "main"}
+{"time": "2026-12-04 07:31:40", "event": "published", "slug": "tests-dsp-jungle-filter", "pr": 108}
+{"time": "2026-12-04 07:31:57", "event": "brief", "slug": "tests-dsp-crt-speaker", "file": "crates/leviathan-dsp/src/crt_speaker.rs", "tests": 2, "lines": 74}
+{"time": "2026-12-04 07:31:58", "event": "job", "slug": "tests-dsp-crt-speaker", "scope": "tests", "base": "main"}
+{"time": "2026-12-04 07:37:39", "event": "published", "slug": "tests-dsp-crt-speaker", "pr": 109}
+{"time": "2026-12-04 07:58:14", "event": "brief", "slug": "tests-dsp-k2000", "file": "crates/leviathan-dsp/src/k2000.rs", "tests": 11, "lines": 6291}
+{"time": "2026-12-04 07:58:15", "event": "job", "slug": "tests-dsp-k2000", "scope": "tests", "base": "main"}
+{"time": "2026-12-04 08:08:37", "event": "published", "slug": "tests-dsp-k2000", "pr": 113}
+{"time": "2026-12-04 08:20:11", "event": "brief", "slug": "tests-dsp-k2000-layers", "file": "crates/leviathan-dsp/src/k2000_layers.rs", "tests": 3, "lines": 219}
+{"time": "2026-12-04 08:50:41", "event": "job", "slug": "tests-dsp-k2000-layers", "scope": "tests", "base": "main"}
+{"time": "2026-12-04 09:01:21", "event": "published", "slug": "tests-dsp-k2000-layers", "pr": 118}
+{"time": "2026-12-04 09:01:40", "event": "brief", "slug": "tests-dsp-k2000-multichannel", "file": "crates/leviathan-dsp/src/k2000_multichannel.rs", "tests": 5, "lines": 470}
+{"time": "2026-12-04 09:01:41", "event": "job", "slug": "tests-dsp-k2000-multichannel", "scope": "tests", "base": "main"}
+{"time": "2026-12-04 09:12:15", "event": "published", "slug": "tests-dsp-k2000-multichannel", "pr": 120}
+{"time": "2026-12-04 09:12:34", "event": "brief", "slug": "tests-dsp-k2000-layout", "file": "crates/leviathan-dsp/src/k2000_layout.rs", "tests": 2, "lines": 120}
+{"time": "2026-12-04 09:12:35", "event": "job", "slug": "tests-dsp-k2000-layout", "scope": "tests", "base": "main"}
+{"time": "2026-12-04 09:18:33", "event": "published", "slug": "tests-dsp-k2000-layout", "pr": 121}
+{"time": "2026-12-04 09:18:52", "event": "brief", "slug": "tests-dsp-k2600-kb3", "file": "crates/leviathan-dsp/src/k2600_kb3.rs", "tests": 8, "lines": 399}
+{"time": "2026-12-04 09:18:53", "event": "job", "slug": "tests-dsp-k2600-kb3", "scope": "tests", "base": "main"}
+{"time": "2026-12-04 09:38:54", "event": "failed", "slug": "tests-dsp-k2600-kb3", "reasons": ["job state failed: stopped: reached 60 rounds", "final gate did not pass"]}
+{"time": "2026-12-04 09:39:14", "event": "brief", "slug": "tests-dsp-k2000-mono", "file": "crates/leviathan-dsp/src/k2000_mono.rs", "tests": 4, "lines": 182}
+{"time": "2026-12-04 09:39:15", "event": "job", "slug": "tests-dsp-k2000-mono", "scope": "tests", "base": "main"}
+{"time": "2026-12-04 09:48:54", "event": "published", "slug": "tests-dsp-k2000-mono", "pr": 122}
+{"time": "2026-12-04 11:22:10", "event": "brief", "slug": "tests-dsp-bytebus-lab", "file": "crates/leviathan-dsp/src/bytebus_lab.rs", "tests": 7, "lines": 2532}
+{"time": "2026-12-04 11:22:11", "event": "job", "slug": "tests-dsp-bytebus-lab", "scope": "tests", "base": "main"}
+{"time": "2026-12-04 11:32:47", "event": "published", "slug": "tests-dsp-bytebus-lab", "pr": 124}
+{"time": "2026-12-04 11:33:08", "event": "brief", "slug": "tests-dsp-patchbay", "file": "crates/leviathan-dsp/src/patchbay.rs", "tests": 5, "lines": 1640}
+{"time": "2026-12-04 11:33:09", "event": "job", "slug": "tests-dsp-patchbay", "scope": "tests", "base": "main"}
+{"time": "2026-12-04 11:43:14", "event": "published", "slug": "tests-dsp-patchbay", "pr": 125}
+{"time": "2026-12-04 11:43:35", "event": "brief", "slug": "tests-dsp-seance", "file": "crates/leviathan-dsp/src/seance.rs", "tests": 5, "lines": 1503}
+{"time": "2026-12-04 11:43:36", "event": "job", "slug": "tests-dsp-seance", "scope": "tests", "base": "main"}
+{"time": "2026-12-04 11:54:27", "event": "published", "slug": "tests-dsp-seance", "pr": 127}
+{"time": "2026-12-04 11:54:49", "event": "brief", "slug": "tests-dsp-patch-runtime", "file": "crates/leviathan-dsp/src/patch_runtime.rs", "tests": 12, "lines": 2167}
+{"time": "2026-12-04 11:54:50", "event": "job", "slug": "tests-dsp-patch-runtime", "scope": "tests", "base": "main"}
+{"time": "2026-12-04 12:04:52", "event": "published", "slug": "tests-dsp-patch-runtime", "pr": 128}
+{"time": "2026-12-04 12:36:17", "event": "brief", "slug": "tests-dsp-seance-scheduler", "file": "crates/leviathan-dsp/src/seance_scheduler.rs", "tests": 2, "lines": 903}
+{"time": "2026-12-04 12:36:18", "event": "job", "slug": "tests-dsp-seance-scheduler", "scope": "tests", "base": "main"}
+{"time": "2026-12-04 12:47:44", "event": "published", "slug": "tests-dsp-seance-scheduler", "pr": 129}
+{"time": "2026-12-04 12:48:06", "event": "brief", "slug": "tests-dsp-seance-tests", "file": "crates/leviathan-dsp/src/seance_tests.rs", "tests": 5, "lines": 400}
+{"time": "2026-12-04 12:48:07", "event": "job", "slug": "tests-dsp-seance-tests", "scope": "tests", "base": "main"}
+{"time": "2026-12-04 13:00:40", "event": "failed", "slug": "tests-dsp-seance-tests", "reasons": ["crates/leviathan-dsp/src/seance_tests.rs: change at line 401 is outside the test module (starts None)"]}
+{"time": "2026-12-04 13:01:03", "event": "brief", "slug": "tests-dsp-seance-math", "file": "crates/leviathan-dsp/src/seance_math.rs", "tests": 3, "lines": 143}
+{"time": "2026-12-04 13:01:04", "event": "job", "slug": "tests-dsp-seance-math", "scope": "tests", "base": "main"}
+{"time": "2026-12-04 13:05:35", "event": "published", "slug": "tests-dsp-seance-math", "pr": 130}
+{"time": "2026-12-04 16:33:03", "event": "brief", "slug": "tests-dsp-bessel-membrane", "file": "crates/leviathan-dsp/src/bessel_membrane.rs", "tests": 8, "lines": 1048}
+{"time": "2026-12-04 16:33:04", "event": "job", "slug": "tests-dsp-bessel-membrane", "scope": "tests", "base": "main"}
+{"time": "2026-12-04 16:44:25", "event": "published", "slug": "tests-dsp-bessel-membrane", "pr": 134}
+{"time": "2026-12-04 16:44:48", "event": "brief", "slug": "tests-dsp-beater-impulse", "file": "crates/leviathan-dsp/src/beater_impulse.rs", "tests": 8, "lines": 779}
+{"time": "2026-12-04 16:44:49", "event": "job", "slug": "tests-dsp-beater-impulse", "scope": "tests", "base": "main"}
+{"time": "2026-12-04 16:55:41", "event": "published", "slug": "tests-dsp-beater-impulse", "pr": 135}
+{"time": "2026-12-04 19:31:42", "event": "brief", "slug": "tests-dsp-dual-av-osc", "file": "crates/leviathan-dsp/src/dual_av_osc.rs", "tests": 3, "lines": 881}
+{"time": "2026-12-04 19:31:43", "event": "job", "slug": "tests-dsp-dual-av-osc", "scope": "tests", "base": "main"}
+{"time": "2026-12-04 19:46:08", "event": "published", "slug": "tests-dsp-dual-av-osc", "pr": 137}
+{"time": "2026-12-04 20:59:12", "event": "brief", "slug": "tests-dsp-murzin-ans", "file": "crates/leviathan-dsp/src/murzin_ans.rs", "tests": 3, "lines": 788}
+{"time": "2026-12-04 20:59:13", "event": "job", "slug": "tests-dsp-murzin-ans", "scope": "tests", "base": "main"}
+{"time": "2026-12-04 21:13:06", "event": "published", "slug": "tests-dsp-murzin-ans", "pr": 139}
+{"time": "2026-12-05 09:41:12", "event": "brief", "slug": "tests-dsp-aquifer-swarm", "file": "crates/leviathan-dsp/src/aquifer_swarm.rs", "tests": 5, "lines": 1539}
+{"time": "2026-12-05 09:41:13", "event": "job", "slug": "tests-dsp-aquifer-swarm", "scope": "tests", "base": "main"}
+{"time": "2026-12-05 09:52:58", "event": "published", "slug": "tests-dsp-aquifer-swarm", "pr": 148}
+{"time": "2026-12-05 11:16:32", "event": "brief", "slug": "tests-dsp-analog-drum", "file": "crates/leviathan-dsp/src/analog_drum.rs", "tests": 4, "lines": 171}
+{"time": "2026-12-05 11:16:33", "event": "job", "slug": "tests-dsp-analog-drum", "scope": "tests", "base": "main"}
+{"time": "2026-12-05 11:22:57", "event": "published", "slug": "tests-dsp-analog-drum", "pr": 150}
+{"time": "2026-12-05 11:23:22", "event": "brief", "slug": "tests-dsp-digital-wave", "file": "crates/leviathan-dsp/src/digital_wave.rs", "tests": 5, "lines": 203}
+{"time": "2026-12-05 11:23:23", "event": "job", "slug": "tests-dsp-digital-wave", "scope": "tests", "base": "main"}
+{"time": "2026-12-05 11:31:59", "event": "published", "slug": "tests-dsp-digital-wave", "pr": 151}
+{"time": "2026-12-05 11:53:14", "event": "brief", "slug": "tests-dsp-control", "file": "crates/leviathan-dsp/src/control.rs", "tests": 4, "lines": 538}
+{"time": "2026-12-05 11:53:14", "event": "job", "slug": "tests-dsp-control", "scope": "tests", "base": "main"}
+{"time": "2026-12-05 12:03:32", "event": "published", "slug": "tests-dsp-control", "pr": 155}
+{"time": "2026-12-05 12:03:57", "event": "brief", "slug": "tests-gpu-visual-control", "file": "crates/leviathan-gpu/src/visual_control.rs", "tests": 2, "lines": 127}
+{"time": "2026-12-05 12:03:58", "event": "job", "slug": "tests-gpu-visual-control", "scope": "tests", "base": "main"}
+{"time": "2026-12-05 12:23:23", "event": "published", "slug": "tests-gpu-visual-control", "pr": 157}
+{"time": "2026-12-05 12:23:48", "event": "brief", "slug": "tests-core-control", "file": "crates/leviathan-core/src/control.rs", "tests": 7, "lines": 385}
+{"time": "2026-12-05 12:23:49", "event": "job", "slug": "tests-core-control", "scope": "tests", "base": "main"}
+{"time": "2026-12-05 12:41:05", "event": "failed", "slug": "tests-core-control", "reasons": ["job state failed: stopped: reached 60 rounds", "final gate did not pass"]}
+{"time": "2026-12-05 12:41:33", "event": "brief", "slug": "tests-dsp-optical-reader", "file": "crates/leviathan-dsp/src/optical_reader.rs", "tests": 3, "lines": 382}
+{"time": "2026-12-05 12:41:34", "event": "job", "slug": "tests-dsp-optical-reader", "scope": "tests", "base": "main"}
+{"time": "2026-12-05 13:02:11", "event": "failed", "slug": "tests-dsp-optical-reader", "reasons": ["job state failed: stopped: reached 60 rounds", "final gate did not pass"]}
+{"time": "2026-12-05 13:02:39", "event": "brief", "slug": "tests-gpu-optical", "file": "crates/leviathan-gpu/src/optical.rs", "tests": 4, "lines": 440}
+{"time": "2026-12-05 13:02:40", "event": "job", "slug": "tests-gpu-optical", "scope": "tests", "base": "main"}
+{"time": "2026-12-05 13:09:45", "event": "published", "slug": "tests-gpu-optical", "pr": 159}
+{"time": "2026-12-05 13:10:13", "event": "brief", "slug": "tests-dsp-lane-fx", "file": "crates/leviathan-dsp/src/lane_fx.rs", "tests": 4, "lines": 261}
+{"time": "2026-12-05 13:10:14", "event": "job", "slug": "tests-dsp-lane-fx", "scope": "tests", "base": "main"}
+{"time": "2026-12-05 13:26:10", "event": "published", "slug": "tests-dsp-lane-fx", "pr": 160}
+{"time": "2026-12-05 13:26:38", "event": "brief", "slug": "tests-dsp-bass", "file": "crates/leviathan-dsp/src/bass.rs", "tests": 4, "lines": 180}
+{"time": "2026-12-05 13:26:39", "event": "job", "slug": "tests-dsp-bass", "scope": "tests", "base": "main"}
+{"time": "2026-12-05 13:50:12", "event": "published", "slug": "tests-dsp-bass", "pr": 161}
+{"time": "2026-12-05 14:30:43", "event": "brief", "slug": "tests-dsp-sid", "file": "crates/leviathan-dsp/src/sid.rs", "tests": 5, "lines": 221}
+{"time": "2026-12-05 14:30:44", "event": "job", "slug": "tests-dsp-sid", "scope": "tests", "base": "main"}
+{"time": "2026-12-05 14:41:00", "event": "published", "slug": "tests-dsp-sid", "pr": 164}
+{"time": "2026-12-05 14:41:29", "event": "brief", "slug": "tests-dsp-fm-perc", "file": "crates/leviathan-dsp/src/fm_perc.rs", "tests": 4, "lines": 160}
+{"time": "2026-12-05 14:41:30", "event": "job", "slug": "tests-dsp-fm-perc", "scope": "tests", "base": "main"}
+{"time": "2026-12-05 14:53:50", "event": "published", "slug": "tests-dsp-fm-perc", "pr": 166}
+{"time": "2026-12-05 14:54:19", "event": "brief", "slug": "tests-dsp-ensemble", "file": "crates/leviathan-dsp/src/ensemble.rs", "tests": 5, "lines": 179}
+{"time": "2026-12-05 14:54:20", "event": "job", "slug": "tests-dsp-ensemble", "scope": "tests", "base": "main"}
+{"time": "2026-12-05 15:02:07", "event": "published", "slug": "tests-dsp-ensemble", "pr": 167}
+{"time": "2026-12-05 15:11:37", "event": "brief", "slug": "tests-core-morph", "file": "crates/leviathan-core/src/morph.rs", "tests": 6, "lines": 162}
+{"time": "2026-12-05 15:11:38", "event": "job", "slug": "tests-core-morph", "scope": "tests", "base": "main"}
+{"time": "2026-12-05 15:16:47", "event": "published", "slug": "tests-core-morph", "pr": 169}
+{"time": "2026-12-05 15:34:18", "event": "brief", "slug": "tests-dsp-audio-analysis", "file": "crates/leviathan-dsp/src/audio_analysis.rs", "tests": 5, "lines": 232}
+{"time": "2026-12-05 15:34:19", "event": "job", "slug": "tests-dsp-audio-analysis", "scope": "tests", "base": "main"}
+{"time": "2026-12-05 15:41:02", "event": "published", "slug": "tests-dsp-audio-analysis", "pr": 171}
+{"time": "2026-12-05 19:56:21", "event": "brief", "slug": "tests-core-morph-compiled", "file": "crates/leviathan-core/src/morph_compiled.rs", "tests": 2, "lines": 199}
+{"time": "2026-12-05 19:56:22", "event": "job", "slug": "tests-core-morph-compiled", "scope": "tests", "base": "main"}
+{"time": "2026-12-05 20:10:41", "event": "published", "slug": "tests-core-morph-compiled", "pr": 177}
+{"time": "2026-12-05 20:14:14", "event": "brief", "slug": "tests-dsp-loop-buffer", "file": "crates/leviathan-dsp/src/loop_buffer.rs", "tests": 6, "lines": 224}
+{"time": "2026-12-05 20:14:15", "event": "job", "slug": "tests-dsp-loop-buffer", "scope": "tests", "base": "main"}
+{"time": "2026-12-05 20:21:33", "event": "published", "slug": "tests-dsp-loop-buffer", "pr": 178}
+{"time": "2026-12-06 01:26:20", "event": "brief", "slug": "tests-core-sound-link", "file": "crates/leviathan-core/src/sound_link.rs", "tests": 0, "lines": 60}
+{"time": "2026-12-06 01:26:21", "event": "job", "slug": "tests-core-sound-link", "scope": "tests", "base": "main"}
+{"time": "2026-12-06 01:40:41", "event": "failed", "slug": "tests-core-sound-link", "reasons": ["job state failed: stopped: reached 60 rounds", "final gate did not pass", "crates/leviathan-core/src/sound_link.rs: change at line 1 is outside the test module (starts 51)", "crates/leviathan-core/src/sound_link.rs: change at line 7 is outside the test module (starts 51)", "crates/leviathan-core/src/sound_link.rs: change at line 13 is outside the test module (starts 51)", "crates/leviathan-core/src/sound_link.rs: change at line 15 is outside the test module (starts 51)", "crates/leviathan-core/src/sound_link.rs: change at line 18 is outside the test module (starts 51)", "crates/leviathan-core/src/sound_link.rs: change at line 21 is outside the test module (starts 51)", "crates/leviathan-core/src/sound_link.rs: change at line 24 is outside the test module (starts 51)", "crates/leviathan-core/src/sound_link.rs: change at line 26 is outside the test module (starts 51)", "crates/leviathan-core/src/sound_link.rs: change at line 50 is outside the test module (starts 51)"]}
+{"time": "2026-12-06 07:48:36", "event": "brief", "slug": "tests-dsp-eq", "file": "crates/leviathan-dsp/src/eq.rs", "tests": 0, "lines": 238}
+{"time": "2026-12-06 07:48:37", "event": "job", "slug": "tests-dsp-eq", "scope": "tests", "base": "main"}
+{"time": "2026-12-06 08:00:21", "event": "failed", "slug": "tests-dsp-eq", "reasons": ["crates/leviathan-dsp/src/eq.rs: change at line 192 is outside the test module (starts 193)", "crates/leviathan-dsp/src/eq.rs.tests.tmp: not a Rust test file"]}
+{"time": "2026-12-06 08:00:53", "event": "brief", "slug": "tests-dsp-probe", "file": "crates/leviathan-dsp/src/audio_analysis/probe.rs", "tests": 6, "lines": 728}
+{"time": "2026-12-06 08:00:54", "event": "job", "slug": "tests-dsp-probe", "scope": "tests", "base": "main"}
+{"time": "2026-12-06 08:14:47", "event": "published", "slug": "tests-dsp-probe", "pr": 186}
+{"time": "2026-12-06 08:15:20", "event": "brief", "slug": "tests-dsp-drive", "file": "crates/leviathan-dsp/src/drive.rs", "tests": 4, "lines": 449}
+{"time": "2026-12-06 08:15:21", "event": "job", "slug": "tests-dsp-drive", "scope": "tests", "base": "main"}
+{"time": "2026-12-06 08:27:32", "event": "published", "slug": "tests-dsp-drive", "pr": 187}
+{"time": "2026-12-06 08:28:03", "event": "brief", "slug": "tests-dsp-sweep", "file": "crates/leviathan-dsp/src/sweep.rs", "tests": 1, "lines": 75}
+{"time": "2026-12-06 08:28:04", "event": "job", "slug": "tests-dsp-sweep", "scope": "tests", "base": "main"}
+{"time": "2026-12-06 08:34:04", "event": "published", "slug": "tests-dsp-sweep", "pr": 188}
+{"time": "2026-12-06 08:35:37", "event": "brief", "slug": "tests-dsp-droid-graph", "file": "crates/leviathan-dsp/src/droid_graph.rs", "tests": 8, "lines": 893}
+{"time": "2026-12-06 08:38:59", "event": "job", "slug": "tests-dsp-droid-graph", "scope": "tests", "base": "main"}
+{"time": "2026-12-06 08:51:18", "event": "published", "slug": "tests-dsp-droid-graph", "pr": 189}
+{"time": "2026-12-06 08:51:51", "event": "brief", "slug": "tests-dsp-droid-spectrum", "file": "crates/leviathan-dsp/src/droid_spectrum.rs", "tests": 5, "lines": 489}
+{"time": "2026-12-06 08:51:52", "event": "job", "slug": "tests-dsp-droid-spectrum", "scope": "tests", "base": "main"}
+{"time": "2026-12-06 09:02:33", "event": "published", "slug": "tests-dsp-droid-spectrum", "pr": 191}
+{"time": "2026-12-06 09:03:07", "event": "brief", "slug": "tests-dsp-droid-math", "file": "crates/leviathan-dsp/src/droid_math.rs", "tests": 2, "lines": 162}
+{"time": "2026-12-06 09:03:08", "event": "job", "slug": "tests-dsp-droid-math", "scope": "tests", "base": "main"}
+{"time": "2026-12-06 09:11:13", "event": "published", "slug": "tests-dsp-droid-math", "pr": 193}
+{"time": "2026-12-06 09:16:06", "event": "brief", "slug": "tests-dsp-droid", "file": "crates/leviathan-dsp/src/droid.rs", "tests": 9, "lines": 617}
+{"time": "2026-12-06 09:16:07", "event": "job", "slug": "tests-dsp-droid", "scope": "tests", "base": "main"}
+{"time": "2026-12-06 09:26:56", "event": "published", "slug": "tests-dsp-droid", "pr": 194}
+{"time": "2026-12-06 09:40:01", "event": "brief", "slug": "tests-dsp-droid-memory-bank", "file": "crates/leviathan-dsp/src/droid_memory_bank.rs", "tests": 0, "lines": 71}
+{"time": "2026-12-06 09:40:02", "event": "job", "slug": "tests-dsp-droid-memory-bank", "scope": "tests", "base": "main"}
+{"time": "2026-12-06 09:48:41", "event": "failed", "slug": "tests-dsp-droid-memory-bank", "reasons": ["crates/leviathan-dsp/src/droid_memory_bank.rs: change at line 72 is outside the test module (starts 73)"]}
+{"time": "2026-12-06 09:49:16", "event": "brief", "slug": "tests-dsp-droid-memory-graph-reference", "file": "crates/leviathan-dsp/src/droid_memory_graph_reference.rs", "tests": 1, "lines": 259}
+{"time": "2026-12-06 09:49:17", "event": "job", "slug": "tests-dsp-droid-memory-graph-reference", "scope": "tests", "base": "main"}
+{"time": "2026-12-06 10:02:30", "event": "failed", "slug": "tests-dsp-droid-memory-graph-reference", "reasons": ["final gate did not pass", "crates/leviathan-dsp/src/droid_memory_graph_reference.rs: change at line 260 is outside the test module (starts None)"]}
+{"time": "2026-12-06 10:03:05", "event": "brief", "slug": "tests-dsp-droid-imprint", "file": "crates/leviathan-dsp/src/droid_imprint.rs", "tests": 3, "lines": 465}
+{"time": "2026-12-06 10:03:06", "event": "job", "slug": "tests-dsp-droid-imprint", "scope": "tests", "base": "main"}
+{"time": "2026-12-06 10:15:24", "event": "published", "slug": "tests-dsp-droid-imprint", "pr": 196}
+{"time": "2026-12-06 10:16:00", "event": "brief", "slug": "tests-dsp-droid-memory", "file": "crates/leviathan-dsp/src/droid_memory.rs", "tests": 6, "lines": 721}
+{"time": "2026-12-06 10:16:01", "event": "job", "slug": "tests-dsp-droid-memory", "scope": "tests", "base": "main"}
+{"time": "2026-12-06 10:28:21", "event": "published", "slug": "tests-dsp-droid-memory", "pr": 197}
+{"time": "2026-12-06 10:34:17", "event": "brief", "slug": "tests-dsp-droid-memory-lifecycle", "file": "crates/leviathan-dsp/src/droid_memory_lifecycle.rs", "tests": 2, "lines": 226}
+{"time": "2026-12-06 10:34:18", "event": "job", "slug": "tests-dsp-droid-memory-lifecycle", "scope": "tests", "base": "main"}
+{"time": "2026-12-06 10:49:36", "event": "failed", "slug": "tests-dsp-droid-memory-lifecycle", "reasons": ["crates/leviathan-dsp/src/droid_memory_lifecycle.rs: change at line 2 is outside the test module (starts None)", "crates/leviathan-dsp/src/droid_memory_lifecycle.rs: change at line 5 is outside the test module (starts None)", "crates/leviathan-dsp/src/droid_memory_lifecycle.rs: change at line 7 is outside the test module (starts None)", "crates/leviathan-dsp/src/droid_memory_lifecycle.rs: change at line 22 is outside the test module (starts None)", "crates/leviathan-dsp/src/droid_memory_lifecycle.rs: change at line 26 is outside the test module (starts None)", "crates/leviathan-dsp/src/droid_memory_lifecycle.rs: change at line 35 is outside the test module (starts None)", "crates/leviathan-dsp/src/droid_memory_lifecycle.rs: change at line 39 is outside the test module (starts None)", "crates/leviathan-dsp/src/droid_memory_lifecycle.rs: change at line 42 is outside the test module (starts None)", "crates/leviathan-dsp/src/droid_memory_lifecycle.rs: change at line 50 is outside the test module (starts None)", "crates/leviathan-dsp/src/droid_memory_lifecycle.rs: change at line 54 is outside the test module (starts None)"]}
+{"time": "2026-12-06 10:51:13", "event": "brief", "slug": "tests-dsp-patch-delay", "file": "crates/leviathan-dsp/src/patch_delay.rs", "tests": 8, "lines": 577}
+{"time": "2026-12-06 10:51:14", "event": "job", "slug": "tests-dsp-patch-delay", "scope": "tests", "base": "main"}
+{"time": "2026-12-06 10:53:03", "event": "failed", "slug": "tests-dsp-patch-delay", "reasons": ["job state failed: runner error: HTTPError: HTTP Error 507: Insufficient Storage", "no changes"]}
+{"time": "2026-12-06 10:53:39", "event": "brief", "slug": "tests-dsp-esq1", "file": "crates/leviathan-dsp/src/esq1.rs", "tests": 19, "lines": 3247}
+{"time": "2026-12-06 11:15:54", "event": "job", "slug": "tests-dsp-esq1", "scope": "tests", "base": "main"}
+{"time": "2026-12-06 11:30:23", "event": "published", "slug": "tests-dsp-esq1", "pr": 200}
+{"time": "2026-12-06 11:33:49", "event": "brief", "slug": "tests-dsp-droid-coupled", "file": "crates/leviathan-dsp/src/droid_coupled.rs", "tests": 6, "lines": 325}
+{"time": "2026-12-06 11:33:50", "event": "job", "slug": "tests-dsp-droid-coupled", "scope": "tests", "base": "main"}
+{"time": "2026-12-06 11:49:41", "event": "published", "slug": "tests-dsp-droid-coupled", "pr": 201}
+{"time": "2026-12-06 12:00:53", "event": "brief", "slug": "tests-dsp-init", "file": "crates/leviathan-dsp/src/init.rs", "tests": 0, "lines": 66}
+{"time": "2026-12-06 12:00:54", "event": "job", "slug": "tests-dsp-init", "scope": "tests", "base": "main"}
+{"time": "2026-12-06 12:06:10", "event": "failed", "slug": "tests-dsp-init", "reasons": ["no changes"]}
+{"time": "2026-12-06 12:53:02", "event": "brief", "slug": "tests-dsp-cz-lane", "file": "crates/leviathan-dsp/src/cz_lane.rs", "tests": 0, "lines": 318}
+{"time": "2026-12-06 12:53:03", "event": "job", "slug": "tests-dsp-cz-lane", "scope": "tests", "base": "main"}
+{"time": "2026-12-06 13:05:30", "event": "failed", "slug": "tests-dsp-cz-lane", "reasons": ["crates/leviathan-dsp/src/cz_lane.rs: change at line 319 is outside the test module (starts 320)"]}
+{"time": "2026-12-06 13:13:40", "event": "brief", "slug": "tests-dsp-cz5000", "file": "crates/leviathan-dsp/src/cz5000.rs", "tests": 8, "lines": 1191}
+{"time": "2026-12-06 13:13:41", "event": "job", "slug": "tests-dsp-cz5000", "scope": "tests", "base": "main"}
+{"time": "2026-12-06 13:28:37", "event": "published", "slug": "tests-dsp-cz5000", "pr": 208}
+{"time": "2026-12-06 13:48:35", "event": "brief", "slug": "tests-dsp-mn3209-chorus", "file": "crates/leviathan-dsp/src/mn3209_chorus.rs", "tests": 9, "lines": 914}
+{"time": "2026-12-06 13:52:46", "event": "job", "slug": "tests-dsp-mn3209-chorus", "scope": "tests", "base": "main"}
+{"time": "2026-12-06 14:05:46", "event": "failed", "slug": "tests-dsp-mn3209-chorus", "reasons": ["job state failed: stopped: reached 60 rounds", "final gate did not pass"]}
+{"time": "2026-12-06 14:06:25", "event": "brief", "slug": "tests-dsp-cz-integration-tests", "file": "crates/leviathan-dsp/src/cz_integration_tests.rs", "tests": 7, "lines": 429}
+{"time": "2026-12-06 14:06:26", "event": "job", "slug": "tests-dsp-cz-integration-tests", "scope": "tests", "base": "main"}
+{"time": "2026-12-06 14:18:27", "event": "failed", "slug": "tests-dsp-cz-integration-tests", "reasons": ["crates/leviathan-dsp/src/cz_integration_tests.rs: change at line 430 is outside the test module (starts None)"]}
+{"time": "2026-12-06 15:02:38", "event": "brief", "slug": "tests-dsp-disorder-resonator", "file": "crates/leviathan-dsp/src/disorder_resonator.rs", "tests": 14, "lines": 1080}
+{"time": "2026-12-06 15:02:39", "event": "job", "slug": "tests-dsp-disorder-resonator", "scope": "tests", "base": "main"}
+{"time": "2026-12-06 15:14:54", "event": "published", "slug": "tests-dsp-disorder-resonator", "pr": 210}
+{"time": "2026-12-06 20:34:53", "event": "brief", "slug": "tests-dsp-lane-dynamics", "file": "crates/leviathan-dsp/src/lane_dynamics.rs", "tests": 0, "lines": 63}
+{"time": "2026-12-06 20:34:54", "event": "job", "slug": "tests-dsp-lane-dynamics", "scope": "tests", "base": "main"}
+{"time": "2026-12-06 20:46:43", "event": "published", "slug": "tests-dsp-lane-dynamics", "pr": 215}
+{"time": "2026-12-06 20:47:23", "event": "brief", "slug": "tests-dsp-dynamics", "file": "crates/leviathan-dsp/src/dynamics.rs", "tests": 1, "lines": 406}
+{"time": "2026-12-06 20:47:23", "event": "job", "slug": "tests-dsp-dynamics", "scope": "tests", "base": "main"}
+{"time": "2026-12-06 20:58:39", "event": "failed", "slug": "tests-dsp-dynamics", "reasons": ["job state failed: stopped: model ended without calling finish", "no changes"]}
+{"time": "2026-12-06 20:59:19", "event": "brief", "slug": "tests-dsp-tests", "file": "crates/leviathan-dsp/src/lane_dynamics/tests.rs", "tests": 4, "lines": 221}
+{"time": "2026-12-06 20:59:20", "event": "job", "slug": "tests-dsp-tests", "scope": "tests", "base": "main"}
+{"time": "2026-12-06 21:09:00", "event": "failed", "slug": "tests-dsp-tests", "reasons": ["no changes"]}
+{"time": "2026-12-08 12:36:04", "event": "brief", "slug": "tests-dsp-spectral-canvas", "file": "crates/leviathan-dsp/src/spectral_canvas.rs", "tests": 9, "lines": 355}
+{"time": "2026-12-08 12:43:08", "event": "job", "slug": "tests-dsp-spectral-canvas", "scope": "tests", "base": "main"}
+{"time": "2026-12-08 13:03:47", "event": "failed", "slug": "tests-dsp-spectral-canvas", "reasons": ["job state failed: stopped: reached 60 rounds", "final gate did not pass"]}
+{"time": "2026-12-08 13:05:31", "event": "brief", "slug": "tests-dsp-luma-keyer", "file": "crates/leviathan-dsp/src/luma_keyer.rs", "tests": 7, "lines": 201}
+{"time": "2026-12-08 13:05:31", "event": "job", "slug": "tests-dsp-luma-keyer", "scope": "tests", "base": "main"}
+{"time": "2026-12-08 13:29:15", "event": "published", "slug": "tests-dsp-luma-keyer", "pr": 221}
+{"time": "2026-12-13 13:55:12", "event": "brief", "slug": "tests-dsp-ion-lane", "file": "crates/leviathan-dsp/src/ion_lane.rs", "tests": 0, "lines": 390}
+{"time": "2026-12-13 14:05:14", "event": "job", "slug": "tests-dsp-ion-lane", "scope": "tests", "base": "main"}
+{"time": "2026-12-13 14:18:55", "event": "failed", "slug": "tests-dsp-ion-lane", "reasons": ["crates/leviathan-dsp/src/ion_lane.rs: change at line 391 is outside the test module (starts 392)", "crates/leviathan-dsp/src/ion_lane.rs.tmp: not a Rust test file"]}
+{"time": "2026-12-13 14:19:36", "event": "brief", "slug": "tests-dsp-ion", "file": "crates/leviathan-dsp/src/ion.rs", "tests": 2, "lines": 3267}
+{"time": "2026-12-13 14:19:37", "event": "job", "slug": "tests-dsp-ion", "scope": "tests", "base": "main"}
+{"time": "2026-12-13 14:36:37", "event": "published", "slug": "tests-dsp-ion", "pr": 233}
+{"time": "2026-12-13 14:58:20", "event": "brief", "slug": "tests-dsp-lane-knobs", "file": "crates/leviathan-dsp/src/lane_knobs.rs", "tests": 1, "lines": 185}
+{"time": "2026-12-13 14:58:21", "event": "job", "slug": "tests-dsp-lane-knobs", "scope": "tests", "base": "main"}
+{"time": "2026-12-13 15:09:53", "event": "published", "slug": "tests-dsp-lane-knobs", "pr": 234}
+{"time": "2026-12-13 15:49:19", "event": "brief", "slug": "tests-dsp-ion-patch", "file": "crates/leviathan-dsp/src/ion_patch.rs", "tests": 0, "lines": 157}
+{"time": "2026-12-13 15:49:20", "event": "job", "slug": "tests-dsp-ion-patch", "scope": "tests", "base": "main"}
+{"time": "2026-12-13 16:01:33", "event": "failed", "slug": "tests-dsp-ion-patch", "reasons": ["crates/leviathan-dsp/src/ion_patch.rs: change at line 158 is outside the test module (starts 159)"]}
+{"time": "2026-12-13 17:34:08", "event": "brief", "slug": "tests-dsp-coda-vowel", "file": "crates/leviathan-dsp/src/coda_vowel.rs", "tests": 6, "lines": 984}
+{"time": "2026-12-13 17:34:09", "event": "job", "slug": "tests-dsp-coda-vowel", "scope": "tests", "base": "main"}
+{"time": "2026-12-13 17:46:56", "event": "published", "slug": "tests-dsp-coda-vowel", "pr": 237}

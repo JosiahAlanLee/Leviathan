@@ -1,0 +1,40 @@
+#!/bin/zsh
+# Start an Inkling job on Leviathan in its own git worktree and branch.
+#
+#   leviathan-job SLUG BRIEF            BRIEF is a file path or the task text itself
+#   leviathan-job SLUG BRIEF --no-run   set up the worktree only
+#   LEVIATHAN_BASE=branch                base on origin/branch instead of origin/main
+#
+# Creates $INKLING_WORKTREES/leviathan-SLUG on new branch inkling/SLUG from the latest origin/main of the clone at
+# $LEVIATHAN_REPO (a clone kept for jobs; its own working tree is never modified). Nothing is committed or pushed.
+# Review afterwards:  git -C $INKLING_WORKTREES/leviathan-SLUG diff
+set -euo pipefail
+REPO=${LEVIATHAN_REPO:-$HOME/Leviathan}
+JOBS=${0:A:h}
+WT_ROOT=${INKLING_WORKTREES:-$HOME/inkling-worktrees}
+slug=${1:?usage: leviathan-job SLUG BRIEF [--no-run]}
+brief=${2:?usage: leviathan-job SLUG BRIEF [--no-run]}
+run=${3:-}
+[[ $slug =~ '^[a-z0-9][a-z0-9-]*$' ]] || { echo "SLUG must be lowercase letters, digits and hyphens"; exit 2; }
+mkdir -p $WT_ROOT
+wt=$WT_ROOT/leviathan-$slug
+[[ -e $wt ]] && { echo "$wt already exists"; exit 2; }
+
+git -C $REPO fetch -q origin
+base=${LEVIATHAN_BASE:-main}
+git -C $REPO worktree add -q -b inkling/$slug $wt origin/$base
+grep -qx '.inkling/' $REPO/.git/info/exclude || echo '.inkling/' >> $REPO/.git/info/exclude
+mkdir -p $wt/.inkling
+if [[ -f $brief ]]; then cp $brief $wt/.inkling/BRIEF.md; else print -r -- "$brief" > $wt/.inkling/BRIEF.md; fi
+print "Worktree: $wt  (branch inkling/$slug from $(git -C $wt rev-parse --short HEAD))"
+
+# Resolve and download dependencies once, with network, so the sandboxed gate can run offline.
+export PATH=/opt/homebrew/opt/rustup/bin:$PATH CARGO_TARGET_DIR=${INKLING_CARGO_TARGET:-$HOME/.cache/inkling-leviathan-target}
+(cd $wt && cargo fetch -q)
+
+if [[ $run != --no-run ]]; then
+  $JOBS/.venv/bin/python -u $JOBS/run_job.py $wt --think medium --max-rounds ${INKLING_MAX_ROUNDS:-60} --minutes ${INKLING_MINUTES:-90}
+  print "\n--- diff (uncommitted, in $wt) ---"
+  git -C $wt status --short
+  git -C $wt diff --stat
+fi
