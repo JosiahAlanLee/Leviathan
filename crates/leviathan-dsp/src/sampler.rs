@@ -147,17 +147,24 @@ impl ExtendedVoice {
             LoopMode::Region => mode == SamplerWindow::Off && sample.region.loop_enabled,
             LoopMode::Forward | LoopMode::PingPong => true,
         };
+        let ping_pong = looping && knobs.loop_mode == LoopMode::PingPong;
+        let last = (pcm.len() - 1) as f64;
         let advance = f64::from(sample.c4_rate) * f64::from(pitch / C4_HZ) / f64::from(rate);
         let read = match knobs.scan {
             None => self.position,
             Some((depth, hz)) => {
                 self.scan_phase = (self.scan_phase + hz / rate) % 1.0;
                 let wobble = f64::from(depth * fast_sin_turns(self.scan_phase)) * advance * f64::from(rate);
-                (self.position + wobble).clamp(0.0, (pcm.len() - 1) as f64)
+                (self.position + wobble).clamp(0.0, last)
             }
         };
+        // A switch from forward looping can leave a fractional position beyond
+        // the last real frame. Ping-pong never interpolates across the wrap seam.
+        let read = if ping_pong { read.min(last) } else { read };
         let index = read as usize;
-        let next = if index + 1 < pcm.len() { pcm[index + 1] } else if looping { pcm[0] }
+        let next = if index + 1 < pcm.len() { pcm[index + 1] }
+            else if ping_pong { pcm[index] }
+            else if looping { pcm[0] }
             else if whole { 0 } else { pcm[index] };
         let first = f32::from(pcm[index]);
         let fraction = (read - index as f64) as f32;
@@ -169,7 +176,22 @@ impl ExtendedVoice {
             self.gain * (self.position.min(remaining) / fade_frames).clamp(0.0, 1.0) as f32
         };
         let len = pcm.len() as f64;
-        if self.reverse {
+        if ping_pong {
+            // Traverse the real endpoints 0..=last in both directions, without
+            // repeating either endpoint. Fold overshoots across as many turns
+            // as needed, even when one advance spans the entire window.
+            if last == 0.0 {
+                self.position = 0.0;
+                self.reverse = false;
+            } else {
+                let period = 2.0 * last;
+                let position = self.position.min(last);
+                let phase = (if self.reverse { period - position } else { position }) + advance;
+                let phase = if phase >= period { phase % period } else { phase };
+                self.reverse = phase >= last;
+                self.position = if self.reverse { period - phase } else { phase };
+            }
+        } else if self.reverse {
             self.position -= advance;
             if self.position < 0.0 {
                 if looping {
@@ -182,10 +204,7 @@ impl ExtendedVoice {
         } else {
             self.position += advance;
             if self.position >= len {
-                if looping && knobs.loop_mode == LoopMode::PingPong {
-                    self.reverse = true;
-                    self.position = (2.0 * len - self.position).max(0.0);
-                } else if looping {
+                if looping {
                     self.position %= len;
                 } else {
                     self.finished = true;
@@ -503,6 +522,99 @@ impl VarClockSamplerVoice {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    struct LoopTestMemory<'a> {
+        pcm: &'a [i16],
+        source_rate: f32,
+        region_loop: bool,
+    }
+
+    impl ExtendedMemory for LoopTestMemory<'_> {
+        fn bank(&self, _: usize) -> Option<ExtendedSample<'_>> {
+            Some(ExtendedSample {
+                pcm: self.pcm,
+                c4_rate: self.source_rate,
+                region: SampleRegion { loop_enabled: self.region_loop, ..SampleRegion::default() },
+            })
+        }
+
+        fn bank_count(&self) -> usize { 1 }
+    }
+
+    fn test_step(
+        voice: &mut ExtendedVoice,
+        memory: &LoopTestMemory<'_>,
+        mode: f32,
+        attack: bool,
+        gate: bool,
+    ) -> f32 {
+        let mut own = SoundLock::default();
+        own.mask = 1 << 7;
+        own.values[7] = mode;
+        voice.step(
+            memory, C4_HZ, 48_000.0, &SoundLock::default(), &own,
+            attack.then_some(1.0), gate, SamplerWindow::Off,
+        )
+    }
+
+    #[test]
+    fn extended_ping_pong_reflects_at_pcm_endpoints() {
+        let pcm: [i16; 32] = core::array::from_fn(|i| (i as i16 + 1) * 512);
+        for (source_rate, num, den) in [
+            (48_000.0, 1usize, 1usize),
+            (24_000.0, 1, 2),
+            (36_000.0, 3, 4),
+            (6_024_000.0, 251, 2),
+        ] {
+            let memory = LoopTestMemory { pcm: &pcm, source_rate, region_loop: false };
+            let mut voice = ExtendedVoice::default();
+            let got: [f32; 256] = core::array::from_fn(|i| {
+                test_step(&mut voice, &memory, 0.9, i == 0, true)
+            });
+            for (i, value) in got.into_iter().enumerate() {
+                let upper = (pcm.len() - 1) * den;
+                let phase = i * num % (2 * upper);
+                let position = phase.min(2 * upper - phase) as f32 / den as f32;
+                assert_eq!(value, (1.0 + position) / 64.0, "rate {source_rate}, frame {i}");
+            }
+        }
+    }
+
+    #[test]
+    fn extended_ping_pong_one_frame_and_gate_release_finish_cleanly() {
+        let memory = LoopTestMemory { pcm: &[8192], source_rate: 48_000.0, region_loop: false };
+        let mut voice = ExtendedVoice::default();
+        for i in 0..16 {
+            assert_eq!(test_step(&mut voice, &memory, 0.9, i == 0, true), 0.25);
+        }
+        assert_eq!(test_step(&mut voice, &memory, 0.9, false, false), 0.25);
+        assert_eq!(test_step(&mut voice, &memory, 0.9, false, false), 0.0);
+
+        let memory = LoopTestMemory { pcm: &[4096, 8192, 12288], ..memory };
+        assert!([0.125, 0.25, 0.375].into_iter().enumerate().all(|(i, expected)| {
+            test_step(&mut voice, &memory, 0.9, i == 0, true) == expected
+        }));
+        // Already returning toward frame zero; on release don't bounce again.
+        assert_eq!(test_step(&mut voice, &memory, 0.9, false, false), 0.25);
+        assert_eq!(test_step(&mut voice, &memory, 0.9, false, false), 0.125);
+        assert_eq!(test_step(&mut voice, &memory, 0.9, false, false), 0.0);
+    }
+
+    #[test]
+    fn extended_sampler_forward_region_and_one_shot_keep_their_edges() {
+        for (mode, region_loop, tail) in [
+            (0.55, true, [0.25, 0.125]),
+            (0.7, false, [0.25, 0.125]),
+            (0.55, false, [0.1875, 0.0]),
+            (0.1, true, [0.1875, 0.0]),
+        ] {
+            let memory = LoopTestMemory { pcm: &[4096, 8192, 12288], source_rate: 24_000.0, region_loop };
+            let mut voice = ExtendedVoice::default();
+            let out: [f32; 7] = core::array::from_fn(|i| test_step(&mut voice, &memory, mode, i == 0, true));
+            assert_eq!(&out[..5], &[0.125, 0.1875, 0.25, 0.3125, 0.375]);
+            assert_eq!(&out[5..], &tail);
+        }
+    }
 
     #[test]
     fn trimmed_sustain_wraps_inside_the_region_and_finishes_after_gate_off() {
