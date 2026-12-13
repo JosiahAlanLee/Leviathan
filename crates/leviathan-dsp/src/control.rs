@@ -269,6 +269,20 @@ pub const PARAMETERS: &[ParameterDescriptor] = &[
     ParameterDescriptor { id: 0xE08, key: "disorder.input_gain", name: "External excitation gain", unit: "x", min: 0.0, max: 2.0, default: 1.0, update: ParameterUpdate::Continuous },
     ParameterDescriptor { id: 0xE09, key: "disorder.strike_level", name: "Strike level", unit: "", min: 0.0, max: 1.0, default: 0.8, update: ParameterUpdate::OnTrigger },
     ParameterDescriptor { id: 0xEFF, key: "disorder.output_gain", name: "Output gain", unit: "x", min: 0.0, max: 2.0, default: 1.0, update: ParameterUpdate::Continuous },
+    ParameterDescriptor { id: 0xF00, key: "coda_vowel.time_stretch", name: "Time stretch", unit: "x", min: 1.0, max: 16.0, default: 8.0, update: ParameterUpdate::Continuous },
+    ParameterDescriptor { id: 0xF01, key: "coda_vowel.sac_length_cm", name: "Distal sac length", unit: "cm", min: 2.0, max: 5.0, default: 2.19, update: ParameterUpdate::Continuous },
+    ParameterDescriptor { id: 0xF02, key: "coda_vowel.diphthong_cm", name: "Diphthong sac glide", unit: "cm", min: -1.5, max: 1.5, default: 0.66, update: ParameterUpdate::Continuous },
+    ParameterDescriptor { id: 0xF03, key: "coda_vowel.vowel_morph", name: "Vowel morph", unit: "", min: 0.0, max: 1.0, default: 0.0, update: ParameterUpdate::Continuous },
+    ParameterDescriptor { id: 0xF04, key: "coda_vowel.coarticulation", name: "Coarticulation inertia", unit: "", min: 0.0, max: 1.0, default: 0.35, update: ParameterUpdate::Continuous },
+    ParameterDescriptor { id: 0xF05, key: "coda_vowel.ipi_ms", name: "Spermaceti IPI", unit: "ms", min: 1.5, max: 6.0, default: 3.1, update: ParameterUpdate::Continuous },
+    ParameterDescriptor { id: 0xF06, key: "coda_vowel.echo_decay", name: "Spermaceti echo decay", unit: "", min: 0.0, max: 0.88, default: 0.45, update: ParameterUpdate::Continuous },
+    ParameterDescriptor { id: 0xF07, key: "coda_vowel.first_pulse_gate", name: "First-pulse isolation", unit: "", min: 0.0, max: 1.0, default: 0.0, update: ParameterUpdate::Continuous },
+    ParameterDescriptor { id: 0xF08, key: "coda_vowel.formant_q", name: "Cavity resonance Q", unit: "", min: 3.0, max: 16.0, default: 6.5, update: ParameterUpdate::Continuous },
+    ParameterDescriptor { id: 0xF09, key: "coda_vowel.coda_duration_s", name: "Coda phrase duration", unit: "s", min: 0.08, max: 4.0, default: 1.15, update: ParameterUpdate::Continuous },
+    ParameterDescriptor { id: 0xF0A, key: "coda_vowel.input_gain", name: "External excitation gain", unit: "x", min: 0.0, max: 2.0, default: 1.0, update: ParameterUpdate::Continuous },
+    ParameterDescriptor { id: 0xF0B, key: "coda_vowel.stereo_spread", name: "Junk stereo spread", unit: "", min: 0.0, max: 1.0, default: 0.35, update: ParameterUpdate::Continuous },
+    ParameterDescriptor { id: 0xF0C, key: "coda_vowel.strike_level", name: "Phonic lip strike level", unit: "", min: 0.0, max: 1.0, default: 0.85, update: ParameterUpdate::OnTrigger },
+    ParameterDescriptor { id: 0xFFF, key: "coda_vowel.output_gain", name: "Output gain", unit: "x", min: 0.0, max: 2.0, default: 1.0, update: ParameterUpdate::Continuous },
 ];
 
 /// Compact voice macro IDs (`0x001..=0x008` -> `LanePatch.params[0..8]`).
@@ -703,6 +717,7 @@ fn patch_family(module: &PatchModule) -> Option<u16> {
         PatchModule::Cz5000 { .. } => Some(0xC00),
         PatchModule::Mn3209Chorus { .. } => Some(0xD00),
         PatchModule::DisorderResonator { .. } => Some(0xE00),
+        PatchModule::CodaVowel { .. } => Some(0xF00),
         _ => None,
     }
 }
@@ -757,6 +772,22 @@ fn patch_field(module: &mut PatchModule, id: u16) -> Option<&mut f32> {
             0xE07 => Some(&mut params.pickup_spread),
             0xE08 => Some(&mut params.input_gain),
             0xE09 => Some(&mut params.strike_level),
+            _ => None,
+        },
+        PatchModule::CodaVowel { params } => match id {
+            0xF00 => Some(&mut params.time_stretch),
+            0xF01 => Some(&mut params.sac_length_cm),
+            0xF02 => Some(&mut params.diphthong_cm),
+            0xF03 => Some(&mut params.vowel_morph),
+            0xF04 => Some(&mut params.coarticulation),
+            0xF05 => Some(&mut params.ipi_ms),
+            0xF06 => Some(&mut params.echo_decay),
+            0xF07 => Some(&mut params.first_pulse_gate),
+            0xF08 => Some(&mut params.formant_q),
+            0xF09 => Some(&mut params.coda_duration_s),
+            0xF0A => Some(&mut params.input_gain),
+            0xF0B => Some(&mut params.stereo_spread),
+            0xF0C => Some(&mut params.strike_level),
             _ => None,
         },
         PatchModule::DroidGraph { params } => match id {
@@ -1380,6 +1411,16 @@ mod tests {
         assert_eq!(parameter_descriptor(0xE09).unwrap().update, ParameterUpdate::OnTrigger);
         assert!(parameter_by_key("disorder.seed").is_none());
         assert!(parameter_by_key("disorder.topology").is_none());
+
+        let coda_base = PatchModule::CodaVowel {
+            params: crate::coda_vowel::CodaVowelParams::default(),
+        };
+        for parameter in (0xF00..=0xF0C).chain(core::iter::once(0xFFF)) {
+            let descriptor = parameter_descriptor(parameter).unwrap();
+            assert_eq!(patch_parameter_base(&coda_base, parameter), Some(descriptor.default));
+        }
+        assert!(patch_supports_action(&coda_base, ControlAction::Trigger));
+        assert!(patch_supports_action(&coda_base, ControlAction::Reset));
     }
 
     #[test]

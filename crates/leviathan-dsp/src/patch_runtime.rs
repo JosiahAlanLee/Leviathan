@@ -9,6 +9,7 @@ use crate::aquifer_swarm::{AquiferInputs, AquiferSwarmVoice};
 use crate::esq1::{Esq1PolySynth, MODE_AM, MODE_SYNC};
 use crate::cz5000::Cz5000Synth;
 use crate::mn3209_chorus::Mn3209Chorus;
+use crate::coda_vowel::CodaVowel;
 use crate::disorder_resonator::DisorderResonator;
 use crate::bytebus_lab::{
     byte_from_bipolar, byte_to_bipolar, byte_to_volts, eval_lookup, eval_lookup2, eval_switch,
@@ -171,7 +172,8 @@ fn trigger_port(module: PatchModule) -> Option<u8> {
         PatchModule::K2000Vast { .. } | PatchModule::PvxVoice { .. }
         | PatchModule::BesselMembrane { .. } | PatchModule::K2600Kb3 { .. }
         | PatchModule::DroidGraph { .. } | PatchModule::Esq1Voice { .. }
-        | PatchModule::DisorderResonator { .. } => Some(1),
+        | PatchModule::DisorderResonator { .. }
+        | PatchModule::CodaVowel { .. } => Some(1),
         PatchModule::BeaterImpulse { .. } | PatchModule::Cz5000 { .. } => Some(0),
         PatchModule::PickupLooper { .. } => Some(2),
         _ => None,
@@ -323,6 +325,8 @@ struct NodeRuntime {
     disorder_trig: SchmittGate,
     disorder_reset: SchmittGate,
     ion: crate::ion_patch::IonNode,
+    coda_trig: SchmittGate,
+    coda_reset: SchmittGate,
 }
 
 impl Default for NodeRuntime {
@@ -365,6 +369,8 @@ impl Default for NodeRuntime {
             disorder_trig: SchmittGate::default(),
             disorder_reset: SchmittGate::default(),
             ion: Default::default(),
+            coda_trig: SchmittGate::default(),
+            coda_reset: SchmittGate::default(),
         }
     }
 }
@@ -507,6 +513,7 @@ pub struct PatchState {
     chorus_owner: [Option<u16>; MAX_CHORUS_SLOTS],
     disorder_owner: [Option<u16>; MAX_DISORDER_SLOTS],
     ion_filter_owner: [Option<u16>; MAX_ION_FILTER_SLOTS],
+    coda_vowel_owner: [Option<u16>; MAX_CODA_VOWEL_SLOTS],
     k2000_pool: [K2000SlotState; MAX_K2000_SLOTS],
     crt_pool: [CrtSpeaker; MAX_CRT_SLOTS],
     membrane_pool: [MembraneVoice; MAX_MEMBRANE_SLOTS],
@@ -521,6 +528,7 @@ pub struct PatchState {
     chorus_pool: [Mn3209Chorus; MAX_CHORUS_SLOTS],
     disorder_pool: [DisorderResonator; MAX_DISORDER_SLOTS],
     ion_filter_pool: [crate::ion_patch::StereoFilter; MAX_ION_FILTER_SLOTS],
+    coda_vowel_pool: [CodaVowel; MAX_CODA_VOWEL_SLOTS],
 }
 
 fn reconcile_owners<const N: usize>(
@@ -560,7 +568,7 @@ fn compatible_node_state(old: PatchNodeDef, next: PatchNodeDef) -> bool {
         // Séance retains spectral reconstruction. Disorder retains only its
         // edge detectors across bypass; its separate body pool is cleared.
         && (old.bypassed == next.bypassed
-            || matches!(next.module, PatchModule::Seance { .. } | PatchModule::DisorderResonator { .. }))
+            || matches!(next.module, PatchModule::Seance { .. } | PatchModule::DisorderResonator { .. } | PatchModule::CodaVowel { .. }))
 }
 
 impl PatchState {
@@ -637,6 +645,7 @@ impl PatchState {
             chorus_owner: [None; MAX_CHORUS_SLOTS],
             disorder_owner: [None; MAX_DISORDER_SLOTS],
             ion_filter_owner: [None; MAX_ION_FILTER_SLOTS],
+            coda_vowel_owner: [None; MAX_CODA_VOWEL_SLOTS],
             k2000_pool => |slot| crate::init::array_with(slot, |slot, _| K2000SlotState::init(slot, rate)),
             crt_pool => |slot| crate::init::array(slot, |_| CrtSpeaker::default()),
             membrane_pool => |slot| crate::init::array(slot, |_| MembraneVoice::default()),
@@ -651,6 +660,7 @@ impl PatchState {
             chorus_pool => |slot| crate::init::array(slot, |_| Mn3209Chorus::default()),
             disorder_pool => |slot| crate::init::array(slot, |_| DisorderResonator::default()),
             ion_filter_pool => |slot| crate::init::array(slot, |_| crate::ion_patch::stereo_filter()),
+            coda_vowel_pool => |slot| crate::init::array_with(slot, |slot, _| CodaVowel::init(slot)),
         })
     }
     pub fn graph(&self) -> &PatchGraph {
@@ -687,6 +697,7 @@ impl PatchState {
             self.chorus_owner = [None; MAX_CHORUS_SLOTS];
             self.disorder_owner = [None; MAX_DISORDER_SLOTS];
             self.ion_filter_owner = [None; MAX_ION_FILTER_SLOTS];
+            self.coda_vowel_owner = [None; MAX_CODA_VOWEL_SLOTS];
             self.reset_transport(rows);
             return Ok(());
         }
@@ -907,6 +918,17 @@ impl PatchState {
                 old.nodes[index].bypassed != next.nodes[next.node_index(id).unwrap()].bypassed));
             if reassigned || bypass_changed { self.ion_filter_pool[slot].iter_mut().for_each(|f| f.reset()); }
         }
+        let resets = reconcile_owners(&mut self.coda_vowel_owner, &next, |module| {
+            matches!(module, PatchModule::CodaVowel { .. })
+        });
+        for (slot, reassigned) in resets.into_iter().enumerate() {
+            let bypass_changed = self.coda_vowel_owner[slot].is_some_and(|id| {
+                old.node_index(id).is_some_and(|index| {
+                    old.nodes[index].bypassed != next.nodes[next.node_index(id).unwrap()].bypassed
+                })
+            });
+            if reassigned || bypass_changed { self.coda_vowel_pool[slot].reset(); }
+        }
         // Retain outputs for stable delayed wires; discard previous rail overrides
         // when a graph changes its actual routing or processor configuration.
         let same = old.enabled == next.enabled
@@ -993,6 +1015,7 @@ impl PatchState {
         for chorus in &mut self.chorus_pool { chorus.reset(); }
         for disorder in &mut self.disorder_pool { disorder.reset(); }
         for filter in self.ion_filter_pool.iter_mut().flatten() { filter.reset(); }
+        for coda in &mut self.coda_vowel_pool { coda.reset(); }
     }
 
     /// Eagerly zero any pickup looper slots flagged for reset (call after
@@ -1040,6 +1063,7 @@ impl PatchState {
         if let Some(slot) = self.ion_filter_owner.iter().position(|&owner| owner == Some(id)) {
             self.ion_filter_pool[slot].iter_mut().for_each(|f| f.reset());
         }
+        if let Some(slot) = self.coda_vowel_owner.iter().position(|&owner| owner == Some(id)) { self.coda_vowel_pool[slot].reset(); }
     }
 
     #[inline]
@@ -1364,6 +1388,14 @@ impl PatchState {
                     self.nodes[ni].disorder_trig.step(strike.unwrap_or(0.0));
                     self.nodes[ni].disorder_reset.step(reset.unwrap_or(0.0));
                 }
+                if matches!(def.module, PatchModule::CodaVowel { .. })
+                    && (overlay.reset || def.bypassed)
+                {
+                    let strike = self.read_cv_input(ni, 1, cv, transport_clk_high, lane_audio, kit_audio);
+                    let reset = self.read_cv_input(ni, 7, cv, transport_clk_high, lane_audio, kit_audio);
+                    self.nodes[ni].coda_trig.step(strike.unwrap_or(0.0));
+                    self.nodes[ni].coda_reset.step(reset.unwrap_or(0.0));
+                }
                 let rt = &mut self.nodes[ni];
                 rt.run_gain = (rt.run_gain - fade_step).max(0.0);
                 let held = rt.held_output;
@@ -1415,6 +1447,17 @@ impl PatchState {
             } else {
                 (None, [None; 3])
             };
+            let (coda_input, coda_cv) = if matches!(def.module, PatchModule::CodaVowel { .. }) {
+                (
+                    self.read_audio_input(ni, 2, cv, transport_clk_high, lane_audio, kit_audio),
+                    [
+                        self.read_cv_input(ni, 6, cv, transport_clk_high, lane_audio, kit_audio),
+                        self.read_cv_input(ni, 7, cv, transport_clk_high, lane_audio, kit_audio),
+                    ],
+                )
+            } else {
+                (None, [None; 2])
+            };
 
             if def.bypassed && !matches!(def.module, PatchModule::Seance { .. }) {
                 for (port, (_, kind)) in def.module.output_ports().iter().enumerate() {
@@ -1437,6 +1480,10 @@ impl PatchState {
                     // muted so re-enabling a held gate never invents a strike.
                     rt.disorder_trig.step(cv1.unwrap_or(0.0));
                     rt.disorder_reset.step(disorder_cv[2].unwrap_or(0.0));
+                }
+                if matches!(def.module, PatchModule::CodaVowel { .. }) {
+                    rt.coda_trig.step(cv1.unwrap_or(0.0));
+                    rt.coda_reset.step(coda_cv[1].unwrap_or(0.0));
                 }
                 rt.held_output = out;
                 rt.run_gain = if def.run_mode == RunMode::Composition { (rt.run_gain + fade_step).min(1.0) } else { 1.0 };
@@ -2107,6 +2154,34 @@ impl PatchState {
                             );
                         }
                         out.cv[1] = engine.energy().clamp(0.0, 1.0) * 10.0;
+                    }
+                }
+                PatchModule::CodaVowel { mut params } => {
+                    if let Some(slot) = self.coda_vowel_owner.iter().position(|&id| id == Some(def.id)) {
+                        let (gate, edge) = rt.coda_trig.step(cv1.unwrap_or(0.0));
+                        let (_, reset_edge) = rt.coda_reset.step(coda_cv[1].unwrap_or(0.0));
+                        let reset = reset_edge || overlay.reset;
+                        let engine = &mut self.coda_vowel_pool[slot];
+                        if reset {
+                            engine.reset();
+                        } else {
+                            params.vowel_morph = (params.vowel_morph + cv4.unwrap_or(0.0) * 0.1).clamp(0.0, 1.0);
+                            params.sac_length_cm = (params.sac_length_cm + cv5.unwrap_or(0.0) * 0.3).clamp(2.0, 5.0);
+                            params.time_stretch = (params.time_stretch + coda_cv[0].unwrap_or(0.0) * 0.8).clamp(1.0, 16.0);
+                            let pitch_ratio = v_oct_to_hz(cv0.unwrap_or(0.0)) / 261.625_58;
+                            let velocity = (cv3.unwrap_or(10.0) * 0.1).clamp(0.0, 1.0);
+                            let frame = engine.process(
+                                pitch_ratio,
+                                sr,
+                                overlay.trigger || edge || (gate && gate_retrigger),
+                                velocity,
+                                coda_input.unwrap_or([0.0; 2]),
+                                &params,
+                            );
+                            out.audio[0] = frame.stereo;
+                            out.audio[1] = frame.distal_sac;
+                        }
+                        out.cv[2] = engine.envelope().clamp(0.0, 1.0) * 10.0;
                     }
                 }
                 PatchModule::Esq1Voice { mut patch, wave_scan_mode, bytebus_modes, performance } => {
@@ -4998,6 +5073,119 @@ mod runtime_tests {
                         && snapshot.energy.iter().all(|&energy| energy == 0.0)));
                 }
             }
+        });
+    }
+
+    #[test]
+    fn coda_vowel_ports_match_core_distal_tap_envelope_and_slot_capacity() {
+        use crate::coda_vowel::{CodaRhythm, CodaVowelParams, WhaleProfile};
+        use leviathan_core::control::{ControlAction, ControlTarget, ControlValue};
+        with_host(|state, rows| {
+            let bank = SampleBank::new();
+            for profile in [WhaleProfile::Ec1Corpus, WhaleProfile::Atwood, WhaleProfile::Pinchy] {
+                for rate in [44_100.0, 48_000.0] {
+                    let params = CodaVowelParams {
+                        profile,
+                        rhythm: CodaRhythm::SingleClick,
+                        input_gain: 1.25,
+                        stereo_spread: 0.4,
+                        ..Default::default()
+                    };
+                    let module = PatchModule::CodaVowel { params };
+                    let mut graph = percussion_graph(module, 1);
+                    for (offset, (source, port)) in [
+                        (PatchSource::LanePitch(0), 0),
+                        (PatchSource::LaneAudio(1), 2),
+                        (PatchSource::LaneVel(0), 3),
+                        (PatchSource::AutomationZ, 4),
+                        (PatchSource::AutomationRoll, 5),
+                        (PatchSource::LanePitch(1), 6),
+                        (PatchSource::TransportReset, 7),
+                    ].into_iter().enumerate() {
+                        graph.cables[offset + 2] = PatchCable {
+                            source,
+                            dest: PatchDest::NodeIn { node_id: 1, port },
+                        };
+                    }
+                    graph.cables[9] = PatchCable {
+                        source: PatchSource::NodeOut { node_id: 1, port: 2 },
+                        dest: PatchDest::LanePitchMod(7),
+                    };
+                    graph.cable_count = 10;
+                    state.set_graph(graph, rows).unwrap();
+                    state.reset_transport(rows);
+
+                    let mut ref_slot = core::mem::MaybeUninit::<CodaVowel>::uninit();
+                    let reference = CodaVowel::init(&mut ref_slot);
+                    let mut effective = params;
+                    effective.vowel_morph = (params.vowel_morph + 2.0 * 0.1).clamp(0.0, 1.0);
+                    effective.sac_length_cm = (params.sac_length_cm - 1.0 * 0.3).clamp(2.0, 5.0);
+                    effective.time_stretch = (params.time_stretch - 0.5 * 0.8).clamp(1.0, 16.0);
+                    let pitch_ratio = v_oct_to_hz(0.25) / 261.625_58;
+                    let mut audible = 0.0_f32;
+
+                    for frame in 0..512 {
+                        let mut cv = CvFrame {
+                            run_v: 10.0,
+                            pitch_v: [0.25, -0.5, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+                            gate_v: [if (16..320).contains(&frame) { 10.0 } else { 0.0 }; NUM_LANES],
+                            velocity_v: [7.5; NUM_LANES],
+                            z_v: 2.0,
+                            roll_v: -1.0,
+                            retrigger_mask: if frame == 96 { 1 } else { 0 },
+                            reset_v: if (192..208).contains(&frame) { 10.0 } else { 0.0 },
+                            ..Default::default()
+                        };
+                        if frame == 384 || frame == 448 {
+                            cv.controls.values[0] = ControlValue {
+                                target: ControlTarget::Patch { node: 1, parameter: 0 },
+                                action: if frame == 384 { ControlAction::Trigger } else { ControlAction::Reset },
+                                ..Default::default()
+                            };
+                        }
+                        let mut lanes = [[0.0; 2]; NUM_LANES];
+                        if (128..144).contains(&frame) {
+                            lanes[1] = [0.15, -0.25];
+                        }
+                        let (expected_stereo, expected_distal) = if frame == 192 || frame == 448 {
+                            reference.reset();
+                            ([0.0; 2], [0.0; 2])
+                        } else {
+                            let f = reference.process(
+                                pitch_ratio,
+                                rate,
+                                matches!(frame, 16 | 96 | 384),
+                                0.75,
+                                lanes[1],
+                                &effective,
+                            );
+                            (f.stereo, f.distal_sac)
+                        };
+                        let actual = state.step_frame(&cv, 120.0, rate, &mut lanes, [0.0; 2], &bank, None, rows);
+                        assert_eq!(actual, expected_stereo.map(flush_denorm), "{profile:?}, {rate} Hz, frame {frame}");
+                        assert_eq!(state.cur_out[0].audio[1], expected_distal.map(flush_denorm));
+                        assert_eq!(state.pre_voice().pitch_add_voct[7], reference.envelope().clamp(0.0, 1.0) * 10.0);
+                        if frame < 16 || frame >= 448 {
+                            assert_eq!(actual, [0.0; 2]);
+                        }
+                        audible += actual[0].abs() + actual[1].abs();
+                    }
+                    assert!(audible > 0.01);
+                }
+            }
+            // Exceeding MAX_CODA_VOWEL_SLOTS (2) must reject without mutating active graph.
+            let mut cap_graph = controlled_graph(PatchModule::CodaVowel { params: CodaVowelParams::default() });
+            cap_graph.nodes[1] = cap_graph.nodes[0];
+            cap_graph.nodes[1].id = 42;
+            cap_graph.node_count = 2;
+            state.set_graph(cap_graph, rows).unwrap();
+            let before = *state.graph();
+            let mut rejected = cap_graph;
+            rejected.nodes[2] = cap_graph.nodes[0];
+            rejected.nodes[2].id = 43;
+            rejected.node_count = 3;
+            assert_eq!(state.set_graph(rejected, rows), Err(RuntimeError::Graph));
+            assert_eq!(state.graph(), &before);
         });
     }
 
