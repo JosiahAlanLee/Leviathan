@@ -244,7 +244,7 @@ pub fn filter_short_name(kind: IonFilterType) -> &'static str {
     }
 }
 
-fn drive_short_name(d: IonDriveType) -> &'static str {
+pub(crate) fn drive_short_name(d: IonDriveType) -> &'static str {
     match d {
         IonDriveType::Bypass => "Bypass",
         IonDriveType::Compressor => "Compressor",
@@ -281,7 +281,7 @@ fn fx2_short_name(f: IonFx2Type) -> &'static str {
     }
 }
 
-fn slope_short(s: IonEnvSlope) -> &'static str {
+pub(crate) fn slope_short(s: IonEnvSlope) -> &'static str {
     match s {
         IonEnvSlope::Linear => "Lin",
         IonEnvSlope::ExpPositive => "+Exp",

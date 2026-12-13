@@ -780,6 +780,30 @@ pub enum StoredModule {
         beats: f32,
         gain: f32,
     },
+    /// Ion module enums are saved by table index (`ion_patch_ui`).
+    IonFilter {
+        kind: u8,
+        cutoff_hz: f32,
+        resonance: f32,
+    },
+    IonOsc {
+        oscs: [crate::ion_patch_ui::StoredIonOsc; 3],
+        sync: u8,
+        fm: u8,
+        fm_amt: f32,
+        drift: f32,
+    },
+    IonDrive {
+        kind: u8,
+        level: f32,
+        output: f32,
+    },
+    IonEnvelope {
+        env: crate::ion_patch_ui::StoredIonEnv,
+    },
+    IonLfo {
+        rate_hz: f32,
+    },
 }
 
 fn enc_clk(s: ClockSource) -> u8 {
@@ -1234,6 +1258,25 @@ impl From<PatchModule> for StoredModule {
                 tone_a: tone_a.into(), tone_b: tone_b.into(),
                 perf: crate::cz5000_ui::StoredPerformance(perf),
             },
+            PatchModule::IonFilter { kind, cutoff_hz, resonance } => Self::IonFilter {
+                kind: crate::ion_patch_ui::filter_index(kind),
+                cutoff_hz,
+                resonance,
+            },
+            PatchModule::IonOsc { oscs, sync, fm, fm_amt, drift } => Self::IonOsc {
+                oscs: oscs.map(Into::into),
+                sync: crate::ion_patch_ui::sync_index(sync),
+                fm: crate::ion_patch_ui::fm_index(fm),
+                fm_amt,
+                drift,
+            },
+            PatchModule::IonDrive { kind, level, output } => Self::IonDrive {
+                kind: crate::ion_patch_ui::drive_index(kind),
+                level,
+                output,
+            },
+            PatchModule::IonEnvelope { env } => Self::IonEnvelope { env: env.into() },
+            PatchModule::IonLfo { rate_hz } => Self::IonLfo { rate_hz },
             PatchModule::Mn3209Chorus { params } => Self::Mn3209Chorus {
                 params: crate::cz5000_ui::StoredChorus(params),
             },
@@ -1685,6 +1728,25 @@ impl From<StoredModule> for PatchModule {
                 tone_a: tone_a.tone(), tone_b: tone_b.tone(), perf: perf.0,
             },
             StoredModule::Mn3209Chorus { params } => Self::Mn3209Chorus { params: params.0 },
+            StoredModule::IonFilter { kind, cutoff_hz, resonance } => Self::IonFilter {
+                kind: crate::ion_patch_ui::filter_from_index(kind),
+                cutoff_hz,
+                resonance,
+            },
+            StoredModule::IonOsc { oscs, sync, fm, fm_amt, drift } => Self::IonOsc {
+                oscs: oscs.map(Into::into),
+                sync: crate::ion_patch_ui::sync_from_index(sync),
+                fm: crate::ion_patch_ui::fm_from_index(fm),
+                fm_amt,
+                drift,
+            },
+            StoredModule::IonDrive { kind, level, output } => Self::IonDrive {
+                kind: crate::ion_patch_ui::drive_from_index(kind),
+                level,
+                output,
+            },
+            StoredModule::IonEnvelope { env } => Self::IonEnvelope { env: env.into() },
+            StoredModule::IonLfo { rate_hz } => Self::IonLfo { rate_hz },
             StoredModule::Esq1Voice { patch, wave_scan_mode, bytebus_modes, performance } => Self::Esq1Voice {
                 patch: patch.patch(), wave_scan_mode, bytebus_modes, performance,
             },
@@ -2321,6 +2383,8 @@ impl PatchStudioUi {
                     format!("Maximum of {} CZ-5000 modules per patch, including bypassed modules.", leviathan_dsp::patchbay::MAX_CZ5000_SLOTS),
                 (Some(GraphError::ProcessorCapacity), PatchModule::Mn3209Chorus { .. }) =>
                     format!("Maximum of {} standalone MN3209 chorus modules per patch, including bypassed modules.", leviathan_dsp::patchbay::MAX_CHORUS_SLOTS),
+                (Some(GraphError::ProcessorCapacity), PatchModule::IonFilter { .. }) =>
+                    format!("Maximum of {} Ion filters per patch, including bypassed modules.", leviathan_dsp::patchbay::MAX_ION_FILTER_SLOTS),
                 (Some(GraphError::ProcessorCapacity), PatchModule::DisorderResonator { .. }) =>
                     format!("Maximum of {} Disorder Resonator modules per patch, including bypassed modules.", leviathan_dsp::patchbay::MAX_DISORDER_SLOTS),
                 _ => format!("Module rejected: {:?}", self.graph.compile_error),
@@ -2872,6 +2936,15 @@ impl PatchStudioUi {
                 for (label, m) in items {
                     if ui.button(*label).clicked() {
                         actions.graph_changed |= self.add_module(*m);
+                        ui.close_menu();
+                    }
+                }
+            });
+
+            ui.menu_button("+ Ion", |ui| {
+                for (label, module) in crate::ion_patch_ui::new_modules() {
+                    if ui.button(label).clicked() {
+                        actions.graph_changed |= self.add_module(module);
                         ui.close_menu();
                     }
                 }
@@ -3993,6 +4066,14 @@ impl PatchStudioUi {
                     egui::FontId::monospace(9.0), crate::ui_style::ACCENT_CYAN,
                 );
             }
+            PatchModule::IonFilter { kind, cutoff_hz, .. } => {
+                painter.text(
+                    egui::pos2(rect.left() + 7.0, rect.center().y),
+                    egui::Align2::LEFT_CENTER,
+                    format!("{} · {:.0} Hz", crate::ion_panel::filter_short_name(*kind), cutoff_hz),
+                    egui::FontId::monospace(9.0), crate::ui_style::ACCENT_CYAN,
+                );
+            }
             PatchModule::Mn3209Chorus { params } => {
                 painter.text(
                     egui::pos2(rect.left() + 7.0, rect.center().y),
@@ -4708,6 +4789,10 @@ impl PatchStudioUi {
                 ui.small("The 20-inch stereo TV intentionally crossfeeds 22% of each input into the opposite channel.");
             }
             _ => {}
+        }
+        if let Some(text) = crate::ion_patch_ui::help(&def.module) {
+            ui.small(text);
+            ui.small("The Ion's own DSP; hardware parity has not been established.");
         }
         match &mut def.module {
             PatchModule::Probe { name } => {
@@ -5574,6 +5659,13 @@ impl PatchStudioUi {
             PatchModule::Mn3209Chorus { params } => {
                 changed |= crate::cz5000_ui::chorus_editor(ui, params);
             }
+            module @ (PatchModule::IonFilter { .. }
+            | PatchModule::IonOsc { .. }
+            | PatchModule::IonDrive { .. }
+            | PatchModule::IonEnvelope { .. }
+            | PatchModule::IonLfo { .. }) => {
+                changed |= crate::ion_patch_ui::editor(ui, def.id, module);
+            }
             PatchModule::Esq1Voice { patch, wave_scan_mode, bytebus_modes, performance } => {
                 changed |= ui.checkbox(wave_scan_mode, "Sync / Wave input scans OSC1 waves").changed();
                 changed |= ui.checkbox(bytebus_modes, "ByteBus B6 controls Sync; B7 controls AM").changed();
@@ -5873,6 +5965,26 @@ impl PatchStudioUi {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ion_modules_save_and_reload_and_an_unknown_filter_is_refused() {
+        let mut studio = PatchStudioUi::default();
+        for (_, mut module) in crate::ion_patch_ui::new_modules() {
+            if let PatchModule::IonFilter { kind, .. } = &mut module {
+                *kind = leviathan_dsp::ion::IonFilterType::VocalFormant2;
+            }
+            assert!(studio.add_module(module));
+        }
+        let settings = studio.snapshot();
+        assert!(settings.is_valid());
+        let json = serde_json::to_vec(&settings).unwrap();
+        let restored = serde_json::from_slice::<PatchSettings>(&json).unwrap().to_graph();
+        assert_eq!(restored.nodes[..5].iter().map(|node| node.module).collect::<Vec<_>>(),
+            studio.graph.nodes[..5].iter().map(|node| node.module).collect::<Vec<_>>());
+        let mut invalid: serde_json::Value = serde_json::from_slice(&json).unwrap();
+        invalid["nodes"][0]["module"]["kind"] = 99.into();
+        assert!(!serde_json::from_value::<PatchSettings>(invalid).unwrap().is_valid());
+    }
 
     #[test]
     fn disorder_project_preserves_controls_and_rejects_invalid_settings() {

@@ -89,9 +89,16 @@ impl IonLanes {
     pub fn reset_lane(&mut self, lane: usize) {
         let rate = self.lanes[lane].machine.sample_rate;
         let base = self.lanes[lane].base;
+        let wheels = self.lanes[lane].machine.wheels;
         // SAFETY: the lane holds only plain data, so it may be rebuilt in place.
         unsafe { init_lane(&mut self.lanes[lane], rate) };
         self.lanes[lane].base = base;
+        self.lanes[lane].machine.wheels = wheels;
+    }
+
+    /// Set a lane's wheels: pitch (-1..1), M1 and M2 (0..1).
+    pub fn set_wheels(&mut self, lane: usize, wheels: [f32; 3]) {
+        self.lanes[lane].machine.wheels = clamp_wheels(wheels);
     }
 
     /// Install a lane's program (`None` = init); sounding notes carry on.
@@ -181,6 +188,12 @@ impl IonLane {
         let (left, right) = self.machine.tick_sample(0.0);
         [left, right]
     }
+}
+
+/// Wheels in range: pitch -1..1, M1 and M2 0..1; anything not finite is 0.
+pub fn clamp_wheels(wheels: [f32; 3]) -> [f32; 3] {
+    let finite = |v: f32| if v.is_finite() { v } else { 0.0 };
+    [finite(wheels[0]).clamp(-1.0, 1.0), finite(wheels[1]).clamp(0.0, 1.0), finite(wheels[2]).clamp(0.0, 1.0)]
 }
 
 /// Numbers in a saved Ion program.
@@ -281,17 +294,19 @@ fn nums(v: &mut impl Visit, xs: &mut [f32]) -> Option<()> {
     xs.iter_mut().try_for_each(|x| v.num(x))
 }
 
+/// Saved by index (program words, patch modules): the order of these tables is
+/// part of the save format.
 use IonDriveType as D;
 use IonEnvSlope as S;
 use IonFx1Type as F1;
 use IonFx2Type as F2;
 use IonUnfilteredSrc as U;
-const WAVES: [IonOscWave; 3] = [IonOscWave::Sine, IonOscWave::TriSaw, IonOscWave::Pulse];
-const SYNCS: [IonSyncMode; 5] =
+pub const WAVES: [IonOscWave; 3] = [IonOscWave::Sine, IonOscWave::TriSaw, IonOscWave::Pulse];
+pub const SYNCS: [IonSyncMode; 5] =
     [IonSyncMode::Off, IonSyncMode::Hard2To1, IonSyncMode::Hard2And3To1, IonSyncMode::Soft2To1, IonSyncMode::Soft2And3To1];
-const FMS: [IonFmAlg; 6] =
+pub const FMS: [IonFmAlg; 6] =
     [IonFmAlg::Off, IonFmAlg::Lin2To1, IonFmAlg::Lin2And3To1, IonFmAlg::Lin3To2To1, IonFmAlg::Exp2To1, IonFmAlg::Exp3To2To1];
-const ALL_FILTERS: [IonFilterType; 21] = {
+pub const ALL_FILTERS: [IonFilterType; 21] = {
     let mut all = [IonFilterType::Bypass; 21];
     let mut i = 0;
     while i < FILTERS.len() {
@@ -300,13 +315,13 @@ const ALL_FILTERS: [IonFilterType; 21] = {
     }
     all
 };
-const UNFILTERED: [U; 7] = [U::Osc1, U::Osc2, U::Osc3, U::Filter1In, U::Filter2In, U::RingMod, U::Noise];
-const DRIVES: [D; 7] = [D::Bypass, D::Compressor, D::RmsLimiter, D::TubeOverdrive, D::Distortion, D::TubeAmp, D::FuzzPedal];
-const SLOPES: [S; 3] = [S::Linear, S::ExpPositive, S::ExpNegative];
-const LOOPS: [IonEnvLoop; 3] = [IonEnvLoop::Off, IonEnvLoop::DecayHold, IonEnvLoop::FreeRun];
-const GRIDS: [IonTrackingGrid; 2] = [IonTrackingGrid::Points12, IonTrackingGrid::Points16];
-const FX1: [F1; 8] = [F1::Bypass, F1::Chorus, F1::ThetaFlanger, F1::ThruZeroFlanger, F1::SuperPhaser, F1::StringPhaser, F1::Slapback, F1::Vocoder40];
-const FX2: [F2; 7] = [F2::Bypass, F2::MonoDelay, F2::StereoDelay, F2::SplitLrDelay, F2::HallReverb, F2::PlateReverb, F2::RoomReverb];
+pub const UNFILTERED: [U; 7] = [U::Osc1, U::Osc2, U::Osc3, U::Filter1In, U::Filter2In, U::RingMod, U::Noise];
+pub const DRIVES: [D; 7] = [D::Bypass, D::Compressor, D::RmsLimiter, D::TubeOverdrive, D::Distortion, D::TubeAmp, D::FuzzPedal];
+pub const SLOPES: [S; 3] = [S::Linear, S::ExpPositive, S::ExpNegative];
+pub const LOOPS: [IonEnvLoop; 3] = [IonEnvLoop::Off, IonEnvLoop::DecayHold, IonEnvLoop::FreeRun];
+pub const GRIDS: [IonTrackingGrid; 2] = [IonTrackingGrid::Points12, IonTrackingGrid::Points16];
+pub const FX1: [F1; 8] = [F1::Bypass, F1::Chorus, F1::ThetaFlanger, F1::ThruZeroFlanger, F1::SuperPhaser, F1::StringPhaser, F1::Slapback, F1::Vocoder40];
+pub const FX2: [F2; 7] = [F2::Bypass, F2::MonoDelay, F2::StereoDelay, F2::SplitLrDelay, F2::HallReverb, F2::PlateReverb, F2::RoomReverb];
 
 /// Every field of a program, in declaration order.
 fn visit(p: &mut IonProgram, v: &mut impl Visit) -> Option<()> {

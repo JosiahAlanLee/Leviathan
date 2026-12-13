@@ -46,6 +46,7 @@ pub const MAX_CZ5000_SLOTS: usize = 2;
 pub const MAX_CHORUS_SLOTS: usize = 4;
 /// Two independent 32-site disordered resonators, including bypassed nodes.
 pub const MAX_DISORDER_SLOTS: usize = 2;
+pub const MAX_ION_FILTER_SLOTS: usize = 4;
 /// Bounded editor coordinates keep saved layouts renderable on every host.
 pub const MAX_PATCH_POSITION: f32 = 1_000_000.0;
 /// Maximum frames recorded by `OtisCapture` on the host before slot commit (`8` beats at 120 BPM @ 48k = 192,000 frames).
@@ -410,6 +411,34 @@ pub enum PatchModule {
     Delay {
         params: DelayParams,
     },
+    /// The Ion's filter: 20 types, including combs and vocal formants.
+    IonFilter {
+        kind: crate::ion::IonFilterType,
+        cutoff_hz: f32,
+        resonance: f32,
+    },
+    /// The Ion's three-oscillator bank, with sync and FM between its oscillators.
+    IonOsc {
+        oscs: [crate::ion::IonOscParams; 3],
+        sync: crate::ion::IonSyncMode,
+        fm: crate::ion::IonFmAlg,
+        fm_amt: f32,
+        drift: f32,
+    },
+    /// The Ion's drive stage: compressor, limiter, overdrives, distortion and fuzz.
+    IonDrive {
+        kind: crate::ion::IonDriveType,
+        level: f32,
+        output: f32,
+    },
+    /// The Ion's five-stage curved envelope.
+    IonEnvelope {
+        env: crate::ion::IonAdssrParams,
+    },
+    /// The Ion's LFO, with its eight quadrature shapes on separate outputs.
+    IonLfo {
+        rate_hz: f32,
+    },
 }
 
 impl PatchModule {
@@ -430,6 +459,15 @@ impl PatchModule {
                 crate::cz5000::valid_tone(&tone_a) && crate::cz5000::valid_tone(&tone_b) && perf.is_valid()
             },
             Self::Mn3209Chorus { params } => params.is_valid(),
+            Self::IonFilter { kind, cutoff_hz, resonance } => {
+                kind != crate::ion::IonFilterType::Bypass && range(cutoff_hz, 20.0, 20_000.0) && unit(resonance)
+            }
+            Self::IonOsc { oscs, fm_amt, drift, .. } => {
+                oscs.iter().all(crate::ion_patch::valid_osc) && unit(fm_amt) && unit(drift)
+            }
+            Self::IonDrive { level, output, .. } => unit(level) && unit(output),
+            Self::IonEnvelope { env } => crate::ion_patch::valid_env(&env),
+            Self::IonLfo { rate_hz } => range(rate_hz, 0.01, 1000.0),
             Self::DisorderResonator { base_hz, params } => {
                 range(base_hz, 20.0, 2000.0) && params.is_valid()
             },
@@ -672,6 +710,11 @@ impl PatchModule {
             Self::DisorderResonator { .. } => "DISORDER",
             Self::PickupLooper { .. } => "LOOP",
             Self::Delay { .. } => "DELAY",
+            Self::IonFilter { .. } => "IONVCF",
+            Self::IonOsc { .. } => "IONOSC",
+            Self::IonDrive { .. } => "IONDRV",
+            Self::IonEnvelope { .. } => "IONENV",
+            Self::IonLfo { .. } => "IONLFO",
         }
     }
 
@@ -718,6 +761,11 @@ impl PatchModule {
             Self::DisorderResonator { .. } => "Disordered Resonator Network",
             Self::PickupLooper { .. } => "Pickup Looper",
             Self::Delay { .. } => "Delay",
+            Self::IonFilter { .. } => "Ion Filter",
+            Self::IonOsc { .. } => "Ion Oscillators",
+            Self::IonDrive { .. } => "Ion Drive",
+            Self::IonEnvelope { .. } => "Ion Envelope",
+            Self::IonLfo { .. } => "Ion LFO",
         }
     }
 
@@ -946,6 +994,19 @@ impl PatchModule {
                 ("Depth CV", SignalKind::Cv),
                 ("Rate CV", SignalKind::Cv),
             ],
+            Self::IonFilter { .. } => &[
+                ("Audio In", SignalKind::Audio),
+                ("Cutoff V/Oct", SignalKind::Cv),
+                ("Resonance CV", SignalKind::Cv),
+            ],
+            Self::IonOsc { .. } => &[
+                ("V/Oct", SignalKind::Cv),
+                ("FM CV", SignalKind::Cv),
+                ("Shape CV", SignalKind::Cv),
+            ],
+            Self::IonDrive { .. } => &[("Stereo in", SignalKind::Audio), ("Drive CV", SignalKind::Cv)],
+            Self::IonEnvelope { .. } => &[("Gate", SignalKind::Gate), ("Velocity CV", SignalKind::Cv)],
+            Self::IonLfo { .. } => &[("Rate V/Oct", SignalKind::Cv), ("Reset", SignalKind::Gate)],
             Self::DisorderResonator { .. } => &[
                 ("V/Oct", SignalKind::Cv),
                 ("Strike", SignalKind::Gate),
@@ -1097,6 +1158,25 @@ impl PatchModule {
             Self::Mn3209Chorus { .. } => &[
                 ("Stereo", SignalKind::Audio),
                 ("Wet BBD", SignalKind::Audio),
+            ],
+            Self::IonFilter { .. } => &[("Audio", SignalKind::Audio)],
+            Self::IonOsc { .. } => &[
+                ("Osc 1", SignalKind::Audio),
+                ("Osc 2", SignalKind::Audio),
+                ("Osc 3", SignalKind::Audio),
+                ("Ring", SignalKind::Audio),
+            ],
+            Self::IonDrive { .. } => &[("Stereo", SignalKind::Audio)],
+            Self::IonEnvelope { .. } => &[("Envelope", SignalKind::Cv)],
+            Self::IonLfo { .. } => &[
+                ("Sine", SignalKind::Cv),
+                ("Cosine", SignalKind::Cv),
+                ("Triangle", SignalKind::Cv),
+                ("Cos Triangle", SignalKind::Cv),
+                ("Saw", SignalKind::Cv),
+                ("Cos Saw", SignalKind::Cv),
+                ("Square", SignalKind::Cv),
+                ("Cos Square", SignalKind::Cv),
             ],
             Self::DisorderResonator { .. } => &[
                 ("Audio", SignalKind::Audio),
@@ -1312,6 +1392,7 @@ impl PatchGraph {
             (10, MAX_CZ5000_SLOTS),
             (11, MAX_CHORUS_SLOTS),
             (12, MAX_DISORDER_SLOTS),
+            (13, MAX_ION_FILTER_SLOTS),
         ] {
             let count = self.nodes[..n]
                 .iter()
@@ -1328,7 +1409,8 @@ impl PatchGraph {
                     9 => matches!(node.module, PatchModule::Esq1Voice { .. }),
                     10 => matches!(node.module, PatchModule::Cz5000 { .. }),
                     11 => matches!(node.module, PatchModule::Mn3209Chorus { .. }),
-                    _ => matches!(node.module, PatchModule::DisorderResonator { .. }),
+                    12 => matches!(node.module, PatchModule::DisorderResonator { .. }),
+                    _ => matches!(node.module, PatchModule::IonFilter { .. }),
                 })
                 .count();
             if count > limit {

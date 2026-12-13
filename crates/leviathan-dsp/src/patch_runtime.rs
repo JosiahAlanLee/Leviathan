@@ -322,6 +322,7 @@ struct NodeRuntime {
     droid_reset: SchmittGate,
     disorder_trig: SchmittGate,
     disorder_reset: SchmittGate,
+    ion: crate::ion_patch::IonNode,
 }
 
 impl Default for NodeRuntime {
@@ -363,6 +364,7 @@ impl Default for NodeRuntime {
             droid_reset: SchmittGate::default(),
             disorder_trig: SchmittGate::default(),
             disorder_reset: SchmittGate::default(),
+            ion: Default::default(),
         }
     }
 }
@@ -504,6 +506,7 @@ pub struct PatchState {
     cz5000_owner: [Option<u16>; MAX_CZ5000_SLOTS],
     chorus_owner: [Option<u16>; MAX_CHORUS_SLOTS],
     disorder_owner: [Option<u16>; MAX_DISORDER_SLOTS],
+    ion_filter_owner: [Option<u16>; MAX_ION_FILTER_SLOTS],
     k2000_pool: [K2000SlotState; MAX_K2000_SLOTS],
     crt_pool: [CrtSpeaker; MAX_CRT_SLOTS],
     membrane_pool: [MembraneVoice; MAX_MEMBRANE_SLOTS],
@@ -517,6 +520,7 @@ pub struct PatchState {
     cz5000_pool: [Cz5000Synth; MAX_CZ5000_SLOTS],
     chorus_pool: [Mn3209Chorus; MAX_CHORUS_SLOTS],
     disorder_pool: [DisorderResonator; MAX_DISORDER_SLOTS],
+    ion_filter_pool: [crate::ion_patch::StereoFilter; MAX_ION_FILTER_SLOTS],
 }
 
 fn reconcile_owners<const N: usize>(
@@ -632,6 +636,7 @@ impl PatchState {
             cz5000_owner: [None; MAX_CZ5000_SLOTS],
             chorus_owner: [None; MAX_CHORUS_SLOTS],
             disorder_owner: [None; MAX_DISORDER_SLOTS],
+            ion_filter_owner: [None; MAX_ION_FILTER_SLOTS],
             k2000_pool => |slot| crate::init::array_with(slot, |slot, _| K2000SlotState::init(slot, rate)),
             crt_pool => |slot| crate::init::array(slot, |_| CrtSpeaker::default()),
             membrane_pool => |slot| crate::init::array(slot, |_| MembraneVoice::default()),
@@ -645,6 +650,7 @@ impl PatchState {
             cz5000_pool => |slot| crate::init::array(slot, |_| Cz5000Synth::default()),
             chorus_pool => |slot| crate::init::array(slot, |_| Mn3209Chorus::default()),
             disorder_pool => |slot| crate::init::array(slot, |_| DisorderResonator::default()),
+            ion_filter_pool => |slot| crate::init::array(slot, |_| crate::ion_patch::stereo_filter()),
         })
     }
     pub fn graph(&self) -> &PatchGraph {
@@ -680,6 +686,7 @@ impl PatchState {
             self.cz5000_owner = [None; MAX_CZ5000_SLOTS];
             self.chorus_owner = [None; MAX_CHORUS_SLOTS];
             self.disorder_owner = [None; MAX_DISORDER_SLOTS];
+            self.ion_filter_owner = [None; MAX_ION_FILTER_SLOTS];
             self.reset_transport(rows);
             return Ok(());
         }
@@ -894,6 +901,12 @@ impl PatchState {
             });
             if reassigned || bypass_changed { self.disorder_pool[slot].reset(); }
         }
+        let resets = reconcile_owners(&mut self.ion_filter_owner, &next, |m| matches!(m, PatchModule::IonFilter { .. }));
+        for (slot, reassigned) in resets.into_iter().enumerate() {
+            let bypass_changed = self.ion_filter_owner[slot].is_some_and(|id| old.node_index(id).is_some_and(|index|
+                old.nodes[index].bypassed != next.nodes[next.node_index(id).unwrap()].bypassed));
+            if reassigned || bypass_changed { self.ion_filter_pool[slot].iter_mut().for_each(|f| f.reset()); }
+        }
         // Retain outputs for stable delayed wires; discard previous rail overrides
         // when a graph changes its actual routing or processor configuration.
         let same = old.enabled == next.enabled
@@ -979,6 +992,7 @@ impl PatchState {
         for engine in &mut self.cz5000_pool { engine.reset(); }
         for chorus in &mut self.chorus_pool { chorus.reset(); }
         for disorder in &mut self.disorder_pool { disorder.reset(); }
+        for filter in self.ion_filter_pool.iter_mut().flatten() { filter.reset(); }
     }
 
     /// Eagerly zero any pickup looper slots flagged for reset (call after
@@ -1023,6 +1037,9 @@ impl PatchState {
         if let Some(slot) = self.cz5000_owner.iter().position(|&owner| owner == Some(id)) { self.cz5000_pool[slot].reset(); }
         if let Some(slot) = self.chorus_owner.iter().position(|&owner| owner == Some(id)) { self.chorus_pool[slot].reset(); }
         if let Some(slot) = self.disorder_owner.iter().position(|&owner| owner == Some(id)) { self.disorder_pool[slot].reset(); }
+        if let Some(slot) = self.ion_filter_owner.iter().position(|&owner| owner == Some(id)) {
+            self.ion_filter_pool[slot].iter_mut().for_each(|f| f.reset());
+        }
     }
 
     #[inline]
@@ -2339,6 +2356,30 @@ impl PatchState {
                     }
                 }
                 PatchModule::OtisCapture { .. } => unreachable!("validated runtime"),
+                PatchModule::IonFilter { kind, cutoff_hz, resonance } => {
+                    if let Some(slot) = self.ion_filter_owner.iter().position(|&id| id == Some(def.id)) {
+                        out.audio[0] = crate::ion_patch::filter(
+                            &mut self.ion_filter_pool[slot], in_a.unwrap_or([0.0; 2]), kind, cutoff_hz, resonance, cv1, cv2, sr,
+                        );
+                    }
+                }
+                PatchModule::IonOsc { oscs, sync, fm, fm_amt, drift } => {
+                    let bank = rt.ion.oscillators(&oscs, sync, fm, fm_amt, drift, cv0, cv1, cv2, sr);
+                    out.audio[0] = [bank.osc1; 2];
+                    out.audio[1] = [bank.osc2; 2];
+                    out.audio[2] = [bank.osc3; 2];
+                    out.audio[3] = [bank.ring_mod; 2];
+                }
+                PatchModule::IonDrive { kind, level, output } => {
+                    out.audio[0] = rt.ion.drive(in_a.unwrap_or([0.0; 2]), kind, level, output, cv1, sr);
+                }
+                PatchModule::IonEnvelope { env } => {
+                    out.cv[0] = rt.ion.envelope(&env, cv0, cv1, sr);
+                }
+                PatchModule::IonLfo { rate_hz } => {
+                    let shapes = rt.ion.lfo(rate_hz, cv0, cv1, sr);
+                    out.cv[..8].copy_from_slice(&shapes);
+                }
                 PatchModule::Delay { params } => {
                     if let Some(slot) = self.delay_owner.iter().position(|&id| id == Some(def.id)) {
                         let stride = delay_storage.len() / MAX_DELAY_SLOTS;

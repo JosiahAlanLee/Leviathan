@@ -364,7 +364,7 @@ pub mod mod_dst {
 // 2. Patch & Runtime DSP State Structs (Compiler-Locked Byte Budgets)
 // ============================================================================
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct IonOscParams {
     pub wave: IonOscWave,
     pub octave: i8,
@@ -385,7 +385,7 @@ pub struct IonFilterParams {
     pub env_amt: f32,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct IonAdssrParams {
     pub attack_s: f32,
     pub decay_s: f32,
