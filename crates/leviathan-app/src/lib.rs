@@ -3393,8 +3393,14 @@ impl eframe::App for LeviathanApp {
         if !modal_open && self.esq1_ui.draw(ctx, &mut self.instruments.esq1) {
             self.send_audio(AudioCommand::SetEsq1(self.instruments.esq1));
         }
-        if let Some(lane) = self.ion_ui.draw(ctx, &mut self.instruments.ion).filter(|_| !modal_open) {
-            self.send_audio(AudioCommand::SetIonProgram { lane, program: Box::new(self.instruments.ion.program(lane)) });
+        if !modal_open {
+            let edits = self.ion_ui.draw(ctx, &mut self.instruments.ion);
+            if let Some(lane) = edits.program {
+                self.send_audio(AudioCommand::SetIonProgram { lane, program: self.instruments.ion.program(lane) });
+            }
+            if let Some(lane) = edits.wheels {
+                self.send_audio(AudioCommand::SetIonWheels { lane, wheels: self.instruments.ion.wheels(lane) });
+            }
         }
         if !modal_open && self.opm_ui.draw(ctx, &mut self.instruments.opm) {
             self.send_audio(AudioCommand::SetOpm(self.instruments.opm));

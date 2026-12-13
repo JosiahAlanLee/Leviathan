@@ -89,9 +89,16 @@ impl IonLanes {
     pub fn reset_lane(&mut self, lane: usize) {
         let rate = self.lanes[lane].machine.sample_rate;
         let base = self.lanes[lane].base;
+        let wheels = self.lanes[lane].machine.wheels;
         // SAFETY: the lane holds only plain data, so it may be rebuilt in place.
         unsafe { init_lane(&mut self.lanes[lane], rate) };
         self.lanes[lane].base = base;
+        self.lanes[lane].machine.wheels = wheels;
+    }
+
+    /// Set a lane's wheels: pitch (-1..1), M1 and M2 (0..1).
+    pub fn set_wheels(&mut self, lane: usize, wheels: [f32; 3]) {
+        self.lanes[lane].machine.wheels = clamp_wheels(wheels);
     }
 
     /// Install a lane's program (`None` = init); sounding notes carry on.
@@ -181,6 +188,12 @@ impl IonLane {
         let (left, right) = self.machine.tick_sample(0.0);
         [left, right]
     }
+}
+
+/// Wheels in range: pitch -1..1, M1 and M2 0..1; anything not finite is 0.
+pub fn clamp_wheels(wheels: [f32; 3]) -> [f32; 3] {
+    let finite = |v: f32| if v.is_finite() { v } else { 0.0 };
+    [finite(wheels[0]).clamp(-1.0, 1.0), finite(wheels[1]).clamp(0.0, 1.0), finite(wheels[2]).clamp(0.0, 1.0)]
 }
 
 /// Numbers in a saved Ion program.

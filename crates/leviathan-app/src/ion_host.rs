@@ -20,6 +20,10 @@ impl IonLaneHost {
         self.state.borrow_mut().set_program(lane, Some(program));
     }
 
+    pub fn set_wheels(&self, lane: usize, wheels: [f32; 3]) {
+        self.state.borrow_mut().set_wheels(lane, wheels);
+    }
+
     pub fn set_programs(&self, programs: Option<&leviathan_dsp::ion_lane::IonPrograms>) {
         self.state.borrow_mut().set_programs(programs);
     }

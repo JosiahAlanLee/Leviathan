@@ -2376,7 +2376,7 @@ mod tests {
     }
 
     #[test]
-    fn ion_programs_round_trip_and_bad_ones_are_refused() {
+    fn ion_programs_and_wheels_round_trip_and_bad_programs_are_refused() {
         let mut project = control_project();
         let mut program = leviathan_dsp::ion_lane::init_program();
         program.filters[0].cutoff_hz = 1234.5;
@@ -2391,6 +2391,10 @@ mod tests {
         let mut bad: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
         bad["instruments"]["ion"]["programs"][2][0] = 9.into();
         assert!(decode(&serde_json::to_vec(&bad).unwrap()).is_err());
+        let mut project = control_project();
+        project.instruments.ion.set_wheels(5, [-0.5, 0.75, 0.0]);
+        let restored = decode(&encode(project).unwrap()).unwrap();
+        assert_eq!(restored.instruments.ion.wheels(5), [-0.5, 0.75, 0.0]);
     }
 
     #[test]

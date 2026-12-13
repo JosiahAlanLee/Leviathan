@@ -7,10 +7,12 @@ use leviathan_dsp::ion_lane::{self, IonPrograms};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
-/// One edited program per lane; lanes without one play the init program.
+/// One edited program per lane (lanes without one play the init program),
+/// and each lane's wheel positions.
 #[derive(Clone, Default)]
 pub struct IonSettings {
     programs: Option<Arc<IonPrograms>>,
+    wheels: [[f32; 3]; NUM_LANES],
 }
 
 impl IonSettings {
@@ -23,8 +25,19 @@ impl IonSettings {
         Arc::make_mut(programs)[lane] = Some(program);
     }
 
+    pub fn wheels(&self, lane: usize) -> [f32; 3] {
+        self.wheels[lane]
+    }
+
+    pub fn set_wheels(&mut self, lane: usize, wheels: [f32; 3]) {
+        self.wheels[lane] = ion_lane::clamp_wheels(wheels);
+    }
+
     pub fn apply(&self, host: &crate::ion_host::IonLaneHost) {
         host.set_programs(self.programs.as_deref());
+        for (lane, wheels) in self.wheels.iter().enumerate() {
+            host.set_wheels(lane, *wheels);
+        }
     }
 
     pub fn to_file(&self) -> IonFile {
@@ -33,12 +46,19 @@ impl IonSettings {
                 self.programs.as_deref().and_then(|programs| programs[lane].as_ref())
                     .map(|program| ion_lane::program_words(program).to_vec())
             }),
+            wheels: self.wheels,
         }
     }
 
-    /// `None` if a saved program has a number out of range.
+    /// `None` if a saved program or wheel has a number out of range.
     pub fn from_file(file: &IonFile) -> Option<Self> {
         let mut settings = Self::default();
+        for (lane, wheels) in file.wheels.iter().enumerate() {
+            if ion_lane::clamp_wheels(*wheels) != *wheels {
+                return None;
+            }
+            settings.wheels[lane] = *wheels;
+        }
         for (lane, words) in file.programs.iter().enumerate() {
             if let Some(words) = words {
                 settings.set(lane, ion_lane::program_from_words(words)?);
@@ -53,12 +73,26 @@ impl IonSettings {
 pub struct IonFile {
     #[serde(default)]
     programs: [Option<Vec<f32>>; NUM_LANES],
+    /// Pitch, M1 and M2 wheel per lane.
+    #[serde(default, skip_serializing_if = "wheels_at_rest")]
+    wheels: [[f32; 3]; NUM_LANES],
+}
+
+fn wheels_at_rest(wheels: &[[f32; 3]; NUM_LANES]) -> bool {
+    wheels.iter().flatten().all(|v| *v == 0.0)
 }
 
 impl IonFile {
     pub fn is_default(&self) -> bool {
-        self.programs.iter().all(Option::is_none)
+        self.programs.iter().all(Option::is_none) && wheels_at_rest(&self.wheels)
     }
+}
+
+/// What the Ion window changed this frame.
+#[derive(Default)]
+pub struct IonEdits {
+    pub program: Option<usize>,
+    pub wheels: Option<usize>,
 }
 
 pub struct IonUi {
@@ -83,7 +117,7 @@ impl Default for IonUi {
 
 impl IonUi {
     pub fn reset(&mut self) {
-        self.open = false;
+        *self = Self::default();
     }
 
     pub fn button(&mut self, ui: &mut egui::Ui, lane: usize) {
@@ -93,16 +127,17 @@ impl IonUi {
         }
     }
 
-    /// Draws the panel window; returns the lane whose program it changed.
-    pub fn draw(&mut self, ctx: &egui::Context, settings: &mut IonSettings) -> Option<usize> {
+    /// Draws the panel window; says which lane's program or wheels it changed.
+    pub fn draw(&mut self, ctx: &egui::Context, settings: &mut IonSettings) -> IonEdits {
+        let mut edits = IonEdits::default();
         if !self.open {
-            return None;
+            return edits;
         }
         for (lane, part) in self.parts.iter_mut().enumerate() {
             part.program = settings.program(lane);
+            part.wheels = settings.wheels(lane);
         }
         let mut open = true;
-        let mut changed = None;
         egui::Window::new("Ion").open(&mut open).resizable(true).default_width(760.0).show(ctx, |ui| {
             ui.small("Parts A–H are lanes 1–8. Programs are saved with the project; each lane's knobs bend its program.");
             let actions = crate::ion_panel::show_ion_right_pane(ui, &mut self.state, &mut self.parts, None);
@@ -146,11 +181,15 @@ impl IonUi {
             }
             if actions.program_changed || actions.reset_init_patch || imported {
                 settings.set(lane, self.parts[lane].program);
-                changed = Some(lane);
+                edits.program = Some(lane);
+            }
+            if self.parts[lane].wheels != settings.wheels(lane) {
+                settings.set_wheels(lane, self.parts[lane].wheels);
+                edits.wheels = Some(lane);
             }
         });
         self.open = open;
-        changed
+        edits
     }
 }
 
