@@ -182,4 +182,94 @@ mod tests {
         lock.values[1] = 1.0;
         assert_ne!(opm_fm4_knobs(patch, &lock), patch);
     }
+
+    #[test]
+    fn bend_at_default_returns_base() {
+        assert_eq!(bend(0.5, 0.5, 0.0, -3.0, 3.0), 0.0);
+        assert_eq!(bend(0.28, 0.28, 4.0, 0.0, 7.0), 4.0);
+    }
+
+    #[test]
+    fn bend_clamps_inputs_and_hits_endpoints() {
+        assert_eq!(bend(-1.0, 0.5, 0.0, -3.0, 3.0), -3.0);
+        assert_eq!(bend(2.0, 0.5, 0.0, -3.0, 3.0), 3.0);
+        assert!(bend(0.25, 0.5, 0.0, -3.0, 3.0).is_finite());
+    }
+
+    #[test]
+    fn bend_is_symmetric_around_default() {
+        let d = 0.5_f32;
+        for &v in &[0.0_f32, 0.1, 0.25, 0.4, 0.5, 0.6, 0.75, 0.9, 1.0] {
+            assert!((bend(v, d, 0.0, -3.0, 3.0) + bend(1.0 - v, d, 0.0, -3.0, 3.0)).abs() < 1e-6);
+        }
+    }
+
+    #[test]
+    fn shift_dt1_zero_steps_is_identity() {
+        for dt1 in 0..8_u8 {
+            assert_eq!(shift_dt1(dt1, 0), dt1);
+        }
+    }
+
+    #[test]
+    fn shift_dt1_clamps_to_plus_minus_three() {
+        assert_eq!(shift_dt1(0, 100), 3);
+        assert_eq!(shift_dt1(3, 100), 3);
+        assert_eq!(shift_dt1(7, -100), 4 | 3);
+        assert_eq!(shift_dt1(5, 100), 3);
+        assert_eq!(shift_dt1(6, 1), 4 | 1);
+    }
+
+    #[test]
+    fn extended_sampler_neutral_windowed_accepts_full_range_knobs() {
+        let values = [0.35, 0.42, 0.5, 0.5, 0.5, 0.5, 0.15, 0.5];
+        assert!(extended_sampler_knobs_neutral(&values, true));
+    }
+
+    #[test]
+    fn extended_sampler_neutral_non_windowed_requires_zero_in_and_max_out() {
+        let mut values = [0.35, 0.42, 0.5, 0.5, 0.0, 0.85, 0.15, 0.5];
+        assert!(extended_sampler_knobs_neutral(&values, false));
+        values[4] = 0.01;
+        assert!(!extended_sampler_knobs_neutral(&values, false));
+        values = [0.35, 0.42, 0.5, 0.5, 0.0, 0.84, 0.15, 0.5];
+        assert!(!extended_sampler_knobs_neutral(&values, false));
+    }
+
+    #[test]
+    fn extended_sampler_neutral_respects_scan_and_mode_bounds() {
+        let mut values = [0.35, 0.42, 0.5, 0.5, 0.0, 0.85, 0.16, 0.5];
+        assert!(!extended_sampler_knobs_neutral(&values, true));
+        values[6] = 0.15;
+        values[7] = 0.32;
+        assert!(!extended_sampler_knobs_neutral(&values, true));
+        values[7] = 0.67;
+        assert!(!extended_sampler_knobs_neutral(&values, true));
+        values[7] = 0.33;
+        assert!(extended_sampler_knobs_neutral(&values, true));
+    }
+
+    #[test]
+    fn extended_sampler_neutral_requires_decay_and_clock_at_or_above_default() {
+        let values = [0.34, 0.42, 0.5, 0.5, 0.0, 0.85, 0.15, 0.5];
+        assert!(!extended_sampler_knobs_neutral(&values, false));
+        let values = [0.35, 0.41, 0.5, 0.5, 0.0, 0.85, 0.15, 0.5];
+        assert!(!extended_sampler_knobs_neutral(&values, false));
+    }
+
+    #[test]
+    fn opm_fm4_knobs_deterministic_for_same_inputs() {
+        let patch = crate::ym2151::OpmChannelPatch::default();
+        let mut lock = SoundLock::default();
+        lock.values = [0.35, 0.9, 0.5, 0.28, 0.45, 0.28, 0.2, 0.5];
+        lock.mask = 0xff;
+        assert_eq!(opm_fm4_knobs(patch, &lock), opm_fm4_knobs(patch, &lock));
+    }
+
+    #[test]
+    fn opm_fm4_knobs_with_empty_mask_leaves_patch_unchanged() {
+        let patch = crate::ym2151::OpmChannelPatch::default();
+        let lock = SoundLock::default();
+        assert_eq!(opm_fm4_knobs(patch, &lock), patch);
+    }
 }
