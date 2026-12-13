@@ -162,6 +162,41 @@ DSP. Hardware parity has not been established.
 Their enum settings are saved by table index (`ion_lane`); an unknown filter
 index fails the patch check. Control lanes don't reach these modules yet.
 
+## Coda Vowel
+
+**Coda Vowel** (under **+ Synths & Capture**, with a starter patch under
+**Starter Patches**) is a source-filter model loosely based on sperm whale sound
+production, after Beguš et al. on vowel- and diphthong-like patterns in codas
+(*Open Mind* 9, 2025; *Proc. R. Soc. B* 293, 2026; *R. Soc. Open Sci.* 13, 2026).
+Biological and hydrophone parity have not been established.
+
+- **Source:** each Strike fires one phonic-lip click, or a whole coda in one of
+  three rhythms (1+1+3, 5R regular, 9i decelerating) spread over the coda
+  duration.
+- **Distal air sac:** two resonant modes set by the sac length (2–5 cm) and a
+  vowel morph from a single-formant *a* to a two-formant *i*, with formant
+  anchors for five recorded whales. A diphthong setting glides the sac length
+  across a coda, and coarticulation slews between vowels.
+- **Spermaceti organ:** a feedback delay at the inter-pulse interval (1.5–6 ms)
+  turns each click into a train of echoes; first-pulse isolation removes them.
+- **Time stretch** (1–16×, default 8×) slows everything down, bringing the
+  whale's 3.5–8 kHz formants into the 450–1000 Hz vocal range and the echo
+  spacing to about 25 ms. V/Oct transposes formants and echo spacing together
+  (0 V = C4). The delay holds 170 ms, so extreme stretch at low pitch clamps the
+  echo spacing.
+
+| Inputs | Outputs |
+| --- | --- |
+| V/Oct, Strike (Gate), Excite L/R (Audio), Velocity, Vowel CV, Sac Len CV, Stretch CV, Reset (Gate) | Stereo, Distal Sac (the sac alone, before the echoes), Envelope (0–10 V) |
+
+Velocity is 0–10 V and full when unpatched; Vowel CV adds 0.1 per volt, Sac
+Len CV 0.3 cm per volt and Stretch CV 0.8× per volt. Excite L/R plays external
+audio through the sac and the echoes. The stereo spread comes from offset echo
+taps, and below about 200 Hz the side is folded towards mono so the low end
+stays centred. A patch holds up to two Coda Vowel modules (about 33 KB of delay
+each), and control lanes reach all of its settings (IDs `0xF00`–`0xF0C`, output
+gain `0xFFF`).
+
 ## Engines, storage, and export
 
 K2000 graph instruments reuse the reviewed `MultiChannelPool<24>` and its mono/poly

@@ -5,6 +5,7 @@
 use crate::beater_impulse::{BeaterParams, BeaterPreset};
 use crate::bessel_membrane::{MembraneParams, MembranePreset};
 use crate::dual_av_osc::{DualAvOscParams, DualAvOscPreset};
+use crate::coda_vowel::CodaVowelParams;
 use crate::disorder_resonator::DisorderParams;
 use crate::murzin_ans::{AnsParams, AnsPreset};
 use crate::aquifer_swarm::{AquiferPreset, AquiferSwarmParams, SwarmSnapshot};
@@ -47,6 +48,8 @@ pub const MAX_CHORUS_SLOTS: usize = 4;
 /// Two independent 32-site disordered resonators, including bypassed nodes.
 pub const MAX_DISORDER_SLOTS: usize = 2;
 pub const MAX_ION_FILTER_SLOTS: usize = 4;
+/// Up to two 8x time-stretched sperm whale coda vowel + spermaceti IPI waveguides per patch.
+pub const MAX_CODA_VOWEL_SLOTS: usize = 2;
 /// Bounded editor coordinates keep saved layouts renderable on every host.
 pub const MAX_PATCH_POSITION: f32 = 1_000_000.0;
 /// Maximum frames recorded by `OtisCapture` on the host before slot commit (`8` beats at 120 BPM @ 48k = 192,000 frames).
@@ -400,6 +403,10 @@ pub enum PatchModule {
         base_hz: f32,
         params: DisorderParams,
     },
+    /// Time-stretched sperm whale distal air-sac vowel filter + spermaceti IPI waveguide.
+    CodaVowel {
+        params: CodaVowelParams,
+    },
     /// Synced, overdub-capable loop: records the audio on its input for a
     /// fixed number of beats, then plays and layers it. The loop buffer is
     /// caller-owned; the node keeps only the read/write heads.
@@ -471,6 +478,7 @@ impl PatchModule {
             Self::DisorderResonator { base_hz, params } => {
                 range(base_hz, 20.0, 2000.0) && params.is_valid()
             },
+            Self::CodaVowel { params } => params.is_valid(),
             Self::Vca { gain_db, .. } => (-60.0..=24.0).contains(&gain_db),
             Self::Mixer { levels, pans } => {
                 levels.into_iter().all(unit) && pans.into_iter().all(|pan| (-1.0..=1.0).contains(&pan))
@@ -708,6 +716,7 @@ impl PatchModule {
             Self::Cz5000 { .. } => "CZ5K",
             Self::Mn3209Chorus { .. } => "BBD",
             Self::DisorderResonator { .. } => "DISORDER",
+            Self::CodaVowel { .. } => "CODA",
             Self::PickupLooper { .. } => "LOOP",
             Self::Delay { .. } => "DELAY",
             Self::IonFilter { .. } => "IONVCF",
@@ -759,6 +768,7 @@ impl PatchModule {
             Self::Cz5000 { .. } => "CZ-5000 Twin uPD933 + Chorus",
             Self::Mn3209Chorus { .. } => "MN3209-inspired Stereo Chorus",
             Self::DisorderResonator { .. } => "Disordered Resonator Network",
+            Self::CodaVowel { .. } => "Coda Vowel + Spermaceti IPI",
             Self::PickupLooper { .. } => "Pickup Looper",
             Self::Delay { .. } => "Delay",
             Self::IonFilter { .. } => "Ion Filter",
@@ -1018,6 +1028,16 @@ impl PatchModule {
                 ("Pickup position", SignalKind::Cv),
                 ("Reset", SignalKind::Gate),
             ],
+            Self::CodaVowel { .. } => &[
+                ("V/Oct", SignalKind::Cv),
+                ("Strike", SignalKind::Gate),
+                ("Excite L/R", SignalKind::Audio),
+                ("Velocity", SignalKind::Cv),
+                ("Vowel CV", SignalKind::Cv),
+                ("Sac Len CV", SignalKind::Cv),
+                ("Stretch CV", SignalKind::Cv),
+                ("Reset", SignalKind::Gate),
+            ],
             Self::Esq1Voice { .. } => &[
                 ("Ext Audio", SignalKind::Audio),
                 ("Gate", SignalKind::Gate),
@@ -1181,6 +1201,11 @@ impl PatchModule {
             Self::DisorderResonator { .. } => &[
                 ("Audio", SignalKind::Audio),
                 ("Energy", SignalKind::Cv),
+            ],
+            Self::CodaVowel { .. } => &[
+                ("Stereo", SignalKind::Audio),
+                ("Distal Sac", SignalKind::Audio),
+                ("Envelope", SignalKind::Cv),
             ],
             Self::Esq1Voice { .. } => &[
                 ("Stereo", SignalKind::Audio),
@@ -1393,6 +1418,7 @@ impl PatchGraph {
             (11, MAX_CHORUS_SLOTS),
             (12, MAX_DISORDER_SLOTS),
             (13, MAX_ION_FILTER_SLOTS),
+            (14, MAX_CODA_VOWEL_SLOTS),
         ] {
             let count = self.nodes[..n]
                 .iter()
@@ -1410,7 +1436,8 @@ impl PatchGraph {
                     10 => matches!(node.module, PatchModule::Cz5000 { .. }),
                     11 => matches!(node.module, PatchModule::Mn3209Chorus { .. }),
                     12 => matches!(node.module, PatchModule::DisorderResonator { .. }),
-                    _ => matches!(node.module, PatchModule::IonFilter { .. }),
+                    13 => matches!(node.module, PatchModule::IonFilter { .. }),
+                    _ => matches!(node.module, PatchModule::CodaVowel { .. }),
                 })
                 .count();
             if count > limit {
@@ -1545,6 +1572,34 @@ impl Default for PatchTelemetry {
 
 /// Convenience preset graphs demonstrating the newly integrated Rust ecosystem!
 impl PatchGraph {
+    /// Play the 8x slowed sperm whale 1+1+3 diphthong coda from tracker lane 1 and return on lane 4.
+    pub fn preset_coda_vowel() -> Self {
+        let mut graph = Self::default();
+        graph.nodes[0] = PatchNodeDef {
+            id: 1,
+            pos: [280.0, 150.0],
+            bypassed: false,
+            run_mode: leviathan_core::control::RunMode::Composition,
+            module: PatchModule::CodaVowel { params: CodaVowelParams::default() },
+        };
+        graph.node_count = 1;
+        for (index, (source, port)) in [
+            (PatchSource::LanePitch(0), 0),
+            (PatchSource::LaneGate(0), 1),
+            (PatchSource::LaneVel(0), 3),
+        ].into_iter().enumerate() {
+            graph.cables[index] = PatchCable { source, dest: PatchDest::NodeIn { node_id: 1, port } };
+        }
+        graph.cables[3] = PatchCable {
+            source: PatchSource::NodeOut { node_id: 1, port: 0 },
+            dest: PatchDest::LaneAudioReturn(3),
+        };
+        graph.cable_count = 4;
+        graph.lane_return_modes[3] = LaneReturnMode::Replace;
+        graph.compile();
+        graph
+    }
+
     /// Play the disordered network from tracker lane 1 and return it on lane 4.
     /// The return replaces the destination's oscillator and retains its mixer path.
     pub fn preset_disorder_resonator() -> Self {
@@ -2455,6 +2510,20 @@ mod tests {
         }
         let params = DisorderParams { decay_s: f32::NAN, ..DisorderParams::default() };
         assert!(!PatchModule::DisorderResonator { base_hz: 220.0, params }.valid_parameters());
+
+        let coda = PatchModule::CodaVowel { params: CodaVowelParams::default() };
+        assert!(coda.valid_parameters());
+        assert_eq!(coda.output_ports().len(), 3);
+        let mut coda_graph = PatchGraph::preset_coda_vowel();
+        assert!(coda_graph.compile());
+        coda_graph = PatchGraph::default();
+        for index in 0..=MAX_CODA_VOWEL_SLOTS {
+            coda_graph.nodes[index].id = index as u16 + 1;
+            coda_graph.nodes[index].module = coda;
+        }
+        coda_graph.node_count = (MAX_CODA_VOWEL_SLOTS + 1) as u8;
+        assert!(!coda_graph.compile());
+        assert_eq!(coda_graph.compile_error, Some(GraphError::ProcessorCapacity));
     }
 
     #[test]

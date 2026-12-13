@@ -39,6 +39,7 @@ use crate::swarm_ui::{
     draw_aquifer_swarm_editor, paint_mini_swarm_oled, StoredAquiferSwarm,
 };
 use crate::perc_ui::{draw_beater_editor, draw_membrane_editor, StoredBeater, StoredMembrane};
+use crate::coda_vowel_ui::StoredCodaVowel;
 use crate::disorder_ui::StoredDisorder;
 use crate::editing_history::{self, Action as HistoryAction, History, Scope as HistoryScope};
 
@@ -724,6 +725,10 @@ pub enum StoredModule {
         #[serde(default)]
         params: StoredDisorder,
     },
+    CodaVowel {
+        #[serde(default)]
+        params: StoredCodaVowel,
+    },
     BeaterImpulse {
         base_hz: f32,
         params: StoredBeater,
@@ -1222,6 +1227,9 @@ impl From<PatchModule> for StoredModule {
                 base_hz,
                 params: params.into(),
             },
+            PatchModule::CodaVowel { params } => Self::CodaVowel {
+                params: params.into(),
+            },
             PatchModule::BeaterImpulse { base_hz, params } => Self::BeaterImpulse {
                 base_hz,
                 params: params.into(),
@@ -1690,6 +1698,9 @@ impl From<StoredModule> for PatchModule {
             },
             StoredModule::DisorderResonator { base_hz, params } => Self::DisorderResonator {
                 base_hz,
+                params: params.into(),
+            },
+            StoredModule::CodaVowel { params } => Self::CodaVowel {
                 params: params.into(),
             },
             StoredModule::BeaterImpulse { base_hz, params } => Self::BeaterImpulse {
@@ -2387,6 +2398,8 @@ impl PatchStudioUi {
                     format!("Maximum of {} Ion filters per patch, including bypassed modules.", leviathan_dsp::patchbay::MAX_ION_FILTER_SLOTS),
                 (Some(GraphError::ProcessorCapacity), PatchModule::DisorderResonator { .. }) =>
                     format!("Maximum of {} Disorder Resonator modules per patch, including bypassed modules.", leviathan_dsp::patchbay::MAX_DISORDER_SLOTS),
+                (Some(GraphError::ProcessorCapacity), PatchModule::CodaVowel { .. }) =>
+                    format!("Maximum of {} Coda Vowel modules per patch, including bypassed modules.", leviathan_dsp::patchbay::MAX_CODA_VOWEL_SLOTS),
                 _ => format!("Module rejected: {:?}", self.graph.compile_error),
             };
             self.graph.node_count -= 1;
@@ -2951,6 +2964,12 @@ impl PatchStudioUi {
             });
 
             ui.menu_button("+ Synths & Capture", |ui| {
+                if ui.button("Coda Vowel · 8x whale source-filter").clicked() {
+                    actions.graph_changed |= self.add_module(PatchModule::CodaVowel {
+                        params: Default::default(),
+                    });
+                    ui.close_menu();
+                }
                 if ui.button("Disorder Resonator · 32-site body").clicked() {
                     actions.graph_changed |= self.add_module(PatchModule::DisorderResonator {
                         base_hz: crate::disorder_ui::default_base_hz(),
@@ -3116,6 +3135,13 @@ impl PatchStudioUi {
 
             ui.separator();
             ui.menu_button("Starter Patches", |ui| {
+                if ui.button("Coda Vowel · 8x slowed 1+1+3 diphthong").clicked() {
+                    if !self.load_preset(PatchGraph::preset_coda_vowel(), 1) { ui.close_menu(); return; }
+                    self.pending_wire = None;
+                    self.canvas_action = CanvasAction::Fit;
+                    actions.graph_changed = true;
+                    ui.close_menu();
+                }
                 if ui.button("Disorder Resonator · tracker strikes").clicked() {
                     if !self.load_preset(PatchGraph::preset_disorder_resonator(), 1) { ui.close_menu(); return; }
                     self.pending_wire = None;
@@ -4025,6 +4051,16 @@ impl PatchStudioUi {
                     egui::FontId::monospace(9.0), crate::ui_style::ACCENT_CYAN,
                 );
             }
+            PatchModule::CodaVowel { params } => {
+                let (f1, _, _, ipi) = params.effective_acoustics(params.sac_length_cm, 1.0);
+                let v_tag = if params.vowel_morph < 0.35 { "a" } else if params.vowel_morph > 0.65 { "i" } else { "a/i" };
+                painter.text(
+                    egui::pos2(rect.left() + 7.0, rect.center().y),
+                    egui::Align2::LEFT_CENTER,
+                    format!("{:.1}x [{}] · {:.0} Hz · {:.1} ms", params.time_stretch, v_tag, f1, ipi),
+                    egui::FontId::monospace(9.0), crate::ui_style::ACCENT_CYAN,
+                );
+            }
             PatchModule::BeaterImpulse { base_hz, params } => {
                 // Miniature transient exponential decay sparkline + tau readout
                 let x0 = rect.left() + 5.0;
@@ -4736,6 +4772,10 @@ impl PatchStudioUi {
             PatchModule::DisorderResonator { .. } => {
                 ui.small("A seeded 32-site resonant body. Strike starts a new excitation while retaining the existing tail. Up to two bodies per patch.");
                 ui.small("Strength is 0–10 V; unpatched strength is full. Coupling, Disorder and position CV add V/10. Reset clears the body; editing controls does not strike it.");
+            }
+            PatchModule::CodaVowel { .. } => {
+                ui.small("8x time-stretched sperm whale distal air-sac vowel filter + spermaceti IPI comb waveguide. Strike triggers a single click or full 1+1+3 / 5R / 9i coda phrase.");
+                ui.small("V/Oct transposes formants and IPI (0 V = C4). Stereo includes spermaceti echoes; Distal Sac is the un-combed first-pulse tap. Up to two nodes per patch.");
             }
             PatchModule::BeaterImpulse { .. } => {
                 ui.small("Drum Out and Click Spike are mono on both channels. Vel / Idx controls both strike velocity and algebra index.");
@@ -5633,6 +5673,9 @@ impl PatchStudioUi {
                     .find(|snapshot| snapshot.node_id == def.id).map(|snapshot| &snapshot.energy);
                 changed |= crate::disorder_ui::editor(ui, base_hz, params, energy);
             }
+            PatchModule::CodaVowel { params } => {
+                changed |= crate::coda_vowel_ui::editor(ui, params);
+            }
             PatchModule::BeaterImpulse { base_hz, params } => {
                 changed |= Self::parameter_slider(ui, egui::Slider::new(base_hz, 24.0..=3200.0)
                     .logarithmic(true).clamping(egui::SliderClamping::Edits).text("Base Hz")).changed();
@@ -6019,6 +6062,10 @@ mod tests {
         let stored: StoredModule = serde_json::from_str(r#"{"type":"disorder_resonator"}"#).unwrap();
         assert_eq!(PatchModule::from(stored), PatchModule::DisorderResonator {
             base_hz: crate::disorder_ui::default_base_hz(), params: DisorderParams::default(),
+        });
+        let coda_stored: StoredModule = serde_json::from_str(r#"{"type":"coda_vowel"}"#).unwrap();
+        assert_eq!(PatchModule::from(coda_stored), PatchModule::CodaVowel {
+            params: leviathan_dsp::coda_vowel::CodaVowelParams::default(),
         });
     }
 
