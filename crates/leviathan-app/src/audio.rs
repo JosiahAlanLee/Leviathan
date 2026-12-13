@@ -579,6 +579,7 @@ struct RtAudioWorker {
     splice_host: crate::splice_ui::SpliceHost,
     patch_host: crate::patch_host::PatchHostBox,
     cz5000: crate::cz5000_ui::CzLaneHost,
+    ion: crate::ion_host::IonLaneHost,
     droid_memory: crate::droid_memory_host::MemoryHost,
     audition: audition::Player,
     recorder: Option<Recorder>,
@@ -704,6 +705,7 @@ impl RtAudioWorker {
             splice_host: crate::splice_ui::SpliceHost::new(sample_rate as f32),
             patch_host: crate::patch_host::PatchHostBox::new(sample_rate as f32),
             cz5000: crate::cz5000_ui::new_lane_state(sample_rate as f32),
+            ion: crate::ion_host::IonLaneHost::new(sample_rate as f32),
             droid_memory: crate::droid_memory_host::MemoryHost::new(sample_rate as f32),
             audition: audition::Player::default(),
             recorder: None,
@@ -920,6 +922,7 @@ impl RtAudioWorker {
                     self.synth.reset_transport_clocks();
                     self.patch_host.reset_transport();
                     self.cz5000.borrow_mut().reset();
+                    self.ion.reset();
                     self.shader.reset_transport();
                     self.tel_divider = 255;
                 }
@@ -997,6 +1000,7 @@ impl RtAudioWorker {
                     self.synth.set_alias_grit_lanes(project.oversample.grit_lanes());
                     project.cz.apply(&mut self.synth);
                     self.cz5000.borrow_mut().reset();
+                    self.ion.reset();
                     project.cz.apply_extensions(&self.cz5000);
                     project.opm.apply(&mut self.synth);
                     project.esq1.apply(&mut self.synth);
@@ -1093,6 +1097,7 @@ impl RtAudioWorker {
                     self.synth.reset_transport_clocks();
                     self.patch_host.reset_transport();
                     self.cz5000.borrow_mut().reset();
+                    self.ion.reset();
                     self.shader.reset_transport();
                     self.tel_divider = 255;
                 }
@@ -1238,6 +1243,7 @@ impl RtAudioWorker {
                             self.synth.reset_transport_clocks();
                             self.patch_host.reset_transport();
                             self.cz5000.borrow_mut().reset();
+                            self.ion.reset();
                             self.shader.reset_transport();
                         }
                         self.tel_divider = 255;
@@ -1276,6 +1282,7 @@ impl RtAudioWorker {
                 self.synth.reset_transport_clocks();
                 self.patch_host.reset_transport();
                 self.cz5000.borrow_mut().reset();
+                self.ion.reset();
                 self.shader.reset_transport();
             } else {
                 self.player.evaluator.playing = true;
@@ -1465,6 +1472,7 @@ impl RtAudioWorker {
         samples.splice_storage = Some(&self.splice_host);
         samples.droid_memory = Some(&self.droid_memory);
         samples.cz5000 = Some(&self.cz5000);
+        samples.ion = Some(&self.ion);
         if self.patch_host.is_active() {
             samples.patch_host = Some(&self.patch_host);
         }

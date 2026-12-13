@@ -24,6 +24,7 @@ mod droid_memory_host;
 mod disorder_ui;
 mod esq1_ui;
 mod cz5000_ui;
+mod ion_host;
 mod dual_av_osc_ui;
 mod eq_file;
 mod drive_file;

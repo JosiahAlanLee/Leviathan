@@ -52,6 +52,8 @@ mod otis_twin;
 mod analog_drum;
 mod digital_wave;
 pub mod esq1;
+pub mod ion;
+pub mod ion_lane;
 mod droid;
 mod droid_coupled;
 pub mod droid_graph;
@@ -120,7 +122,7 @@ pub use spec::{
     DEFAULT_LANE_PATCHES, MACHINE_SPECS,
 };
 
-pub const MACHINE_COUNT: usize = 35;
+pub const MACHINE_COUNT: usize = 36;
 pub const ALL_LANES_AUDIBLE: u8 = leviathan_core::LANE_MASK;
 const NOTE_RELEASE_SECONDS: f32 = 0.004;
 
@@ -231,6 +233,7 @@ pub enum MachineKind {
     DroidGranular = 32,
     DroidImprint = 33,
     Esq1Hybrid = 34,
+    Ion = 35,
 }
 
 impl MachineKind {
@@ -282,6 +285,7 @@ impl MachineKind {
         Self::DroidGranular,
         Self::DroidImprint,
         Self::Esq1Hybrid,
+        Self::Ion,
     ];
 
     pub const fn from_id(id: usize) -> Self {
@@ -327,6 +331,7 @@ impl MachineKind {
                 | Self::DroidGranular
                 | Self::DroidImprint
                 | Self::Esq1Hybrid
+                | Self::Ion
         )
     }
 
@@ -902,6 +907,35 @@ impl VoiceState {
         self.active_machine = None;
     }
 
+    fn render_ion(
+        &mut self,
+        cv: &CvFrame,
+        lane: usize,
+        patch: &LanePatch,
+        sample_rate: f32,
+        host: Option<&dyn ion_lane::Host>,
+    ) -> [f32; 2] {
+        let (trigger, reset) = control::voice_actions(lane, &cv.controls);
+        if reset { self.reset_synthesis(); }
+        let gate = cv.gate_v[lane] > 2.5 || trigger;
+        let switching = self.active_machine != Some(MachineKind::Ion);
+        if gate && switching { self.reset_synthesis(); }
+        let attack = gate && (switching || !self.prev_gate || cv.retrigger_mask & (1 << lane) != 0 || trigger);
+        self.prev_gate = gate;
+        if gate {
+            self.active_machine = Some(MachineKind::Ion);
+            self.note_pitch = if cv.pitch_v[lane].is_finite() { cv.pitch_v[lane] } else { 0.0 };
+            self.note_lock = cv.locks[lane];
+        }
+        let Some(host) = host else { return [0.0; 2] };
+        let params = voice::controls(patch.resolve_lock(&self.note_lock).values, &MachineKind::Ion.spec().params);
+        let velocity = attack.then(|| if trigger && cv.velocity_v[lane] <= 0.0 { 1.0 } else { (cv.velocity_v[lane] / 10.0).clamp(0.0, 1.0) });
+        let note = ((60.0 + 12.0 * self.note_pitch).clamp(0.0, 127.0) + 0.5) as u8;
+        let mut lanes = host.lanes();
+        if gate && switching { lanes.reset_lane(lane); }
+        lanes.lane(lane).step(note, sample_rate, gate, velocity, &params)
+    }
+
     fn render_esq1(
         &mut self,
         cv: &CvFrame,
@@ -1097,6 +1131,8 @@ impl VoiceState {
                 MachineKind::Sid => {
                     self.sid.step(hz, sample_rate, gate, trigger, &params, &mut self.rng)
                 }
+                // Ion lanes render through the host's storage in render_capture.
+                MachineKind::Ion => 0.0,
                 MachineKind::DroidFoldedPhase => {
                     self.droid.step(droid::Mode::FoldedPhase, hz, sample_rate, gate, trigger, &params)
                 }
@@ -1314,6 +1350,9 @@ impl VoiceState {
         } else {
             self.active_machine.unwrap_or(patch.machine)
         };
+        if machine == MachineKind::Ion {
+            return self.render_ion(cv, lane, patch, rate, samples.ion);
+        }
         if machine == MachineKind::Esq1Hybrid {
             return self.render_esq1(cv, lane, patch, rate, bus_word, morph);
         }
@@ -3480,7 +3519,8 @@ mod tests {
                 // This survey measures machines with a self-contained patch.
                 // PCM-dependent instruments are exercised with populated
                 // banks in their capture/host fixtures; empty memory is silent.
-                if matches!(machine, MachineKind::OtisKit | MachineKind::DroidGranular | MachineKind::DroidImprint) {
+                // The Ion's lane machines live in host storage, as on export.
+                if matches!(machine, MachineKind::OtisKit | MachineKind::DroidGranular | MachineKind::DroidImprint | MachineKind::Ion) {
                     continue;
                 }
                 let patch = if enabled {

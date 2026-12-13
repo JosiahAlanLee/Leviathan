@@ -284,7 +284,7 @@ fn is_native_only_droid(machine: MachineKind) -> bool {
 
 #[cfg(test)]
 fn is_native_only_machine(machine: MachineKind) -> bool {
-    is_native_only_droid(machine) || machine == MachineKind::Esq1Hybrid
+    is_native_only_droid(machine) || machine == MachineKind::Esq1Hybrid || machine == MachineKind::Ion
 }
 
 fn validate_request(project: &Project, request: &HeavyRequest) -> io::Result<(String, String, LaunchTarget, [usize; NUM_LANES])> {
@@ -354,6 +354,9 @@ fn validate_request(project: &Project, request: &HeavyRequest) -> io::Result<(St
     }
     if uses_machine(|machine| machine == MachineKind::Esq1Hybrid) {
         return Err(invalid("Heavy/hvcc does not yet implement ESQ-1 Hybrid. Use native WAV/stem export for this voice."));
+    }
+    if uses_machine(|machine| machine == MachineKind::Ion) {
+        return Err(invalid("Heavy/hvcc does not yet implement the Ion. Use native WAV/stem export for this voice."));
     }
     // The generated CZ voice remains the legacy float model. Native tone
     // programs and the optional tracker layer/chorus cannot be substituted.
@@ -3860,6 +3863,9 @@ fn build_machine_voice(
         }
         MachineKind::Esq1Hybrid => {
             unreachable!("ESQ-1 is rejected by Heavy preflight before generation")
+        }
+        MachineKind::Ion => {
+            unreachable!("The Ion is rejected by Heavy preflight before generation")
         }
     }
 }
