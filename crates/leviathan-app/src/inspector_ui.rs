@@ -277,8 +277,7 @@ pub fn draw_step(
                     .inner;
             }
             if native_fm && spec.kind == MachineKind::FourOpFm {
-                ui.label("Native OPM uses the lane's register patch. Legacy timbre locks are inactive; machine and mixer locks still work.");
-                return;
+                ui.small("Native OPM/OPZ: these locks bend the lane's register patch and leave it as it is at their defaults.");
             }
             let base_params = lane_patch.step_base_params(spec.kind);
             for (slot, &base) in base_params.iter().enumerate() {
