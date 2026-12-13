@@ -26,6 +26,7 @@ mod esq1_ui;
 mod cz5000_ui;
 mod ion_host;
 mod ion_panel;
+mod ion_patch_ui;
 mod ion_ui;
 mod dual_av_osc_ui;
 mod eq_file;

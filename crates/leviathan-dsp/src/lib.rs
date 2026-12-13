@@ -54,6 +54,7 @@ mod digital_wave;
 pub mod esq1;
 pub mod ion;
 pub mod ion_lane;
+pub mod ion_patch;
 mod droid;
 mod droid_coupled;
 pub mod droid_graph;
