@@ -39,7 +39,8 @@ Edits play at once and are saved with the project, under `instruments.ion`, as
 each program's fields in order (`ion_lane::program_words`). A project with a
 number out of range in a saved program fails to load. **LOAD .SYX** reads a
 single-program Ion/Micron dump from a path into the lane. **MICRON PULL**, which
-would ask hardware for its edit buffer, is not wired up yet.
+would ask hardware for its edit buffer, is not wired up yet. Nor are the panel's
+pitch and mod wheels (PTCH, M1, M2): the lane machine does not read them.
 
 The lane machine plays the program's oscillators, filters, drive, envelopes,
 LFOs and mod matrix. The program's two effects slots belong to the eight-part
