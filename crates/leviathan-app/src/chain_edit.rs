@@ -21,7 +21,7 @@ impl Edit {
             Self::Remove(at) => format!("Remove entry {}", at + 1),
             Self::Move { from, to } => format!("Move entry {} to {}", from + 1, to + 1),
             Self::Clear => "Clear chain".into(),
-            Self::Overrides(at, _) => format!("Entry {} mute / transpose", at + 1),
+            Self::Overrides(at, _) => format!("Entry {} settings", at + 1),
         }
     }
 
@@ -62,7 +62,7 @@ mod tests {
     fn moves_duplicates_and_removals_keep_entry_overrides() {
         let mut chain = PatternChain::default();
         for pattern in 0..4 {
-            chain.push_with_overrides(pattern, ChainOverrides { mute_mask: 1 << pattern, transpose: pattern as i8 * 7 });
+            chain.push_with_overrides(pattern, ChainOverrides { mute_mask: 1 << pattern, transpose: pattern as i8 * 7, repeats: pattern + 1, fill_last: true, ..Default::default() });
         }
         let original = chain;
         chain = Edit::Move { from: 0, to: 3 }.apply(chain).unwrap();
@@ -88,6 +88,6 @@ mod tests {
         assert!(Edit::Duplicate(0).apply(full).is_none());
         assert!(Edit::Insert { at: 0, pattern: 1 }.apply(full).is_none());
         assert!(Edit::Move { from: 0, to: MAX_CHAIN_ENTRIES }.apply(full).is_none());
-        assert!(Edit::Overrides(0, ChainOverrides { mute_mask: 255, transpose: 49 }).apply(full).is_none());
+        assert!(Edit::Overrides(0, ChainOverrides { mute_mask: 255, transpose: 49, ..Default::default() }).apply(full).is_none());
     }
 }

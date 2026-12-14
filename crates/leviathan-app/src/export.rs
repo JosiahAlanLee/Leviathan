@@ -141,7 +141,7 @@ impl RenderPlan {
                     return Err(invalid("Add a pattern to the chain before exporting it"));
                 }
                 let mut duration = 0.0;
-                for &index in entries {
+                for (index, _, _) in project.chain.passes() {
                     let pattern = project
                         .patterns
                         .get(usize::from(index))
@@ -837,6 +837,41 @@ mod tests {
             custom_shader: None,
             voice_calibration: false,
             instruments: Default::default(),
+        }
+    }
+
+    #[test]
+    fn chain_fill_example_plays_eight_bars_in_two_entries() {
+        let p = crate::project::decode(include_bytes!("../../../examples/chain-fills.leviathan.json")).unwrap();
+        assert_eq!(p.chain.as_slice(), &[0, 0]);
+        let fills: Vec<_> = p.chain.passes().enumerate()
+            .filter_map(|(i, (_, entry, pass))| entry.fills(pass).then_some(i + 1)).collect();
+        assert_eq!(fills, vec![4, 6, 8]);
+    }
+
+    #[test]
+    fn repeated_chain_duration_and_project_round_trip() {
+        let mut p = project();
+        let entry = leviathan_core::ChainOverrides {
+            repeats: 4, fill_every: 2, fill_last: true, transpose: -3, mute_mask: 4,
+        };
+        p.chain.set_entry_overrides(0, entry);
+        let bytes = crate::project::encode(p).unwrap();
+        let mut doc: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(doc["chain"][1], 1);
+        let p = crate::project::decode(&bytes).unwrap();
+        assert_eq!(p.chain.entry_overrides(0), Some(entry));
+        let plan = RenderPlan::new(&p, ExportSettings {
+            source: ExportSource::Chain, sample_rate: 48000, loops: 2, tail_seconds: 0.,
+            ..Default::default()
+        }).unwrap();
+        // Four 1/32-beat passes and one 1/16-beat pass, twice at 120 BPM.
+        assert_eq!(plan.music_frames, 9000);
+        for (key, value) in [("repeats", 0), ("repeats", 17), ("fill_every", 5)] {
+            let old = doc["chain"][0][key].take();
+            doc["chain"][0][key] = value.into();
+            assert!(crate::project::decode(&serde_json::to_vec(&doc).unwrap()).is_err());
+            doc["chain"][0][key] = old;
         }
     }
 

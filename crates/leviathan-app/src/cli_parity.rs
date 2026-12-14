@@ -791,6 +791,9 @@ pub fn inspect_project(project: &Project) -> Value {
             "bpm": project.bpm,
             "selected_pattern": project.selected_pattern,
             "chain": project.chain.as_slice(),
+            "chain_settings": (0..project.chain.as_slice().len())
+                .filter_map(|i| project.chain.entry_overrides(i)).collect::<Vec<_>>(),
+            "chain_passes": project.chain.passes().count(),
             "est_duration_s": est_duration_s,
             "voice_calibration": project.voice_calibration,
             "master_send": project.master_send,

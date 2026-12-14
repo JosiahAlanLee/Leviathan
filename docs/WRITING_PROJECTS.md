@@ -140,3 +140,20 @@ Clip lanes support native WAV export, stems, and probes. Set
 `instruments.clip_lanes.memory_budget_bytes` to override the 4 GiB decoded
 audio limit. The [clip lane guide](CLIP_LANES.md) covers overlap, retriggers,
 and the [example project](clip-lanes-example.leviathan.json).
+
+## Chain passes and fills
+
+An integer entry plays once. Object entries can add optional settings. This [example](../examples/chain-fills.leviathan.json) plays P00 eight times in two slots.
+
+```json
+{
+  "chain": [
+    {"pattern": 0, "repeats": 4, "fill_last": true},
+    {"pattern": 0, "repeats": 4, "fill_every": 2, "mute_mask": 8}
+  ]
+}
+```
+
+`repeats` is the total number of passes (1–16, default 1). `fill_every` is zero (off) or an interval up to the pass count. `fill_last` defaults to false. Either condition activates `WhenFill` notes and suppresses `WhenNoFill` notes. Probability and other step conditions still apply. The 64-entry limit permits up to 1,024 passes. Older readers may ignore the new fields.
+
+CLI inspection reports the original pattern references, per-entry `chain_settings` and total `chain_passes`. Probe windows report one-based `chain_pass` (zero in pattern mode) and `auto_fill`. WAV and Heavy include every pass. Heavy keeps the live FILL switch on unscheduled passes. Chain MIDI export prints the pass sequence with fill choices, mutes and transposition (clamped to MIDI 0–127). Single-pattern MIDI export retains its raw grid behavior. Expanded MIDI files can exceed the 64-entry reimport limit.

@@ -1047,16 +1047,10 @@ impl LeviathanApp {
                 scope,
                 format,
             } => {
-                let patterns = match scope {
-                    smf::Scope::Pattern => vec![&self.patterns[self.selected_pattern]],
-                    smf::Scope::Chain => self
-                        .chain
-                        .as_slice()
-                        .iter()
-                        .map(|&index| &self.patterns[usize::from(index)])
-                        .collect(),
-                };
-                smf::save(&path, &patterns, self.bpm, format)
+                match scope {
+                    smf::Scope::Pattern => smf::save(&path, &[&self.patterns[self.selected_pattern]], self.bpm, format),
+                    smf::Scope::Chain => smf::save_chain(&path, &self.patterns, &self.chain, self.fill_active, self.bpm, format),
+                }
                     .map(|()| format!("Exported {}", path.display()))
             }
         };
@@ -4666,7 +4660,7 @@ mod tests {
         app.apply_arrangement_action(&ctx, ArrangementAction::AddPattern { clone: true });
         app.apply_chain_edit(&ctx, Edit::Insert { at: 0, pattern: 0 });
         app.apply_chain_edit(&ctx, Edit::Insert { at: 1, pattern: 1 });
-        app.apply_chain_edit(&ctx, Edit::Overrides(0, leviathan_core::ChainOverrides { mute_mask: 5, transpose: 7 }));
+        app.apply_chain_edit(&ctx, Edit::Overrides(0, leviathan_core::ChainOverrides { mute_mask: 5, transpose: 7, ..Default::default() }));
         let original = app.chain;
         app.deck = Deck::Song;
         for _ in 0..3 { frame(&ctx, &mut app, Vec::new()); }
@@ -4697,7 +4691,7 @@ mod tests {
         app.apply_arrangement_action(&ctx, ArrangementAction::AddPattern { clone: true });
         app.apply_chain_edit(&ctx, Edit::Insert { at: 0, pattern: 0 });
         app.apply_chain_edit(&ctx, Edit::Insert { at: 1, pattern: 1 });
-        app.apply_chain_edit(&ctx, Edit::Overrides(1, leviathan_core::ChainOverrides { mute_mask: 5, transpose: -7 }));
+        app.apply_chain_edit(&ctx, Edit::Overrides(1, leviathan_core::ChainOverrides { mute_mask: 5, transpose: -7, ..Default::default() }));
         let before = app.chain;
         app.set_playing(true);
         let transport = app.latest_song;

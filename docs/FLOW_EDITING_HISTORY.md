@@ -60,10 +60,23 @@ DSP graph.
 ## Song chain
 
 Each entry's menu provides **Move up**, **Move down**, **Insert selected pattern
-before**, **Duplicate entry** and **Remove entry**, alongside its mute and
-transpose settings. Add appends the selected pattern. Duplicating copies both
+before**, **Duplicate entry** and **Remove entry**, alongside its pass count, fill schedule,
+mutes and transpose settings. Add appends the selected pattern. Duplicating copies both
 the pattern reference and its entry settings; moving keeps them together. An
 inserted entry starts with default settings. The existing 64-entry limit applies.
+
+### Repeat counts and conditional fills
+
+Play the chain in [Fourth Answer](../examples/chain-fills.leviathan.json) with manual FILL off. One 16-row pattern plays for eight bars. The first entry plays the call three times and answers on bar 4. The second mutes the call lane and answers on bars 6 and 8.
+
+1. In the note inspector, use **Always** for the pulse, **!FILL** for the call and **FILL** for the answer. A fill affects the whole pattern pass.
+2. Pause, open **Song** (F7), then open the entry's menu. **Passes** counts the first play and accepts 1–16. Set it to 4 and check **FILL on last pass**.
+3. For alternating answers, set **FILL every** to 2. Zero disables the interval. Both conditions can apply together. With five passes, every 2 plus last gives 2, 4 and 5. Lowering Passes below the interval clears the interval.
+4. Play the chain. The transport shows the current pass and **Auto FILL**. Manual FILL adds extra fills and stays under your control. Turning it off leaves scheduled passes intact. Pattern audition ignores the chain schedule.
+
+Pass numbers restart on each entry, even for adjacent references to the same pattern. Entry mutes and transpose apply to all passes. A queued launch takes priority at the next pattern boundary. Duration and starting beats include all passes, and export loops repeat the entire arrangement.
+
+### Editing during playback
 
 All chain edits and chain undo/redo require paused playback, including completion
 of a pending pause request. The UI disables them while running. Each accepted
