@@ -2,7 +2,8 @@
 // Copyright (c) 2026, Josiah Alan Lee
 
 //! Saved project controls and Patch Studio editor for the 8x time-stretched
-//! sperm whale distal air-sac vowel and spermaceti IPI waveguide module.
+//! sperm whale Kirchhoff distal air-sac shunt, spermaceti IPI waveguide, and
+//! Zimmer (2005) shaded-horn off-axis radiation module.
 
 use eframe::egui;
 use leviathan_dsp::coda_vowel::{
@@ -19,6 +20,7 @@ pub enum StoredWhaleProfile {
     Fork,
     Pinchy,
     Tbb,
+    Jocasta,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -49,6 +51,8 @@ pub struct StoredCodaVowel {
     pub input_gain: f32,
     pub stereo_spread: f32,
     pub strike_level: f32,
+    pub off_axis: f32,
+    pub valve_shunt: f32,
 }
 
 impl Default for StoredCodaVowel {
@@ -66,6 +70,7 @@ impl From<CodaVowelParams> for StoredCodaVowel {
                 WhaleProfile::Fork => StoredWhaleProfile::Fork,
                 WhaleProfile::Pinchy => StoredWhaleProfile::Pinchy,
                 WhaleProfile::Tbb => StoredWhaleProfile::Tbb,
+                WhaleProfile::Jocasta => StoredWhaleProfile::Jocasta,
             },
             rhythm: match p.rhythm {
                 CodaRhythm::SingleClick => StoredCodaRhythm::SingleClick,
@@ -86,6 +91,8 @@ impl From<CodaVowelParams> for StoredCodaVowel {
             input_gain: p.input_gain,
             stereo_spread: p.stereo_spread,
             strike_level: p.strike_level,
+            off_axis: p.off_axis,
+            valve_shunt: p.valve_shunt,
         }
     }
 }
@@ -101,6 +108,7 @@ impl From<StoredCodaVowel> for CodaVowelParams {
                 StoredWhaleProfile::Fork => WhaleProfile::Fork,
                 StoredWhaleProfile::Pinchy => WhaleProfile::Pinchy,
                 StoredWhaleProfile::Tbb => WhaleProfile::Tbb,
+                StoredWhaleProfile::Jocasta => WhaleProfile::Jocasta,
             },
             rhythm: match p.rhythm {
                 StoredCodaRhythm::SingleClick => CodaRhythm::SingleClick,
@@ -121,6 +129,8 @@ impl From<StoredCodaVowel> for CodaVowelParams {
             input_gain: p.input_gain,
             stereo_spread: p.stereo_spread,
             strike_level: p.strike_level,
+            off_axis: p.off_axis,
+            valve_shunt: p.valve_shunt,
         }
     }
 }
@@ -179,7 +189,7 @@ pub(crate) fn editor(ui: &mut egui::Ui, params: &mut CodaVowelParams) -> bool {
     }
 
     ui.separator();
-    ui.strong("Distal air-sac cavity (formant filter)");
+    ui.strong("Kirchhoff distal air-sac valve & cavity");
     changed |= ui
         .add(
             egui::Slider::new(&mut params.sac_length_cm, 2.0..=5.0)
@@ -198,7 +208,14 @@ pub(crate) fn editor(ui: &mut egui::Ui, params: &mut CodaVowelParams) -> bool {
         .add(
             egui::Slider::new(&mut params.vowel_morph, 0.0..=1.0)
                 .clamping(egui::SliderClamping::Edits)
-                .text("Vowel morph (0 = a · 1 = i)"),
+                .text("Distal valve g (0 = a · 1 = i)"),
+        )
+        .changed();
+    changed |= ui
+        .add(
+            egui::Slider::new(&mut params.valve_shunt, 0.0..=1.0)
+                .clamping(egui::SliderClamping::Edits)
+                .text("Kirchhoff HF muffler shunt"),
         )
         .changed();
     changed |= ui
@@ -217,12 +234,12 @@ pub(crate) fn editor(ui: &mut egui::Ui, params: &mut CodaVowelParams) -> bool {
         .changed();
 
     ui.separator();
-    ui.strong("Spermaceti IPI waveguide & excitation");
+    ui.strong("Spermaceti IPI waveguide & Zimmer shaded-horn beam");
     changed |= ui
         .add(
             egui::Slider::new(&mut params.ipi_ms, 1.5..=6.0)
                 .clamping(egui::SliderClamping::Edits)
-                .text("Native IPI / ms (3.1 = EC1 mean)"),
+                .text("Native IPI / ms (3.104 = invariant oil column)"),
         )
         .changed();
     changed |= ui
@@ -237,6 +254,13 @@ pub(crate) fn editor(ui: &mut egui::Ui, params: &mut CodaVowelParams) -> bool {
             egui::Slider::new(&mut params.first_pulse_gate, 0.0..=1.0)
                 .clamping(egui::SliderClamping::Edits)
                 .text("First-pulse gate (suppress IPI comb)"),
+        )
+        .changed();
+    changed |= ui
+        .add(
+            egui::Slider::new(&mut params.off_axis, 0.0..=1.0)
+                .clamping(egui::SliderClamping::Edits)
+                .text("Zimmer off-axis θ (0=0° · 0.61=110° DTAG)"),
         )
         .changed();
     changed |= ui
@@ -257,7 +281,7 @@ pub(crate) fn editor(ui: &mut egui::Ui, params: &mut CodaVowelParams) -> bool {
         .add(
             egui::Slider::new(&mut params.stereo_spread, 0.0..=1.0)
                 .clamping(egui::SliderClamping::Edits)
-                .text("Junk stereo spread"),
+                .text("Junk stereo spread & parallax"),
         )
         .changed();
 
@@ -266,13 +290,15 @@ pub(crate) fn editor(ui: &mut egui::Ui, params: &mut CodaVowelParams) -> bool {
     let (f1_end, _, _, _) =
         params.effective_acoustics(params.sac_length_cm + params.diphthong_cm, 1.0);
     let comb_hz = 1000.0 / eff_ipi_ms.max(0.1);
+    let hf_db = 20.0 * params.kirchhoff_hf_gain(params.vowel_morph).max(1.0e-4).log10();
+    let angle_deg = params.off_axis.clamp(0.0, 1.0) * 180.0;
 
     let available = ui.available_width().max(140.0);
     let (rect, _) = ui.allocate_exact_size(egui::vec2(available, 108.0), egui::Sense::hover());
     paint_coda_display(ui.painter(), rect, params, f1_start, f1_end, f2_start, amp2);
 
     ui.monospace(format!(
-        "C4 (0V): F1 {f1_start:.0}->{f1_end:.0} Hz · F2 {f2_start:.0} Hz ({:.0}%) · IPI {eff_ipi_ms:.1} ms ({comb_hz:.1} Hz comb)",
+        "C4: F1 {f1_start:.0}->{f1_end:.0} Hz · F2 {f2_start:.0} Hz ({:.0}%) · HF {hf_db:+.1} dB · θ {angle_deg:.0}° · IPI {eff_ipi_ms:.1} ms ({comb_hz:.1} Hz)",
         amp2 * 100.0
     ));
     ui.small(CODA_VOWEL_PARITY_NOTICE);
@@ -292,7 +318,7 @@ fn paint_coda_display(
     let inner = rect.shrink(10.0);
     let mid_x = inner.left() + inner.width() * 0.54;
 
-    // Left pane: Scaled F1 -> F1_end diphthong trajectory & F2 bar (0..4000 Hz log-ish map)
+    // Left pane: Scaled F1 -> F1_end diphthong trajectory & F2 bar (80..9000 Hz log map)
     let left_rect = egui::Rect::from_min_max(inner.min, egui::pos2(mid_x - 8.0, inner.max.y));
     let map_hz_x = |hz: f32| -> f32 {
         let norm = ((hz.clamp(80.0, 9000.0).ln() - 80.0_f32.ln())
@@ -314,13 +340,22 @@ fn paint_coda_display(
     painter.circle_filled(egui::pos2(x_f1_a, y_top), 3.2, crate::ui_style::ACCENT_CYAN);
     painter.circle_filled(egui::pos2(x_f1_b, y_bot), 3.2, crate::ui_style::ACCENT_EMERALD);
 
-    let f2_height = (y_bot - y_top) * amp2.clamp(0.15, 1.0);
+    let f2_height = (y_bot - y_top) * (amp2 / 1.35).clamp(0.15, 1.0);
     painter.line_segment(
         [
             egui::pos2(x_f2, y_bot),
             egui::pos2(x_f2, y_bot - f2_height),
         ],
         egui::Stroke::new(1.8_f32, crate::ui_style::ACCENT_AMBER),
+    );
+
+    // Kirchhoff HF pneumatic shunt indicator bar along right edge of left pane
+    let hf_gain = p.kirchhoff_hf_gain(p.vowel_morph).clamp(0.0, 1.0);
+    let x_hf = left_rect.right() - 3.0;
+    let hf_h = (y_bot - y_top) * hf_gain;
+    painter.line_segment(
+        [egui::pos2(x_hf, y_bot), egui::pos2(x_hf, y_bot - hf_h)],
+        egui::Stroke::new(1.4_f32, crate::ui_style::ACCENT_EMERALD),
     );
 
     // Divider
@@ -332,12 +367,19 @@ fn paint_coda_display(
         egui::Stroke::new(1.0_f32, crate::ui_style::BORDER_SUBTLE),
     );
 
-    // Right pane: Rhythm click markers & spermaceti IPI echo train
+    // Right pane: Rhythm click markers & asymmetric spermaceti IPI echo train
     let right_rect = egui::Rect::from_min_max(egui::pos2(mid_x + 8.0, inner.min.y), inner.max);
-    let fb = (p.echo_decay * (1.0 - p.first_pulse_gate)).clamp(0.0, 0.88);
+    let eff_g = (p.vowel_morph * p.valve_shunt).clamp(0.0, 1.0);
+    let r_coda = 1.0 - 0.50 * eff_g;
+    let fb = (p.echo_decay * (1.0 - p.first_pulse_gate) * r_coda).clamp(0.0, 0.88);
+    let tempo_scale = if p.rhythm == CodaRhythm::Coda113 {
+        1.0 - 0.028 * p.vowel_morph.clamp(0.0, 1.0)
+    } else {
+        1.0
+    };
     let onsets = p.rhythm.onsets();
     for &onset in onsets {
-        let x_click = right_rect.left() + onset * (right_rect.width() * 0.78);
+        let x_click = right_rect.left() + (onset * tempo_scale) * (right_rect.width() * 0.78);
         painter.line_segment(
             [
                 egui::pos2(x_click, y_bot),
@@ -376,7 +418,7 @@ mod tests {
                     diphthong_cm: -0.75,
                     vowel_morph: 0.625,
                     coarticulation: 0.5,
-                    ipi_ms: 3.25,
+                    ipi_ms: 3.104,
                     echo_decay: 0.5,
                     first_pulse_gate: 0.25,
                     formant_q: 8.5,
@@ -384,6 +426,8 @@ mod tests {
                     input_gain: 1.25,
                     stereo_spread: 0.75,
                     strike_level: 0.625,
+                    off_axis: 0.61,
+                    valve_shunt: 0.85,
                 };
                 let encoded = serde_json::to_vec(&StoredCodaVowel::from(original)).unwrap();
                 let decoded: StoredCodaVowel = serde_json::from_slice(&encoded).unwrap();

@@ -2964,7 +2964,7 @@ impl PatchStudioUi {
             });
 
             ui.menu_button("+ Synths & Capture", |ui| {
-                if ui.button("Coda Vowel · 8x whale source-filter").clicked() {
+                if ui.button("Coda Vowel · 8x Kirchhoff whale voice").clicked() {
                     actions.graph_changed |= self.add_module(PatchModule::CodaVowel {
                         params: Default::default(),
                     });
@@ -4054,10 +4054,11 @@ impl PatchStudioUi {
             PatchModule::CodaVowel { params } => {
                 let (f1, _, _, ipi) = params.effective_acoustics(params.sac_length_cm, 1.0);
                 let v_tag = if params.vowel_morph < 0.35 { "a" } else if params.vowel_morph > 0.65 { "i" } else { "a/i" };
+                let deg = params.off_axis.clamp(0.0, 1.0) * 180.0;
                 painter.text(
                     egui::pos2(rect.left() + 7.0, rect.center().y),
                     egui::Align2::LEFT_CENTER,
-                    format!("{:.1}x [{}] · {:.0} Hz · {:.1} ms", params.time_stretch, v_tag, f1, ipi),
+                    format!("{:.1}x [{}] · {:.0}Hz · {:.0}° · {:.1}ms", params.time_stretch, v_tag, f1, deg, ipi),
                     egui::FontId::monospace(9.0), crate::ui_style::ACCENT_CYAN,
                 );
             }
@@ -4774,8 +4775,8 @@ impl PatchStudioUi {
                 ui.small("Strength is 0–10 V; unpatched strength is full. Coupling, Disorder and position CV add V/10. Reset clears the body; editing controls does not strike it.");
             }
             PatchModule::CodaVowel { .. } => {
-                ui.small("8x time-stretched sperm whale distal air-sac vowel filter + spermaceti IPI comb waveguide. Strike triggers a single click or full 1+1+3 / 5R / 9i coda phrase.");
-                ui.small("V/Oct transposes formants and IPI (0 V = C4). Stereo includes spermaceti echoes; Distal Sac is the un-combed first-pulse tap. Up to two nodes per patch.");
+                ui.small("8x time-stretched sperm whale Kirchhoff distal air-sac valve resonator, asymmetric 3.104 ms spermaceti IPI waveguide, and Zimmer shaded-horn radiation.");
+                ui.small("V/Oct transposes formants and IPI (0 V = C4). Vowel CV opens the air-sac shunt (-10.5 dB HF muffler); Off-Axis CV sweeps 0–180° hydrophone beaming.");
             }
             PatchModule::BeaterImpulse { .. } => {
                 ui.small("Drum Out and Click Spike are mono on both channels. Vel / Idx controls both strike velocity and algebra index.");

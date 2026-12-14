@@ -1450,13 +1450,12 @@ impl PatchState {
             let (coda_input, coda_cv) = if matches!(def.module, PatchModule::CodaVowel { .. }) {
                 (
                     self.read_audio_input(ni, 2, cv, transport_clk_high, lane_audio, kit_audio),
-                    [
-                        self.read_cv_input(ni, 6, cv, transport_clk_high, lane_audio, kit_audio),
-                        self.read_cv_input(ni, 7, cv, transport_clk_high, lane_audio, kit_audio),
-                    ],
+                    core::array::from_fn::<_, 3, _>(|index| {
+                        self.read_cv_input(ni, 6 + index as u8, cv, transport_clk_high, lane_audio, kit_audio)
+                    }),
                 )
             } else {
-                (None, [None; 2])
+                (None, [None; 3])
             };
 
             if def.bypassed && !matches!(def.module, PatchModule::Seance { .. }) {
@@ -2168,6 +2167,7 @@ impl PatchState {
                             params.vowel_morph = (params.vowel_morph + cv4.unwrap_or(0.0) * 0.1).clamp(0.0, 1.0);
                             params.sac_length_cm = (params.sac_length_cm + cv5.unwrap_or(0.0) * 0.3).clamp(2.0, 5.0);
                             params.time_stretch = (params.time_stretch + coda_cv[0].unwrap_or(0.0) * 0.8).clamp(1.0, 16.0);
+                            params.off_axis = (params.off_axis + coda_cv[2].unwrap_or(0.0) * 0.1).clamp(0.0, 1.0);
                             let pitch_ratio = v_oct_to_hz(cv0.unwrap_or(0.0)) / 261.625_58;
                             let velocity = (cv3.unwrap_or(10.0) * 0.1).clamp(0.0, 1.0);
                             let frame = engine.process(

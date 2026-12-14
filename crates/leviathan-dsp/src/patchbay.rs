@@ -403,7 +403,7 @@ pub enum PatchModule {
         base_hz: f32,
         params: DisorderParams,
     },
-    /// Time-stretched sperm whale distal air-sac vowel filter + spermaceti IPI waveguide.
+    /// Time-stretched sperm whale Kirchhoff air-sac shunt, spermaceti IPI waveguide & Zimmer beam.
     CodaVowel {
         params: CodaVowelParams,
     },
@@ -1037,6 +1037,7 @@ impl PatchModule {
                 ("Sac Len CV", SignalKind::Cv),
                 ("Stretch CV", SignalKind::Cv),
                 ("Reset", SignalKind::Gate),
+                ("Off-Axis CV", SignalKind::Cv),
             ],
             Self::Esq1Voice { .. } => &[
                 ("Ext Audio", SignalKind::Audio),
@@ -2513,6 +2514,7 @@ mod tests {
 
         let coda = PatchModule::CodaVowel { params: CodaVowelParams::default() };
         assert!(coda.valid_parameters());
+        assert_eq!(coda.input_ports().len(), 9);
         assert_eq!(coda.output_ports().len(), 3);
         let mut coda_graph = PatchGraph::preset_coda_vowel();
         assert!(coda_graph.compile());
