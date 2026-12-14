@@ -457,6 +457,14 @@ fn linked_pattern_reads_bulk_edits_and_matches_float_export() {
     let mut project = crate::project::decode(&bytes).unwrap();
     assert_eq!(render(&project, 251, false, false).0, original);
 
+    // Independent clocks must survive save/reload and the live/export paths.
+    for (i, rate) in [3, 5, 7, 9].into_iter().enumerate() {
+        project.patterns[0].controls.lanes[i].phrase.as_mut().unwrap().ticks_per_beat = Some(rate);
+    }
+    let bytes = crate::project::encode(project).unwrap();
+    let mut project = crate::project::decode(&bytes).unwrap();
+    let clocked = render(&project, 251, false, false).0;
+    assert!(clocked != original);
     // A single command for the unplayed source must update the consumer.
     let (mut audio, mut worker) = worker_for(&project, false);
     project.patterns[1].controls.lanes[0].cells[0].value = 440.;
@@ -465,7 +473,7 @@ fn linked_pattern_reads_bulk_edits_and_matches_float_export() {
     for block in live.chunks_mut(97) {
         worker.render_output(block.as_flattened_mut(), 2, false, |sample| sample, 0.0);
     }
-    assert!(live != original);
+    assert!(live != clocked);
     assert!(live == render(&project, 128, false, false).0);
     let path = std::env::temp_dir().join(format!("leviathan-phrases-{}.wav", std::process::id()));
     ExportJob::start(project, false, ExportRequest {

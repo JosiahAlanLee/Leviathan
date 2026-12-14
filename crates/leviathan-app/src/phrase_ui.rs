@@ -84,7 +84,7 @@ fn range(ui: &mut egui::Ui, label: &str, slice: &mut Slice) {
 }
 
 fn local_copy(lane: &ControlLane, patterns: &[Pattern], length: usize) -> Option<ControlLane> {
-    if !lane.phrase?.available(patterns, lane.target) {
+    if lane.phrase?.ticks_per_beat.is_some() || !lane.phrase?.available(patterns, lane.target) {
         return None;
     }
     let mut copy = *lane;
@@ -168,6 +168,17 @@ pub fn editor(
             }
         });
         ui.horizontal_wrapped(|ui| {
+            let mut independent = phrase.ticks_per_beat.is_some();
+            if ui.checkbox(&mut independent, "Transport clock").changed() {
+                phrase.ticks_per_beat = independent.then_some(4);
+            }
+            if let Some(rate) = &mut phrase.ticks_per_beat {
+                ui.add(egui::DragValue::new(rate).range(1..=16).suffix(" ticks/beat"));
+            }
+            if let Some(rate) = phrase.ticks_per_beat {
+                let ticks = phrase.length() * usize::from(phrase.stretch);
+                ui.label(format!("{ticks} ticks · {:.3} beats", ticks as f64 / f64::from(rate)));
+            }
             ui.checkbox(&mut phrase.repeat, "Repeat");
             ui.checkbox(&mut phrase.reverse, "Reverse");
             let last = phrase.length() - 1;
@@ -217,6 +228,8 @@ pub fn editor(
                     crate::ui_style::ACCENT_AMBER,
                     "Source changed or linked. Returning to base. Replace the source or unlink.",
                 );
+            } else if phrase.ticks_per_beat.is_some() {
+                ui.label("Grid shows ticks from beat zero. Turn off Transport clock to make a row copy.");
             } else if copy.is_none() {
                 ui.colored_label(
                     crate::ui_style::ACCENT_AMBER,
@@ -284,7 +297,16 @@ mod tests {
         p.patterns[0].controls.lanes[0].cells[0].value = 8.;
         assert_eq!(linked.event_at(&p.patterns, 24).value, 8.);
         assert_eq!(copy.cells[24].value, 1.);
+        let mut clocked = linked;
+        clocked.phrase.as_mut().unwrap().ticks_per_beat = Some(3);
+        assert!(local_copy(&clocked, &p.patterns, p.patterns[1].length).is_none());
         let mut doc: serde_json::Value = serde_json::from_slice(bytes).unwrap();
+        for invalid in [0, 17] {
+            doc["patterns"][1]["controls"]["lanes"][0]["phrase"]["ticks_per_beat"] = invalid.into();
+            assert!(crate::project::decode(&serde_json::to_vec(&doc).unwrap()).is_err());
+        }
+        doc["patterns"][1]["controls"]["lanes"][0]["phrase"]["ticks_per_beat"] = 3.into();
+        assert!(crate::project::decode(&serde_json::to_vec(&doc).unwrap()).is_ok());
         doc["patterns"][1]["controls"]["lanes"][0]["phrase"]["first"]["pattern"] = 99.into();
         assert!(crate::project::decode(&serde_json::to_vec(&doc).unwrap()).is_err());
     }
