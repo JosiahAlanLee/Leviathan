@@ -185,7 +185,7 @@ impl ExportUi {
             ui.small("A fade longer than the file starts at the beginning. Audio fades together; ByteBus CV stays unchanged.");
 
             ui.checkbox(&mut self.settings.stems, "Include stems")
-                .on_hover_text("Exports each lane and a shared BEND return when a lane sends to it.");
+                .on_hover_text("Exports lanes, FX and AUX. With Mix buses enabled, also exports Direct, Delay and groups selected in the mixer.");
             let has_shader_take = shader.take_for(self.settings.source.target(selected)).is_some();
             if !has_shader_take {
                 self.settings.shader_cv = false;

@@ -478,3 +478,55 @@ fn linked_pattern_reads_bulk_edits_and_matches_float_export() {
         assert_eq!(sample.to_le_bytes().as_slice(), encoded);
     }
 }
+
+#[test]
+fn mix_bus_roundtrip_live_edit_and_float_bundle_agree() {
+    let mut project = fixture();
+    let baseline = render(&project, 127, false, false).0;
+    let buses = &mut project.lane_mix.mix_buses;
+    buses.routes[0] = 1;
+    buses.sends[0] = [0.7, 0.4];
+    buses.strips[0].level = 0.6;
+    buses.strips[0].drive.0.mix = 0.3;
+    buses.strips[1].print_stem = false;
+    buses.strips[4].balance = 0.25;
+    buses.strips[5].dynamics.0.high_pass.enabled = true;
+    assert!(baseline == render(&project, 97, false, false).0);
+    let (mut audio, mut worker) = worker_for(&project, false);
+    project.lane_mix.mix_buses.enabled = true;
+    let settings = project.lane_mix.mix_buses.settings();
+    audio.send(AudioCommand::SetMixBuses(settings));
+    let mut live = vec![[0.0_f32; 2]; FRAMES];
+    for block in live.chunks_mut(123) {
+        worker.render_output(block.as_flattened_mut(), 2, false, |sample| sample, 0.0);
+    }
+    assert!(live != baseline);
+    let bytes = crate::project::encode(project).unwrap();
+    let mut bad: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    bad["mix_buses"]["routes"][0] = 5.into();
+    assert!(crate::project::decode(&serde_json::to_vec(&bad).unwrap()).is_err());
+    let project = crate::project::decode(&bytes).unwrap();
+    assert_eq!(settings, project.lane_mix.mix_buses.settings());
+    assert!(live == render(&project, 251, false, false).0);
+
+    let path = std::env::temp_dir().join(format!("leviathan-buses-{}", std::process::id()));
+    ExportJob::start(project, false, ExportRequest {
+        destination: path.clone(),
+        settings: ExportSettings { stems: true, encoding: WavEncoding::Float32,
+            tail_seconds: 0., ..Default::default() },
+    }).unwrap().finish().unwrap();
+    let manifest: serde_json::Value = serde_json::from_slice(&std::fs::read(path.join("stems.json")).unwrap()).unwrap();
+    assert!(manifest["mix_buses"]["groups"][1].is_null());
+    assert!(!path.join("group_b.wav").exists());
+    let master = std::fs::read(path.join("master.wav")).unwrap();
+    for (v, b) in live.as_flattened().iter().zip(master[master.len()-FRAMES*8..].chunks_exact(4)) {
+        assert_eq!(&v.to_le_bytes()[..], b);
+    }
+    for name in ["group_a.wav", "delay_return.wav", "fx_return.wav"] {
+        let data = std::fs::read(path.join(name)).unwrap();
+        assert_eq!(data.len(), master.len());
+        assert!(data[data.len()-FRAMES*8..].chunks_exact(4)
+            .any(|b| f32::from_le_bytes(b.try_into().unwrap()).abs() > 1e-6), "{name}");
+    }
+    std::fs::remove_dir_all(path).unwrap();
+}

@@ -261,7 +261,7 @@ fn render(
     progress: &AtomicU32,
     mut write: impl FnMut([f32; 2], &[[f32; 2]; NUM_LANES], [f32; 2], ReturnFrame) -> io::Result<()>,
 ) -> io::Result<()> {
-    render_observed(project, fill, plan, progress, None, |master, stems, wet, _, cv| write(master, stems, wet, cv))
+    render_observed(project, fill, plan, progress, None, |master, stems, wet, _, _, cv| write(master, stems, wet, cv))
 }
 
 #[cfg(not(target_os = "android"))]
@@ -278,11 +278,16 @@ pub(crate) fn render_with_probes(
             if let Some(destination) = wav {
                 write_outputs_observed(&project, false, plan, &destination, &progress, Some(probes))
             } else {
-                render_observed(&project, false, plan, &progress, Some(probes), |_, _, _, _, _| Ok(()))
+                render_observed(&project, false, plan, &progress, Some(probes), |_, _, _, _, _, _| Ok(()))
             }
         })?
         .join().map_err(|_| io::Error::other("Probe render worker stopped unexpectedly"))?
 }
+
+// Direct, groups A–D and the actual shared delay. Echo/BEND already has a writer.
+const BUS_FILES: [&str; 6] = ["direct.wav", "group_a.wav", "group_b.wav",
+    "group_c.wav", "group_d.wav", "delay_return.wav"];
+type BusFrames = [[f32; 2]; BUS_FILES.len()];
 
 fn render_observed(
     project: &Project,
@@ -290,7 +295,7 @@ fn render_observed(
     plan: RenderPlan,
     progress: &AtomicU32,
     probes: Option<ProbeRequest>,
-    mut write: impl FnMut([f32; 2], &[[f32; 2]; NUM_LANES], [f32; 2], [f32; 2], ReturnFrame) -> io::Result<()>,
+    mut write: impl FnMut([f32; 2], &[[f32; 2]; NUM_LANES], [f32; 2], [f32; 2], &BusFrames, ReturnFrame) -> io::Result<()>,
 ) -> io::Result<()> {
     let mut player = SongPlayer::new(EngineConfig {
         bpm: project.bpm,
@@ -314,6 +319,7 @@ fn render_observed(
     project.load_sample_bank(&mut rack.sample_bank);
     rack.set_lane_audible_mask(project.lane_mix.audible_mask());
     rack.set_lane_channels(project.lane_mix.dsp_channels());
+    rack.set_mix_buses(project.lane_mix.mix_buses.settings());
     rack.set_all_lane_dynamics(project.lane_mix.lane_dynamics.map(|settings| settings.0));
     rack.set_lane_patches(project.lane_patches);
     rack.set_voice_calibration(project.voice_calibration);
@@ -446,6 +452,12 @@ fn render_observed(
         };
         let mut master = [left, right];
         let mut wet = wet;
+        let mut buses = [[0.; 2]; BUS_FILES.len()];
+        if plan.settings.stems && project.lane_mix.mix_buses.enabled {
+            let (direct, outputs) = rack.bus_outputs();
+            buses[0] = direct;
+            buses[1..].copy_from_slice(&outputs[..5]);
+        }
         let mut taps = rack.mix_taps();
         let mut aux = taps.as_ref().map_or([0.0; 2], |taps| taps.aux_return);
         if let Some(gain) = plan.end_fade_gain(frame) {
@@ -455,6 +467,7 @@ fn render_observed(
             for stem in &mut stems {
                 *stem = stem.map(|sample| sample * gain);
             }
+            for bus in &mut buses { *bus = bus.map(|v| v * gain); }
             wet = wet.map(|sample| sample * gain);
             aux = aux.map(|sample| sample * gain);
             if let Some(taps) = &mut taps {
@@ -480,7 +493,7 @@ fn render_observed(
                 pattern_started: retrigger, in_tail: frame >= plan.music_frames,
             }, taps, nodes)?;
         }
-        write(master, &stems, wet, aux, return_frame)?;
+        write(master, &stems, wet, aux, &buses, return_frame)?;
         if frame & 1023 == 1023 {
             progress.store(frame + 1, Ordering::Relaxed);
         }
@@ -524,6 +537,15 @@ fn write_outputs_observed(
     let mut lane_writers = Vec::new();
     let mut bender_writer = None;
     let mut fx_writer = None;
+    let mut bus_writers = Vec::new();
+    let buses = &project.lane_mix.mix_buses;
+    if plan.settings.stems && buses.enabled {
+        for (i, name) in BUS_FILES.iter().enumerate() {
+            if i == 0 || i == 5 || buses.strips[i-1].print_stem {
+                bus_writers.push((i, create_writer(name)?));
+            }
+        }
+    }
     let mut aux_writer = None;
     if plan.settings.stems {
         fx_writer = Some(create_writer("fx_return.wav")?);
@@ -531,7 +553,7 @@ fn write_outputs_observed(
         for (lane, patch) in project.lane_patches.iter().enumerate() {
             lane_writers.push(create_writer(&project_stem_filename(project, lane, patch))?);
         }
-        if project.lane_mix.channels.iter().any(|channel| channel.0.fx_send > 0.0) {
+        if !buses.enabled && project.lane_mix.channels.iter().any(|channel| channel.0.fx_send > 0.0) {
             bender_writer = Some(create_writer(BENDER_STEM_NAME)?);
         }
     }
@@ -546,7 +568,10 @@ fn write_outputs_observed(
     } else {
         None
     };
-    render_observed(project, fill, plan, progress, probes, |master, stems, wet, aux, return_frame| {
+    render_observed(project, fill, plan, progress, probes, |master, stems, wet, aux, frames, return_frame| {
+        for (index, writer) in &mut bus_writers {
+            writer.write_frame(frames[*index])?;
+        }
         if let Some(mix) = &mut mix {
             mix.write_frame(master)?;
         }
@@ -573,6 +598,9 @@ fn write_outputs_observed(
     }
     // Drop the scratch file before publishing a staged directory.
     drop(mix);
+    for (_, writer) in bus_writers {
+        writer.finish()?.get_ref().sync_all()?;
+    }
     for writer in master_writer.into_iter().chain(lane_writers).chain(bender_writer).chain(fx_writer).chain(aux_writer) {
         writer.finish()?.get_ref().sync_all()?;
     }
@@ -587,7 +615,7 @@ fn write_outputs_observed(
         } else {
             plan.settings.end_fade_seconds
         };
-        let manifest = serde_json::json!({
+        let mut manifest = serde_json::json!({
             "schema_version": 1, "master": "master.wav", "lanes": lanes,
             "fx_return": "fx_return.wav", "aux_return": "aux_return.wav",
             "fx_alias_if_present": BENDER_STEM_NAME,
@@ -609,6 +637,20 @@ fn write_outputs_observed(
                 "The master applies its optional EQ, DC blocker and stereo limiter to the sum. PCM16 encoding can introduce further differences."
             ],
         });
+        if buses.enabled {
+            manifest["schema_version"] = 2.into();
+            manifest["mix_buses"] = serde_json::json!({
+                "routes": buses.routes,
+                "direct": BUS_FILES[0],
+                "groups": std::array::from_fn::<_, 4, _>(|i| buses.strips[i].print_stem.then_some(BUS_FILES[i+1])),
+                "delay_return": BUS_FILES[5],
+            });
+            manifest["summing"] = serde_json::json!([
+                "Routes 0 = direct, 1–4 = A–D. Lane files are dry post-fader sources before group processing.",
+                "Sum direct, all four post-insert groups, delay_return, fx_return and aux_return once. Do not add lane files.",
+                "Null groups were omitted by request. Master processing and output encoding can change the sum."
+            ]);
+        }
         let mut writer = BufWriter::new(File::create(stage.path.join("stems.json"))?);
         serde_json::to_writer_pretty(&mut writer, &manifest)?;
         std::io::Write::flush(&mut writer)?;

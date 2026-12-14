@@ -129,6 +129,7 @@ impl StereoDelay {
 }
 
 pub(super) struct MasterBus {
+    pub(super) buses: crate::buses::Mixer,
     pub(super) eq: crate::eq::EqSettings,
     eq_processor: crate::eq::EqProcessor,
     pub(super) drive_settings: drive::Params,
@@ -168,6 +169,7 @@ impl MasterBus {
     pub(super) fn init(slot: &mut core::mem::MaybeUninit<Self>, sample_rate: f32) -> &mut Self {
         let dc_pole = 1.0 / (1.0 + core::f32::consts::TAU * 8.0 / sample_rate);
         init_fields!(slot, Self {
+            buses: Default::default(),
             delay => |slot| StereoDelay::init(slot, sample_rate),
             bender: SpoonBenderBus::new(sample_rate),
             bender_params: BenderParams::default(),
@@ -287,6 +289,7 @@ impl MasterBus {
     pub(super) fn reset(&mut self, send: f32) {
         self.set_send(send);
         self.send = self.send_target;
+        self.buses.reset();
         self.delay.clear();
         self.reset_effects();
         self.dc_input = [0.0; 2];
@@ -323,7 +326,13 @@ impl MasterBus {
         fx_send: [f32; 2],
         echo_storage: &mut [[f32; 2]],
     ) -> ([f32; 2], [f32; 2]) {
-        let mix = self.delay.mix(dry.map(finite_sample), delay_send);
+        let mix = if self.buses.enabled() {
+            let delay = self.delay.process(delay_send);
+            let wet = self.buses.returns(0, delay, self.rate);
+            [finite_sample(dry[0]) + wet[0], finite_sample(dry[1]) + wet[1]]
+        } else {
+            self.delay.mix(dry.map(finite_sample), delay_send)
+        };
         let params = self.echo_params;
         let space_gain = params.space_mix * self.space_level;
         if params.sync == echo::Sync::ByteBus {
@@ -358,6 +367,7 @@ impl MasterBus {
             };
             core::array::from_fn(|ch| echo[ch] * params.echo_mix * (1.0 - params.space_mix) + space[ch] * space_gain)
         };
+        let wet = self.buses.returns(1, wet, self.rate);
         let sum = [mix[0] + wet[0], mix[1] + wet[1]];
         let sum = self.eq_processor.process(sum, self.eq, self.rate);
         let sum = self.drive.process(sum, self.drive_settings, self.rate);

@@ -68,6 +68,7 @@ pub enum AudioCommand {
     },
     SetLaneAudibleMask(u8),
     SetLaneChannels([LaneChannel; NUM_LANES]),
+    SetMixBuses(leviathan_dsp::buses::Settings),
     SetLaneDynamics { lane: usize, settings: LaneDynamics },
     SetLaneInsert { lane: usize, insert: LaneInsert },
     SetLaneSweeps([Option<LaneSweep>; NUM_LANES]),
@@ -182,6 +183,7 @@ pub struct AudioProject {
     bender_params: BenderParams,
     audible_mask: u8,
     lane_channels: [LaneChannel; NUM_LANES],
+    mix_buses: leviathan_dsp::buses::Settings,
     lane_dynamics: [LaneDynamics; NUM_LANES],
     lane_patches: [LanePatch; NUM_LANES],
     patterns: Vec<Pattern>,
@@ -241,6 +243,7 @@ impl AudioProject {
             bender_params: project.bender_params,
             audible_mask: project.lane_mix.audible_mask(),
             lane_channels: project.lane_mix.dsp_channels(),
+            mix_buses: project.lane_mix.mix_buses.settings(),
             lane_dynamics: project.lane_mix.lane_dynamics.map(|settings| settings.0),
             lane_patches: project.lane_patches,
             patterns: project.patterns.clone(),
@@ -500,6 +503,7 @@ pub struct AudioTelemetry {
     pub cv: CvFrame,
     pub song: SongStatus,
     pub master: MasterPeaks,
+    pub bus_peaks: leviathan_dsp::buses::Levels,
     pub scope: AudioScopeSnapshot,
     pub playing: bool,
     pub play_request: u64,
@@ -814,6 +818,7 @@ impl RtAudioWorker {
                     self.synth.set_lane_audible_mask(mask);
                 }
                 AudioCommand::SetLaneChannels(channels) => self.synth.set_lane_channels(channels),
+                AudioCommand::SetMixBuses(settings) => self.synth.set_mix_buses(settings),
                 AudioCommand::SetLaneDynamics { lane, settings } => self.synth.set_lane_dynamics(lane, settings),
                 AudioCommand::SetMixerEq(eq) => self.synth.set_mixer_eq(eq),
                 AudioCommand::SetMixerDrive(drive) => self.synth.set_mixer_drive(drive),
@@ -992,6 +997,7 @@ impl RtAudioWorker {
                     self.synth.set_lane_audible_mask(project.audible_mask);
                     self.midi_output_audible_mask = project.audible_mask;
                     self.synth.set_lane_channels(project.lane_channels);
+                    self.synth.set_mix_buses(project.mix_buses);
                     self.synth.set_all_lane_dynamics(project.lane_dynamics);
                     self.synth.set_lane_patches(project.lane_patches);
                     self.synth.set_voice_calibration(project.voice_calibration);
@@ -1581,6 +1587,7 @@ impl RtAudioWorker {
                 cv,
                 song: self.player.status(),
                 master: self.synth.master_peaks(),
+                bus_peaks: self.synth.bus_peaks(),
                 scope: self.scope_tap.snapshot(),
                 playing: self.player.evaluator.playing,
                 play_request: self.play_request,

@@ -127,6 +127,8 @@ fn dynamics_are_default(settings: &[StoredLaneDynamics; NUM_LANES]) -> bool {
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct LaneMix {
+    #[serde(default, skip_serializing_if = "crate::mix_buses::MixBuses::is_default")]
+    pub mix_buses: crate::mix_buses::MixBuses,
     #[serde(default)]
     pub mute_mask: u8,
     #[serde(default)]
@@ -144,6 +146,7 @@ pub struct LaneMix {
 impl Default for LaneMix {
     fn default() -> Self {
         Self {
+            mix_buses: Default::default(),
             mute_mask: 0,
             solo_mask: 0,
             channels: default_channels(),
@@ -171,7 +174,7 @@ impl LaneMix {
     }
 
     pub fn is_valid(self) -> bool {
-        self.channels.iter().all(|channel| channel.0.is_valid())
+        self.mix_buses.settings().valid() && self.channels.iter().all(|channel| channel.0.is_valid())
     }
 
     pub fn apply(&mut self, action: LaneMixAction) {
