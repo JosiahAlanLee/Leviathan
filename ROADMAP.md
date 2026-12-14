@@ -4,6 +4,10 @@ Read [AGENTS.md](AGENTS.md) before picking up a ticket for `#![no_std]`, lock-fr
 
 The [UI specification](docs/UI_SPEC.md) records the desktop workflow pass and the decisions to validate for future grid, sample, and performance controls.
 
+## Chain repeats and conditional fills
+
+- [feafb58](https://github.com/JosiahAlanLee/Leviathan/commit/feafb5822cf4429b5986777b9351c1845576fafb) adds [entry passes and scheduled fills](docs/FLOW_EDITING_HISTORY.md#repeat-counts-and-conditional-fills) with [Fourth Answer](examples/chain-fills.leviathan.json). No new shortcuts or audio commands.
+
 ## 24-bit WAV delivery
 
 - [0d3595e](https://github.com/JosiahAlanLee/Leviathan/commit/0d3595e23a6d356c485cb17a16841d66181a4a13) adds desktop and CLI PCM24 output, deterministic mastering dither, quick statistics and an [Exchange starting preset](docs/mastering/exchange.json). No new shortcuts or audio commands.
