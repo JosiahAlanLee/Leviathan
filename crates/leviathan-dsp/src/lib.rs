@@ -48,6 +48,7 @@ pub mod dynamics;
 pub mod lane_dynamics;
 pub mod buses;
 pub mod rhythmic_gain;
+pub mod resonators;
 pub mod convolution;
 mod fs77;
 pub mod lane_fx;

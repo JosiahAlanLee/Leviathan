@@ -25,6 +25,16 @@ The CLI catalog lists these under `mix_buses`. They use the existing Master targ
 
 With Coda on C and percussion on D, try a two-bar pickup at normal speed. Set C1 to Group C level and C2 to Group D level. On row 00 set them to 0.38 and 1.0. On row 10 (hex) ramp them to 0.95 and 1.56 over four beats. This compresses the breakdown and re-entry into eight beats. For a delay throw, use C3 to raise Group C delay send on the last call and ramp it back to zero. Leave the delay return up so the tail rings out. The global delay send still sets the floor. Use a short Ramp for smooth send changes.
 
+## Tuned resonators
+
+Route Coda to Group C, expand **Tuned resonators** on C and choose **Exchange steel**. Listen for a pitched tail after each click. Use **Zero amount** to hear the dry clicks again. To put the ringing only in the room, enable a convolution send and load the preset on the convolution return instead.
+
+Exchange steel uses the eight peaks from *Sounding Line (Exchange Mix)* at 349, 522, 697, 986, 1045, 1399, 2091 and 2787 Hz. **Short brass** gives a tighter harmonic response. **Glass** spreads out the higher frequencies and sustains them longer. Each preset replaces the whole bank and raises Amount.
+
+- Adjust each peak's frequency, nominal 60 dB decay time (20–8000 ms) and level (0–2). Zero level mutes a peak. Frequencies at or above half the sample rate are silent. Transpose moves all eight frequencies in semitones and preserves decay settings.
+- Drive and Ceiling saturate the sum of the peaks independently in each channel. Amount (0–2) scales that signal before adding it to the dry strip. Leave headroom for the sum. A change of one unit takes 5 ms. At zero the bank clears its tail and bypasses processing. All strips start bypassed.
+- In **Buses / returns**, automate **Group C resonator amount** with C1–C8 or Morph. Try a ramp from 0.31 to 1.36 to bring out a reply. Master IDs run from 0x8C1 through 0x8C4 for A–D, then 0x8C5 for Delay, 0x8C6 for Echo / BEND and 0x8C7 for Convolution. The remaining settings are saved with the strip.
+
 ## Rhythmic gain
 
 Open **Mixer → Mix buses & FX returns**, enable the mixer, then expand **Rhythmic gain** on any group or return. The graph shows one cycle of stereo gain at the saved depth. Top is unity and bottom is silence. Every strip starts at zero depth. No detector or sidechain input is needed.
@@ -58,7 +68,7 @@ Choose **Buses / returns → Duck depth** for the desired strip in C1–C8 or Mo
 3. Use a short ramp on C's convolution send at the end of a call. Turn the send down to let the response decay. Lowering the return instead also turns down the tail.
 4. For your own response, paste a local mono or stereo WAV path and choose **Load IR**. Save the project to embed the response. **Clear IR** stops the tail and removes the response. Changing responses resets the convolution history and return inserts, so switch during silence. Failed imports keep the current response.
 
-A single stereo response is shared by all four post-fader sends. Left feeds left and right feeds right. Mono responses use the same filter on both channels. There is no crossfeed or dry compensation. The wet strip includes high-pass, compression, Drive, width, level, balance, mute, solo and meters. Neither the master delay floor nor Echo/BEND feeds this return.
+A single stereo response is shared by all four post-fader sends. Left feeds left and right feeds right. Mono responses use the same filter on both channels. There is no crossfeed or dry compensation. The wet strip includes high-pass, compression, Drive, width, tuned resonators, rhythmic gain, level, balance, mute, solo and meters. Neither the master delay floor nor Echo/BEND feeds this return.
 
 The generated Small (540 ms), Cavern (950 ms), Tube (1.4 s) and Void (2.95 s) responses use independent stereo noise, exponential decay and 9, 22, 28 and 54 ms of leading silence respectively. These are new deterministic variations on the Exchange Mix spaces. The partitioned FIR adds **512 frames** to the wet path, about 10.7 ms at 48 kHz. The dry path keeps its timing.
 
@@ -73,7 +83,7 @@ The generated Small (540 ms), Cavern (950 ms), Tube (1.4 s) and Void (2.95 s) re
 ## Signal path
 
 - Each lane feeds one destination after its inserts, dynamics, fader, audible mask and pan. Direct keeps the existing lane sends. A grouped lane retains its lane send settings for later but uses only the group sends. This includes send automation and locks.
-- Group inserts run high-pass, compressor, Drive and stereo width in that order. The compressor can listen to itself or a lane after its EQ, including a muted lane. Balance attenuates the opposite channel. Centre preserves stereo gain.
+- Group inserts run high-pass, compressor, Drive, stereo width, tuned resonators and rhythmic gain in that order. The compressor can listen to itself or a lane after its EQ, including a muted lane. Balance attenuates the opposite channel. Centre preserves stereo gain.
 - Delay and FX sends follow the group fader. The global delay send sets the minimum just as it does on direct lanes. FX feeds the existing Echo / BEND path. All shared returns have their own inserts, balance, levels and meters. No return can feed itself.
 - Mute wins over solo. Group solo isolates the selected groups and excludes Direct and Patch AUX. Return solo keeps the effects fed and removes dry audio and AUX. Solo both a group and a return to isolate that group's send. Tails already in shared effects continue after source mute. Return mute silences the tail without clearing it.
 - Routing and solo selection are live switches. Set routes before playback for clean transitions. Fader gain ramps at one unit per 5 ms. Meters show stereo sample peaks after the strip.

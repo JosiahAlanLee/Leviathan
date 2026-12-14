@@ -99,12 +99,15 @@ pub struct BusStrip {
     pub drive: StoredDrive,
     #[serde(default, with = "ShapeDef", skip_serializing_if = "default_shape")]
     pub shape: Shape,
+    #[serde(default, with = "crate::resonator_ui::BankDef", skip_serializing_if = "crate::resonator_ui::is_default")]
+    pub resonators: leviathan_dsp::resonators::Bank,
 }
 
 impl Default for BusStrip {
     fn default() -> Self {
         Self { print_stem: true, level: 1., balance: 0., mute: false, solo: false,
-            dynamics: Default::default(), drive: Default::default(), shape: Shape::default() }
+            dynamics: Default::default(), drive: Default::default(), shape: Shape::default(),
+            resonators: Default::default() }
     }
 }
 
@@ -139,6 +142,7 @@ impl MixBuses {
                 Strip {
                     level: s.level, balance: s.balance, mute: s.mute, solo: s.solo,
                     dynamics: s.dynamics.0, drive: s.drive.0, shape: s.shape,
+                    resonators: s.resonators,
                 }
             }),
         }
@@ -190,6 +194,7 @@ impl MixBuses {
                                 }
                             }
                         });
+                        ui.collapsing("Tuned resonators", |ui| crate::resonator_ui::draw(ui, &mut strip.resonators));
                         ui.collapsing("Rhythmic gain", |ui| draw_shape(ui, &mut strip.shape));
                         ui.collapsing("Inserts", |ui| {
                             ui.small("High-pass → Compressor → Drive → Stereo width");

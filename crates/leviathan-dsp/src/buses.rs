@@ -11,7 +11,8 @@ pub const IR: usize = GROUPS + 2;
 pub const STRIPS: usize = IR + 1;
 const IR_SEND: usize = 4 * GROUPS + 2 * (STRIPS - GROUPS);
 const DEPTH: usize = IR_SEND + GROUPS;
-const _: () = assert!(DEPTH + STRIPS == BUS_PARAMETERS.len() && BUS_PARAMETERS.len() <= 64);
+const RING: usize = DEPTH + STRIPS;
+const _: () = assert!(RING + STRIPS == BUS_PARAMETERS.len() && BUS_PARAMETERS.len() <= 64);
 pub type Frame = [f32; 2];
 pub type Levels = [Frame; STRIPS];
 
@@ -24,12 +25,14 @@ pub struct Strip {
     pub dynamics: LaneDynamics,
     pub drive: drive::Params,
     pub shape: crate::rhythmic_gain::Shape,
+    pub resonators: crate::resonators::Bank,
 }
 
 impl Default for Strip {
     fn default() -> Self {
         Self { level: 1., balance: 0., mute: false, solo: false,
-            dynamics: Default::default(), drive: Default::default(), shape: Default::default() }
+            dynamics: Default::default(), drive: Default::default(), shape: Default::default(),
+            resonators: Default::default() }
     }
 }
 
@@ -61,6 +64,7 @@ impl Settings {
         let mut values = [0.; BUS_PARAMETERS.len()];
         for (i, strip) in self.strips.iter().enumerate() {
             let start = strip_offset(i);
+            values[RING + i] = strip.resonators.amount;
             values[DEPTH + i] = strip.shape.depth;
             values[start] = strip.level;
             values[start + 1] = strip.balance;
@@ -78,6 +82,7 @@ impl Settings {
             && self.sends.iter().flatten().all(|x| (0.0..=1.).contains(x))
             && self.strips.iter().all(|s| (0.0..=2.).contains(&s.level)
                 && (-1.0..=1.).contains(&s.balance) && s.drive.is_valid() && s.shape.valid()
+                && s.resonators.valid()
                 && s.dynamics.is_valid(NUM_LANES))
     }
 }
@@ -87,6 +92,7 @@ struct Channel {
     dynamics: LaneDynamicsProcessor,
     drive: drive::Drive,
     gain: Option<Frame>,
+    resonators: crate::resonators::Processor,
 }
 
 pub(crate) struct Mixer {
@@ -137,6 +143,7 @@ impl Mixer {
         self.return_solo = settings.strips[GROUPS..].iter().any(|s| s.solo);
         for (channel, strip) in self.channels.iter_mut().zip(&settings.strips) {
             channel.dynamics.configure(strip.dynamics, rate);
+            channel.resonators.configure(&strip.resonators, rate);
         }
     }
 
@@ -182,6 +189,7 @@ impl Mixer {
         self.automated = false;
         for channel in &mut self.channels {
             channel.dynamics.reset();
+            channel.resonators.reset();
             channel.gain = None;
             channel.drive = Default::default();
         }
@@ -200,6 +208,7 @@ impl Mixer {
         let detector = d.sidechain_index.map_or(x, |lane| self.detectors[lane]);
         let x = d.compressor.process_with_detector(x, detector);
         let x = d.width.process(channel.drive.process(x, s.drive, rate));
+        let x = channel.resonators.process(x, &s.resonators, self.effective[RING + i], rate);
         let solo = if i < GROUPS { self.group_solo } else { self.return_solo };
         let offset = strip_offset(i);
         let gain = if s.mute || (solo && !s.solo) { 0. } else { self.effective[offset] };
@@ -251,6 +260,7 @@ impl Mixer {
 
     pub fn clear_ir(&mut self) {
         self.channels[IR].dynamics.reset();
+        self.channels[IR].resonators.reset();
         self.channels[IR].drive = Default::default();
         self.channels[IR].gain = None;
         self.outputs[IR] = [0.; 2];
@@ -360,7 +370,7 @@ mod tests {
             assert_eq!(settings.automation()[index], descriptor.default);
         }
         assert_eq!(parameter_index(0x89f), None);
-        assert_eq!(parameter_index(0x8c1), None);
+        assert_eq!(parameter_index(0x8c8), None);
     }
 
     fn set_value(parameter: u16, value: f32) -> leviathan_core::control::ControlValue {
@@ -500,5 +510,25 @@ mod tests {
         assert!(!s.valid());
         m.set(s, 48000.);
         assert!(m.settings.valid());
+    }
+
+    #[test]
+    fn ring_automation_feeds_post_fader_stem_and_send_and_resets() {
+        let mut m = Mixer::default();
+        let mut s = Settings { enabled: true, ..Default::default() };
+        s.ir_sends[0] = 1.;
+        m.set(s, 48000.);
+        let mut f = ControlFrame::default();
+        f.values[0] = set_value(0x8c1, 1.);
+        f.values[1] = set_value(0x8c7, 3.);
+        m.automate(&f, true, None);
+        assert_eq!(m.effective[RING + IR], 2.);
+        frame(&mut m);
+        assert_ne!(m.outputs[0], [0.25, -0.5]);
+        assert_eq!(m.ir_input, m.outputs[0]);
+        assert_eq!(m.outputs[1], [0.5, 0.5]);
+        m.reset();
+        frame(&mut m);
+        assert_eq!(m.outputs[0], [0.25, -0.5]);
     }
 }

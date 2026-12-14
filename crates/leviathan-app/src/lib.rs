@@ -60,6 +60,7 @@ mod midi_output_sequence;
 mod midi_output_ui;
 mod mixer_ui;
 mod mix_buses;
+mod resonator_ui;
 mod convolution;
 mod morph_ui;
 mod control_lanes_ui;
