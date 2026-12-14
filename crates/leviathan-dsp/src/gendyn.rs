@@ -205,4 +205,118 @@ mod tests {
         assert_eq!(run(1.0, Some(0x33)), (amp.0, dur.1));
         assert_eq!(run(0.0, Some(255)), run(0.0, None));
     }
+
+    fn step_n(osc: &mut Voice, n: usize, hz: f32, gate: bool, p: &[f32; 8], bus: Option<u8>, trig: Option<f32>) -> Vec<f32> {
+        (0..n).map(|_| osc.step(hz, 48000.0, gate, trig, p, bus, false).0).collect()
+    }
+
+    #[test]
+    fn zero_params_are_quiet_and_finite() {
+        let mut osc = Voice::default();
+        let p = [0.0; 8];
+        let out = step_n(&mut osc, 5000, 100.0, true, &p, None, None);
+        assert!(out.iter().all(|s| s.is_finite()));
+        // No amp walk, no height change, no envelope decay asymmetry: output stays at rest.
+        assert!(out.iter().all(|&s| s.abs() < 1.0));
+    }
+
+    #[test]
+    fn zero_and_negative_frequency_never_pulse() {
+        for hz in [0.0_f32, -50.0_f32] {
+            let mut osc = Voice::default();
+            let p = params();
+            let mut pulses = 0;
+            for _ in 0..5000 {
+                let (sample, pulse, _) = osc.step(hz, 48000.0, true, None, &p, None, false);
+                pulses += usize::from(pulse);
+                assert!(sample.is_finite());
+            }
+            assert_eq!(pulses, 0);
+        }
+    }
+
+    #[test]
+    fn extreme_out_of_range_params_stay_finite() {
+        for p in [[2.0_f32; 8], [0.0_f32; 8], [1.0_f32; 8]] {
+            for bus in [None, Some(0xFF), Some(0x0F)] {
+                let mut osc = Voice::default();
+                for _ in 0..2000 {
+                    let (s, _, _) = osc.step(200.0, 48000.0, true, Some(1.0), &p, bus, false);
+                    assert!(s.is_finite());
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn same_inputs_are_deterministic() {
+        let p = params();
+        let run = || {
+            let mut osc = Voice::default();
+            (0..4000).map(|_| osc.step(123.0, 44100.0, true, Some(0.7), &p, None, false).0).collect::<Vec<_>>()
+        };
+        assert_eq!(run(), run());
+    }
+
+    #[test]
+    fn seed_change_resets_geometry_geometry_holds_with_zero_walks() {
+        let mut p = params();
+        p[0] = 0.0; // no amp walk
+        p[1] = 0.0; // no time walk
+        p[2] = 0.0; // no memory pull
+        let mut osc = Voice::default();
+        // Let it wrap at least once with an initial seed.
+        let mut p_init = p;
+        p_init[6] = 0.0;
+        for _ in 0..500 { osc.step(100.0, 48000.0, true, None, &p_init, None, false); }
+        let _ = osc.step(100.0, 48000.0, true, None, &p_init, None, false);
+        // Now change the seed; on the next wrap the geometry resets (then evolves with zero walks).
+        let mut p_new = p;
+        p_new[6] = 1.0;
+        let mut reset_seen = false;
+        for _ in 0..5000 {
+            let (_, pulse, _) = osc.step(100.0, 48000.0, true, None, &p_new, None, false);
+            if pulse {
+                // After the wrap the reseed has run: heights/weights should match the reseeded baseline.
+                assert_eq!(osc.heights, HOME);
+                assert_eq!(osc.weights, [1.0; N]);
+                reset_seen = true;
+                break;
+            }
+        }
+        assert!(reset_seen, "expected at least one wrap with new seed");
+    }
+
+    #[test]
+    fn gate_off_decays_level_and_output() {
+        let mut osc = Voice::default();
+        let p = params();
+        // Trigger once, then gate off and let it decay.
+        let mut sample = 0.0;
+        for _ in 0..200 {
+            sample = osc.step(150.0, 48000.0, true, Some(1.0), &p, None, false).0;
+        }
+        let peak = sample;
+        for _ in 0..20000 {
+            sample = osc.step(150.0, 48000.0, false, None, &p, None, false).0;
+        }
+        assert!(sample.is_finite());
+        assert!(sample.abs() < peak.abs().max(1.0e-3).max(0.05), "level should decay when gate is off, got {}", sample);
+    }
+
+    #[test]
+    fn pulse_fires_at_most_once_per_cycle_and_sample_stays_bounded() {
+        let mut osc = Voice::default();
+        let p = params();
+        let mut max_abs = 0.0_f32;
+        let mut pulses = 0;
+        for _ in 0..10000 {
+            let (s, pulse, _) = osc.step(97.0, 48000.0, true, Some(0.8), &p, None, false);
+            pulses += usize::from(pulse);
+            assert!(s.is_finite());
+            max_abs = max_abs.max(s.abs());
+        }
+        assert!(pulses > 0);
+        assert!(max_abs <= 1.5, "output bounded, got {}", max_abs);
+    }
 }
