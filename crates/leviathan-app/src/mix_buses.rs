@@ -73,7 +73,7 @@ fn draw_shape(ui: &mut egui::Ui, s: &mut Shape) {
         let t = i as f32 / 192.;
         egui::pos2(graph.left() + graph.width() * t, graph.bottom() - graph.height() * s.gain(t, s.depth))
     }).collect();
-    painter.add(egui::Shape::line(points, egui::Stroke::new(2., ui.visuals().selection.stroke.color)));
+    painter.add(egui::Shape::line(points, egui::Stroke::new(2.0_f32, ui.visuals().selection.stroke.color)));
     ui.small("One cycle at the saved depth. Automate Duck depth in Buses / returns.");
 }
 
