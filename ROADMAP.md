@@ -4,6 +4,10 @@ Read [AGENTS.md](AGENTS.md) before picking up a ticket for `#![no_std]`, lock-fr
 
 The [UI specification](docs/UI_SPEC.md) records the desktop workflow pass and the decisions to validate for future grid, sample, and performance controls.
 
+## GENDYN stochastic oscillator
+
+- Implemented in [`8bf9018`](https://github.com/JosiahAlanLee/Leviathan/commit/8bf9018cfa8011965ebed75854995f7b25d957ed). Machine 36 and Patch Studio share seeded height and duration walks with optional ByteBus steering. No new audio commands or shortcuts. [Controls](docs/GENDYN.md) and [Twelve Hinges](examples/gendyn-demo.leviathan.json).
+
 ## ByteBus Studio reload reliability
 
 - Implemented in [`91fa892`](https://github.com/JosiahAlanLee/Leviathan/commit/91fa892). The relay detects saves during startup and keeps the active graph on invalid endpoint types or excessive JSON nesting. No new shortcuts or audio commands.

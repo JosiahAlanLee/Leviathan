@@ -562,6 +562,23 @@ pub const MACHINE_SPECS: [MachineSpec; MACHINE_COUNT] = [
             ParamSpec::new("Filt Env", 0.5),
         ],
     },
+    MachineSpec {
+        kind: MachineKind::Gendyn,
+        id: 36,
+        slug: "gendyn",
+        badge: "GEND",
+        name: "GENDYN Stochastic Oscillator",
+        params: [
+            ParamSpec::new("Amp walk", 0.29),
+            ParamSpec::new("Time walk", 0.32),
+            ParamSpec::new("Memory", 0.52),
+            ParamSpec::new("Amp law", 0.375),
+            ParamSpec::new("Time law", 0.125),
+            ParamSpec::new("Bus depth", 0.0),
+            ParamSpec::new("Seed", 0.25),
+            ParamSpec::new("Release", 0.25),
+        ],
+    },
 ];
 
 const fn droid_params(x_name: &'static str, y_name: &'static str) -> [ParamSpec; SOUND_PARAMS] {

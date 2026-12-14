@@ -2376,6 +2376,18 @@ mod tests {
     }
 
     #[test]
+    fn gendyn_demo_round_trips_lane_and_step_locks() {
+        let demo = decode(include_bytes!("../../../examples/gendyn-demo.leviathan.json")).unwrap();
+        let restored = decode(&encode(demo).unwrap()).unwrap();
+        for lane in 0..3 {
+            assert_eq!(restored.lane_patches[lane].machine, MachineKind::Gendyn);
+            assert!(restored.patterns[0].lanes[lane].iter().any(|n|
+                n.active && n.lock.machine == MachineKind::Gendyn as i16));
+        }
+        assert_eq!(restored.lane_patches[2].params[5], 1.0);
+    }
+
+    #[test]
     fn ion_programs_and_wheels_round_trip_and_bad_programs_are_refused() {
         let mut project = control_project();
         let mut program = leviathan_dsp::ion_lane::init_program();

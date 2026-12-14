@@ -725,6 +725,7 @@ pub enum StoredModule {
         #[serde(default)]
         params: StoredDisorder,
     },
+    Gendyn { params: [f32; 8] },
     CodaVowel {
         #[serde(default)]
         params: StoredCodaVowel,
@@ -1232,6 +1233,7 @@ impl From<PatchModule> for StoredModule {
                 base_hz,
                 params: params.into(),
             },
+            PatchModule::Gendyn { params } => Self::Gendyn { params },
             PatchModule::CodaVowel { params } => Self::CodaVowel {
                 params: params.into(),
             },
@@ -1710,6 +1712,7 @@ impl From<StoredModule> for PatchModule {
                 base_hz,
                 params: params.into(),
             },
+            StoredModule::Gendyn { params } => Self::Gendyn { params },
             StoredModule::CodaVowel { params } => Self::CodaVowel {
                 params: params.into(),
             },
@@ -2988,6 +2991,12 @@ impl PatchStudioUi {
             });
 
             ui.menu_button("+ Synths & Capture", |ui| {
+                if ui.button("GENDYN · stochastic oscillator").clicked() {
+                    actions.graph_changed |= self.add_module(PatchModule::Gendyn {
+                        params: leviathan_dsp::MachineKind::Gendyn.spec().default_params(),
+                    });
+                    ui.close_menu();
+                }
                 if ui.button("Coda Vowel · 8x Kirchhoff whale voice").clicked() {
                     actions.graph_changed |= self.add_module(PatchModule::CodaVowel {
                         params: Default::default(),
@@ -5698,6 +5707,20 @@ impl PatchStudioUi {
                     .find(|snapshot| snapshot.node_id == def.id).map(|snapshot| &snapshot.energy);
                 changed |= crate::disorder_ui::editor(ui, base_hz, params, energy);
             }
+            PatchModule::Gendyn { params } => {
+                ui.small("Unpatched gate drones. Hold freezes the shape. Reset restarts the seeded walk.");
+                ui.small("ByteBus low nibble steers amplitude, high nibble steers time. Laws switch at 50% depth.");
+                let spec = leviathan_dsp::MachineKind::Gendyn.spec();
+                for (i, (value, knob)) in params.iter_mut().zip(spec.params).enumerate() {
+                    let mut slider = egui::Slider::new(value, 0.0..=1.0).text(knob.name);
+                    if matches!(i, 3 | 4) {
+                        slider = slider.custom_formatter(|v, _| {
+                            ["Uniform", "Triangle", "Sparse", "Binary"][((v * 4.0) as usize).min(3)].to_owned()
+                        });
+                    }
+                    changed |= Self::parameter_slider(ui, slider).changed();
+                }
+            }
             PatchModule::CodaVowel { params } => {
                 changed |= crate::coda_vowel_ui::editor(ui, params);
             }
@@ -6085,6 +6108,20 @@ mod tests {
         let mut invalid: serde_json::Value = serde_json::from_slice(&json).unwrap();
         invalid["nodes"][0]["module"]["kind"] = 99.into();
         assert!(!serde_json::from_value::<PatchSettings>(invalid).unwrap().is_valid());
+    }
+
+    #[test]
+    fn gendyn_settings_save_exactly_and_validate_all_macros() {
+        let mut studio = PatchStudioUi::default();
+        let params = [0.125, 0.25, 0.375, 0.5, 0.625, 0.75, 0.875, 1.0];
+        let module = PatchModule::Gendyn { params };
+        assert!(studio.add_module(module));
+        let mut json = serde_json::to_value(studio.snapshot()).unwrap();
+        let stored = serde_json::from_value::<PatchSettings>(json.clone()).unwrap();
+        assert!(stored.is_valid());
+        assert_eq!(stored.to_graph().nodes[0].module, module);
+        json["nodes"][0]["module"]["params"][7] = 2.into();
+        assert!(!serde_json::from_value::<PatchSettings>(json).unwrap().is_valid());
     }
 
     #[test]

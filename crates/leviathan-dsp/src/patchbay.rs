@@ -403,6 +403,8 @@ pub enum PatchModule {
         base_hz: f32,
         params: DisorderParams,
     },
+    /// Pitch-locked dynamic stochastic oscillator.
+    Gendyn { params: [f32; 8] },
     /// Time-stretched sperm whale Kirchhoff air-sac shunt, spermaceti IPI waveguide & Zimmer beam.
     CodaVowel {
         params: CodaVowelParams,
@@ -491,6 +493,7 @@ impl PatchModule {
             Self::DisorderResonator { base_hz, params } => {
                 range(base_hz, 20.0, 2000.0) && params.is_valid()
             },
+            Self::Gendyn { params } => params.into_iter().all(unit),
             Self::CodaVowel { params } => params.is_valid(),
             Self::Vca { gain_db, .. } => (-60.0..=24.0).contains(&gain_db),
             Self::Mixer { levels, pans } => {
@@ -729,6 +732,7 @@ impl PatchModule {
             Self::Cz5000 { .. } => "CZ5K",
             Self::Mn3209Chorus { .. } => "BBD",
             Self::DisorderResonator { .. } => "DISORDER",
+            Self::Gendyn { .. } => "GEND",
             Self::CodaVowel { .. } => "CODA",
             Self::PickupLooper { .. } => "LOOP",
             Self::Delay { .. } => "DELAY",
@@ -786,6 +790,7 @@ impl PatchModule {
             Self::Cz5000 { .. } => "CZ-5000 Twin uPD933 + Chorus",
             Self::Mn3209Chorus { .. } => "MN3209-inspired Stereo Chorus",
             Self::DisorderResonator { .. } => "Disordered Resonator Network",
+            Self::Gendyn { .. } => "GENDYN Stochastic Oscillator",
             Self::CodaVowel { .. } => "Coda Vowel + Spermaceti IPI",
             Self::PickupLooper { .. } => "Pickup Looper",
             Self::Delay { .. } => "Delay",
@@ -1056,6 +1061,15 @@ impl PatchModule {
                 ("Pickup position", SignalKind::Cv),
                 ("Reset", SignalKind::Gate),
             ],
+            Self::Gendyn { .. } => &[
+                ("Pitch V/Oct", SignalKind::Cv),
+                ("Gate", SignalKind::Gate),
+                ("Amp walk CV", SignalKind::Cv),
+                ("Time walk CV", SignalKind::Cv),
+                ("Hold", SignalKind::Gate),
+                ("ByteBus", SignalKind::ByteBus),
+                ("Reset", SignalKind::Gate),
+            ],
             Self::CodaVowel { .. } => &[
                 ("V/Oct", SignalKind::Cv),
                 ("Strike", SignalKind::Gate),
@@ -1235,6 +1249,11 @@ impl PatchModule {
             Self::DisorderResonator { .. } => &[
                 ("Audio", SignalKind::Audio),
                 ("Energy", SignalKind::Cv),
+            ],
+            Self::Gendyn { .. } => &[
+                ("Audio", SignalKind::Audio),
+                ("Cycle", SignalKind::Gate),
+                ("Point 1", SignalKind::Cv),
             ],
             Self::CodaVowel { .. } => &[
                 ("Stereo", SignalKind::Audio),
