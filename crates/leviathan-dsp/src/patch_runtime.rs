@@ -286,6 +286,14 @@ impl K2000SlotState {
     }
 }
 
+// A node has one module kind. Share the largest oscillator slot rather
+// than reserving a second FIR history on every node. Kind changes and
+// resets already reconstruct NodeRuntime before the next sample.
+enum OscillatorState {
+    Av(DualAvOsc),
+    Gendyn(crate::gendyn::Voice, SchmittGate),
+}
+
 struct NodeRuntime {
     drive: crate::drive::Drive,
     seance_freeze_seen: bool,
@@ -318,7 +326,7 @@ struct NodeRuntime {
     beater: BeaterVoice,
     beater_trig: SchmittGate,
     membrane_trig: SchmittGate,
-    avosc: DualAvOsc,
+    oscillator: OscillatorState,
     droid: crate::droid_graph::Instrument,
     droid_prev_gate: bool,
     droid_reset: SchmittGate,
@@ -362,7 +370,7 @@ impl Default for NodeRuntime {
             beater: BeaterVoice::default(),
             beater_trig: SchmittGate::default(),
             membrane_trig: SchmittGate::default(),
-            avosc: DualAvOsc::default(),
+            oscillator: OscillatorState::Av(DualAvOsc::default()),
             droid: crate::droid_graph::Instrument::default(),
             droid_prev_gate: false,
             droid_reset: SchmittGate::default(),
@@ -1447,6 +1455,9 @@ impl PatchState {
             } else {
                 (None, [None; 3])
             };
+            let gendyn_reset = if matches!(def.module, PatchModule::Gendyn { .. }) {
+                self.read_cv_input(ni, 6, cv, transport_clk_high, lane_audio, kit_audio)
+            } else { None };
             let (coda_input, coda_cv) = if matches!(def.module, PatchModule::CodaVowel { .. }) {
                 (
                     self.read_audio_input(ni, 2, cv, transport_clk_high, lane_audio, kit_audio),
@@ -2155,6 +2166,26 @@ impl PatchState {
                         out.cv[1] = engine.energy().clamp(0.0, 1.0) * 10.0;
                     }
                 }
+                PatchModule::Gendyn { mut params } => {
+                    if !matches!(rt.oscillator, OscillatorState::Gendyn(..)) {
+                        rt.oscillator = OscillatorState::Gendyn(Default::default(), Default::default());
+                    }
+                    let OscillatorState::Gendyn(osc, reset) = &mut rt.oscillator else { unreachable!() };
+                    if reset.step(gendyn_reset.unwrap_or(0.0)).1 {
+                        *osc = Default::default();
+                    }
+                    for (value, input) in params[..2].iter_mut().zip([cv2, cv3]) {
+                        *value = (*value + input.unwrap_or(0.0) * 0.1).clamp(0.0, 1.0);
+                    }
+                    let (sample, pulse, point) = osc.step(
+                        crate::voice::pitch_hz(cv0.unwrap_or(0.0)), sr,
+                        cv1.unwrap_or(10.0) >= 1.0, None, &params,
+                        bus5.map(|b| b.word), cv4.unwrap_or(0.0) >= 1.0,
+                    );
+                    out.audio[0] = [sample; 2];
+                    out.gate[1] = pulse;
+                    out.cv[2] = point * 5.0;
+                }
                 PatchModule::CodaVowel { mut params } => {
                     if let Some(slot) = self.coda_vowel_owner.iter().position(|&id| id == Some(def.id)) {
                         let (gate, edge) = rt.coda_trig.step(cv1.unwrap_or(0.0));
@@ -2298,7 +2329,8 @@ impl PatchState {
                 }
                 PatchModule::DualAvOsc { params } => {
                     let excite = in_a.map_or(0.0, |pair| 0.5 * (pair[0] + pair[1])) + control_excite;
-                    let res = rt.avosc.process(
+                    let OscillatorState::Av(avosc) = &mut rt.oscillator else { unreachable!("module kind changed without reset") };
+                    let res = avosc.process(
                         sr,
                         &params,
                         DualAvOscInputs {
@@ -4721,6 +4753,51 @@ mod runtime_tests {
 
     fn control_sample(state: &mut PatchState, rows: &mut [SeanceRow], cv: &CvFrame, bank: &SampleBank) -> [f32; 2] {
         state.step_frame(cv, 120.0, 48_000.0, &mut [[0.0; 2]; NUM_LANES], [0.0; 2], bank, None, rows)
+    }
+
+    #[test]
+    fn gendyn_patch_replays_on_reset_and_reports_cycle_and_point() {
+        with_host(|state, rows| {
+            let bank = SampleBank::new();
+            let mut graph = PatchGraph::default();
+            graph.node_count = 1;
+            graph.aux_gain = 1.0;
+            graph.nodes[0].id = 1;
+            let mut params = crate::MachineKind::Gendyn.spec().default_params();
+            params[5] = 1.0;
+            graph.nodes[0].module = PatchModule::Gendyn { params };
+            for (source, dest) in [
+                (PatchSource::LanePitch(0), PatchDest::NodeIn { node_id: 1, port: 0 }),
+                (PatchSource::LaneGate(0), PatchDest::NodeIn { node_id: 1, port: 4 }),
+                (PatchSource::TrackerByteBus, PatchDest::NodeIn { node_id: 1, port: 5 }),
+                (PatchSource::LaneGate(1), PatchDest::NodeIn { node_id: 1, port: 6 }),
+                (PatchSource::NodeOut { node_id: 1, port: 0 }, PatchDest::MasterAuxReturn),
+            ] {
+                graph.cables[usize::from(graph.cable_count)] = PatchCable { source, dest };
+                graph.cable_count += 1;
+            }
+            state.set_graph(graph, rows).unwrap();
+            let mut cv = CvFrame { run_v: 10.0, bytebus_v: leviathan_core::encode_bytebus_frame(0x33, false), ..Default::default() };
+            cv.pitch_v[0] = 1.0;
+            let mut first = [0.0; 2048];
+            for pass in 0..2 {
+                let mut pulses = 0;
+                let mut held = None;
+                for (i, saved) in first.iter_mut().enumerate() {
+                    cv.gate_v[1] = if i < 4 { 10.0 } else { 0.0 };
+                    cv.gate_v[0] = if i >= 1024 { 10.0 } else { 0.0 };
+                    let mut lanes = [[0.0; 2]; NUM_LANES];
+                    let [l, r] = state.step_frame(&cv, 120.0, 48000.0, &mut lanes, [0.0; 2], &bank, None, rows);
+                    assert_eq!(l, r);
+                    if pass == 0 { *saved = l; } else { assert_eq!(*saved, l); }
+                    pulses += usize::from(state.cur_out[0].gate[1]);
+                    let point = state.cur_out[0].cv[2];
+                    if i >= 1024 { assert_eq!(*held.get_or_insert(point), point); }
+                }
+                assert_eq!(pulses, 22);
+            }
+            assert!(first.iter().any(|x| x.abs() > 0.01));
+        });
     }
 
     #[test]

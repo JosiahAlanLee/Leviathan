@@ -285,6 +285,7 @@ fn is_native_only_droid(machine: MachineKind) -> bool {
 #[cfg(test)]
 fn is_native_only_machine(machine: MachineKind) -> bool {
     is_native_only_droid(machine) || machine == MachineKind::Esq1Hybrid || machine == MachineKind::Ion
+        || machine == MachineKind::Gendyn
 }
 
 fn validate_request(project: &Project, request: &HeavyRequest) -> io::Result<(String, String, LaunchTarget, [usize; NUM_LANES])> {
@@ -349,6 +350,9 @@ fn validate_request(project: &Project, request: &HeavyRequest) -> io::Result<(St
             LaunchTarget::Chain => project.chain.as_slice().iter()
                 .any(|&index| unsupported_in_pattern(&project.patterns[usize::from(index)], predicate)),
         };
+    if uses_machine(|machine| machine == MachineKind::Gendyn) {
+        return Err(invalid("Heavy/hvcc does not implement GENDYN. Use native WAV/stem export for this voice."));
+    }
     if uses_machine(is_native_only_droid) {
         return Err(invalid("Heavy/hvcc does not yet implement these Stage 2 and 3 Droid synth voices. Use native WAV/stem export or choose a supported machine for the Heavy target."));
     }
@@ -3883,6 +3887,7 @@ fn build_machine_voice(
         MachineKind::Esq1Hybrid => {
             unreachable!("ESQ-1 is rejected by Heavy preflight before generation")
         }
+        MachineKind::Gendyn => unreachable!("GENDYN rejected by Heavy preflight"),
         MachineKind::Ion => {
             unreachable!("The Ion is rejected by Heavy preflight before generation")
         }
@@ -5664,6 +5669,24 @@ mod tests {
                 assert!(validate_request(&project, &request).is_ok(),
                     "a dormant explicit tone must not enable the native backend or block legacy export");
             }
+        }
+    }
+
+    #[test]
+    fn heavy_rejects_gendyn_in_lanes_and_active_locks() {
+        for step_lock in [false, true] {
+            let mut project = sample_project();
+            if step_lock {
+                project.patterns[1].lanes[0][0].active = true;
+                project.patterns[1].lanes[0][0].lock.machine = MachineKind::Gendyn as i16;
+            } else {
+                project.lane_patches[0] = LanePatch::for_machine(MachineKind::Gendyn);
+            }
+            let request = HeavyRequest {
+                settings: HeavySettings { source: ExportSource::Chain, ..HeavySettings::default() },
+                destination: std::env::temp_dir().join("leviathan-heavy-gendyn"),
+            };
+            assert!(validate_request(&project, &request).unwrap_err().to_string().contains("GENDYN"));
         }
     }
 
