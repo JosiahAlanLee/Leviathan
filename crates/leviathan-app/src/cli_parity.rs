@@ -890,11 +890,11 @@ pub fn format_inspect_summary(inspect: &Value) -> String {
     out
 }
 
-/// Compute quick loudness/peak/DC/clip stats from a rendered WAV file (PCM16 or Float32).
+/// Compute quick loudness/peak/DC/clip stats from a rendered WAV file (PCM16, PCM24 or Float32).
 pub fn compute_wav_stats(wav_path: &Path) -> Result<AudioStats, String> {
     let bytes = fs::read(wav_path)
         .map_err(|e| format!("Failed to read WAV {}: {e}", wav_path.display()))?;
-    // Parse standard 44-byte RIFF/WAVE header emitted by export.rs for exact stereo float/PCM16 metrics.
+    // Parse RIFF/WAVE headers emitted by the stereo exporter.
     if bytes.len() >= 44 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WAVE" {
         let format_tag = u16::from_le_bytes([bytes[20], bytes[21]]);
         let channels = u16::from_le_bytes([bytes[22], bytes[23]]);
@@ -919,13 +919,18 @@ pub fn compute_wav_stats(wav_path: &Path) -> Result<AudioStats, String> {
                     sum_sq += s * s;
                     count += 1;
                 }
-            } else if format_tag == 1 && bits == 16 {
-                for chunk in data.chunks_exact(2) {
-                    let raw = i16::from_le_bytes(chunk.try_into().unwrap());
-                    let s = f64::from(raw) / 32768.0;
+            } else if format_tag == 1 && matches!(bits, 16 | 24) {
+                let scale = 1_i32 << (bits - 1);
+                for chunk in data.chunks_exact(usize::from(bits / 8)) {
+                    let raw = if bits == 16 {
+                        i32::from(i16::from_le_bytes(chunk.try_into().unwrap()))
+                    } else {
+                        i32::from_le_bytes([0, chunk[0], chunk[1], chunk[2]]) >> 8
+                    };
+                    let s = f64::from(raw) / f64::from(scale);
                     let a = s.abs();
                     if a > peak { peak = a; }
-                    if raw == i16::MAX || raw == i16::MIN { clipped += 1; }
+                    if raw == scale - 1 || raw == -scale { clipped += 1; }
                     sum += s;
                     sum_sq += s * s;
                     count += 1;
@@ -975,6 +980,7 @@ fn find_data_chunk(bytes: &[u8]) -> Option<usize> {
 
 pub fn parse_render_wav_encoding(flag: &str) -> Option<WavEncoding> {
     match flag {
+        "--pcm24" => Some(WavEncoding::Pcm24),
         "--pcm16" => Some(WavEncoding::Pcm16),
         "--float32" => Some(WavEncoding::Float32),
         _ => None,

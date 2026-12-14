@@ -131,11 +131,16 @@ impl ExportUi {
                     ui.end_row();
 
                     ui.label("Format");
-                    ui.horizontal(|ui| {
+                    ui.horizontal_wrapped(|ui| {
                         ui.selectable_value(
                             &mut self.settings.encoding,
                             WavEncoding::Pcm16,
                             "16-bit PCM",
+                        );
+                        ui.selectable_value(
+                            &mut self.settings.encoding,
+                            WavEncoding::Pcm24,
+                            "24-bit PCM",
                         );
                         ui.selectable_value(
                             &mut self.settings.encoding,

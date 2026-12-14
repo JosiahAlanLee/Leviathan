@@ -634,7 +634,7 @@ fn write_outputs_observed(
                 "The actual delay is shared; its fixed-point rounding and saturation can differ from independent lane delays.",
                 "FX return contains the shared echo/BEND return. If bend.wav exists it is the same signal.",
                 "AUX is the Patch Studio return after AUX gain and before the master bus.",
-                "The master applies its optional EQ, DC blocker and stereo limiter to the sum. PCM16 encoding can introduce further differences."
+                "The master applies its optional EQ, DC blocker and stereo limiter to the sum. Integer PCM encoding can introduce further differences."
             ],
         });
         if buses.enabled {

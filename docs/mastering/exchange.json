@@ -1,0 +1,8 @@
+{
+  "eq": {
+    "enabled": true,
+    "high_pass": { "enabled": true, "hz": 23 },
+    "low_pass": { "enabled": true, "hz": 19200 }
+  },
+  "limiter": { "enabled": true, "ceiling_dbtp": -1.55, "release_ms": 95 }
+}

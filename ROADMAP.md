@@ -4,6 +4,10 @@ Read [AGENTS.md](AGENTS.md) before picking up a ticket for `#![no_std]`, lock-fr
 
 The [UI specification](docs/UI_SPEC.md) records the desktop workflow pass and the decisions to validate for future grid, sample, and performance controls.
 
+## 24-bit WAV delivery
+
+- [0d3595e](https://github.com/JosiahAlanLee/Leviathan/commit/0d3595e23a6d356c485cb17a16841d66181a4a13) adds desktop and CLI PCM24 output, deterministic mastering dither, quick statistics and an [Exchange starting preset](docs/mastering/exchange.json). No new shortcuts or audio commands.
+
 ## Reusable automation phrases
 
 - [725feae](https://github.com/JosiahAlanLee/Leviathan/commit/725feae) links control rows across patterns with two source ranges, transforms, undo and local copies. See [Vespers](examples/automation-phrases.leviathan.json) and [controls](docs/control-lanes.md). No new shortcuts or audio commands.
