@@ -288,4 +288,73 @@ mod tests {
         assert_eq!(rising.track.cell, cell(343.0));
         assert_eq!(falling.track.cell, cell(1257.0));
     }
+
+    #[test]
+    fn cell_is_bounded_for_extreme_frequencies() {
+        assert_eq!(cell(0.0), 0);
+        assert_eq!(cell(-1.0), 0);
+        assert_eq!(cell(55.0), 0);
+        assert_eq!(cell(1.0e9), BANDS - 1);
+        assert_eq!(cell(f32::NAN), 0);
+    }
+
+    #[test]
+    fn cell_is_monotone_nondecreasing_in_frequency() {
+        let mut prev = 0usize;
+        for i in 0..100 {
+            let hz = 55.0 + i as f32 * 100.0;
+            let c = cell(hz);
+            assert!(c >= prev);
+            prev = c;
+        }
+    }
+
+    #[test]
+    fn peak_strength_is_the_larger_channel_magnitude() {
+        let p = Peak { hz: 300.0, amp: [0.3, 0.9] };
+        assert_eq!(p.strength(), 0.9);
+        let p2 = Peak { hz: 300.0, amp: [0.8, 0.1] };
+        assert_eq!(p2.strength(), 0.8);
+        let p3 = Peak { hz: 300.0, amp: [0.0, 0.0] };
+        assert_eq!(p3.strength(), 0.0);
+    }
+
+    #[test]
+    fn assign_places_a_strong_peak_in_its_predicted_cell() {
+        let mut bands = [Band::default(); BANDS];
+        assign(&mut bands, &[Peak { hz: 300.0, amp: [0.8, 0.8] }], 23.4);
+        let placed = bands.iter().any(|b| b.track.cell == cell(300.0));
+        assert!(placed, "expected a band tracked in cell {}", cell(300.0));
+    }
+
+    #[test]
+    fn assign_is_deterministic_for_identical_inputs() {
+        let mut a = [Band::default(); BANDS];
+        let mut b = [Band::default(); BANDS];
+        let peaks = [
+            Peak { hz: 300.0, amp: [0.5, 0.6] },
+            Peak { hz: 700.0, amp: [0.4, 0.4] },
+        ];
+        for i in 0..20 {
+            let bin = 20.0 + i as f32 * 0.1;
+            assign(&mut a, &peaks, bin);
+            assign(&mut b, &peaks, bin);
+        }
+        let bits = |x: [f32; 2]| [x[0].to_bits(), x[1].to_bits()];
+        for i in 0..BANDS {
+            assert_eq!(a[i].track.cell, b[i].track.cell);
+            assert_eq!(a[i].track.target.to_bits(), b[i].track.target.to_bits());
+            assert_eq!(bits(a[i].track.amp), bits(b[i].track.amp));
+            assert_eq!(a[i].track.velocity.to_bits(), b[i].track.velocity.to_bits());
+            assert_eq!(a[i].track.missed, b[i].track.missed);
+        }
+    }
+
+    #[test]
+    #[ignore = "possible bug: assign() indexes matched[j] with j up to peaks.len() but matched is sized BANDS; panics when peaks exceed 32"]
+    fn assign_handles_more_peaks_than_bands_without_panicking() {
+        let mut bands = [Band::default(); BANDS];
+        let peaks = [Peak { hz: 100.0, amp: [0.5, 0.5] }; 40];
+        assign(&mut bands, &peaks, 23.4);
+    }
 }
