@@ -151,12 +151,14 @@ pub struct ControlLane {
     pub enabled: bool,
     pub target: ControlTarget,
     pub source: ControlSource,
+    #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none"))]
+    pub phrase: Option<crate::phrase::Phrase>,
     #[cfg_attr(feature = "serde", serde(with = "crate::pattern_serde::controls"))]
     pub cells: [ControlCell; ROWS_PER_PATTERN],
 }
 impl Default for ControlLane {
     fn default() -> Self {
-        Self { enabled: false, target: ControlTarget::None, source: ControlSource::Rows,
+        Self { enabled: false, target: ControlTarget::None, source: ControlSource::Rows, phrase: None,
             cells: [ControlCell::default(); ROWS_PER_PATTERN] }
     }
 }
@@ -169,12 +171,13 @@ pub struct ControlProgram {
 
 impl ControlProgram {
     pub fn is_empty(&self) -> bool { self.lanes.iter().all(|lane| !lane.enabled && lane.target == ControlTarget::None
-        && lane.source == ControlSource::Rows && lane.cells.iter().all(|cell| *cell == ControlCell::default())) }
+        && lane.source == ControlSource::Rows && lane.phrase.is_none() && lane.cells.iter().all(|cell| *cell == ControlCell::default())) }
     pub fn is_valid(&self) -> bool {
         self.lanes.iter().enumerate().all(|(i, lane)| {
             lane.target.is_valid()
                 && (!lane.enabled || lane.target != ControlTarget::None)
                 && match lane.source { ControlSource::Rows => true, ControlSource::Notes(n) => usize::from(n) < NUM_LANES }
+                && lane.phrase.is_none_or(|p| p.valid() && lane.source == ControlSource::Rows && lane.target != ControlTarget::None)
                 && lane.cells.iter().all(|cell| cell.is_valid())
                 && (!lane.enabled || self.lanes[..i].iter().all(|other| !other.enabled || other.target != lane.target))
         })
@@ -311,7 +314,7 @@ impl ControlState {
         }
     }
 
-    pub fn step(&mut self, program: &ControlProgram, key: EventKey, beat: f64,
+    pub fn step(&mut self, patterns: &[crate::Pattern], program: &ControlProgram, key: EventKey, beat: f64,
         notes: [Option<usize>; NUM_LANES], pulses: [Option<(usize, u8)>; NUM_LANES]) -> ControlFrame {
         self.reconcile(program);
         for (state, lane) in self.lanes.iter_mut().zip(&program.lanes) {
@@ -327,7 +330,11 @@ impl ControlState {
             };
             let Some(row) = row.filter(|row| *row < ROWS_PER_PATTERN) else { continue; };
             let event = EventKey { row, ..key };
-            let cell = lane.cells[row];
+            // A repeated sample needs no lookup, even with two linked slices.
+            if state.last == Some(event) && pulse.is_none_or(|p| state.last_pulse == Some((event, p))) {
+                continue;
+            }
+            let cell = lane.event_at(patterns, row);
             if state.last != Some(event) {
                 state.last = Some(event);
                 state.event(cell, beat, matches!(lane.source, ControlSource::Notes(_)));
@@ -354,7 +361,7 @@ mod tests {
         p
     }
     fn step(s: &mut ControlState, p: &ControlProgram, row: usize, beat: f64) -> ControlValue {
-        s.step(p, EventKey { row, ..Default::default() }, beat, [None; NUM_LANES], [None; NUM_LANES]).values[0]
+        s.step(&[], p, EventKey { row, ..Default::default() }, beat, [None; NUM_LANES], [None; NUM_LANES]).values[0]
     }
     #[test]
     fn lfo_tracks_fractional_beats_until_replaced() {
@@ -395,7 +402,7 @@ mod tests {
         p.lanes[0].cells[1] = ControlCell { op: ControlOp::Set, value: 0.7, ..Default::default() };
         step(&mut s, &p, 1, 1.0);
         p.lanes.swap(0, 1);
-        let frame = s.step(&p, EventKey { row: 2, ..Default::default() }, 2.0, [None; NUM_LANES], [None; NUM_LANES]);
+        let frame = s.step(&[], &p, EventKey { row: 2, ..Default::default() }, 2.0, [None; NUM_LANES], [None; NUM_LANES]);
         assert_eq!(frame.values[1].apply(0.0), 0.7);
         assert_eq!(frame.values[0].target, ControlTarget::None);
     }

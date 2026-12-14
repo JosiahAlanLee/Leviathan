@@ -523,6 +523,17 @@ impl Project {
             return Err("Invalid pattern bank or selection".into());
         }
         for (id, pattern) in self.patterns.iter().enumerate() {
+            for (column, lane) in pattern.controls.lanes.iter().enumerate() {
+                if let Some(phrase) = lane.phrase {
+                    for part in [Some(phrase.first), phrase.second].into_iter().flatten() {
+                        if usize::from(part.pattern) >= self.patterns.len()
+                            || (usize::from(part.pattern), usize::from(part.lane)) == (id, column)
+                        {
+                            return Err(format!("Invalid phrase address at P{id:02X} C{}", column + 1));
+                        }
+                    }
+                }
+            }
             validate_pattern(pattern).map_err(|error| format!("Pattern {id:02X}: {error}"))?;
             if let Some(clips) = &self.instruments.clip_lanes {
                 clips.validate_pattern(pattern).map_err(|error| format!("Pattern {id:02X}: {error}"))?;

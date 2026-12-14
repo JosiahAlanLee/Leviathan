@@ -4,6 +4,10 @@ Read [AGENTS.md](AGENTS.md) before picking up a ticket for `#![no_std]`, lock-fr
 
 The [UI specification](docs/UI_SPEC.md) records the desktop workflow pass and the decisions to validate for future grid, sample, and performance controls.
 
+## Reusable automation phrases
+
+- [725feae](https://github.com/JosiahAlanLee/Leviathan/commit/725feae) links control rows across patterns with two source ranges, transforms, undo and local copies. See [Vespers](examples/automation-phrases.leviathan.json) and [controls](docs/control-lanes.md). No new shortcuts or audio commands.
+
 ## Voicing memory
 
 - [16bb5ff](https://github.com/JosiahAlanLee/Leviathan/commit/16bb5ff) adds a project bank of 16 four-string voicings, one-column Cathedral recall and [a playable example](examples/voicing-memory.leviathan.json). No new shortcuts or audio commands.

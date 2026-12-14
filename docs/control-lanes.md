@@ -15,6 +15,27 @@ The inspector shows the parameter's units and saved base. Visual bases come from
 
 Only one enabled control column may bind the same target. A duplicate binding remains disabled until the other column is disabled or rebound. This prevents two columns from silently competing for one parameter.
 
+## Reusable automation phrases
+
+Play the chain in [Vespers · linked phrases](../examples/automation-phrases.leviathan.json). P00 C1 plays four Cathedral voicings. P01 plays the events in reverse order with a seven-row rotation to keep the attacks on the beat. P02 starts eight rows later in the source. P03 doubles the spacing. Change the first Set in P00 C1 and play the chain again.
+
+### Link and edit
+
+1. Write events in an **Independent rows** column. Its pattern and column are its address, such as P02 C3. You can leave the source pattern outside the song chain or disable its column to keep the phrase silent there.
+2. Select another tracker control column and choose **Link phrase**. An unbound column adopts the source target. A bound column offers sources for the same exact parameter on the same destination. Duplicate target rules still apply. The source shows how many columns refer to it.
+3. **From** is a hexadecimal row and **Rows** is a decimal count. The initial range is the source pattern's current length. Later length changes leave that range fixed, including any stored rows beyond the playhead. **Chain B** joins another range to the end of A. Sources must be ordinary row columns. No nested links or note locks.
+4. The grid displays the transformed events. Edit the source for a shared change. **Make local** replaces the destination's active rows with those events and detaches. **Unlink** restores its underlying rows instead. Both support pattern undo. The floating controls window identifies links and directs editing to the tracker.
+
+### Timing and values
+
+- The destination starts at row zero and follows its own pattern rate and swing. Repeat cycles A then B to fill the pattern. Without Repeat, rows after the phrase are empty and normal hold rules apply. Pattern boundaries restart the row mapping.
+- Reverse reads the combined row sequence backwards, including rests. Rotate advances the start in that order. These operations move events, including Ramp destinations, without reversing the shape of a rendered curve.
+- Stretch spaces events by 1–8 rows and multiplies Ramp durations and LFO periods by the same factor, up to 256 beats. The intervening rows hold. A Trigger fires just once per mapped event.
+- Scale multiplies Set and Ramp values and LFO centre and depth. Offset then shifts values and centre in target units. The target still applies its limits. Reduce the transformation if the inspector warns that the result cannot be stored as local cells.
+- Changes reach consumers at the next mapped event, including during live playback. Changing a source binding to an incompatible target or mode suspends the link and restores the base. Restore the source or use **Replace A** or **Chain B** to repair it.
+
+Links are optional in the project format. Existing local rows need no migration. Use a build with phrase support for linked projects. The song player reads the current pattern bank directly on events. There is no expanded playback cache or independent phrase clock.
+
 ## Enter events
 
 Double-click an empty bound cell to enter a Set event at its base value. For an action-only target, double-click enters Trigger, or Reset when Trigger is unavailable. The inspector offers these operations:

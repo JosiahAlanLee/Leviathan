@@ -33,6 +33,7 @@ struct ControlClipboardDocument {
 impl ControlClipboard {
     pub fn capture(pattern: &Pattern, lane: usize, first: usize, last: usize) -> Option<Self> {
         let control = pattern.controls.lanes.get(lane)?;
+        if control.phrase.is_some() { return None; }
         let end = last.min(pattern.length.saturating_sub(1)).min(ROWS_PER_PATTERN - 1);
         if first > end || first >= pattern.length { return None; }
         Some(Self { target: control.target, source: control.source,
@@ -74,6 +75,7 @@ impl ControlClipboard {
         if lane >= pattern.controls.lanes.len() || row >= pattern.length || self.cells.is_empty()
             || self.cells.iter().any(|cell| !cell.is_valid()) { return false; }
         let old = pattern.controls.lanes[lane];
+        if old.phrase.is_some() { return false; }
         if old.target != ControlTarget::None && old.target != self.target { return false; }
         let occupied = pattern.controls.lanes.iter().enumerate()
             .any(|(index, other)| index != lane && other.enabled && other.target == self.target);
@@ -92,7 +94,7 @@ impl ControlClipboard {
 pub fn clear_control_rows(pattern: &mut Pattern, lane: usize, first: usize, last: usize) -> bool {
     let length = pattern.length.min(ROWS_PER_PATTERN);
     let Some(control) = pattern.controls.lanes.get_mut(lane) else { return false; };
-    if first >= length || first > last { return false; }
+    if control.phrase.is_some() || first >= length || first > last { return false; }
     let mut changed = false;
     for cell in &mut control.cells[first..=last.min(length - 1)] {
         changed |= *cell != leviathan_core::control::ControlCell::default();

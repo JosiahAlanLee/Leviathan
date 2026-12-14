@@ -10,6 +10,7 @@ mod capture;
 mod capture_review;
 mod clip_lanes;
 mod control_ui;
+mod phrase_ui;
 mod chain_edit;
 mod cz_ui;
 mod opm_ui;

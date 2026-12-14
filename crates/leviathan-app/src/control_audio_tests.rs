@@ -442,3 +442,39 @@ fn return_centre_follows_the_patch_base_when_no_lane() {
 
     assert_eq!(request.centre, [16384, 49152], "centre should match the project's shader_bus.centre [16384, 49152]");
 }
+
+#[test]
+fn linked_pattern_reads_bulk_edits_and_matches_float_export() {
+    use leviathan_core::phrase::{Phrase, Slice};
+    let mut project = fixture();
+    let original = render(&project, 127, false, false).0;
+    project.patterns.push(project.patterns[0].clone());
+    for (i, lane) in project.patterns[0].controls.lanes.iter_mut().take(4).enumerate() {
+        lane.cells.fill(ControlCell::default());
+        lane.phrase = Some(Phrase::new(Slice { pattern: 1, lane: i as u8, start: 0, length: 8 }));
+    }
+    let bytes = crate::project::encode(project).unwrap();
+    let mut project = crate::project::decode(&bytes).unwrap();
+    assert_eq!(render(&project, 251, false, false).0, original);
+
+    // A single command for the unplayed source must update the consumer.
+    let (mut audio, mut worker) = worker_for(&project, false);
+    project.patterns[1].controls.lanes[0].cells[0].value = 440.;
+    audio.send(AudioCommand::SetPattern { index: 1, pattern: Arc::new(project.patterns[1].clone()) });
+    let mut live = vec![[0.0_f32; 2]; FRAMES];
+    for block in live.chunks_mut(97) {
+        worker.render_output(block.as_flattened_mut(), 2, false, |sample| sample, 0.0);
+    }
+    assert!(live != original);
+    assert!(live == render(&project, 128, false, false).0);
+    let path = std::env::temp_dir().join(format!("leviathan-phrases-{}.wav", std::process::id()));
+    ExportJob::start(project, false, ExportRequest {
+        destination: path.clone(),
+        settings: ExportSettings { encoding: WavEncoding::Float32, tail_seconds: 0., ..Default::default() },
+    }).unwrap().finish().unwrap();
+    let bytes = std::fs::read(&path).unwrap();
+    std::fs::remove_file(path).unwrap();
+    for (sample, encoded) in live.as_flattened().iter().zip(bytes[bytes.len()-FRAMES*8..].chunks_exact(4)) {
+        assert_eq!(sample.to_le_bytes().as_slice(), encoded);
+    }
+}
