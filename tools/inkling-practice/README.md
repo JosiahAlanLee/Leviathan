@@ -15,7 +15,7 @@ to Leviathan were removed from the queue. One switch was added for this publicat
 | Path | What it is |
 |---|---|
 | `room/practice.py` | The driver. It runs the conversation through Zap, gives the model its tools (`play`, `manual`, `learn`, `recall`, `note`), runs studies, keeps the log, and shows the takes list at the end of each study. |
-| `room/etude.py` | The etude format and its validator, the player's manual, and the build from an etude to a full project to a WAV. |
+| `room/etude.py` | The etude format and its validator, the player's manual, and the build from an etude to a full project to a WAV. It also builds the Patch Studio graph that plays Coda Vowel from a lane (see [Coda Vowel](#coda-vowel)). |
 | `room/hear.py` | The measurements of each take (levels, five energy bands, centroid, onsets, stereo width), and the ears: MERT features and the adapter's 32 audio tokens. |
 | `room/zap_ears.py` | A Zap worker that writes a take's audio tokens into the model's input in place of 32 placeholder words. |
 | `room/atlas.py` | The knob atlas: sweeps every parameter of every machine and measures what changes. |
@@ -63,7 +63,11 @@ cd tools/inkling-practice/room
 ```
 
 - `--fresh` starts a new conversation from the lessons page.
-- `--studies` sets the first studies, in order.
+- `--studies` sets the first studies, in order. A machine followed by `:play` (for example `coda:play`) makes it a
+  playing study: the model plays the machine as a voice instead of sweeping its knobs, and writes what it found under
+  the lesson topic "<machine> exchanges". Its knob lesson is left as it is.
+- A lesson is capped at 800 characters. A longer one is cut at the last whole sentence (not at "e.g." or "i.e."), and
+  the model is told where its lesson now ends.
 - `touch room/STOP` closes a session at the next turn.
 - The room keeps its state in `room/room/`: `log.jsonl`, `LESSONS.md`, `lessons-history.jsonl`, `session.json`, the
   spool and the takes.
@@ -84,13 +88,22 @@ python3 tools/inkling-practice/queue/inkling_queue.py
 - A brief is Markdown with a small header (`slug`, `title`, `scope: tests | code`, `base`). The format is in
   `inkling_queue.py`'s docstring.
 
+### Coda Vowel
+
+Coda Vowel is a Patch Studio module, not a lane machine. The room offers it as the machine `coda`: the lane's notes
+drive the module (pitch, strike, velocity) through a Patch Studio graph, and the module's sound, raised 15 dB by a VCA,
+replaces the lane's own voice. All 17 of the module's settings are knobs (0-16), and Profile and Rhythm pick from
+lists. A coda lane can also name another, non-coda lane in `"excite"`: that lane's audio goes into the module's
+Excite input. A take holds at most two coda lanes, and per-note locks do not reach them. `manual("coda")` has the
+details.
+
 ## Data
 
 | File | What it holds |
 |---|---|
-| `data/practice-log.jsonl.gz` | Every event of sessions 1 to 28 (12–13 December 2026), one JSON object per line: 5,836 rows. |
-| `data/lessons-history.jsonl.gz` | Every lesson the model wrote, in order (115). |
-| `data/LESSONS.md` | The lessons page as it stood after session 28. |
+| `data/practice-log.jsonl.gz` | Every event of sessions 1 to 31 (12–13 December 2026), one JSON object per line: 6,498 rows. |
+| `data/lessons-history.jsonl.gz` | Every lesson the model wrote, in order (185), and 2 rows marked `restored`: after session 31 the "coda" lesson was restored to a version that keeps to the knobs, and a version of its exchange findings became "coda exchanges". |
+| `data/LESSONS.md` | The lessons page as it stood after session 31 and those two restorations. |
 | `data/atlas.json.gz`, `data/ATLAS.md` | The knob atlas: 32 machines, 256 parameters, 6 contexts each. |
 | `data/queue-runs.jsonl` | The queue's record since 24 November 2026: generated briefs, job runs, published pull requests, and failures with their reasons. |
 
@@ -98,15 +111,17 @@ Each row of the practice log has a `kind`, a `session` and a time `t` (Unix seco
 
 | `kind` | Rows | Fields |
 |---|---|---|
-| `play` | 2,102 | `take`, `etude` (the model's request), `ok`, `error`, `profile` (the measurements), `lanes`, `ears_mid` (the ears' sentence), `flags`, `study`, `on_study` |
-| `say` | 2,748 | `text` and `reasoning`: the model's own words each turn |
-| `learn` | 115 | `topic`, `text`: a lesson as written |
-| `study`, `study_done` | 30, 5 | The study's `machine`, its number `n` and `technique`; `minutes_left` when the model ended it early |
-| `memory`, `end` | 364, 19 | Active tokens and `zap` count; the session's totals |
-| `note`, `manual`, `recall`, `repeat`, `roll` | 232, 144, 5, 66, 6 | Notebook entries, manual and lesson lookups, refused repeats, and conversations closed on purpose |
+| `play` | 2,311 | `take`, `etude` (the model's request), `ok`, `error`, `profile` (the measurements), `lanes`, `ears_mid` (the ears' sentence), `flags`, `study`, `on_study` |
+| `say` | 3,038 | `text` and `reasoning`: the model's own words each turn |
+| `learn` | 185 | `topic`, `text`: a lesson as written |
+| `study`, `study_done` | 39, 10 | The study's `machine`, its number `n` and `technique`, and `play` for a playing study; `minutes_left` when the model ended it early |
+| `memory`, `end` | 406, 21 | Active tokens and `zap` count; the session's totals |
+| `note`, `manual`, `recall`, `repeat`, `roll` | 236, 161, 18, 67, 6 | Notebook entries, manual and lesson lookups, refused repeats, and conversations closed on purpose |
 
-**Re-rendering a take.** Leviathan renders the same etude to the same audio. Sessions 1 to 24 used commit `f92c352`
-and sessions 25 to 28 used `2008b3a`. With a clone at the right commit:
+**Re-rendering a take.** Leviathan renders the same etude to the same audio. Sessions 1 to 24 used commit `f92c352`,
+sessions 25 to 28 used `2008b3a`, and sessions 29 to 31 used `9ad1aa3`. Those three sessions played Coda Vowel's first
+version, with the room's coda knobs 0-7 only. Coda Vowel 2 came later and sounds different, so their 123 coda takes
+need `9ad1aa3` and the room as it stood then. With a clone at the right commit:
 
 ```python
 import gzip, json, sys
