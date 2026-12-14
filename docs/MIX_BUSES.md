@@ -25,16 +25,35 @@ The CLI catalog lists these under `mix_buses`. They use the existing Master targ
 
 With Coda on C and percussion on D, try a two-bar pickup at normal speed. Set C1 to Group C level and C2 to Group D level. On row 00 set them to 0.38 and 1.0. On row 10 (hex) ramp them to 0.95 and 1.56 over four beats. This compresses the breakdown and re-entry into eight beats. For a delay throw, use C3 to raise Group C delay send on the last call and ramp it back to zero. Leave the delay return up so the tail rings out. The global delay send still sets the floor. Use a short Ramp for smooth send changes.
 
+## Convolution return
+
+1. Enable the bus mixer and route the desired lanes to A–D. For a Sounding Line starting point, put the clicks on C and percussion on D.
+2. Under **Convolution return** select **Tube**. Raise C's **IR** send from zero to about 0.10. Try 0.04 on D. Solo Convolution to hear the reflections, then clear solo to judge the dry/wet balance.
+3. Use a short ramp on C's convolution send at the end of a call. Turn the send down to let the response decay. Lowering the return instead also turns down the tail.
+4. For your own response, paste a local mono or stereo WAV path and choose **Load IR**. Save the project to embed the response. **Clear IR** stops the tail and removes the response. Changing responses resets the convolution history and return inserts, so switch during silence. Failed imports keep the current response.
+
+A single stereo response is shared by all four post-fader sends. Left feeds left and right feeds right. Mono responses use the same filter on both channels. There is no crossfeed or dry compensation. The wet strip includes high-pass, compression, Drive, width, level, balance, mute, solo and meters. Neither the master delay floor nor Echo/BEND feeds this return.
+
+The generated Small (540 ms), Cavern (950 ms), Tube (1.4 s) and Void (2.95 s) responses use independent stereo noise, exponential decay and 9, 22, 28 and 54 ms of leading silence respectively. These are new deterministic variations on the Exchange Mix spaces. The partitioned FIR adds **512 frames** to the wet path, about 10.7 ms at 48 kHz. The dry path keeps its timing.
+
+**Import and recall.** Use a non-silent mono or stereo PCM or float WAV at 8–192 kHz, no longer than 3 seconds or 192,000 source frames, whichever comes first. Longer files are rejected. Import scales both channels together to fit signed PCM16. The project stores the result under `instruments.impulse` using the compact capture format. At playback or export rate the host resamples with a windowed sinc and applies a common energy normalization based on the stronger channel. This preserves relative stereo gain. Absolute IR gain is set by the sends and return. Use a build with convolution support to reopen these projects.
+
+**Automation.** The Buses / returns picker uses Master IDs 0x8B4 for level, 0x8B5 for balance and 0x8B6 through 0x8B9 for A–D convolution sends. The ranges match the other returns and group sends. The saved mixer fields are `ir_sends` and `ir_return`. Defaults keep the original six-strip array intact and all IR sends at zero.
+
+**Export.** With the bus mixer enabled and an impulse loaded, stem bundles include `convolution_return.wav` and a version 3 manifest. Add that stem once to the version 2 sum. The final master EQ, Drive, DC removal and limiter follow the wet/dry sum. Set the export tail to at least the response duration plus 512 frames after the last source sound. Three and a half seconds covers the longest response after the last excitation.
+
+**Performance.** The editor prepares the kernel outside the callback. The worker reserves three seconds of frequency history at startup (about 2.2 MiB at 48 kHz) and the longest prepared kernel uses about the same again. FFT work stops after the tail drains. Higher rates raise both the partition count and the number of blocks per second. Start with 48 kHz for live use, test with the full arrangement and raise the audio buffer or shorten the response if needed. Very high rates with long IRs are best rendered offline.
+
 ## Signal path
 
 - Each lane feeds one destination after its inserts, dynamics, fader, audible mask and pan. Direct keeps the existing lane sends. A grouped lane retains its lane send settings for later but uses only the group sends. This includes send automation and locks.
 - Group inserts run high-pass, compressor, Drive and stereo width in that order. The compressor can listen to itself or a lane after its EQ, including a muted lane. Balance attenuates the opposite channel. Centre preserves stereo gain.
-- Delay and FX sends follow the group fader. The global delay send sets the minimum just as it does on direct lanes. FX feeds the existing Echo / BEND path. Both shared returns have their own inserts, balance, levels and meters. Neither return can feed itself.
+- Delay and FX sends follow the group fader. The global delay send sets the minimum just as it does on direct lanes. FX feeds the existing Echo / BEND path. All shared returns have their own inserts, balance, levels and meters. No return can feed itself.
 - Mute wins over solo. Group solo isolates the selected groups and excludes Direct and Patch AUX. Return solo keeps the effects fed and removes dry audio and AUX. Solo both a group and a return to isolate that group's send. Tails already in shared effects continue after source mute. Return mute silences the tail without clearing it.
 - Routing and solo selection are live switches. Set routes before playback for clean transitions. Fader gain ramps at one unit per 5 ms. Meters show stereo sample peaks after the strip.
 
 ## Export
 
-Choose **Include stems** and select **Stem** on each group to print. The CLI uses the same saved choices with `--stems`. All stems follow the export fade. In bus mode the version 2 manifest identifies Direct, the selected post-insert groups, the actual shared delay, FX and Patch AUX. Sum those once. Leave out the individual lane files, which are alternate dry sources before group processing. Missing groups are recorded as null. The master also applies its own EQ, Drive, DC filter and limiter. Offline project mastering still applies only to ordinary stereo exports.
+Choose **Include stems** and select **Stem** on each group to print. The CLI uses the same saved choices with `--stems`. All stems follow the export fade. In bus mode without an impulse the version 2 manifest identifies Direct, the selected post-insert groups, the actual shared delay, FX and Patch AUX. Sum those once. Leave out the individual lane files, which are alternate dry sources before group processing. Missing groups are recorded as null. The master also applies its own EQ, Drive, DC filter and limiter. Offline project mastering still applies only to ordinary stereo exports.
 
 Heavy score export does not support enabled mix buses. Use native playback or WAV export.

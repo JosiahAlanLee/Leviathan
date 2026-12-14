@@ -68,6 +68,7 @@ pub enum AudioCommand {
     },
     SetLaneAudibleMask(u8),
     SetLaneChannels([LaneChannel; NUM_LANES]),
+    SetConvolution(Option<Arc<crate::convolution::Kernel>>),
     SetMixBuses(leviathan_dsp::buses::Settings),
     SetLaneDynamics { lane: usize, settings: LaneDynamics },
     SetLaneInsert { lane: usize, insert: LaneInsert },
@@ -183,6 +184,7 @@ pub struct AudioProject {
     bender_params: BenderParams,
     audible_mask: u8,
     lane_channels: [LaneChannel; NUM_LANES],
+    impulse: Option<Arc<crate::convolution::Kernel>>,
     mix_buses: leviathan_dsp::buses::Settings,
     lane_dynamics: [LaneDynamics; NUM_LANES],
     lane_patches: [LanePatch; NUM_LANES],
@@ -243,6 +245,7 @@ impl AudioProject {
             bender_params: project.bender_params,
             audible_mask: project.lane_mix.audible_mask(),
             lane_channels: project.lane_mix.dsp_channels(),
+            impulse: crate::convolution::prepare(project.instruments.impulse.as_deref(), rate),
             mix_buses: project.lane_mix.mix_buses.settings(),
             lane_dynamics: project.lane_mix.lane_dynamics.map(|settings| settings.0),
             lane_patches: project.lane_patches,
@@ -310,6 +313,7 @@ impl AudioProject {
 }
 
 enum RetainedSnapshot {
+    Impulse(Arc<crate::convolution::Kernel>),
     Pattern(Arc<Pattern>),
     Project(Arc<AudioProject>),
     PatchGraph(Arc<PatchGraph>),
@@ -327,6 +331,7 @@ enum RetainedSnapshot {
 impl RetainedSnapshot {
     fn in_use(&self) -> bool {
         match self {
+            Self::Impulse(kernel) => Arc::strong_count(kernel) > 1,
             Self::Pattern(pattern) => Arc::strong_count(pattern) > 1,
             Self::Project(project) => Arc::strong_count(project) > 1,
             Self::PatchGraph(graph) => Arc::strong_count(graph) > 1,
@@ -406,6 +411,18 @@ impl AudioControl {
                 }) {
                     self.retained.push(RetainedSnapshot::Clips(Arc::clone(clips)));
                 }
+            }
+        }
+        let impulse = match &command {
+            AudioCommand::SetConvolution(kernel) => kernel.as_ref(),
+            AudioCommand::ReplaceProject(project) => project.impulse.as_ref(),
+            _ => None,
+        };
+        if let Some(kernel) = impulse {
+            if !self.retained.iter().any(|item| {
+                matches!(item, RetainedSnapshot::Impulse(held) if Arc::ptr_eq(held, kernel))
+            }) {
+                self.retained.push(RetainedSnapshot::Impulse(Arc::clone(kernel)));
             }
         }
         let take = match &command {
@@ -582,6 +599,7 @@ struct RtAudioWorker {
     clips: Option<Arc<crate::clip_lanes::Prepared>>,
     clip_player: crate::clip_lanes::Player,
     sampler_window: SamplerWindow,
+    convolution: crate::convolution::Return,
     echo_storage: Box<[[f32; 2]]>,
     release_tails: Box<RefCell<leviathan_dsp::ReleaseTails>>,
     splice_host: crate::splice_ui::SpliceHost,
@@ -708,6 +726,7 @@ impl RtAudioWorker {
             clips: None,
             clip_player: Default::default(),
             sampler_window: SamplerWindow::Off,
+            convolution: crate::convolution::Return::new(sample_rate as u32),
             echo_storage: vec![[0.0; 2]; echo::capacity(sample_rate as f32)].into_boxed_slice(),
             release_tails: Box::default(),
             splice_host: crate::splice_ui::SpliceHost::new(sample_rate as f32),
@@ -818,6 +837,10 @@ impl RtAudioWorker {
                     self.synth.set_lane_audible_mask(mask);
                 }
                 AudioCommand::SetLaneChannels(channels) => self.synth.set_lane_channels(channels),
+                AudioCommand::SetConvolution(kernel) => {
+                    self.convolution.install(kernel);
+                    self.synth.clear_convolution_return();
+                }
                 AudioCommand::SetMixBuses(settings) => self.synth.set_mix_buses(settings),
                 AudioCommand::SetLaneDynamics { lane, settings } => self.synth.set_lane_dynamics(lane, settings),
                 AudioCommand::SetMixerEq(eq) => self.synth.set_mixer_eq(eq),
@@ -997,6 +1020,7 @@ impl RtAudioWorker {
                     self.synth.set_lane_audible_mask(project.audible_mask);
                     self.midi_output_audible_mask = project.audible_mask;
                     self.synth.set_lane_channels(project.lane_channels);
+                    self.convolution.install(project.impulse.clone());
                     self.synth.set_mix_buses(project.mix_buses);
                     self.synth.set_all_lane_dynamics(project.lane_dynamics);
                     self.synth.set_lane_patches(project.lane_patches);
@@ -1481,6 +1505,7 @@ impl RtAudioWorker {
         samples.kit = Some(&self.kit);
         samples.extended_sampler = self.extended_sampler.as_deref().filter(|sampler| sampler.enabled).map(|sampler| sampler as _);
         samples.sampler_window = self.sampler_window;
+        samples.convolution = self.convolution.host();
         samples.release_tails = Some(&self.release_tails);
         samples.splice_storage = Some(&self.splice_host);
         samples.droid_memory = Some(&self.droid_memory);

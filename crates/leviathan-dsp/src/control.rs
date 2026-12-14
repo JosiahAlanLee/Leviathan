@@ -51,7 +51,7 @@ const fn bus_parameter(id: u16, key: &'static str, name: &'static str, unit: &'s
 }
 
 /// Stable Master-domain IDs. Four controls per group followed by two per return.
-pub const BUS_PARAMETERS: [ParameterDescriptor; 20] = [
+pub const BUS_PARAMETERS: [ParameterDescriptor; 26] = [
     bus_parameter(0x8A0, "bus.a.level", "Group A level", "x", 0., 2., 1.),
     bus_parameter(0x8A1, "bus.a.balance", "Group A balance", "", -1., 1., 0.),
     bus_parameter(0x8A2, "bus.a.delay_send", "Group A delay send", "", 0., 1., 0.),
@@ -72,6 +72,12 @@ pub const BUS_PARAMETERS: [ParameterDescriptor; 20] = [
     bus_parameter(0x8B1, "bus.delay.balance", "Delay return balance", "", -1., 1., 0.),
     bus_parameter(0x8B2, "bus.echo.level", "Echo / BEND return level", "x", 0., 2., 1.),
     bus_parameter(0x8B3, "bus.echo.balance", "Echo / BEND return balance", "", -1., 1., 0.),
+    bus_parameter(0x8B4, "bus.ir.level", "Convolution return level", "x", 0., 2., 1.),
+    bus_parameter(0x8B5, "bus.ir.balance", "Convolution return balance", "", -1., 1., 0.),
+    bus_parameter(0x8B6, "bus.a.ir_send", "Group A convolution send", "", 0., 1., 0.),
+    bus_parameter(0x8B7, "bus.b.ir_send", "Group B convolution send", "", 0., 1., 0.),
+    bus_parameter(0x8B8, "bus.c.ir_send", "Group C convolution send", "", 0., 1., 0.),
+    bus_parameter(0x8B9, "bus.d.ir_send", "Group D convolution send", "", 0., 1., 0.),
 ];
 
 pub const PARAMETERS: &[ParameterDescriptor] = &[
@@ -250,6 +256,12 @@ pub const PARAMETERS: &[ParameterDescriptor] = &[
     BUS_PARAMETERS[17],
     BUS_PARAMETERS[18],
     BUS_PARAMETERS[19],
+    BUS_PARAMETERS[20],
+    BUS_PARAMETERS[21],
+    BUS_PARAMETERS[22],
+    BUS_PARAMETERS[23],
+    BUS_PARAMETERS[24],
+    BUS_PARAMETERS[25],
     ParameterDescriptor { id: 0x900, key: "pickup_looper.feedback", name: "Overdub feedback", unit: "", min: 0.0, max: 1.0, default: 0.5, update: ParameterUpdate::Continuous },
     ParameterDescriptor { id: 0x901, key: "pickup_looper.beats", name: "Loop length", unit: "beats", min: 1.0, max: 16.0, default: 4.0, update: ParameterUpdate::Continuous },
     ParameterDescriptor { id: 0x902, key: "pickup_looper.gain", name: "Loop gain", unit: "x", min: 0.0, max: 2.0, default: 1.0, update: ParameterUpdate::Continuous },

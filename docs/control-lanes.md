@@ -9,7 +9,7 @@ Scroll horizontally to the control columns and click a header or cell. The contr
 - **Visual:** zoom, roll, feedback, scene accents, field parameters or the byte pattern. A separate feedback-reset target accepts Reset events.
 - **Patch module:** the module's name and persistent number followed by a parameter, or its Trigger / reset action target.
 - **Audio lane:** a configured native synth or sampler parameter, or a Trigger / reset action target. The catalog reflects the current instrument and configuration. For example, the S950 clock appears when that converter is configured.
-- **[Buses / returns](MIX_BUSES.md#automation):** level and balance on all six strips, plus delay and FX sends on A–D. Enable the bus mixer to hear the changes.
+- **[Buses / returns](MIX_BUSES.md#automation):** level and balance on groups A–D and all three returns, plus delay, FX and [convolution](MIX_BUSES.md#convolution-return) sends on A–D. Enable the bus mixer to hear the changes.
 - **Performance, mixer, lane FX, master and optical:** the morph fader, eight voice macros per lane, mixer levels/pans/sends, lane insert parameters, master delay/BEND and the six optical reader parameters.
 
 The inspector shows the parameter's units and saved base. Visual bases come from the selected legacy automation row and current CV rather than a separate set of knobs. Parameters latched by a physical model at an attack are marked **Value takes effect at the next trigger**.
