@@ -14,7 +14,7 @@ pub mod morph_compiled;
 mod song;
 mod sound_link;
 
-pub use song::{ChainOverrides, LaunchTarget, PatternChain, SongPlayer, SongStatus, MAX_CHAIN_ENTRIES};
+pub use song::{ChainOverrides, LaunchTarget, PatternChain, SongPlayer, SongStatus, MAX_CHAIN_ENTRIES, MAX_PASSES};
 pub use sound_link::LEGACY_SOUND_LINK_BYTES;
 
 pub const MAX_PATTERNS: usize = 128;
@@ -152,6 +152,16 @@ pub enum FillCondition {
     Always,
     WhenFill,
     WhenNoFill,
+}
+
+impl FillCondition {
+    pub fn allows(self, fill: bool) -> bool {
+        match self {
+            Self::Always => true,
+            Self::WhenFill => fill,
+            Self::WhenNoFill => !fill,
+        }
+    }
 }
 
 pub const MAX_NUDGE: i8 = 24;
@@ -572,7 +582,7 @@ impl TrackerEvaluator {
 
     pub fn step_sample(&mut self, pattern: &Pattern) -> CvFrame {
         let beat = self.take_sample();
-        self.evaluate_sample(core::slice::from_ref(pattern), pattern, pattern.timing(), beat, 0.0, 0, ChainOverrides::default())
+        self.evaluate_sample(core::slice::from_ref(pattern), pattern, pattern.timing(), beat, 0.0, 0, ChainOverrides::default(), 0)
     }
 
     fn take_sample(&mut self) -> f64 {
@@ -592,7 +602,9 @@ impl TrackerEvaluator {
         pattern_start_beat: f64,
         previous_plays: u32,
         overrides: ChainOverrides,
+        chain_pass: u8,
     ) -> CvFrame {
+        let fill = self.fill_active || overrides.fills(chain_pass);
         let v_high = self.config.v_high;
         if !self.playing {
             self.last_pulse = [None; NUM_LANES];
@@ -665,11 +677,7 @@ impl TrackerEvaluator {
                 let minimum_span =
                     (edge_width * 2.0 * f64::from(cell.retrig.clamp(1, MAX_RETRIG))).min(span);
                 let start = (nominal + nudge).clamp(0.0, timing.rows as f64 - minimum_span);
-                let fill_ok = match cell.fill {
-                    FillCondition::Always => true,
-                    FillCondition::WhenFill => self.fill_active,
-                    FillCondition::WhenNoFill => !self.fill_active,
-                };
+                let fill_ok = cell.fill.allows(fill);
                 if start <= position
                     && latest.is_none_or(|(_, previous, _)| start >= previous)
                     && fill_ok

@@ -61,7 +61,7 @@ Ctrl/Cmd+C and Ctrl/Cmd+X publish a versioned Leviathan tracker block to the sys
 clipboard. Ctrl/Cmd+V imports a valid block and ignores unrelated text. The toolbar
 Paste button retains the app's internal block clipboard.
 
-The app uses eight lanes, up to 64 rows per pattern, a 64-pattern bank, and a 64-entry chain. Each entry references a pattern. A chain entry's duration is its active rows divided by its rate in rows per beat, including with swing. Feedback submits at most one pass per 60 Hz slot and skips missed slots. This caps feedback updates independently of redraw frequency. Display presentation still depends on the window backend.
+The app uses eight lanes, up to 64 rows per pattern, a 64-pattern bank, and a 64-entry chain. Each entry references a pattern. A chain entry's duration is its active rows divided by its rate in rows per beat, multiplied by its [pass count](FLOW_EDITING_HISTORY.md#repeat-counts-and-conditional-fills). Swing preserves that duration. Feedback submits at most one pass per 60 Hz slot and skips missed slots. This caps feedback updates independently of redraw frequency. Display presentation still depends on the window backend.
 
 The default desktop grid fits all eight note columns. The grid and its headers
 scroll horizontally together when the window is narrower or when editing control
