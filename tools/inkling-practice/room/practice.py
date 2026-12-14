@@ -102,8 +102,22 @@ TOOLS = [
 ]
 
 
+ABBREV = re.compile(r"(?:^|[\s(\[])(?:e\.g|i\.e|etc|vs|cf|approx|incl|esp|resp)$", re.I)
+
+
+def sentence_cut(text, limit):
+    """The longest run of whole sentences (or ;-clauses) within the limit. A full stop after an
+    abbreviation such as e.g. is not a sentence end."""
+    ends = [m.end() for m in re.finditer(r"[.;!?](?=\s|$)", text[:limit + 1])
+            if m.end() <= limit and not (m.group() == "." and ABBREV.search(text[:m.start()]))]
+    if not ends:
+        return text[:limit]
+    keep = text[:ends[-1]].rstrip()
+    return keep[:-1] + "." if keep.endswith(";") else keep
+
+
 class Room:
-    sides = False                                                # also report a listen to the sides alone
+    sides = False                                               # also report a listen to the sides alone
     counts = None
 
     def __init__(self, path):
@@ -164,9 +178,9 @@ class Room:
             return "That is too short to be a lesson. Say what it is for, what it sounds like and what its parameters do."
         cut = ""
         if len(text) > LESSON_MAX:                               # keep whole sentences inside the limit
-            keep = text[:LESSON_MAX]
-            keep = keep[:max(keep.rfind(". "), keep.rfind(".\n"), keep.rfind("; ")) + 1] or keep
-            cut = f" It was {len(text)} characters; the first {len(keep)} were kept (the limit is {LESSON_MAX})."
+            keep = sentence_cut(text, LESSON_MAX)
+            cut = (f" It was {len(text)} characters; the first {len(keep)} were kept (the limit is {LESSON_MAX}), "
+                   f'so it now ends: "...{keep[-90:]}" Everything after that was lost.')
             text = keep
         all_ = self.lessons()
         old = all_.get(topic)
@@ -440,11 +454,14 @@ def new_study(room):
     cands = [m for m in ms if m not in SILENT]
     if all(m in studied for m in cands):
         studied = []                                             # every machine has had a study: go round again
-    while FORCED and FORCED[0] not in ms:
+    while FORCED and FORCED[0].split(":")[0] not in ms:
         FORCED.pop(0)
-    slug = FORCED.pop(0) if FORCED else min(cands, key=lambda m: (m in studied, m in have, plays.get(m, 0)))
+    pick = FORCED.pop(0) if FORCED else None                     # "coda:play": a playing study, not a knob sweep
+    slug = pick.split(":")[0] if pick else min(cands, key=lambda m: (m in studied, m in have, plays.get(m, 0)))
     last = s.get("study") or {}
     st = {"n": last.get("n", 0) + 1, "machine": slug, "technique": (last.get("technique", -1) + 1) % len(TECHNIQUES)}
+    if pick and pick.endswith(":play"):
+        st["play"] = True
     s.update(study=st, studied=studied + [slug])
     room.save()
     room.log("study", **st, plays_before=plays.get(slug, 0))
@@ -452,7 +469,44 @@ def new_study(room):
     return study_text(room, st)
 
 
+CODA_V2_NOTE = ("\nCoda Vowel was updated on 14 December. Vowel now also opens an air-sac valve: 0 (a) keeps the "
+                "full bright click, 1 (i) muffles the top end, so a and i are much further apart than before. Your "
+                "lesson was written on the old version: check what it says about tone again. It now also has nine more knobs "
+                "(8-16: OffAxis, Shunt, Profile, Coartic, PulseGate, FormantQ, InGain, Spread, Strike) and an excite "
+                "input that plays another lane through the whale's head: see manual(\"coda\").")
+
+
+def play_topic(st):
+    """A playing study's findings get their own lesson, so they don't crowd out the knob lesson."""
+    return f'{st["machine"]} exchanges'
+
+
+def play_text(room, st):
+    slug, have = st["machine"], room.page(only=st["machine"])
+    topic = play_topic(st)
+    had = room.page(only=topic)
+    return (f'Study {st["n"]}: playing "{slug}". You have about {STUDY_MIN:.0f} minutes.\n'
+            "You already know its knobs: your lesson is below. Do not sweep knobs in this study, and do not play it "
+            "alone with one note. Play it as a voice, the way whales use it: in exchanges.\n"
+            "1. Two coda lanes answering each other. Give them different settings so they are two different speakers "
+            "(for example one at Vowel 0 and one at Vowel 1, or different SacLen and Rhythm), and pan them a little "
+            "apart, within -0.4 to +0.4. One speaks; the other answers in the gap after the first coda has finished.\n"
+            "2. Every strike on a lane uses that lane's knobs; what changes from strike to strike on one lane is the "
+            "note's pitch, velocity and timing. So make phrases: let the pitch rise or fall across a lane's strikes, "
+            "like intonation in a sentence, and vary how hard each strike is.\n"
+            "3. Give the exchange room: 32 to 64 rows, a slower tempo, and codas that do not overlap.\n"
+            "4. Try a few kinds of exchange: an echo (the answer copies the call), a contrast (the answer changes "
+            "vowel or rhythm), an interruption, a long silence before the answer.\n"
+            f'5. Listen for which exchanges sound like a conversation and which sound like a pattern. Write what you '
+            f'find as its own lesson with learn("{topic}", ...). Leave your lesson on "{slug}" (the knobs) as it is.'
+            + (f"\nYour lesson on its knobs: {have}" if have else "")
+            + (CODA_V2_NOTE if slug == "coda" and have else "")
+            + (f'\nYour lesson on "{topic}" so far: {had}' if had else ""))
+
+
 def study_text(room, st):
+    if st.get("play"):
+        return play_text(room, st)
     slug = st["machine"]
     m = etude.machines()[slug]
     tech = TECHNIQUES[st["technique"]]
@@ -474,6 +528,14 @@ def study_text(room, st):
                "modes only show when the window is shorter than the note: try LpWindow near 0.02 with gate 1.0 at a "
                "slow tempo."
                if slug == "smpl" else "")
+            + (('\nThis is a new module, added on 13 December, and nobody has played it in this room. It is a sperm '
+                if not room.played().get("coda") else "\nThis is the new module from 13 December. It is a sperm ")
+               + "whale's click and vowel, slowed down: read manual(\"coda\") first. Each note strikes it once; Rhythm "
+               "decides whether that strike is one click or a whole coda of five or nine clicks, so leave room between "
+               "notes (a coda lasts CodaDur seconds). The note's pitch moves the formants, so low, middle and high "
+               "matter here too."
+               if slug == "coda" else "")
+            + (CODA_V2_NOTE if slug == "coda" and have else "")
             + (f"\nThe instrument was updated on 13 December: {UPDATED[slug]} used to do nothing and now work. "
                "Anything you wrote about them before then may be wrong. Test each knob again, low against high, and "
                "rewrite your lesson from what you hear."
@@ -508,11 +570,15 @@ def take_settings(lane, e, labels):
     """One solo take's settings, by name, in a fixed order; knobs left out are at their defaults."""
     notes = [dict(zip(("row", "midi", "vel", "gate"), n)) if isinstance(n, list) else n for n in lane.get("notes", [])]
     notes = [n for n in notes if isinstance(n, dict)]
-    out = {labels.get(str(k), str(k)): v for k, v in (lane.get("params") or {}).items()}
+    params = lane.get("params") or {}
+    if isinstance(params, list):                                   # all 8 as a list: keep the ones off their defaults
+        ds = [q["default"] for q in etude.machines().get(lane.get("machine"), {}).get("params", [])]
+        params = {str(i): v for i, v in enumerate(params) if i < len(ds) and abs(float(v) - ds[i]) > 0.01}
+    out = {labels.get(str(k), str(k)): v for k, v in params.items()}
     pitches = sorted({int(n["midi"]) for n in notes if isinstance(n.get("midi"), (int, float))})
     if pitches:
         out["notes"] = f"{len(notes)} at " + (f"{pitches[0]}-{pitches[-1]}" if len(pitches) > 1 else f"{pitches[0]}")
-    for k in ("level", "pan", "delay_send", "fx_send"):
+    for k in ("level", "pan", "delay_send", "fx_send", "excite"):
         if lane.get(k) is not None:
             out[k] = lane[k]
     banks = sorted({n["bank"] for n in notes if "bank" in n})
@@ -594,8 +660,12 @@ def untried(room, st):
 
 def lesson_ask(room, st):
     """What the room says when a study ends: the evidence, then the lesson."""
-    ev = evidence(room, st)
     slug = st["machine"]
+    if st.get("play"):
+        return (f'Write your lesson on "{play_topic(st)}" with learn: what you found by playing "{slug}", which '
+                "exchanges sounded like a conversation and which like a pattern, and the settings that made the "
+                f'difference. Leave your lesson on "{slug}" (the knobs) as it is.')
+    ev = evidence(room, st)
     if ev:
         return (f"{ev}Check your lesson on \"{slug}\" against these takes. If it leaves out something they show, or "
                 "says something they contradict, rewrite it with learn.")
@@ -785,6 +855,13 @@ def main():
                         items.append({"role": "user", "content": "You have said you are done with this study, so it "
                                       "ends here. " + lesson_ask(room, st) + " Do that first. Then:\n\n" + new_study(room)})
                         study_end = time.monotonic() + STUDY_MIN * 60
+                    elif st and st.get("play"):
+                        left = max(1, round((study_end - time.monotonic()) / 60))
+                        items.append({"role": "user", "content": (
+                            f'Study {st["n"]}, playing "{st["machine"]}", is not over: about {left} minute'
+                            f'{"s" if left > 1 else ""} left. Keep playing it as a voice: two {st["machine"]} lanes '
+                            "answering each other, pitch moving across a phrase, an exchange you have not tried yet. "
+                            f'Add to your lesson on "{play_topic(st)}" with learn if you find something.')})
                     elif st:
                         left = max(1, round((study_end - time.monotonic()) / 60))
                         todo = untried(room, st)
