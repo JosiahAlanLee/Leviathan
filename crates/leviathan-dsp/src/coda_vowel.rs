@@ -836,6 +836,120 @@ impl CodaVowel {
 }
 
 #[cfg(test)]
+mod extended_tests {
+    use super::*;
+
+    fn assert_frame_finite(frame: &CodaVowelFrame) {
+        for v in frame.stereo {
+            assert!(v.is_finite(), "stereo sample must be finite, got {v}");
+        }
+    }
+
+    #[test]
+    fn whale_profile_ids_roundtrip() {
+        for p in WhaleProfile::ALL {
+            assert_eq!(WhaleProfile::from_id(p.id()), Some(p));
+            assert!(p.reference_length_cm() > 0.0_f32);
+            assert!(!p.name().is_empty());
+        }
+        assert_eq!(WhaleProfile::from_id(99), None);
+    }
+
+    #[test]
+    fn rhythm_onsets_stay_within_unit_interval() {
+        for r in CodaRhythm::ALL {
+            let onsets = r.onsets();
+            assert!(!onsets.is_empty());
+            for &o in onsets {
+                assert!((0.0_f32..=1.0_f32).contains(&o), "onset {o} out of range");
+            }
+            assert_eq!(onsets[0], 0.0_f32);
+            assert!(!r.name().is_empty());
+        }
+    }
+
+    #[test]
+    fn presets_are_valid_params() {
+        for preset in CodaPreset::ALL {
+            assert!(preset.params().is_valid(), "preset {:?} invalid", preset);
+        }
+    }
+
+    #[test]
+    fn invalid_params_are_rejected() {
+        let mut p = CodaVowelParams::default();
+        assert!(p.is_valid());
+        p.time_stretch = 0.0_f32;
+        assert!(!p.is_valid());
+        p.time_stretch = 8.0_f32;
+        p.sac_length_cm = 99.0_f32;
+        assert!(!p.is_valid());
+        p.sac_length_cm = CodaVowelParams::default().sac_length_cm;
+        p.echo_decay = 2.0_f32;
+        assert!(!p.is_valid());
+    }
+
+    #[test]
+    fn process_is_deterministic_for_same_inputs() {
+        let params = CodaVowelParams::default();
+        let mut a = CodaVowel::default();
+        let mut b = CodaVowel::default();
+        for i in 0..500 {
+            let strike = i == 0;
+            let fa = a.process(1.5_f32, 48_000.0_f32, strike, 0.8_f32, [0.1_f32; 2], &params);
+            let fb = b.process(1.5_f32, 48_000.0_f32, strike, 0.8_f32, [0.1_f32; 2], &params);
+            assert_eq!(fa, fb);
+        }
+    }
+
+    #[test]
+    fn process_is_finite_for_extreme_inputs() {
+        let mut eng = CodaVowel::default();
+        let params = CodaVowelParams::default();
+        for &pitch in &[0.125_f32, 0.5_f32, 1.0_f32, 4.0_f32, 8.0_f32] {
+            for &vel in &[0.0_f32, 0.5_f32, 1.0_f32] {
+                let frame = eng.process(pitch, 48_000.0_f32, true, vel, [1.0_f32; 2], &params);
+                assert_frame_finite(&frame);
+            }
+        }
+    }
+
+    #[test]
+    fn process_handles_non_finite_pitch_and_rate() {
+        let mut eng = CodaVowel::default();
+        let params = CodaVowelParams::default();
+        let frame = eng.process(f32::NAN, f32::NAN, true, 1.0_f32, [0.0; 2], &params);
+        assert_frame_finite(&frame);
+        let frame = eng.process(f32::INFINITY, 0.0_f32, true, 1.0_f32, [0.0; 2], &params);
+        assert_frame_finite(&frame);
+    }
+
+    #[test]
+    fn reset_clears_envelope_and_restores_initial_state() {
+        let params = CodaVowelParams::default();
+        let mut eng = CodaVowel::default();
+        for i in 0..200 {
+            eng.process(1.0_f32, 48_000.0_f32, i == 0, 1.0_f32, [0.0; 2], &params);
+        }
+        eng.reset();
+        let mut fresh = CodaVowel::default();
+        let a = eng.process(1.0_f32, 48_000.0_f32, true, 1.0_f32, [0.0; 2], &params);
+        let b = fresh.process(1.0_f32, 48_000.0_f32, true, 1.0_f32, [0.0; 2], &params);
+        assert_eq!(a, b);
+    }
+
+    #[test]
+    fn idle_process_without_strike_produces_finite_output() {
+        let mut eng = CodaVowel::default();
+        let params = CodaVowelParams::default();
+        for _ in 0..100 {
+            let frame = eng.process(1.0_f32, 48_000.0_f32, false, 0.0_f32, [0.0; 2], &params);
+            assert_frame_finite(&frame);
+        }
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
