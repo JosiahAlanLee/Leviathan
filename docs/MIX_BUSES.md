@@ -25,6 +25,32 @@ The CLI catalog lists these under `mix_buses`. They use the existing Master targ
 
 With Coda on C and percussion on D, try a two-bar pickup at normal speed. Set C1 to Group C level and C2 to Group D level. On row 00 set them to 0.38 and 1.0. On row 10 (hex) ramp them to 0.95 and 1.56 over four beats. This compresses the breakdown and re-entry into eight beats. For a delay throw, use C3 to raise Group C delay send on the last call and ramp it back to zero. Leave the delay return up so the tail rings out. The global delay send still sets the floor. Use a short Ramp for smooth send changes.
 
+## Rhythmic gain
+
+Open **Mixer → Mix buses & FX returns**, enable the mixer, then expand **Rhythmic gain** on any group or return. The graph shows one cycle of stereo gain at the saved depth. Top is unity and bottom is silence. Every strip starts at zero depth. No detector or sidechain input is needed.
+
+### Exchange Mix setup
+
+Keep the kick on Direct and route the sub to A. Choose **Exchange** on A, **Keys** on B for Ion and ESQ-1, and **Drums** on D for lighter movement. Keep the clicks on C steady. Try **Keys** on the convolution return to pull the room down on each beat while leaving the direct clicks intact. A kick routed to A with the sub would duck too.
+
+All three presets replace the current shape and use a quarter-note cycle. Exchange drops to 7.5% gain on the beat, reaches 8% at 10.5% of the cycle and 55% at 32%, then holds unity from 53% to 91% before falling into the next beat. Keys and Drums apply 64% and 26% of that attenuation. **Zero depth** clears the base attenuation and keeps the timing settings.
+
+| Control | Effect |
+| --- | --- |
+| Depth | Maximum linear attenuation from 0 to 1. A value of 0.6 leaves 40% gain at the dip. |
+| Cycle | Sixteenth notes through eight beats, including dotted and triplet choices. Project field `ticks` uses twelfths of a quarter note. |
+| Offset | Delays the dip by a fraction of the cycle. Set 0.5 for the offbeat. |
+| Hold | End of the low part of the cycle. |
+| Full by | Phase where recovery reaches unity. |
+| Lead | Fraction at the end of the cycle spent dropping into the next dip. |
+| Bend | Higher values recover more gain early in the rise. |
+
+The score beat sets phase across tempo and pattern changes. The shape keeps cycling through kick dropouts. Stopping transport releases the attenuation, including during export tails. The existing level slew limits rapid moves to one gain unit per 5 ms. The graph shows the target before this smoothing. Group gain follows the inserts and affects the group stem and all post-fader sends. Return gain changes the wet output without clearing the effect history. Direct and Patch AUX stay outside the shaper.
+
+### Automate depth
+
+Choose **Buses / returns → Duck depth** for the desired strip in C1–C8 or Morph. Set depth to zero during a breakdown, then ramp back to 0.925 over the last four beats. A Return cell restores the saved base before morph. The seven Master parameter IDs are 0x8BA–0x8BD for A–D, 0x8BE for Delay, 0x8BF for Echo / BEND and 0x8C0 for Convolution. The other shape settings are saved per strip. Default shapes are omitted from project files.
+
 ## Convolution return
 
 1. Enable the bus mixer and route the desired lanes to A–D. For a Sounding Line starting point, put the clicks on C and percussion on D.

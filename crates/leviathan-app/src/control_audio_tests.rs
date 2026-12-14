@@ -596,3 +596,42 @@ fn convolution_project_live_stem_and_kernel_retention() {
     }
     std::fs::remove_dir_all(path).unwrap();
 }
+
+#[test]
+fn rhythmic_gain_round_trips_and_matches_live_and_export() {
+    use leviathan_dsp::rhythmic_gain::Shape;
+    let mut project = fixture();
+    project.lane_mix.mix_buses.enabled = true;
+    project.lane_mix.mix_buses.routes[0] = 2;
+    let dry = render(&project, 127, false, false).0;
+    let legacy = crate::project::encode(project).unwrap();
+    let mut document: serde_json::Value = serde_json::from_slice(&legacy).unwrap();
+    assert!(document["mix_buses"]["strips"][1].get("shape").is_none());
+    let mut project = crate::project::decode(&legacy).unwrap();
+    let shape = Shape { ticks: 8, offset: 0.25, ..Shape::EXCHANGE };
+    project.lane_mix.mix_buses.strips[1].shape = shape;
+    let lane = &mut project.patterns[0].controls.lanes[4];
+    lane.enabled = true;
+    lane.target = ControlTarget::Master { parameter: 0x8bb };
+    lane.cells[2] = cell(ControlOp::Ramp, 0.1, 0.5);
+    lane.cells[6] = cell(ControlOp::Return, 0., 1.);
+    let bytes = crate::project::encode(project).unwrap();
+    document = serde_json::from_slice(&bytes).unwrap();
+    document["mix_buses"]["strips"][1]["shape"]["ticks"] = 0.into();
+    assert!(crate::project::decode(&serde_json::to_vec(&document).unwrap()).is_err());
+    let project = crate::project::decode(&bytes).unwrap();
+    assert_eq!(project.lane_mix.mix_buses.strips[1].shape, shape);
+    let live = render(&project, 97, false, false).0;
+    assert_ne!(live, dry);
+    assert_eq!(live, render(&project, 512, false, false).0);
+    let path = std::env::temp_dir().join(format!("leviathan-duck-{}.wav", std::process::id()));
+    ExportJob::start(project, false, ExportRequest {
+        destination: path.clone(),
+        settings: ExportSettings { encoding: WavEncoding::Float32, tail_seconds: 0., ..Default::default() },
+    }).unwrap().finish().unwrap();
+    let data = std::fs::read(&path).unwrap();
+    std::fs::remove_file(path).unwrap();
+    for (v, b) in live.as_flattened().iter().zip(data[data.len()-FRAMES*8..].chunks_exact(4)) {
+        assert_eq!(v.to_le_bytes().as_slice(), b);
+    }
+}

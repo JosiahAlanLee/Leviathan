@@ -13,6 +13,7 @@ The [UI specification](docs/UI_SPEC.md) records the desktop workflow pass and th
 - [9b5462a](https://github.com/JosiahAlanLee/Leviathan/commit/9b5462a4a9bd33ba7062258b3ab04c71fbea769d) adds [four stereo groups, return strips and post-insert stems](docs/MIX_BUSES.md). New audio command `SetMixBuses`. No new shortcuts.
 - [1e18156](https://github.com/JosiahAlanLee/Leviathan/commit/1e18156b4a14873e2e2c1f49157661dbe307c600) adds [20 bus and return targets](docs/MIX_BUSES.md#automation) to control lanes, linked phrases and morph snapshots. No new shortcuts or audio commands.
 - [f23d1f0](https://github.com/JosiahAlanLee/Leviathan/commit/f23d1f02b799f5a75f61d89963db338354b4e841) adds [stereo convolution](docs/MIX_BUSES.md#convolution-return), embedded IRs, six automation targets and a wet stem. New audio command `SetConvolution`. No new shortcuts.
+- [f6d1c69](https://github.com/JosiahAlanLee/Leviathan/commit/f6d1c69cc94221066191e0dce64a029a9a85fe28) adds [rhythmic gain](docs/MIX_BUSES.md#rhythmic-gain) with independent timing and automatable depth on all seven strips. No new shortcuts or audio commands.
 
 ## Voicing memory
 
