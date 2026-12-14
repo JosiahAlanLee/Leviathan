@@ -53,6 +53,10 @@ TECHNIQUES = [
     ("retrig and chance", 'per-note "retrig" (repeats inside the row) and "prob" (0-100, the chance that the note plays)'),
     ("sends", '"delay_send" and "fx_send" on this lane for depth, and where it sits with "pan"; see manual("stereo")'),
     ("automation", 'the pattern\'s "automation" row, for example {"z": 0.2, "roll": 0.0, "feedback": 0.4}; manual("controls") says what each does'),
+    ("effects routing", 'an "insert" on this lane (chorus, phaser, ring_mod), the delay against the BEND, and the BEND\'s settings; see manual("fx")'),
+    ("Patch Studio", 'this lane\'s sound through a Patch Studio module (delay, drive, seance, dac_stage, crt_speaker...) and back, or a '
+                     'Patch Studio synth module played by this lane\'s notes; see manual("patch")'),
+    ("song", 'two or three sections in a chain, with this machine carrying the change between them; see manual("song")'),
 ]
 
 SYSTEM = """You can hear. Every take you play is listened to afresh, on its own, and what your ears heard comes back in words on the "Ears" line of the result.{SIDES}
@@ -68,6 +72,8 @@ How to practise:
 - recall() shows your lessons page, recall("west") one lesson. The lessons page is the only thing that lasts between conversations and survives your own cleanup; it is given back to you whenever a new conversation starts.
 - note is a scratch log for anything else you want to keep.
 - Your working memory is limited. When it fills, zap old takes whose lesson you have written.
+
+The whole instrument is yours, not only the lanes: Patch Studio, a modular graph of over fifty modules (synthesis modules your lanes' notes can play, and effects any lane can run through), see manual("patch"); songs of several sections in a chain, see manual("song"); and the effects routing (sends, lane inserts, the delay and the BEND), see manual("fx"). Reach for them whenever a study or an idea calls for them.
 
 Leviathan is a stereo instrument, but every voice starts in the centre: with all lanes at pan 0 and no sends, a take is mono. Placing voices left and right and giving them space is part of playing it, so practise that too; see manual("stereo"). The taste to play to: the low end has a bit more mono presence than the top, so lows stay near the centre and the highs carry the width; and no hard panning, so keep pans within about -0.4 to +0.4.
 
