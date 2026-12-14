@@ -23,7 +23,10 @@ pub struct TargetChoice {
     pub can_trigger: bool,
 }
 
-pub struct TargetCatalog { pub choices: Vec<TargetChoice> }
+pub struct TargetCatalog {
+    pub choices: Vec<TargetChoice>,
+    voicings: leviathan_dsp::cartridge::cathedral::Voicings,
+}
 
 impl TargetCatalog {
     pub fn new(graph: &PatchGraph, instruments: &crate::project::InstrumentSettings,
@@ -100,7 +103,7 @@ impl TargetCatalog {
                 }
             }
         }
-        Self { choices }
+        Self { choices, voicings: graph.voicings }
     }
 
     /// Include the performance domains added after the original grid editor.
@@ -287,6 +290,19 @@ impl ControlEditor {
                 let choice = catalog.choice(lane.target);
                 let cell = &mut lane.cells[row];
                 crate::inspector_ui::draw_control_cell(ui, index, cell, choice);
+                if matches!(lane.target, ControlTarget::Patch {
+                    parameter: leviathan_dsp::cartridge::cathedral::VOICING, ..
+                }) && matches!(cell.op, ControlOp::Set | ControlOp::Ramp) {
+                    egui::ComboBox::from_id_salt(("voicing", index))
+                        .selected_text(format!("Slot {:.2}", cell.value))
+                        .show_ui(ui, |ui| {
+                            ui.selectable_value(&mut cell.value, 0., "00  Manual");
+                            for (i, chord) in catalog.voicings.iter().enumerate() {
+                                ui.selectable_value(&mut cell.value, (i + 1) as f32,
+                                    format!("{:02}  {chord:.2?}", i + 1));
+                            }
+                        });
+                }
                 if let Some(choice) = choice.filter(|choice| choice.scalar) {
                     let base_name = if matches!(lane.target, ControlTarget::Visual { .. }) { "Base from current row/CV" } else { "Saved base" };
                     ui.label(format!("{base_name}: {:.4} {}", choice.base, choice.unit));
@@ -584,7 +600,7 @@ mod tests {
 
     #[test]
     fn missing_target_is_named_without_rebinding_or_erasing_cells() {
-        let catalog = TargetCatalog { choices: Vec::new() };
+        let catalog = TargetCatalog { choices: Vec::new(), voicings: Default::default() };
         let target = ControlTarget::Patch { node: 37, parameter: 0x105 };
         assert!(catalog.label(target).contains("Missing module #37"));
         let mut pattern = Pattern::default();

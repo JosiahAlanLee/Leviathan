@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: BSD-3-Clause
 use eframe::egui;
 use leviathan_dsp::cartridge::{
-    cathedral::{Cathedral, Params, Settings},
+    cathedral::{Cathedral, Params, Settings, Voicings, FACTORY},
     Cartridge,
 };
 use serde::{Deserialize, Serialize};
@@ -11,6 +11,8 @@ use serde::{Deserialize, Serialize};
 struct SettingsDef {
     root_hz: f32,
     chord: [f32; 4],
+    #[serde(default)]
+    voicing: f32,
     intervals: [f32; 2],
     damping: f32,
     modulation: f32,
@@ -33,7 +35,13 @@ pub(crate) struct CathedralDef {
     settings: Settings,
 }
 
-pub(crate) fn editor(ui: &mut egui::Ui, p: &mut Params, live: Option<u8>) -> bool {
+pub(crate) fn editor(
+    ui: &mut egui::Ui,
+    p: &mut Params,
+    live: Option<u8>,
+    bank: &mut Voicings,
+) -> bool {
+    let previous = *bank;
     let before = *p;
     let names = Cathedral::PROGRAM_NAMES;
     let base = ((p.program + 0.5) as usize).min(7);
@@ -67,29 +75,93 @@ pub(crate) fn editor(ui: &mut egui::Ui, p: &mut Params, live: Option<u8>) -> boo
             .text("Root Hz"),
     );
     ui.add(egui::Slider::new(&mut s.strings, 0.0..=1.0).text("Resonance mix"));
+    ui.small("Voicing 0 uses manual tuning. Slots 1–16 are shared by every pattern. A tracker Voicing lane overrides this selection.");
     ui.horizontal_wrapped(|ui| {
-        for (label, notes) in [
-            ("Minor", [0., 3., 7., 12.]),
-            ("Major 7", [0., 4., 7., 11.]),
-            ("Open", [0., 7., 12., 19.]),
-            ("Cluster", [0., 0.12, 7., 7.18]),
-        ] {
-            if ui.small_button(label).clicked() {
-                s.chord = notes;
+        ui.selectable_value(&mut s.voicing, 0., "Manual");
+        for (i, notes) in bank.iter().enumerate() {
+            ui.selectable_value(&mut s.voicing, (i + 1) as f32, format!("{:02}", i + 1))
+                .on_hover_text(format!("{notes:.3?} st"));
+        }
+    });
+    let slot = s.voicing as usize;
+    if s.voicing != slot as f32 {
+        ui.label(format!(
+            "Blended tuning at {:.3}. Select a slot to edit.",
+            s.voicing
+        ));
+    } else {
+        if slot != 0 {
+            ui.horizontal_wrapped(|ui| {
+                if ui.small_button("Copy manual into slot").clicked() {
+                    bank[slot - 1] = s.chord;
+                }
+                if ui.small_button("Copy slot to manual").clicked() {
+                    s.chord = bank[slot - 1];
+                }
+                if ui.small_button("Restore factory slot").clicked() {
+                    bank[slot - 1] = FACTORY[slot - 1];
+                }
+            });
+        }
+        let chord = if slot == 0 {
+            &mut s.chord
+        } else {
+            &mut bank[slot - 1]
+        };
+        ui.horizontal_wrapped(|ui| {
+            for (label, notes) in [
+                ("Minor", [0., 3., 7., 12.]),
+                ("Major 7", [0., 4., 7., 11.]),
+                ("Open", [0., 7., 12., 19.]),
+                ("Cluster", [0., 0.12, 7., 7.18]),
+            ] {
+                if ui.small_button(label).clicked() {
+                    *chord = notes;
+                }
             }
+        });
+        ui.horizontal_wrapped(|ui| {
+            for (label, step) in [("−1 st", -1.), ("+1 st", 1.)] {
+                let allowed = chord.iter().all(|v| (-12.0..=36.0).contains(&(v + step)));
+                if ui.add_enabled(allowed, egui::Button::new(label)).clicked() {
+                    *chord = chord.map(|v| v + step);
+                }
+            }
+            if ui.small_button("Rotate").clicked() {
+                chord.rotate_left(1);
+            }
+            if ui
+                .add_enabled(chord[0] <= 24., egui::Button::new("Invert ↑"))
+                .on_hover_text("Move the first string to the end and raise it an octave")
+                .clicked()
+            {
+                chord.rotate_left(1);
+                chord[3] += 12.;
+            }
+        });
+        for (i, note) in chord.iter_mut().enumerate() {
+            ui.horizontal(|ui| {
+                ui.label(format!("String {}", i + 1));
+                ui.add(
+                    egui::DragValue::new(note)
+                        .range(-12.0..=36.0)
+                        .speed(0.05)
+                        .suffix(" st"),
+                );
+                for (label, step) in [("−8ve", -12.), ("+8ve", 12.)] {
+                    if ui
+                        .add_enabled(
+                            (-12.0..=36.0).contains(&(*note + step)),
+                            egui::Button::new(label),
+                        )
+                        .clicked()
+                    {
+                        *note += step;
+                    }
+                }
+            });
         }
-    });
-    ui.horizontal_wrapped(|ui| {
-        for (i, note) in s.chord.iter_mut().enumerate() {
-            ui.add(
-                egui::DragValue::new(note)
-                    .range(-12.0..=36.0)
-                    .speed(0.05)
-                    .suffix(" st"),
-            )
-            .on_hover_text(format!("String {} above root, in semitones", i + 1));
-        }
-    });
+    }
     ui.separator();
     ui.strong("Shimmer intervals");
     ui.horizontal_wrapped(|ui| {
@@ -119,5 +191,5 @@ pub(crate) fn editor(ui: &mut egui::Ui, p: &mut Params, live: Option<u8>) -> boo
     } else {
         ui.add(egui::Slider::new(&mut s.predelay_ms, 0.0..=1000.0).text("Predelay ms"));
     }
-    *p != before
+    *p != before || *bank != previous
 }

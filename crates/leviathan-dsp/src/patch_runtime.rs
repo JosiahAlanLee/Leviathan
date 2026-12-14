@@ -1440,6 +1440,19 @@ impl PatchState {
             if matches!(def.module, PatchModule::Probe { .. } | PatchModule::Delay { .. }) {
                 def.run_mode = RunMode::Free;
             }
+            // Resolve the chord first so a course lock or morph always acts on
+            // the recalled tuning, independently of the tracker column order.
+            if let PatchModule::Cathedral { params } = &mut def.module {
+                use crate::cartridge::cathedral::{lookup, VOICING};
+                let target = leviathan_core::control::ControlTarget::Patch {
+                    node: def.id, parameter: VOICING,
+                };
+                let s = &mut params.settings;
+                let position = crate::control::resolve_scalar(
+                    s.voicing, target, &cv.controls, morph.map(|m| m.0), morph.map_or(0.0, |m| m.1),
+                );
+                s.chord = lookup(&self.graph.voicings, s.chord, position);
+            }
             let overlay = crate::control::patch_overlay_with_morph(def.module, def.id, &cv.controls, morph);
             def.module = overlay.module;
             if overlay.reset { self.reset_node(ni, rows); }
@@ -5082,6 +5095,62 @@ mod runtime_tests {
                     assert_eq!(state.graph.nodes[0].module, module, "CV must not rewrite authored parameters");
                 }
             }
+        });
+    }
+
+    #[test]
+    fn voicing_memory_matches_four_courses_and_respects_independent_locks() {
+        use crate::cartridge::cathedral::{lookup, FACTORY, VOICING};
+        use leviathan_core::control::{ControlTarget, ControlValue};
+        let manual = [0., 4., 7., 11.];
+        assert_eq!(lookup(&FACTORY, manual, 0.), manual);
+        assert_eq!(lookup(&FACTORY, manual, 16.), FACTORY[15]);
+        assert_eq!(lookup(&FACTORY, manual, 1.5), [0., 7., 13., 15.]);
+        assert_eq!(lookup(&FACTORY, manual, f32::NAN), manual);
+        with_host(|state, rows| {
+            let mut graph = PatchGraph::preset_cathedral();
+            graph.voicings[1] = [0., 0.12, 7., 7.18];
+            graph.voicings[2] = [-12., -2., 12., 36.];
+            let PatchModule::Cathedral { params } = &mut graph.nodes[0].module else { panic!() };
+            params.program = 6.;
+            let mut invalid = graph;
+            invalid.voicings[15][3] = f32::NAN;
+            assert!(!invalid.compile());
+            let bank = SampleBank::new();
+            let lock = |parameter, offset| ControlValue {
+                target: ControlTarget::Patch { node: 1, parameter },
+                base_mix: 0., offset, ..Default::default()
+            };
+            let mut render = |indexed: bool, reversed: bool| {
+                state.set_graph(graph, rows).unwrap();
+                state.reset_transport(rows);
+                let mut cv = CvFrame { run_v: 10., ..Default::default() };
+                let mut result = std::vec::Vec::new();
+                for i in 0..12000 {
+                    let slot = i / 4000;
+                    let mut chord = graph.voicings[slot];
+                    let override_note = i >= 8000;
+                    if override_note { chord[2] = 5.25; }
+                    let values = &mut cv.controls.values;
+                    if indexed {
+                        values[usize::from(reversed)] = lock(VOICING, (slot + 1) as f32);
+                        if override_note { values[usize::from(!reversed)] = lock(0x130F, chord[2]); }
+                    } else {
+                        for (j, value) in chord.into_iter().enumerate() {
+                            values[j] = lock(0x130D + j as u16, value);
+                        }
+                    }
+                    let mut lanes = [[0.; 2]; NUM_LANES];
+                    if i % 4000 == 0 { lanes[0] = [0.8, 0.5]; }
+                    state.step_frame(&cv, 120., 48000., &mut lanes, [0.; 2], &bank, None, rows);
+                    result.push(lanes[0]);
+                }
+                result
+            };
+            let reference = render(false, false);
+            assert!(reference[100..].iter().any(|frame| frame[0].abs() > 1e-6));
+            assert_eq!(reference, render(true, false));
+            assert_eq!(reference, render(true, true));
         });
     }
 

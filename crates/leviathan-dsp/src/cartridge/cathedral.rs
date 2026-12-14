@@ -7,10 +7,48 @@ use crate::voice::{noise, sine};
 pub type Params = Patch<Settings>;
 pub type Rack = super::Host<Cathedral>;
 
+/// One bank per project graph. Keep the table out of the per-sample module copy.
+pub type Voicings = [[f32; 4]; 16];
+pub const VOICING: u16 = 0x1313;
+pub const FACTORY: Voicings = [
+    [0., 7., 12., 15.],
+    [0., 7., 14., 15.],
+    [-5., 7., 12., 15.],
+    [-2., 5., 12., 14.],
+    [1., 8., 12., 19.],
+    [3., 10., 14., 19.],
+    [5., 12., 15., 19.],
+    [-4., 3., 10., 15.],
+    [-5., 2., 12., 14.],
+    [0., 7., 12., 19.],
+    [0., 7., 13., 19.],
+    [0., 4., 7., 11.],
+    [0., 0.12, 7., 7.18],
+    [0., 5., 10., 15.],
+    [0., 7., 14., 21.],
+    [0., 12., 19.01955, 27.86314],
+];
+
+/// Zero is the original manual tuning. Integer recalls bypass interpolation,
+/// including for non-tempered intervals and the final slot.
+pub fn lookup(bank: &Voicings, manual: [f32; 4], position: f32) -> [f32; 4] {
+    if !position.is_finite() || position <= 0.0 {
+        return manual;
+    }
+    let lower = (position as usize).min(bank.len());
+    let a = if lower == 0 { manual } else { bank[lower - 1] };
+    let fraction = position - lower as f32;
+    if lower == bank.len() || fraction == 0.0 {
+        return a;
+    }
+    core::array::from_fn(|i| a[i] + fraction * (bank[lower][i] - a[i]))
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Settings {
     pub root_hz: f32,
     pub chord: [f32; 4],
+    pub voicing: f32,
     pub intervals: [f32; 2],
     pub damping: f32,
     pub modulation: f32,
@@ -32,6 +70,7 @@ impl Default for Params {
             settings: Settings {
                 root_hz: 110.0,
                 chord: [0.0, 7.0, 12.0, 15.0],
+                voicing: 0.0,
                 intervals: [12.0, 7.0],
                 damping: 0.35,
                 modulation: 0.25,
@@ -61,6 +100,7 @@ impl Params {
                 ])
                 .all(|v| (0.0..=1.0).contains(v))
             && (30.0..=880.0).contains(&s.root_hz)
+            && (0.0..=FACTORY.len() as f32).contains(&s.voicing)
             && s.chord.iter().all(|v| (-12.0..=36.0).contains(v))
             && s.intervals.iter().all(|v| (-24.0..=24.0).contains(v))
             && (0.01..=12.0).contains(&s.rate_hz)

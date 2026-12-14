@@ -4,6 +4,10 @@ Read [AGENTS.md](AGENTS.md) before picking up a ticket for `#![no_std]`, lock-fr
 
 The [UI specification](docs/UI_SPEC.md) records the desktop workflow pass and the decisions to validate for future grid, sample, and performance controls.
 
+## Voicing memory
+
+- [16bb5ff](https://github.com/JosiahAlanLee/Leviathan/commit/16bb5ff) adds a project bank of 16 four-string voicings, one-column Cathedral recall and [a playable example](examples/voicing-memory.leviathan.json). No new shortcuts or audio commands.
+
 ## Cathedral and the FX cartridge host
 
 - [fc76cc7](https://github.com/JosiahAlanLee/Leviathan/commit/fc76cc79586d03987b133ea4656a010b76f84253) adds eight live programs, dual shimmer, a tunable four-string bank and a dedicated stereo feedback return. Includes [Vespers](examples/cathedral.leviathan.json) and the [cartridge guide](docs/CATHEDRAL.md). No new shortcuts or audio commands.
