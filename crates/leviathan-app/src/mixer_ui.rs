@@ -437,7 +437,7 @@ mod tests {
 
         let ctx = egui::Context::default();
         let mut mix = LaneMix::default();
-        let before = mix;
+        let before = mix.clone();
         let _ = ctx.run(egui::RawInput::default(), |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| draw(ui, &mut mix, &leviathan_dsp::default_lane_patches(), &[None; NUM_LANES], &mut Default::default()));
         });

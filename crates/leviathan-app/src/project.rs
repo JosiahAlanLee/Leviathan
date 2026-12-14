@@ -2019,7 +2019,7 @@ mod tests {
         mix.channels[4].0.pan = -0.5;
         mix.channels[4].0.delay_send = 0.75;
         mix.channels[4].0.fx_send = 0.61;
-        save(&path, snapshot(bpm, send, 1, mix)).unwrap();
+        save(&path, snapshot(bpm, send, 1, mix.clone())).unwrap();
         let stored = fs::read_to_string(&path).unwrap();
         assert!(stored.contains(r#""machine":"otis2""#));
         assert!(stored.contains(r#""machine":14"#));
@@ -2701,7 +2701,7 @@ mod tests {
                 delay_mode: Default::default(),
                 bender_params: Default::default(),
                 lane_patches: default_lane_patches(),
-                lane_mix,
+                lane_mix: lane_mix.clone(),
                 patterns: patterns.to_vec(),
                 selected_pattern: 0,
                 chain,
