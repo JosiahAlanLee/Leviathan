@@ -1061,6 +1061,10 @@ pub enum StoredModule {
         base_hz: f32,
         params: StoredMembrane,
     },
+    Cathedral {
+        #[serde(with = "crate::cartridge_ui::CathedralDef")]
+        params: leviathan_dsp::cartridge::cathedral::Params,
+    },
     Waveset {
         #[serde(with = "crate::transform_ui::WavesetDef")]
         params: leviathan_dsp::waveset::Params,
@@ -1583,6 +1587,7 @@ impl From<PatchModule> for StoredModule {
                 base_hz,
                 params: params.into(),
             },
+            PatchModule::Cathedral { params } => Self::Cathedral { params },
             PatchModule::Waveset { params } => Self::Waveset { params },
             PatchModule::Tau { params } => Self::Tau { params },
             PatchModule::Aggregate { params } => Self::Aggregate { params },
@@ -2065,6 +2070,7 @@ impl From<StoredModule> for PatchModule {
                 base_hz,
                 params: params.into(),
             },
+            StoredModule::Cathedral { params } => Self::Cathedral { params },
             StoredModule::Waveset { params } => Self::Waveset { params },
             StoredModule::Tau { params } => Self::Tau { params },
             StoredModule::Aggregate { params } => Self::Aggregate { params },
@@ -2774,6 +2780,8 @@ impl PatchStudioUi {
                     format!("Maximum of {} standalone MN3209 chorus modules per patch, including bypassed modules.", leviathan_dsp::patchbay::MAX_CHORUS_SLOTS),
                 (Some(GraphError::ProcessorCapacity), PatchModule::IonFilter { .. }) =>
                     format!("Maximum of {} Ion filters per patch, including bypassed modules.", leviathan_dsp::patchbay::MAX_ION_FILTER_SLOTS),
+                (Some(GraphError::ProcessorCapacity), PatchModule::Cathedral { .. }) =>
+                    "One Cathedral cartridge per patch, including bypassed nodes.".into(),
                 (Some(GraphError::ProcessorCapacity), PatchModule::Waveset { .. }) =>
                     "One Waveset per patch, including bypassed modules.".into(),
                 (Some(GraphError::ProcessorCapacity), PatchModule::Tau { .. }) =>
@@ -3118,6 +3126,7 @@ impl PatchStudioUi {
             }
             ui.menu_button("+ Gain / FX", |ui| {
                 for module in [
+                    PatchModule::Cathedral { params: Default::default() },
                     PatchModule::Vca { gain_db: 0.0, exponential: false },
                     PatchModule::Mixer { levels: [1.0; 4], pans: [0.0; 4] },
                     PatchModule::Drive { params: Default::default() },
@@ -3377,6 +3386,16 @@ impl PatchStudioUi {
                     self.canvas_action = CanvasAction::Fit;
                     actions.graph_changed = true;
                     ui.close_menu();
+                }
+                for (name, with_loop) in [("Cathedral · lane 1", false), ("Cathedral · Waveset feedback", true)] {
+                    if ui.button(name).clicked() {
+                        let graph = if with_loop { PatchGraph::preset_cathedral_waveset() } else { PatchGraph::preset_cathedral() };
+                        if !self.load_preset(graph, 1) { ui.close_menu(); return; }
+                        self.pending_wire = None;
+                        self.canvas_action = CanvasAction::Fit;
+                        actions.graph_changed = true;
+                        ui.close_menu();
+                    }
                 }
                 if ui.button("Waveset · lanes 1 + 2").clicked() {
                     if !self.load_preset(PatchGraph::preset_waveset(), 1) { ui.close_menu(); return; }
@@ -4300,6 +4319,14 @@ impl PatchStudioUi {
                     crate::ui_style::TEXT_PRIMARY,
                 );
             }
+            PatchModule::Cathedral { params } => {
+                use leviathan_dsp::cartridge::{Cartridge, cathedral::Cathedral};
+                painter.text(
+                    egui::pos2(rect.left() + 7.0, rect.center().y), egui::Align2::LEFT_CENTER,
+                    format!("Base {} · {:.0}% wet", Cathedral::PROGRAM_NAMES[((params.program+0.5) as usize).min(7)], params.mix*100.0),
+                    egui::FontId::monospace(9.0), crate::ui_style::ACCENT_CYAN,
+                );
+            }
             PatchModule::Waveset { params } => {
                 painter.text(
                     egui::pos2(rect.left() + 7.0, rect.center().y),
@@ -5048,6 +5075,10 @@ impl PatchStudioUi {
             PatchModule::BesselMembrane { .. } => {
                 ui.small("Center pickup is left; rim pickup is right. Separate pickup outputs are mono on both channels. Excite In uses (L+R)/2 as a mono force.");
                 ui.small("Modal approximation; acoustic and hardware parity have not been established. Up to four membrane modules, including bypassed modules.");
+            }
+            PatchModule::Cathedral { .. } => {
+                ui.small("Wet diffusion spreads stereo. FX send is wet only. Patch through a processor to FX return and raise return gain slowly. Return cycles add one sample.");
+                ui.small("Root is V/oct. Macro CV adds V/10. Strike excites the strings. Freeze holds the tank and blocks new input.");
             }
             PatchModule::Waveset { .. } => {
                 ui.small("A sets cycle length. B supplies a second waveset, defaulting to A. Stereo shares one cut. Pitch is V/oct. Morph adds V/10. Hold after recording. Trigger restarts the sequence.");
@@ -5957,6 +5988,9 @@ impl PatchStudioUi {
                     *params = stored.into();
                     changed = true;
                 }
+            }
+            PatchModule::Cathedral { params } => {
+                changed |= crate::cartridge_ui::editor(ui, params, telemetry.node_bus_words[ni]);
             }
             PatchModule::Waveset { params } => {
                 changed |= crate::transform_ui::waveset(ui, params);
@@ -7040,6 +7074,26 @@ mod tests {
         studio_frame(&ctx, &mut studio, size, tap_key(egui::Key::Z, egui::Modifiers::COMMAND));
         assert_eq!(studio.graph.aux_gain, original);
         assert!(studio.history.undo_label().is_none(), "all drag frames are one edit");
+    }
+
+    #[test]
+    fn cathedral_saves_tuning_feedback_and_rejects_invalid_courses() {
+        for mut graph in [PatchGraph::preset_cathedral(), PatchGraph::preset_cathedral_waveset()] {
+            let PatchModule::Cathedral { params } = &mut graph.nodes[0].module else { panic!() };
+            params.program = 5.0;
+            params.settings.chord[2] = 7.18;
+            params.settings.sync = true;
+            let mut studio = PatchStudioUi::default();
+            assert!(studio.load_preset(graph, 1));
+            let settings = studio.snapshot();
+            let mut json = serde_json::to_value(&settings).unwrap();
+            let loaded: PatchSettings = serde_json::from_value(json.clone()).unwrap();
+            assert_eq!(loaded, settings);
+            assert!(loaded.is_valid());
+            json["nodes"][0]["module"]["params"]["settings"]["chord"][2] = 50.into();
+            assert!(!serde_json::from_value::<PatchSettings>(json).unwrap().is_valid());
+        }
+        crate::project::decode(include_bytes!("../../../examples/cathedral.leviathan.json")).unwrap();
     }
 
     #[test]

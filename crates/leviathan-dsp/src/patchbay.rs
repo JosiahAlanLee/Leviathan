@@ -400,6 +400,7 @@ pub enum PatchModule {
     Mn3209Chorus {
         params: crate::mn3209_chorus::Mn3209Params,
     },
+    Cathedral { params: crate::cartridge::cathedral::Params },
     Waveset { params: crate::waveset::Params },
     Tau { params: crate::aggregate::tau::Params },
     /// Each of 32 stereo bands can morph between two assigned renderers.
@@ -496,6 +497,7 @@ impl PatchModule {
             Self::IonDrive { level, output, .. } => unit(level) && unit(output),
             Self::IonEnvelope { env } => crate::ion_patch::valid_env(&env),
             Self::IonLfo { rate_hz } => range(rate_hz, 0.01, 1000.0),
+            Self::Cathedral { params } => params.is_valid(),
             Self::Waveset { params } => params.is_valid(),
             Self::Tau { params } => params.is_valid(),
             Self::Aggregate { params } => params.is_valid(),
@@ -740,6 +742,7 @@ impl PatchModule {
             Self::Esq1Voice { .. } => "ESQ1",
             Self::Cz5000 { .. } => "CZ5K",
             Self::Mn3209Chorus { .. } => "BBD",
+            Self::Cathedral { .. } => "CATH",
             Self::Waveset { .. } => "WSET",
             Self::Tau { .. } => "TAU",
             Self::Aggregate { .. } => "AGG32",
@@ -801,6 +804,7 @@ impl PatchModule {
             Self::Esq1Voice { .. } => "ESQ-1 Hybrid Synth",
             Self::Cz5000 { .. } => "CZ-5000 Twin uPD933 + Chorus",
             Self::Mn3209Chorus { .. } => "MN3209-inspired Stereo Chorus",
+            Self::Cathedral { .. } => "Cathedral · FX Cartridge",
             Self::Waveset { .. } => "Waveset",
             Self::Tau { .. } => "Tau Transform",
             Self::Aggregate { .. } => "Aggregate Synthesis",
@@ -1065,6 +1069,13 @@ impl PatchModule {
             Self::IonDrive { .. } => &[("Stereo in", SignalKind::Audio), ("Drive CV", SignalKind::Cv)],
             Self::IonEnvelope { .. } => &[("Gate", SignalKind::Gate), ("Velocity CV", SignalKind::Cv)],
             Self::IonLfo { .. } => &[("Rate V/Oct", SignalKind::Cv), ("Reset", SignalKind::Gate)],
+            Self::Cathedral { .. } => &[
+                ("Stereo in", SignalKind::Audio), ("FX return", SignalKind::Audio),
+                ("Root V/Oct", SignalKind::Cv), ("Decay CV", SignalKind::Cv),
+                ("Diffusion CV", SignalKind::Cv), ("Program", SignalKind::ByteBus),
+                ("Shimmer CV", SignalKind::Cv), ("Freeze", SignalKind::Gate),
+                ("Strike", SignalKind::Gate),
+            ],
             Self::Waveset { .. } | Self::Tau { .. } => &[
                 ("A L/R", SignalKind::Audio), ("B L/R", SignalKind::Audio),
                 ("Pitch V/Oct", SignalKind::Cv), ("Morph CV", SignalKind::Cv),
@@ -1273,6 +1284,10 @@ impl PatchModule {
                 ("Cos Saw", SignalKind::Cv),
                 ("Square", SignalKind::Cv),
                 ("Cos Square", SignalKind::Cv),
+            ],
+            Self::Cathedral { .. } => &[
+                ("Stereo", SignalKind::Audio), ("FX send", SignalKind::Audio),
+                ("Program out", SignalKind::ByteBus),
             ],
             Self::Waveset { .. } => &[("Stereo", SignalKind::Audio), ("Cycle", SignalKind::Gate)],
             Self::Tau { .. } => &[("Stereo", SignalKind::Audio), ("F0 · 100 Hz/V", SignalKind::Cv)],
@@ -1505,6 +1520,7 @@ impl PatchGraph {
             (11, MAX_CHORUS_SLOTS),
             (12, MAX_DISORDER_SLOTS),
             (13, MAX_ION_FILTER_SLOTS),
+            (18, 1),
             (16, 1), (17, 1),
             (15, MAX_AGGREGATE_SLOTS),
             (14, MAX_CODA_VOWEL_SLOTS),
@@ -1526,6 +1542,7 @@ impl PatchGraph {
                     11 => matches!(node.module, PatchModule::Mn3209Chorus { .. }),
                     12 => matches!(node.module, PatchModule::DisorderResonator { .. }),
                     13 => matches!(node.module, PatchModule::IonFilter { .. }),
+                    18 => matches!(node.module, PatchModule::Cathedral { .. }),
                     16 => matches!(node.module, PatchModule::Waveset { .. }),
                     17 => matches!(node.module, PatchModule::Tau { .. }),
                     15 => matches!(node.module, PatchModule::Aggregate { .. }),
@@ -1539,8 +1556,8 @@ impl PatchGraph {
         Ok(())
     }
     /// Compile deterministically by stable node id, not array placement.
-    /// Only latching ByteBus edges inside a directed cycle may be delayed.
-    /// A delayed edge always reads the previous frame in the future runtime.
+    /// Only latching ByteBus edges and the dedicated cartridge return can break cycles.
+    /// A delayed edge always reads the previous frame.
     pub fn compile(&mut self) -> bool {
         self.delayed_cables = [false; MAX_PATCH_CABLES];
         self.exec_order = [0; MAX_PATCH_NODES];
@@ -1577,7 +1594,9 @@ impl PatchGraph {
         let mut indegree = [0u8; MAX_PATCH_NODES];
         for (ci, e) in edges[..c].iter().enumerate() {
             if let Some((si, di, port)) = *e {
-                let delay = reach[di][si] && self.is_bus_feedback_port(si, port);
+                let cartridge_return = matches!(self.nodes[di].module, PatchModule::Cathedral { .. })
+                    && matches!(self.cables[ci].dest, PatchDest::NodeIn { port: 1, .. });
+                let delay = reach[di][si] && (cartridge_return || self.is_bus_feedback_port(si, port));
                 self.delayed_cables[ci] = delay;
                 if !delay {
                     indegree[di] += 1;
@@ -1666,6 +1685,40 @@ impl Default for PatchTelemetry {
 
 /// Convenience preset graphs demonstrating the newly integrated Rust ecosystem!
 impl PatchGraph {
+    pub fn preset_cathedral() -> Self {
+        let mut g = Self::preset_aggregate();
+        g.nodes[0].module = PatchModule::Cathedral { params: Default::default() };
+        g.compile();
+        g
+    }
+
+    /// The send is wet only. A single compiled sample delay closes the return.
+    pub fn preset_cathedral_waveset() -> Self {
+        let mut g = Self::preset_cathedral();
+        if let PatchModule::Cathedral { params } = &mut g.nodes[0].module {
+            params.feedback = 0.35;
+        }
+        g.nodes[1] = PatchNodeDef {
+            id: 2, pos: [560.0, 150.0], bypassed: false,
+            run_mode: leviathan_core::control::RunMode::Free,
+            module: PatchModule::Waveset { params: crate::waveset::Params {
+                reverse: true, depth: 3.0, ..Default::default()
+            }},
+        };
+        g.node_count = 2;
+        g.cables[2] = PatchCable {
+            source: PatchSource::NodeOut { node_id: 1, port: 1 },
+            dest: PatchDest::NodeIn { node_id: 2, port: 0 },
+        };
+        g.cables[3] = PatchCable {
+            source: PatchSource::NodeOut { node_id: 2, port: 0 },
+            dest: PatchDest::NodeIn { node_id: 1, port: 1 },
+        };
+        g.cable_count = 4;
+        g.compile();
+        g
+    }
+
     /// Two-input transformation with lane 1 as clock/source and lane 2 as donor.
     pub fn preset_waveset() -> Self {
         let mut g = Self::preset_aggregate();

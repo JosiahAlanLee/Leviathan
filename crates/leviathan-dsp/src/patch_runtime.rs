@@ -175,6 +175,7 @@ fn trigger_port(module: PatchModule) -> Option<u8> {
         | PatchModule::DisorderResonator { .. }
         | PatchModule::CodaVowel { .. } => Some(1),
         PatchModule::BeaterImpulse { .. } | PatchModule::Cz5000 { .. } => Some(0),
+        PatchModule::Cathedral { .. } => Some(8),
         PatchModule::PickupLooper { .. } => Some(2),
         _ => None,
     }
@@ -523,6 +524,7 @@ pub struct PatchState {
     chorus_owner: [Option<u16>; MAX_CHORUS_SLOTS],
     disorder_owner: [Option<u16>; MAX_DISORDER_SLOTS],
     ion_filter_owner: [Option<u16>; MAX_ION_FILTER_SLOTS],
+    cathedral_owner: [Option<u16>; 1],
     waveset_owner: [Option<u16>; 1],
     tau_owner: [Option<u16>; 1],
     aggregate_owner: [Option<u16>; MAX_AGGREGATE_SLOTS],
@@ -541,6 +543,7 @@ pub struct PatchState {
     chorus_pool: [Mn3209Chorus; MAX_CHORUS_SLOTS],
     disorder_pool: [DisorderResonator; MAX_DISORDER_SLOTS],
     ion_filter_pool: [crate::ion_patch::StereoFilter; MAX_ION_FILTER_SLOTS],
+    cathedral: crate::cartridge::cathedral::Rack,
     waveset: crate::waveset::Waveset,
     tau: crate::aggregate::tau::Tau,
     aggregate_pool: [crate::aggregate::Bank; MAX_AGGREGATE_SLOTS],
@@ -664,6 +667,7 @@ impl PatchState {
             chorus_owner: [None; MAX_CHORUS_SLOTS],
             disorder_owner: [None; MAX_DISORDER_SLOTS],
             ion_filter_owner: [None; MAX_ION_FILTER_SLOTS],
+            cathedral_owner: [None],
             waveset_owner: [None],
             tau_owner: [None],
             aggregate_owner: [None; MAX_AGGREGATE_SLOTS],
@@ -682,6 +686,7 @@ impl PatchState {
             chorus_pool => |slot| crate::init::array(slot, |_| Mn3209Chorus::default()),
             disorder_pool => |slot| crate::init::array(slot, |_| DisorderResonator::default()),
             ion_filter_pool => |slot| crate::init::array(slot, |_| crate::ion_patch::stereo_filter()),
+            cathedral => crate::cartridge::cathedral::Rack::init,
             waveset => crate::waveset::Waveset::init,
             tau => crate::aggregate::tau::Tau::init,
             aggregate_pool => |slot| crate::init::array_with(slot, |s, _| crate::aggregate::Bank::init(s)),
@@ -722,6 +727,7 @@ impl PatchState {
             self.chorus_owner = [None; MAX_CHORUS_SLOTS];
             self.disorder_owner = [None; MAX_DISORDER_SLOTS];
             self.ion_filter_owner = [None; MAX_ION_FILTER_SLOTS];
+            self.cathedral_owner = [None];
             self.waveset_owner = [None];
             self.tau_owner = [None];
             self.aggregate_owner = [None; MAX_AGGREGATE_SLOTS];
@@ -946,6 +952,13 @@ impl PatchState {
                 old.nodes[index].bypassed != next.nodes[next.node_index(id).unwrap()].bypassed));
             if reassigned || bypass_changed { self.ion_filter_pool[slot].iter_mut().for_each(|f| f.reset()); }
         }
+        let [reassigned] = reconcile_owners(&mut self.cathedral_owner, &next, |module| {
+            matches!(module, PatchModule::Cathedral { .. })
+        });
+        if reassigned || self.cathedral_owner[0].is_some_and(|id| old.node_index(id).is_some_and(|i|
+            old.nodes[i].bypassed != next.nodes[next.node_index(id).unwrap()].bypassed)) {
+            self.cathedral.reset();
+        }
         let [reassigned] = reconcile_owners(&mut self.waveset_owner, &next, |module| {
             matches!(module, PatchModule::Waveset { .. })
         });
@@ -1068,6 +1081,7 @@ impl PatchState {
         for chorus in &mut self.chorus_pool { chorus.reset(); }
         for disorder in &mut self.disorder_pool { disorder.reset(); }
         for filter in self.ion_filter_pool.iter_mut().flatten() { filter.reset(); }
+        self.cathedral.reset();
         self.waveset.reset();
         self.tau.reset();
         for bank in &mut self.aggregate_pool { bank.reset(); }
@@ -1119,6 +1133,7 @@ impl PatchState {
         if let Some(slot) = self.ion_filter_owner.iter().position(|&owner| owner == Some(id)) {
             self.ion_filter_pool[slot].iter_mut().for_each(|f| f.reset());
         }
+        if self.cathedral_owner[0] == Some(id) { self.cathedral.reset(); }
         if self.waveset_owner[0] == Some(id) { self.waveset.reset(); }
         if self.tau_owner[0] == Some(id) { self.tau.reset(); }
         if let Some(slot) = self.aggregate_owner.iter().position(|&owner| owner == Some(id)) { self.aggregate_pool[slot].reset(); }
@@ -1506,6 +1521,12 @@ impl PatchState {
             } else {
                 (None, [None; 3])
             };
+            let cathedral_cv = if matches!(def.module, PatchModule::Cathedral { .. }) {
+                core::array::from_fn::<_, 3, _>(|i| {
+                    self.read_cv_input(ni, 6 + i as u8, cv, transport_clk_high, lane_audio, kit_audio)
+                        .unwrap_or_default()
+                })
+            } else { [0.0; 3] };
             let gendyn_reset = if matches!(def.module, PatchModule::Gendyn { .. }) {
                 self.read_cv_input(ni, 6, cv, transport_clk_high, lane_audio, kit_audio)
             } else { None };
@@ -1527,7 +1548,7 @@ impl PatchState {
                             // A wet-only chorus return must stay silent during
                             // bypass; forwarding dry there doubles a parallel
                             // dry path. Other modules retain their bypass rule.
-                            if port == 0 || !matches!(def.module, PatchModule::Mn3209Chorus { .. }) {
+                            if port == 0 || !matches!(def.module, PatchModule::Mn3209Chorus { .. } | PatchModule::Cathedral { .. }) {
                                 out.audio[port] = in_a.unwrap_or([0.0; 2]);
                             }
                         }
@@ -2193,6 +2214,21 @@ impl PatchState {
                         out.audio[0] = stereo;
                         out.audio[1] = wet;
                     }
+                }
+                PatchModule::Cathedral { params } => {
+                    let ctl = crate::cartridge::Controls {
+                        pitch: cv2.unwrap_or_default(),
+                        macros: [cv3.unwrap_or_default(), cv4.unwrap_or_default(), cathedral_cv[0]],
+                        bus: bus5.map(|b| b.word), freeze: cathedral_cv[1] >= 1.0,
+                        gate: cathedral_cv[2] >= 1.0, strike: overlay.trigger || gate_retrigger,
+                    };
+                    out.bus[2] = Some(bus5.map_or_else(
+                        || BusSignal::unclocked((params.program + 0.5) as u8),
+                        |b| BusSignal { word: b.word & 7, ..b },
+                    ));
+                    (out.audio[0], out.audio[1]) = self.cathedral.process(
+                        in_a.unwrap_or_default(), in_b, sr, bpm as f32, &params, ctl,
+                    );
                 }
                 PatchModule::Waveset { params } => {
                     let ctl = crate::aggregate::Controls {
@@ -5046,6 +5082,54 @@ mod runtime_tests {
                     assert_eq!(state.graph.nodes[0].module, module, "CV must not rewrite authored parameters");
                 }
             }
+        });
+    }
+
+    #[test]
+    fn cathedral_feedback_only_delays_the_return_and_is_order_independent() {
+        with_host(|state, rows| {
+            let bank = SampleBank::new();
+            let cv = CvFrame { run_v: 10.0, ..Default::default() };
+            let mut graph = PatchGraph::preset_cathedral_waveset();
+            assert!(graph.compile());
+            assert_eq!(&graph.delayed_cables[..4], &[false, false, false, true]);
+            let mut illegal = graph;
+            illegal.cables[3].dest = PatchDest::NodeIn { node_id: 1, port: 0 };
+            assert!(!illegal.compile());
+            assert_eq!(illegal.compile_error, Some(GraphError::CombinationalCycle));
+            let mut extra = graph;
+            extra.nodes[2] = extra.nodes[0];
+            extra.nodes[2].id = 3;
+            extra.nodes[2].bypassed = true;
+            extra.node_count = 3;
+            assert!(!extra.compile());
+            assert_eq!(extra.compile_error, Some(GraphError::ProcessorCapacity));
+            let mut render = |graph: PatchGraph| {
+                state.set_graph(graph, rows).unwrap();
+                state.reset_transport(rows);
+                let mut energy = 0.0;
+                let mut frames = std::vec::Vec::new();
+                for i in 0..12000 {
+                    let mut lanes = [[0.0; 2]; NUM_LANES];
+                    if i < 2400 { lanes[0] = [crate::voice::sine((i%120) as f32/120.0),0.0]; }
+                    state.step_frame(&cv,120.0,48000.0,&mut lanes,[0.0;2],&bank,None,rows);
+                    energy += state.prev_out[graph.node_index(2).unwrap()].audio[0][0].abs();
+                    frames.push(lanes[0]);
+                }
+                assert!(energy>0.0);
+                frames
+            };
+            let original = render(graph);
+            graph.nodes.swap(0,1);
+            assert!(graph.compile());
+            assert_eq!(original,render(graph));
+            graph.nodes[1].bypassed = true;
+            state.set_graph(graph,rows).unwrap();
+            let mut lanes = [[0.0;2];NUM_LANES];
+            lanes[0] = [0.3,-0.5];
+            state.step_frame(&cv,120.0,48000.0,&mut lanes,[0.0;2],&bank,None,rows);
+            assert_eq!(lanes[0],[0.3,-0.5]);
+            assert_eq!(state.prev_out[1].audio[1],[0.0;2]);
         });
     }
 

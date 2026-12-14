@@ -4,6 +4,7 @@
 mod init;
 mod bbus;
 pub mod aggregate;
+pub mod cartridge;
 pub mod waveset;
 pub mod audio_analysis;
 pub mod eq;
