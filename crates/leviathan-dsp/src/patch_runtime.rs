@@ -523,6 +523,8 @@ pub struct PatchState {
     chorus_owner: [Option<u16>; MAX_CHORUS_SLOTS],
     disorder_owner: [Option<u16>; MAX_DISORDER_SLOTS],
     ion_filter_owner: [Option<u16>; MAX_ION_FILTER_SLOTS],
+    waveset_owner: [Option<u16>; 1],
+    tau_owner: [Option<u16>; 1],
     aggregate_owner: [Option<u16>; MAX_AGGREGATE_SLOTS],
     coda_vowel_owner: [Option<u16>; MAX_CODA_VOWEL_SLOTS],
     k2000_pool: [K2000SlotState; MAX_K2000_SLOTS],
@@ -539,6 +541,8 @@ pub struct PatchState {
     chorus_pool: [Mn3209Chorus; MAX_CHORUS_SLOTS],
     disorder_pool: [DisorderResonator; MAX_DISORDER_SLOTS],
     ion_filter_pool: [crate::ion_patch::StereoFilter; MAX_ION_FILTER_SLOTS],
+    waveset: crate::waveset::Waveset,
+    tau: crate::aggregate::tau::Tau,
     aggregate_pool: [crate::aggregate::Bank; MAX_AGGREGATE_SLOTS],
     coda_vowel_pool: [CodaVowel; MAX_CODA_VOWEL_SLOTS],
 }
@@ -660,6 +664,8 @@ impl PatchState {
             chorus_owner: [None; MAX_CHORUS_SLOTS],
             disorder_owner: [None; MAX_DISORDER_SLOTS],
             ion_filter_owner: [None; MAX_ION_FILTER_SLOTS],
+            waveset_owner: [None],
+            tau_owner: [None],
             aggregate_owner: [None; MAX_AGGREGATE_SLOTS],
             coda_vowel_owner: [None; MAX_CODA_VOWEL_SLOTS],
             k2000_pool => |slot| crate::init::array_with(slot, |slot, _| K2000SlotState::init(slot, rate)),
@@ -676,6 +682,8 @@ impl PatchState {
             chorus_pool => |slot| crate::init::array(slot, |_| Mn3209Chorus::default()),
             disorder_pool => |slot| crate::init::array(slot, |_| DisorderResonator::default()),
             ion_filter_pool => |slot| crate::init::array(slot, |_| crate::ion_patch::stereo_filter()),
+            waveset => crate::waveset::Waveset::init,
+            tau => crate::aggregate::tau::Tau::init,
             aggregate_pool => |slot| crate::init::array_with(slot, |s, _| crate::aggregate::Bank::init(s)),
             coda_vowel_pool => |slot| crate::init::array_with(slot, |slot, _| CodaVowel::init(slot)),
         })
@@ -714,6 +722,8 @@ impl PatchState {
             self.chorus_owner = [None; MAX_CHORUS_SLOTS];
             self.disorder_owner = [None; MAX_DISORDER_SLOTS];
             self.ion_filter_owner = [None; MAX_ION_FILTER_SLOTS];
+            self.waveset_owner = [None];
+            self.tau_owner = [None];
             self.aggregate_owner = [None; MAX_AGGREGATE_SLOTS];
             self.coda_vowel_owner = [None; MAX_CODA_VOWEL_SLOTS];
             self.reset_transport(rows);
@@ -936,6 +946,20 @@ impl PatchState {
                 old.nodes[index].bypassed != next.nodes[next.node_index(id).unwrap()].bypassed));
             if reassigned || bypass_changed { self.ion_filter_pool[slot].iter_mut().for_each(|f| f.reset()); }
         }
+        let [reassigned] = reconcile_owners(&mut self.waveset_owner, &next, |module| {
+            matches!(module, PatchModule::Waveset { .. })
+        });
+        if reassigned || self.waveset_owner[0].is_some_and(|id| old.node_index(id).is_some_and(|i|
+            old.nodes[i].bypassed != next.nodes[next.node_index(id).unwrap()].bypassed)) {
+            self.waveset.reset();
+        }
+        let [reassigned] = reconcile_owners(&mut self.tau_owner, &next, |module| {
+            matches!(module, PatchModule::Tau { .. })
+        });
+        if reassigned || self.tau_owner[0].is_some_and(|id| old.node_index(id).is_some_and(|i|
+            old.nodes[i].bypassed != next.nodes[next.node_index(id).unwrap()].bypassed)) {
+            self.tau.reset();
+        }
         let resets = reconcile_owners(&mut self.aggregate_owner, &next, |module| {
             matches!(module, PatchModule::Aggregate { .. })
         });
@@ -1044,6 +1068,8 @@ impl PatchState {
         for chorus in &mut self.chorus_pool { chorus.reset(); }
         for disorder in &mut self.disorder_pool { disorder.reset(); }
         for filter in self.ion_filter_pool.iter_mut().flatten() { filter.reset(); }
+        self.waveset.reset();
+        self.tau.reset();
         for bank in &mut self.aggregate_pool { bank.reset(); }
         for coda in &mut self.coda_vowel_pool { coda.reset(); }
     }
@@ -1093,6 +1119,8 @@ impl PatchState {
         if let Some(slot) = self.ion_filter_owner.iter().position(|&owner| owner == Some(id)) {
             self.ion_filter_pool[slot].iter_mut().for_each(|f| f.reset());
         }
+        if self.waveset_owner[0] == Some(id) { self.waveset.reset(); }
+        if self.tau_owner[0] == Some(id) { self.tau.reset(); }
         if let Some(slot) = self.aggregate_owner.iter().position(|&owner| owner == Some(id)) { self.aggregate_pool[slot].reset(); }
         if let Some(slot) = self.coda_vowel_owner.iter().position(|&owner| owner == Some(id)) { self.coda_vowel_pool[slot].reset(); }
     }
@@ -2165,6 +2193,28 @@ impl PatchState {
                         out.audio[0] = stereo;
                         out.audio[1] = wet;
                     }
+                }
+                PatchModule::Waveset { params } => {
+                    let ctl = crate::aggregate::Controls {
+                        pitch: cv2.unwrap_or_default(), morph_cv: cv3.unwrap_or_default(),
+                        hold: cv4.unwrap_or_default() >= 1.0,
+                        bus: bus5.map_or(0, |b| b.word), strike: overlay.trigger,
+                    };
+                    let (audio, pulse) = self.waveset.process(
+                        in_a.unwrap_or_default(), in_b, sr, &params, ctl,
+                    );
+                    out.audio[0] = audio;
+                    out.gate[1] = pulse > 0.0;
+                }
+                PatchModule::Tau { params } => {
+                    let ctl = crate::aggregate::Controls {
+                        pitch: cv2.unwrap_or_default(), morph_cv: cv3.unwrap_or_default(),
+                        hold: cv4.unwrap_or_default() >= 1.0,
+                        bus: bus5.map_or(0, |b| b.word), strike: overlay.trigger,
+                    };
+                    (out.audio[0], out.cv[1]) = self.tau.process(
+                        in_a.unwrap_or_default(), in_b, sr, &params, ctl,
+                    );
                 }
                 PatchModule::Aggregate { params } => {
                     if let Some(slot) = self.aggregate_owner.iter().position(|&id| id == Some(def.id)) {
@@ -4995,6 +5045,40 @@ mod runtime_tests {
                     assert!(audible > 0.0001);
                     assert_eq!(state.graph.nodes[0].module, module, "CV must not rewrite authored parameters");
                 }
+            }
+        });
+    }
+
+    #[test]
+    fn transformation_presets_route_stereo_and_enforce_capacity() {
+        with_host(|state, rows| {
+            let bank = SampleBank::new();
+            let cv = CvFrame { run_v: 10.0, ..Default::default() };
+            for mut graph in [PatchGraph::preset_waveset(), PatchGraph::preset_tau()] {
+                state.set_graph(graph, rows).unwrap();
+                let mut energy = 0.0;
+                for i in 0..5000 {
+                    let mut lanes = [[0.0; 2]; NUM_LANES];
+                    lanes[0][0] = crate::voice::sine((i % 120) as f32 / 120.0);
+                    lanes[1] = [0.3 * lanes[0][0]; 2];
+                    state.step_frame(&cv, 120.0, 48000.0, &mut lanes, [0.0; 2], &bank, None, rows);
+                    assert_eq!(lanes[0][1], 0.0);
+                    energy += lanes[0][0].abs();
+                }
+                assert!(energy > 1.0);
+                graph.nodes[1] = graph.nodes[0];
+                graph.nodes[1].id = 2;
+                graph.nodes[1].bypassed = true;
+                graph.node_count = 2;
+                assert_eq!(state.set_graph(graph, rows), Err(RuntimeError::Graph));
+                graph.node_count = 1;
+                graph.nodes[0].bypassed = true;
+                state.set_graph(graph, rows).unwrap();
+                graph.nodes[0].bypassed = false;
+                state.set_graph(graph, rows).unwrap();
+                let mut lanes = [[0.0; 2]; NUM_LANES];
+                state.step_frame(&cv, 120.0, 48000.0, &mut lanes, [0.0; 2], &bank, None, rows);
+                assert_eq!(lanes[0], [0.0; 2]);
             }
         });
     }

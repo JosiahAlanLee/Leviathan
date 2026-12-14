@@ -400,6 +400,8 @@ pub enum PatchModule {
     Mn3209Chorus {
         params: crate::mn3209_chorus::Mn3209Params,
     },
+    Waveset { params: crate::waveset::Params },
+    Tau { params: crate::aggregate::tau::Params },
     /// Each of 32 stereo bands can morph between two assigned renderers.
     Aggregate { params: crate::aggregate::Params },
     /// A seeded graph of 32 resonators with independent stereo excitation paths.
@@ -494,6 +496,8 @@ impl PatchModule {
             Self::IonDrive { level, output, .. } => unit(level) && unit(output),
             Self::IonEnvelope { env } => crate::ion_patch::valid_env(&env),
             Self::IonLfo { rate_hz } => range(rate_hz, 0.01, 1000.0),
+            Self::Waveset { params } => params.is_valid(),
+            Self::Tau { params } => params.is_valid(),
             Self::Aggregate { params } => params.is_valid(),
             Self::DisorderResonator { base_hz, params } => {
                 range(base_hz, 20.0, 2000.0) && params.is_valid()
@@ -736,6 +740,8 @@ impl PatchModule {
             Self::Esq1Voice { .. } => "ESQ1",
             Self::Cz5000 { .. } => "CZ5K",
             Self::Mn3209Chorus { .. } => "BBD",
+            Self::Waveset { .. } => "WSET",
+            Self::Tau { .. } => "TAU",
             Self::Aggregate { .. } => "AGG32",
             Self::DisorderResonator { .. } => "DISORDER",
             Self::Gendyn { .. } => "GEND",
@@ -795,6 +801,8 @@ impl PatchModule {
             Self::Esq1Voice { .. } => "ESQ-1 Hybrid Synth",
             Self::Cz5000 { .. } => "CZ-5000 Twin uPD933 + Chorus",
             Self::Mn3209Chorus { .. } => "MN3209-inspired Stereo Chorus",
+            Self::Waveset { .. } => "Waveset",
+            Self::Tau { .. } => "Tau Transform",
             Self::Aggregate { .. } => "Aggregate Synthesis",
             Self::DisorderResonator { .. } => "Disordered Resonator Network",
             Self::Gendyn { .. } => "GENDYN Stochastic Oscillator",
@@ -1057,6 +1065,11 @@ impl PatchModule {
             Self::IonDrive { .. } => &[("Stereo in", SignalKind::Audio), ("Drive CV", SignalKind::Cv)],
             Self::IonEnvelope { .. } => &[("Gate", SignalKind::Gate), ("Velocity CV", SignalKind::Cv)],
             Self::IonLfo { .. } => &[("Rate V/Oct", SignalKind::Cv), ("Reset", SignalKind::Gate)],
+            Self::Waveset { .. } | Self::Tau { .. } => &[
+                ("A L/R", SignalKind::Audio), ("B L/R", SignalKind::Audio),
+                ("Pitch V/Oct", SignalKind::Cv), ("Morph CV", SignalKind::Cv),
+                ("Hold", SignalKind::Gate), ("Select", SignalKind::ByteBus),
+            ],
             Self::Aggregate { .. } => &[
                 ("Analyze L/R", SignalKind::Audio),
                 ("Material L/R", SignalKind::Audio),
@@ -1261,6 +1274,8 @@ impl PatchModule {
                 ("Square", SignalKind::Cv),
                 ("Cos Square", SignalKind::Cv),
             ],
+            Self::Waveset { .. } => &[("Stereo", SignalKind::Audio), ("Cycle", SignalKind::Gate)],
+            Self::Tau { .. } => &[("Stereo", SignalKind::Audio), ("F0 · 100 Hz/V", SignalKind::Cv)],
             Self::Aggregate { .. } => &[
                 ("Stereo", SignalKind::Audio),
                 ("Peak CV", SignalKind::Cv),
@@ -1490,6 +1505,7 @@ impl PatchGraph {
             (11, MAX_CHORUS_SLOTS),
             (12, MAX_DISORDER_SLOTS),
             (13, MAX_ION_FILTER_SLOTS),
+            (16, 1), (17, 1),
             (15, MAX_AGGREGATE_SLOTS),
             (14, MAX_CODA_VOWEL_SLOTS),
         ] {
@@ -1510,6 +1526,8 @@ impl PatchGraph {
                     11 => matches!(node.module, PatchModule::Mn3209Chorus { .. }),
                     12 => matches!(node.module, PatchModule::DisorderResonator { .. }),
                     13 => matches!(node.module, PatchModule::IonFilter { .. }),
+                    16 => matches!(node.module, PatchModule::Waveset { .. }),
+                    17 => matches!(node.module, PatchModule::Tau { .. }),
                     15 => matches!(node.module, PatchModule::Aggregate { .. }),
                     _ => matches!(node.module, PatchModule::CodaVowel { .. }),
                 })
@@ -1648,6 +1666,25 @@ impl Default for PatchTelemetry {
 
 /// Convenience preset graphs demonstrating the newly integrated Rust ecosystem!
 impl PatchGraph {
+    /// Two-input transformation with lane 1 as clock/source and lane 2 as donor.
+    pub fn preset_waveset() -> Self {
+        let mut g = Self::preset_aggregate();
+        g.nodes[0].module = PatchModule::Waveset { params: Default::default() };
+        g.cables[2] = PatchCable {
+            source: PatchSource::LaneAudio(1), dest: PatchDest::NodeIn { node_id: 1, port: 1 },
+        };
+        g.cable_count = 3;
+        g.compile();
+        g
+    }
+
+    pub fn preset_tau() -> Self {
+        let mut g = Self::preset_waveset();
+        g.nodes[0].module = PatchModule::Tau { params: Default::default() };
+        g.compile();
+        g
+    }
+
     /// Transform lane 1 in place, using the same audio for an unpatched material input.
     pub fn preset_aggregate() -> Self {
         let mut graph = Self::default();
