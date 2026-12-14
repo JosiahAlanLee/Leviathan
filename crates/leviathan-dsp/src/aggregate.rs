@@ -374,4 +374,117 @@ mod tests {
             assert!(!p.is_valid());
         }
     }
+
+    #[test]
+    fn is_valid_checks_documented_bounds() {
+        let good = Params::default();
+        assert!(good.is_valid());
+        let mut p = good;
+        p.morph = 1.0; assert!(p.is_valid());
+        p.morph = 1.0001; assert!(!p.is_valid());
+        let mut p = good;
+        p.root_hz = 20.0; assert!(p.is_valid());
+        p.root_hz = 1000.0; assert!(p.is_valid());
+        p.root_hz = 19.9; assert!(!p.is_valid());
+        p.root_hz = 1000.1; assert!(!p.is_valid());
+        let mut p = good;
+        p.harmonic = 0.0; assert!(p.is_valid());
+        p.harmonic = 1.0; assert!(p.is_valid());
+        p.harmonic = 1.1; assert!(!p.is_valid());
+        let mut p = good;
+        p.release_ms = 2.0; assert!(p.is_valid());
+        p.release_ms = 1.9; assert!(!p.is_valid());
+        p.release_ms = 2000.0; assert!(p.is_valid());
+        p.release_ms = 2000.1; assert!(!p.is_valid());
+        let mut p = good;
+        p.ring_ms = 10.0; assert!(p.is_valid());
+        p.ring_ms = 4000.0; assert!(p.is_valid());
+        p.ring_ms = 4000.1; assert!(!p.is_valid());
+        let mut p = good;
+        p.mix = 0.0; assert!(p.is_valid());
+        p.mix = 1.0; assert!(p.is_valid());
+        p.mix = 1.1; assert!(!p.is_valid());
+        let mut p = good;
+        p.gain = 4.0; assert!(p.is_valid());
+        p.gain = 4.1; assert!(!p.is_valid());
+        let mut p = good;
+        p.a[3] = (NAMES.len() - 1) as u8; assert!(p.is_valid());
+        p.a[3] = NAMES.len() as u8; assert!(!p.is_valid());
+    }
+
+    #[test]
+    fn process_is_deterministic_and_finite_for_default_params() {
+        let run = || {
+            let mut bank = Bank::default();
+            let p = Params::default();
+            let mut sig = 0_u32;
+            for i in 0..500 {
+                let x = [0.2 * sine(i as f32 / 80.0); 2];
+                let ([l, r], env) = bank.process(x, None, 48000.0, &p, Controls::default());
+                assert!(l.is_finite() && r.is_finite() && env.is_finite());
+                sig = sig.rotate_left(5) ^ l.to_bits() ^ r.to_bits() ^ env.to_bits();
+            }
+            sig
+        };
+        assert_eq!(run(), run());
+    }
+
+    #[test]
+    fn process_with_nonfinite_rate_stays_finite() {
+        for rate in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            let mut bank = Bank::default();
+            let p = Params::default();
+            for i in 0..200 {
+                let x = [0.1 * sine(i as f32 / 50.0); 2];
+                let ([l, r], env) = bank.process(x, None, rate, &p, Controls::default());
+                assert!(l.is_finite() && r.is_finite() && env.is_finite());
+            }
+        }
+    }
+
+    #[test]
+    fn reset_restores_fresh_bank_state() {
+        let p = Params::default();
+        let ctl = Controls::default();
+        let mut a = Bank::default();
+        for i in 0..300 {
+            let x = [0.15 * sine(i as f32 / 90.0); 2];
+            a.process(x, None, 44100.0, &p, ctl);
+        }
+        a.reset();
+        let mut b = Bank::default();
+        for i in 0..300 {
+            let x = [0.15 * sine(i as f32 / 90.0); 2];
+            let out_a = a.process(x, None, 44100.0, &p, ctl);
+            let out_b = b.process(x, None, 44100.0, &p, ctl);
+            assert_eq!(out_a.0, out_b.0);
+            assert_eq!(out_a.1, out_b.1);
+        }
+    }
+
+    #[test]
+    fn zero_gain_outputs_zero_and_levels_stay_finite() {
+        let mut bank = Bank::default();
+        let p = Params { gain: 0.0, ..Default::default() };
+        for i in 0..200 {
+            let x = [0.3 * sine(i as f32 / 40.0); 2];
+            let ([l, r], _env) = bank.process(x, None, 48000.0, &p, Controls::default());
+            assert_eq!(l, 0.0);
+            assert_eq!(r, 0.0);
+        }
+        let levels = bank.levels();
+        assert!(levels.iter().all(|v| v.is_finite()));
+    }
+
+    #[test]
+    fn max_gain_stays_within_documented_clamp() {
+        let mut bank = Bank::default();
+        let p = Params { gain: 4.0, morph: 0.7, ..Default::default() };
+        for i in 0..500 {
+            let x = [0.4 * sine(i as f32 / 70.0); 2];
+            let ([l, r], env) = bank.process(x, None, 96000.0, &p, Controls::default());
+            assert!(l.abs() <= 2.0 && r.abs() <= 2.0);
+            assert!(env.is_finite());
+        }
+    }
 }
