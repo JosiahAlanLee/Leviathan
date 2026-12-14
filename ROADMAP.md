@@ -4,6 +4,10 @@ Read [AGENTS.md](AGENTS.md) before picking up a ticket for `#![no_std]`, lock-fr
 
 The [UI specification](docs/UI_SPEC.md) records the desktop workflow pass and the decisions to validate for future grid, sample, and performance controls.
 
+## ByteBus USB hardware bridge
+
+- [b2ed283](https://github.com/JosiahAlanLee/Leviathan/commit/b2ed2831652cf9c2f2a3b40de4c5b9d608f18034) adds the [USB protocol draft and offline simulator](docs/BYTEBUS_USB.md) for one or two four-bit devices. No new shortcuts or audio commands.
+
 ## Chain repeats and conditional fills
 
 - [feafb58](https://github.com/JosiahAlanLee/Leviathan/commit/feafb5822cf4429b5986777b9351c1845576fafb) adds [entry passes and scheduled fills](docs/FLOW_EDITING_HISTORY.md#repeat-counts-and-conditional-fills) with [Fourth Answer](examples/chain-fills.leviathan.json). No new shortcuts or audio commands.

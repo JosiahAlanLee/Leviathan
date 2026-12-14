@@ -4,6 +4,7 @@
 pub mod lane_serde;
 #[cfg(feature = "serde")]
 mod pattern_serde;
+pub mod bytebus_usb;
 pub mod rack_routing;
 pub mod control;
 pub mod phrase;
