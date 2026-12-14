@@ -10,6 +10,8 @@ The [UI specification](docs/UI_SPEC.md) records the desktop workflow pass and th
 
 ## Aggregate synthesis
 
+- [8dc4afa](https://github.com/JosiahAlanLee/Leviathan/commit/8dc4afabc264a61554e128fee80faef4519b4019) adds optional moving partials. Up to 32 peaks follow pitch while keeping their first map and ByteBus assignments. No new shortcuts or audio commands.
+
 - Implemented in [1d60f03](https://github.com/JosiahAlanLee/Leviathan/commit/1d60f035956ee401df3f622986a6ec4347a6264a). Patch Studio can resynthesize 32 stereo bands with two editable maps, ByteBus octave selection, spectrum hold and harmonic retuning. Two preallocated nodes per patch. Reuses existing shortcuts and audio commands. [Patching guide](docs/AGGREGATE.md) and [playable example](examples/aggregate-demo.leviathan.json).
 
 ## Disorder Resonator
