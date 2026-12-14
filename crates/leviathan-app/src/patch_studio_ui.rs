@@ -348,6 +348,8 @@ pub(crate) fn palette_modules() -> Vec<(&'static str, String, PatchModule)> {
         params: leviathan_dsp::MachineKind::Gendyn.spec().default_params(),
     });
     add(synths, "Coda Vowel · 8x Kirchhoff whale voice", PatchModule::CodaVowel { params: Default::default() });
+    add(synths, "Waveset", PatchModule::Waveset { params: Default::default() });
+    add(synths, "Tau Transform", PatchModule::Tau { params: Default::default() });
     add(synths, "Aggregate · 32-band resynthesis", PatchModule::Aggregate { params: Default::default() });
     add(synths, "Disorder Resonator · 32-site body", PatchModule::DisorderResonator {
         base_hz: crate::disorder_ui::default_base_hz(),
@@ -406,6 +408,70 @@ pub(crate) fn palette_modules() -> Vec<(&'static str, String, PatchModule)> {
         profile: PatchGraph::dac_cz_syllabic(), clock_hold: 0.0, drive: 1.0,
     });
     out
+}
+
+/// Names every module type, so adding one fails to compile here. When it does, add the new type to this match and
+/// to `palette_modules()` above, so `--catalog --section patch` lists it.
+#[allow(dead_code)]
+fn palette_covers(module: &StoredModule) {
+    match module {
+        StoredModule::Probe { .. } => {}
+        StoredModule::Drive { .. } => {}
+        StoredModule::Vca { .. } => {}
+        StoredModule::Mixer { .. } => {}
+        StoredModule::Seance { .. } => {}
+        StoredModule::BbRegister { .. } => {}
+        StoredModule::BbConverter { .. } => {}
+        StoredModule::BbAdapter { .. } => {}
+        StoredModule::BbLookup { .. } => {}
+        StoredModule::BbLookup2 { .. } => {}
+        StoredModule::BbSwitch { .. } => {}
+        StoredModule::BbCounter { .. } => {}
+        StoredModule::BbCounter2 { .. } => {}
+        StoredModule::BbPipeline { .. } => {}
+        StoredModule::BbFan { .. } => {}
+        StoredModule::BbLattice { .. } => {}
+        StoredModule::BbParallelSum { .. } => {}
+        StoredModule::BbWheel { .. } => {}
+        StoredModule::BbRoulette { .. } => {}
+        StoredModule::BbNamagiri { .. } => {}
+        StoredModule::K2000Vast { .. } => {}
+        StoredModule::Es5505Chip { .. } => {}
+        StoredModule::PvxVoice { .. } => {}
+        StoredModule::GenesisPcmDac { .. } => {}
+        StoredModule::GenesisBoard { .. } => {}
+        StoredModule::CrtSpeaker { .. } => {}
+        StoredModule::DacStage { .. } => {}
+        StoredModule::OtisCapture { .. } => {}
+        StoredModule::BesselMembrane { .. } => {}
+        StoredModule::Waveset { .. } => {}
+        StoredModule::Tau { .. } => {}
+        StoredModule::Aggregate { .. } => {}
+        StoredModule::DisorderResonator { .. } => {}
+        StoredModule::Gendyn { .. } => {}
+        StoredModule::CodaVowel { .. } => {}
+        StoredModule::BeaterImpulse { .. } => {}
+        StoredModule::DualAvOsc { .. } => {}
+        StoredModule::MurzinAns { .. } => {}
+        StoredModule::K2600Kb3 { .. } => {}
+        StoredModule::AquiferSwarm { .. } => {}
+        StoredModule::DroidGraph { .. } => {}
+        StoredModule::Delay { .. } => {}
+        StoredModule::Cz5000 { .. } => {}
+        StoredModule::Mn3209Chorus { .. } => {}
+        StoredModule::Esq1Voice { .. } => {}
+        StoredModule::PickupLooper { .. } => {}
+        StoredModule::Esq1Osc { .. } => {}
+        StoredModule::Esq1Filter { .. } => {}
+        StoredModule::Esq1Envelope { .. } => {}
+        StoredModule::Esq1Lfo { .. } => {}
+        StoredModule::Esq1Dca { .. } => {}
+        StoredModule::IonFilter { .. } => {}
+        StoredModule::IonOsc { .. } => {}
+        StoredModule::IonDrive { .. } => {}
+        StoredModule::IonEnvelope { .. } => {}
+        StoredModule::IonLfo { .. } => {}
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
