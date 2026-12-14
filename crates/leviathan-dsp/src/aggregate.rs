@@ -2,6 +2,7 @@
 //! Thirty-two stereo analysis bands drive individually assigned synthesis elements.
 //! Fixed bands or opt-in spectral peak tracking with fixed-capacity storage.
 mod partials;
+pub mod tau;
 use crate::seance::{exp2_f32, flush_denorm, sin_cos_turns};
 use crate::voice::{noise, sine};
 

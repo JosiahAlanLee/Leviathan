@@ -349,3 +349,11 @@
 {"time": "2026-12-13 17:34:08", "event": "brief", "slug": "tests-dsp-coda-vowel", "file": "crates/leviathan-dsp/src/coda_vowel.rs", "tests": 6, "lines": 984}
 {"time": "2026-12-13 17:34:09", "event": "job", "slug": "tests-dsp-coda-vowel", "scope": "tests", "base": "main"}
 {"time": "2026-12-13 17:46:56", "event": "published", "slug": "tests-dsp-coda-vowel", "pr": 237}
+{"time": "2026-12-14 01:01:32", "event": "brief", "slug": "tests-dsp-gendyn", "file": "crates/leviathan-dsp/src/gendyn.rs", "tests": 3, "lines": 208}
+{"time": "2026-12-14 01:01:33", "event": "job", "slug": "tests-dsp-gendyn", "scope": "tests", "base": "main"}
+{"time": "2026-12-14 01:15:40", "event": "published", "slug": "tests-dsp-gendyn", "pr": 243}
+{"time": "2026-12-14 01:16:22", "event": "brief", "slug": "tests-dsp-components", "file": "crates/leviathan-dsp/src/esq1/components.rs", "tests": 2, "lines": 99}
+{"time": "2026-12-14 01:16:23", "event": "job", "slug": "tests-dsp-components", "scope": "tests", "base": "main"}
+{"time": "2026-12-14 01:28:42", "event": "published", "slug": "tests-dsp-components", "pr": 244}
+{"time": "2026-12-14 07:46:50", "event": "brief", "slug": "tests-dsp-aggregate", "file": "crates/leviathan-dsp/src/aggregate.rs", "tests": 3, "lines": 377}
+{"time": "2026-12-14 07:46:51", "event": "job", "slug": "tests-dsp-aggregate", "scope": "tests", "base": "main"}

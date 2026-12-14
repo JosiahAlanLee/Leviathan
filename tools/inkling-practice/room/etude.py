@@ -30,7 +30,7 @@ MANUAL_ETUDE = """THE ETUDE FORMAT (the argument of play)
  "swing": 0.5,          0.5-0.75
  "lanes": [             up to 8 lanes, played together
    {"machine": "fm4",                     a machine slug: see manual("machines")
-    "params": {"1": 0.6, "Cutoff": 0.4},  the lane's 8 sound parameters, by index 0-7 or by label; the rest stay at
+    "params": {"1": 0.6, "Cutoff": 0.4},  the lane's 8 sound parameters (coda: 17), by index 0-7 or by label; the rest stay at
                                           the machine's defaults. A list of 8 numbers also works. All are 0-1.
     "level": 0.7, "pan": 0.0,             level 0-1.25 (keep the sum over lanes under 4.5), pan -1 (left) .. +1 (right)
     "delay_send": 0.0, "fx_send": 0.0,    0-1. Pan and the sends are what make a take stereo: see manual("stereo")
@@ -95,8 +95,93 @@ def catalog(section):
     return json.loads(out.stdout)
 
 
+# Coda Vowel is a Patch Studio module, not a lane machine. A "coda" lane plays it: the lane's notes drive the module
+# (pitch, strike, velocity) and its sound replaces the lane's own voice. Each knob is 0-1 over the module's range.
+CODA_KNOBS = [  # label, field, low, high, module default
+    ("Stretch", "time_stretch", 1.0, 16.0, 8.0),
+    ("SacLen", "sac_length_cm", 2.0, 5.0, 2.19),
+    ("Diphthong", "diphthong_cm", -1.5, 1.5, 0.66),
+    ("Vowel", "vowel_morph", 0.0, 1.0, 0.0),
+    ("IPI", "ipi_ms", 1.5, 6.0, 3.104),
+    ("Echo", "echo_decay", 0.0, 0.88, 0.45),
+    ("CodaDur", "coda_duration_s", 0.08, 4.0, 1.15),
+    ("Rhythm", "rhythm", 0.0, 1.0, 0.375),
+    ("OffAxis", "off_axis", 0.0, 1.0, 0.22),
+    ("Shunt", "valve_shunt", 0.0, 1.0, 1.0),
+    ("Profile", "profile", 0.0, 1.0, 1 / 12),
+    ("Coartic", "coarticulation", 0.0, 1.0, 0.35),
+    ("PulseGate", "first_pulse_gate", 0.0, 1.0, 0.0),
+    ("FormantQ", "formant_q", 3.0, 16.0, 6.5),
+    ("InGain", "input_gain", 0.0, 2.0, 1.0),
+    ("Spread", "stereo_spread", 0.0, 1.0, 0.35),
+    ("Strike", "strike_level", 0.0, 1.0, 0.85),
+]
+CODA_RHYTHMS = ["single_click", "coda113", "regular5_r", "increasing9i"]
+CODA_PROFILES = ["ec1_corpus", "atwood", "fork", "pinchy", "tbb", "jocasta"]
+CODA_CHOICES = {"rhythm": CODA_RHYTHMS, "profile": CODA_PROFILES}
+CODA_CARRIER = "sub"
+CODA_MAKEUP_DB = 15.0   # the module comes back through the lane about 13 dB under its own output; v2 is 3 dB quieter
+CODA_ABOUT = (
+    "Coda Vowel: a sperm whale's click and vowel, slowed down. Each note strikes the phonic lips; the click rings "
+    "through the spermaceti organ (a comb of echoes IPI apart) and the distal air sac (a vowel filter). Pitch moves the "
+    "formants: midi 60 plays them as set, an octave up doubles them and halves the echo spacing. Knobs, 0-1 over: "
+    "Stretch 1-16x slowdown (8x puts the whale's 4-8 kHz formants at 500-1000 Hz); SacLen 2-5 cm (longer is lower); "
+    "Diphthong -1.5..+1.5 cm of sac change across a phrase (positive falls); Vowel 0 a (air-sac valve shut: one formant and the full bright click) .. 1 i (valve open: two formants, the top "
+    "end muffled); "
+    "IPI 1.5-6 ms between echoes; Echo 0-0.88 echo feedback; CodaDur 0.08-4 s for a whole phrase; Rhythm picks what one "
+    "note fires: under 0.25 one click, 0.25-0.5 a 1+1+3 coda (five clicks), 0.5-0.75 five even clicks, 0.75 and up nine "
+    "slowing clicks; OffAxis 0-1 where you listen from: 0 in front of the head, on the beam (brightest), 0.61 above the back "
+    "(110 degrees, where tags sit), 1 behind (the top end shaded away); Shunt 0-1 how much the open valve does: 1 the full "
+    "muffle and echo change of i, 0 none (Vowel then moves only the formants, and the click stays bright); "
+    "Profile picks whose i, from the recorded whales (a is set by SacLen alone, so Profile does nothing at Vowel 0): "
+    "under 0.17 EC1 Corpus (the average of many), then Atwood, Fork (its i is an even pair of peaks), Pinchy, TBB, and "
+    "0.83 and up Jocasta (the highest voice, its upper i peak the strongest); Coartic 0-1 how slowly the sac follows its "
+    "own glide (Diphthong) and returns between notes: 0 at once, 1 smooth (about 0.2 s); "
+    "PulseGate 0-1 takes the echoes away (1 leaves only the first pulse); FormantQ 3-16 how sharp the formants ring "
+    "(higher is narrower and more pitched); InGain 0-2 how loud the excite lane enters the sac; Spread 0-1 how wide the "
+    "echoes spread in stereo; Strike 0-1 how hard the lips strike. Coda has 17 knobs, 0-16. A coda lane can also take "
+    "\"excite\": the index of another, non-coda lane in the take; that lane's sound is fed into the whale's head too, at "
+    "InGain, and still plays on its own lane; set that lane's level to 0 to hear it only through the whale. Per-note locks do not reach it. At most two coda lanes in a take.")
+
+
+def _coda_machine():
+    return {"slug": "coda", "name": "Coda Vowel", "badge": "CODA", "id": None,
+            "params": [{"idx": i, "label": k[0], "default": round((k[4] - k[2]) / (k[3] - k[2]), 4)}
+                       for i, k in enumerate(CODA_KNOBS)],
+            "about": CODA_ABOUT}
+
+
+def _coda_params(vals):
+    out = {}
+    for (label, field, lo, hi, _), v in zip(CODA_KNOBS, vals):
+        ch = CODA_CHOICES.get(field)
+        out[field] = ch[min(len(ch) - 1, int(v * len(ch)))] if ch else round(lo + v * (hi - lo), 4)
+    return out
+
+
+def _coda_patch(lanes):
+    """lane index -> (knob values, excite lane or None); returns instruments.patch_studio: per coda lane, Coda Vowel ->
+    VCA -> the lane, with the excite lane's audio into the module's Excite L/R."""
+    nodes, cables, modes = [], [], ["auto"] * LANES
+    for k, (lane, (vals, excite)) in enumerate(sorted(lanes.items())):
+        cv, vca = 2 * k + 1, 2 * k + 2
+        nodes.append({"id": cv, "pos": [280.0, 150.0 + 200.0 * k], "bypassed": False, "run_mode": "composition",
+                      "module": {"type": "coda_vowel", "params": _coda_params(vals)}})
+        nodes.append({"id": vca, "pos": [520.0, 150.0 + 200.0 * k], "bypassed": False, "run_mode": "composition",
+                      "module": {"type": "vca", "gain_db": CODA_MAKEUP_DB, "exponential": False}})
+        for kind, port in (("lane_pitch", 0), ("lane_gate", 1), ("lane_vel", 3)):
+            cables.append({"source": {"kind": kind, "lane": lane}, "dest": {"kind": "node_in", "node_id": cv, "port": port}})
+        if excite is not None:
+            cables.append({"source": {"kind": "lane_audio", "lane": excite}, "dest": {"kind": "node_in", "node_id": cv, "port": 2}})
+        cables.append({"source": {"kind": "node_out", "node_id": cv, "port": 0}, "dest": {"kind": "node_in", "node_id": vca, "port": 0}})
+        cables.append({"source": {"kind": "node_out", "node_id": vca, "port": 0}, "dest": {"kind": "lane_audio_return", "lane": lane}})
+        modes[lane] = "replace"
+    return {"version": 1, "enabled": True, "aux_gain": 0.8, "lane_return_modes": modes, "layout": "off",
+            "next_node_id": len(nodes) + 1, "nodes": nodes, "cables": cables}
+
+
 def machines():
-    return {m["slug"]: m for m in catalog("machines")["machines"]}
+    return {**{m["slug"]: m for m in catalog("machines")["machines"]}, "coda": _coda_machine()}
 
 
 class Bad(ValueError):
@@ -115,21 +200,22 @@ def _num(v, lo, hi, name):
 
 def _params(m, given):
     vals = [p["default"] for p in m["params"]]
+    n = len(vals)
     if given is None:
         return vals
-    if isinstance(given, list):
-        if len(given) != 8:
-            raise Bad(f"params as a list needs 8 numbers, got {len(given)}")
-        return [_num(v, 0, 1, "a parameter") for v in given]
+    if isinstance(given, list):                       # 8 numbers also work for coda (ten knobs): the rest stay at defaults
+        if not 8 <= len(given) <= n:
+            raise Bad(f"params as a list needs {n} numbers, got {len(given)}")
+        return [_num(v, 0, 1, "a parameter") for v in given] + vals[len(given):]
     squash = lambda x: re.sub(r"[^a-z0-9]", "", str(x).lower())
     labels = {squash(p["label"]): p["idx"] for p in m["params"]}
     for k, v in given.items():
-        pk = re.fullmatch(r"p(\d)", squash(k))
+        pk = re.fullmatch(r"p(\d+)", squash(k))
         idx = int(k) if str(k).isdigit() else int(pk.group(1)) if pk else labels.get(squash(k))
         if idx is None and len(squash(k)) >= 3:                  # a short form such as "Reso", when only one label fits
             fits = [i for lab, i in labels.items() if lab.startswith(squash(k))]
             idx = fits[0] if len(fits) == 1 else None
-        if idx is None or not 0 <= idx < 8:
+        if idx is None or not 0 <= idx < n:
             raise Bad(f"{m['slug']} has no parameter {k!r}; its parameters are " +
                       ", ".join(f"{p['idx']} {p['label']}" for p in m["params"]))
         vals[idx] = _num(v, 0, 1, f"parameter {k}")
@@ -146,8 +232,8 @@ def _cell(n, ms, window):
     row = int(_num(n["row"], 0, ROWS - 1, "row"))
     lock, machine = dict(n.get("lock") or {}), -1
     if "machine" in n:
-        if n["machine"] not in ms:
-            raise Bad(f"unknown machine {n['machine']!r}")
+        if n["machine"] not in ms or n["machine"] == "coda":
+            raise Bad(f"unknown machine {n['machine']!r}" + ("; coda plays only on its own lane" if n["machine"] == "coda" else ""))
         machine = ms[n["machine"]]["id"]
     if "bank" in n:
         lock["3"] = (int(_num(n["bank"], 0, 15, "bank")) + 0.5) / 16
@@ -217,7 +303,7 @@ def build(spec):
         loops -= 1
     if seconds + tail > MAX_SECONDS:
         raise Bad(f"one pass is {seconds:.0f} s; keep a take under {MAX_SECONDS:.0f} s")
-    channels, patches, lanes, names = [], [], [], []
+    channels, patches, lanes, names, coda = [], [], [], [], {}
     for i in range(LANES):
         ln = spec["lanes"][i] if i < len(spec["lanes"]) else None
         cells = [_empty() for _ in range(ROWS)]
@@ -228,16 +314,25 @@ def build(spec):
             continue
         if not isinstance(ln, dict) or ln.get("machine") not in ms:
             raise Bad(f"lane {i}: unknown machine {ln.get('machine') if isinstance(ln, dict) else ln!r}; the machines are " + ", ".join(ms))
-        extra = set(ln) - {"machine", "params", "level", "pan", "delay_send", "fx_send", "notes"}
+        extra = set(ln) - {"machine", "params", "level", "pan", "delay_send", "fx_send", "notes", "excite"}
         if extra:
             raise Bad(f"lane {i}: unknown fields {sorted(extra)}")
         m = ms[ln["machine"]]
         names.append(m["slug"])
-        patches.append({"machine": m["slug"], "params": _params(m, ln.get("params"))})
+        vals = _params(m, ln.get("params"))
+        if "excite" in ln and m["slug"] != "coda":
+            raise Bad(f"lane {i}: only a coda lane takes excite")
+        if m["slug"] == "coda":
+            coda[i] = (vals, ln.get("excite"))
+            patches.append({"machine": CODA_CARRIER, "params": [p["default"] for p in ms[CODA_CARRIER]["params"]]})
+        else:
+            patches.append({"machine": m["slug"], "params": vals})
         channels.append({"level": _num(ln.get("level", 0.7), 0, 1.25, "level"), "pan": _num(ln.get("pan", 0), -1, 1, "pan"),
                          "delay_send": _num(ln.get("delay_send", 0), 0, 1, "delay_send"),
                          "fx_send": _num(ln.get("fx_send", 0), 0, 1, "fx_send")})
         for n in ln.get("notes") or []:
+            if i in coda and isinstance(n, dict) and ({"lock", "bank", "machine"} & set(n)):
+                raise Bad(f"lane {i}: a coda lane takes no per-note lock, bank or machine; set its knobs in the lane's params")
             row, cell = _cell(n, ms, window)
             if row >= rows:
                 raise Bad(f"lane {i}: a note on row {row}, but only rows 0-{rows - 1} are played")
@@ -256,6 +351,14 @@ def build(spec):
         pattern["swing"] = _num(spec["swing"], 0.5, 0.75, "swing")
     project = {"version": 5, "bpm": bpm, "channels": channels, "lane_patches": patches, "patterns": [pattern],
                "selected_pattern": 0, "chain": [0], "sample_banks": [None] * 4, "instruments": {"sampler_window": window}}
+    if len(coda) > 2:
+        raise Bad("at most two coda lanes in a take")
+    for i, (_, ex) in coda.items():
+        if ex is not None and (not isinstance(ex, int) or isinstance(ex, bool) or not 0 <= ex < len(spec["lanes"])
+                               or ex == i or ex in coda or spec["lanes"][ex] is None):
+            raise Bad(f"lane {i}: excite is the index of another lane in the take that is not a coda lane, got {ex!r}")
+    if coda:
+        project["instruments"]["patch_studio"] = _coda_patch(coda)
     if spec.get("pack"):
         project["instruments"]["extended_sampler"] = json.loads(PACK_PROJECT.read_text())["instruments"]["extended_sampler"]
     if spec.get("extra"):
@@ -278,7 +381,11 @@ def render(spec, out):
     lines = [l.strip() for l in (v.stdout + v.stderr).splitlines() if l.strip()]
     if v.returncode != 0:
         return {"ok": False, "error": "the instrument refused the project: " + " | ".join(lines)[:900]}
-    warnings = how.pop("notice") + [l for l in lines if not l.startswith("OK")]
+    hidden = [f"lanes[{i}]" for i, n in enumerate(how["lanes"]) if n == "coda"]   # the coda's carrier lane: not the player's
+    feeds = [f"lanes[{l['excite']}]" for l in spec["lanes"] if isinstance(l, dict) and isinstance(l.get("excite"), int)]
+    quiet = lambda l: "muted or at zero level" in l and any(f in l for f in feeds)   # an excite lane at 0 is meant
+    warnings = how.pop("notice") + [l for l in lines if not l.startswith("OK") and not any(h in l for h in hidden)
+                                    and not quiet(l)]
     wav, probe = out / "take.wav", out / "probe.json"
     r = subprocess.run([str(LEV), "--render-wav", str(pj), str(wav), "--loops", str(how["loops"]), "--tail", str(how["tail"]),
                         "--float32", "--probe", str(probe), "--probe-window", "pattern"], capture_output=True, text=True, timeout=180)
@@ -322,14 +429,15 @@ def manual(topic=""):
     if topic == "stereo":
         return MANUAL_STEREO
     if topic == "machines":
-        return "MACHINES (slug: name; parameters 0-7)\n" + "\n".join(
+        return "MACHINES (slug: name; parameters 0-7, coda 0-16)\n" + "\n".join(
             f"{m['slug']}: {m['name']}; " + ", ".join(p["label"] for p in m["params"]) for m in ms.values())
     if topic in ms:
         m = ms[topic]
         text = f"{m['slug']} ({m['name']}, badge {m['badge']}, id {m['id']})\n" + "\n".join(
             f"  {p['idx']} {p['label']}: default {p['default']:.2f}" for p in m["params"])
-        extra = {k: v for k, v in m.items() if k not in ("slug", "name", "badge", "id", "params")}
-        return text + ("\n" + json.dumps(extra)[:1500] if extra else "")
+        about = m.get("about") if isinstance(m.get("about"), str) else None     # in full: the coda's runs past 1500
+        extra = {k: v for k, v in m.items() if k not in ("slug", "name", "badge", "id", "params") + (("about",) if about else ())}
+        return text + (f"\n{about}" if about else "") + ("\n" + json.dumps(extra)[:1500] if extra else "")
     if topic == "pack":
         rows = [json.loads(l) for l in PACK_INFO.read_text().splitlines() if l.strip()]
         return ('THE SAMPLE PACK ("pack": true; play on a "smpl" lane with {"row": r, "bank": n})\n' + "\n".join(

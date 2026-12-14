@@ -995,6 +995,14 @@ pub enum StoredModule {
         base_hz: f32,
         params: StoredMembrane,
     },
+    Waveset {
+        #[serde(with = "crate::transform_ui::WavesetDef")]
+        params: leviathan_dsp::waveset::Params,
+    },
+    Tau {
+        #[serde(with = "crate::transform_ui::TauDef")]
+        params: leviathan_dsp::aggregate::tau::Params,
+    },
     Aggregate {
         #[serde(with = "crate::aggregate_ui::ParamDef")]
         params: leviathan_dsp::aggregate::Params,
@@ -1509,6 +1517,8 @@ impl From<PatchModule> for StoredModule {
                 base_hz,
                 params: params.into(),
             },
+            PatchModule::Waveset { params } => Self::Waveset { params },
+            PatchModule::Tau { params } => Self::Tau { params },
             PatchModule::Aggregate { params } => Self::Aggregate { params },
             PatchModule::DisorderResonator { base_hz, params } => Self::DisorderResonator {
                 base_hz,
@@ -1989,6 +1999,8 @@ impl From<StoredModule> for PatchModule {
                 base_hz,
                 params: params.into(),
             },
+            StoredModule::Waveset { params } => Self::Waveset { params },
+            StoredModule::Tau { params } => Self::Tau { params },
             StoredModule::Aggregate { params } => Self::Aggregate { params },
             StoredModule::DisorderResonator { base_hz, params } => Self::DisorderResonator {
                 base_hz,
@@ -2696,6 +2708,10 @@ impl PatchStudioUi {
                     format!("Maximum of {} standalone MN3209 chorus modules per patch, including bypassed modules.", leviathan_dsp::patchbay::MAX_CHORUS_SLOTS),
                 (Some(GraphError::ProcessorCapacity), PatchModule::IonFilter { .. }) =>
                     format!("Maximum of {} Ion filters per patch, including bypassed modules.", leviathan_dsp::patchbay::MAX_ION_FILTER_SLOTS),
+                (Some(GraphError::ProcessorCapacity), PatchModule::Waveset { .. }) =>
+                    "One Waveset per patch, including bypassed modules.".into(),
+                (Some(GraphError::ProcessorCapacity), PatchModule::Tau { .. }) =>
+                    "One Tau Transform per patch, including bypassed modules.".into(),
                 (Some(GraphError::ProcessorCapacity), PatchModule::Aggregate { .. }) =>
                     format!("Maximum of {} Aggregate modules per patch, including bypassed modules.", leviathan_dsp::patchbay::MAX_AGGREGATE_SLOTS),
                 (Some(GraphError::ProcessorCapacity), PatchModule::DisorderResonator { .. }) =>
@@ -3112,6 +3128,14 @@ impl PatchStudioUi {
                     });
                     ui.close_menu();
                 }
+                if ui.button("Waveset").clicked() {
+                    actions.graph_changed |= self.add_module(PatchModule::Waveset { params: Default::default() });
+                    ui.close_menu();
+                }
+                if ui.button("Tau Transform").clicked() {
+                    actions.graph_changed |= self.add_module(PatchModule::Tau { params: Default::default() });
+                    ui.close_menu();
+                }
                 if ui.button("Aggregate · 32-band resynthesis").clicked() {
                     actions.graph_changed |= self.add_module(PatchModule::Aggregate { params: Default::default() });
                     ui.close_menu();
@@ -3283,6 +3307,20 @@ impl PatchStudioUi {
             ui.menu_button("Starter Patches", |ui| {
                 if ui.button("Coda Vowel · 8x slowed 1+1+3 diphthong").clicked() {
                     if !self.load_preset(PatchGraph::preset_coda_vowel(), 1) { ui.close_menu(); return; }
+                    self.pending_wire = None;
+                    self.canvas_action = CanvasAction::Fit;
+                    actions.graph_changed = true;
+                    ui.close_menu();
+                }
+                if ui.button("Waveset · lanes 1 + 2").clicked() {
+                    if !self.load_preset(PatchGraph::preset_waveset(), 1) { ui.close_menu(); return; }
+                    self.pending_wire = None;
+                    self.canvas_action = CanvasAction::Fit;
+                    actions.graph_changed = true;
+                    ui.close_menu();
+                }
+                if ui.button("Tau Transform · lanes 1 + 2").clicked() {
+                    if !self.load_preset(PatchGraph::preset_tau(), 1) { ui.close_menu(); return; }
                     self.pending_wire = None;
                     self.canvas_action = CanvasAction::Fit;
                     actions.graph_changed = true;
@@ -4196,6 +4234,20 @@ impl PatchStudioUi {
                     crate::ui_style::TEXT_PRIMARY,
                 );
             }
+            PatchModule::Waveset { params } => {
+                painter.text(
+                    egui::pos2(rect.left() + 7.0, rect.center().y),
+                    egui::Align2::LEFT_CENTER, format!("×{:.0} · B {:.0}%", params.repeats, params.exchange*100.0),
+                    egui::FontId::monospace(9.0), crate::ui_style::ACCENT_CYAN,
+                );
+            }
+            PatchModule::Tau { params } => {
+                painter.text(
+                    egui::pos2(rect.left() + 7.0, rect.center().y),
+                    egui::Align2::LEFT_CENTER, format!("{} · wet {:.0}%", if params.hold {"Loop"} else {"Live"}, params.mix*100.0),
+                    egui::FontId::monospace(9.0), crate::ui_style::ACCENT_CYAN,
+                );
+            }
             PatchModule::Aggregate { params } => {
                 painter.text(
                     egui::pos2(rect.left() + 7.0, rect.center().y),
@@ -4930,6 +4982,12 @@ impl PatchStudioUi {
             PatchModule::BesselMembrane { .. } => {
                 ui.small("Center pickup is left; rim pickup is right. Separate pickup outputs are mono on both channels. Excite In uses (L+R)/2 as a mono force.");
                 ui.small("Modal approximation; acoustic and hardware parity have not been established. Up to four membrane modules, including bypassed modules.");
+            }
+            PatchModule::Waveset { .. } => {
+                ui.small("A sets cycle length. B supplies a second waveset, defaulting to A. Stereo shares one cut. Pitch is V/oct. Morph adds V/10. Hold after recording. Trigger restarts the sequence.");
+            }
+            PatchModule::Tau { .. } => {
+                ui.small("A and B feed independent analyses. B defaults to A. Pitch adds V/oct. Morph adds V/10 to all blends. Hold after recording. Trigger restarts the loop. Resynthesis changes phase.");
             }
             PatchModule::Aggregate { .. } => {
                 ui.small("Analyze drives separate L/R envelopes. Grain and Carrier use Material or fall back to Analyze. Resynthesis replaces source phase.");
@@ -5833,6 +5891,12 @@ impl PatchStudioUi {
                     *params = stored.into();
                     changed = true;
                 }
+            }
+            PatchModule::Waveset { params } => {
+                changed |= crate::transform_ui::waveset(ui, params);
+            }
+            PatchModule::Tau { params } => {
+                changed |= crate::transform_ui::tau(ui, params);
             }
             PatchModule::Aggregate { params } => {
                 let levels = telemetry.aggregate_levels.iter().flatten()
@@ -6910,6 +6974,22 @@ mod tests {
         studio_frame(&ctx, &mut studio, size, tap_key(egui::Key::Z, egui::Modifiers::COMMAND));
         assert_eq!(studio.graph.aux_gain, original);
         assert!(studio.history.undo_label().is_none(), "all drag frames are one edit");
+    }
+
+    #[test]
+    fn transform_presets_and_examples_roundtrip_and_reject_bad_values() {
+        for graph in [PatchGraph::preset_waveset(), PatchGraph::preset_tau()] {
+            let mut studio = PatchStudioUi::default();
+            assert!(studio.load_preset(graph, 1));
+            let settings = studio.snapshot();
+            let mut json = serde_json::to_value(&settings).unwrap();
+            let loaded: PatchSettings = serde_json::from_value(json.clone()).unwrap();
+            assert_eq!(loaded, settings);
+            assert!(loaded.is_valid());
+            json["nodes"][0]["module"]["params"]["mix"] = 2.into();
+            assert!(!serde_json::from_value::<PatchSettings>(json).unwrap().is_valid());
+        }
+        crate::project::decode(include_bytes!("../../../examples/waveset-tau.leviathan.json")).unwrap();
     }
 
     #[test]
