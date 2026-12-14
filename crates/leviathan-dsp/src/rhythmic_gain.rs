@@ -104,4 +104,155 @@ mod tests {
         assert!(!Shape { bend: f32::NAN, ..s }.valid());
         assert!(!Shape { ticks: 0, ..s }.valid());
     }
+
+    #[test]
+    fn default_shape_is_valid_with_unity_depth() {
+        let d = Shape::default();
+        assert!(d.valid());
+        assert_eq!(d.depth, 0.);
+        assert_eq!(d.ticks, Shape::EXCHANGE.ticks);
+        assert_eq!(d.offset, Shape::EXCHANGE.offset);
+        assert_eq!(d.hold, Shape::EXCHANGE.hold);
+        assert_eq!(d.recovery, Shape::EXCHANGE.recovery);
+        assert_eq!(d.lead, Shape::EXCHANGE.lead);
+        assert_eq!(d.bend, Shape::EXCHANGE.bend);
+    }
+
+    #[test]
+    fn exchange_shape_is_valid() {
+        assert!(Shape::EXCHANGE.valid());
+    }
+
+    #[test]
+    fn valid_accepts_exact_boundary_values() {
+        let base = Shape::EXCHANGE;
+        assert!(Shape { depth: 0., ..base }.valid());
+        assert!(Shape { depth: 1., ..base }.valid());
+        assert!(Shape { ticks: 3, ..base }.valid());
+        assert!(Shape { ticks: 96, ..base }.valid());
+        assert!(Shape { offset: 0., ..base }.valid());
+        assert!(Shape { offset: 1., ..base }.valid());
+        assert!(Shape { hold: 0., ..base }.valid());
+        assert!(Shape { lead: 0.02, ..base }.valid());
+        assert!(Shape { lead: 0.5, recovery: 0.5, ..base }.valid());
+        assert!(Shape { bend: 0., ..base }.valid());
+        assert!(Shape { bend: 1., ..base }.valid());
+        // recovery exactly at hold + 0.02 and at 1 - lead.
+        assert!(Shape { hold: 0.1, recovery: 0.1 + 0.02, lead: 0.2, ..base }.valid());
+        assert!(Shape { hold: 0.1, recovery: 1. - 0.2, lead: 0.2, ..base }.valid());
+        // hold exactly at 0.75 with recovery in range.
+        assert!(Shape { hold: 0.75, recovery: 0.77, lead: 0.2, ..base }.valid());
+    }
+
+    #[test]
+    fn valid_rejects_out_of_range_fields() {
+        let base = Shape::EXCHANGE;
+        assert!(!Shape { depth: -0.01, ..base }.valid());
+        assert!(!Shape { depth: 1.01, ..base }.valid());
+        assert!(!Shape { ticks: 2, ..base }.valid());
+        assert!(!Shape { ticks: 97, ..base }.valid());
+        assert!(!Shape { offset: -0.01, ..base }.valid());
+        assert!(!Shape { offset: 1.01, ..base }.valid());
+        assert!(!Shape { hold: 0.751, recovery: 0.8, ..base }.valid());
+        assert!(!Shape { lead: 0.019, ..base }.valid());
+        assert!(!Shape { lead: 0.501, ..base }.valid());
+        assert!(!Shape { bend: -0.01, ..base }.valid());
+        assert!(!Shape { bend: 1.01, ..base }.valid());
+        // recovery below hold + 0.02.
+        assert!(!Shape { hold: 0.1, recovery: 0.119, ..base }.valid());
+        // recovery above 1 - lead.
+        assert!(!Shape { lead: 0.09, recovery: 0.92, ..base }.valid());
+    }
+
+    #[test]
+    fn valid_rejects_nan_fields() {
+        let base = Shape::EXCHANGE;
+        assert!(!Shape { depth: f32::NAN, ..base }.valid());
+        assert!(!Shape { offset: f32::NAN, ..base }.valid());
+        assert!(!Shape { hold: f32::NAN, ..base }.valid());
+        assert!(!Shape { recovery: f32::NAN, ..base }.valid());
+        assert!(!Shape { lead: f32::NAN, ..base }.valid());
+        assert!(!Shape { bend: f32::NAN, ..base }.valid());
+    }
+
+    #[test]
+    fn gain_is_unity_when_depth_is_zero() {
+        let s = Shape::EXCHANGE;
+        for i in 0..64 {
+            let phase = i as f32 / 64.;
+            assert_eq!(s.gain(phase, 0.), 1.);
+        }
+    }
+
+    #[test]
+    fn gain_wraps_negative_phase_by_one_cycle() {
+        let s = Shape::EXCHANGE;
+        for i in 0..64 {
+            let phase = i as f32 / 64.;
+            let wrapped = s.gain(phase - 1., 0.9);
+            assert!((wrapped - s.gain(phase, 0.9)).abs() < 1e-7);
+        }
+    }
+
+    #[test]
+    fn gain_stays_finite_and_within_unit_range() {
+        let s = Shape::EXCHANGE;
+        for i in 0..128 {
+            let phase = i as f32 / 128.;
+            for depth in [0.0, 0.37, 1.0] {
+                let g = s.gain(phase, depth);
+                assert!(g.is_finite(), "phase {phase} depth {depth}: {g}");
+                assert!((0.0..=1.0).contains(&g), "phase {phase} depth {depth}: {g}");
+            }
+        }
+    }
+
+    #[test]
+    fn gain_is_deterministic_for_same_inputs() {
+        let s = Shape::EXCHANGE;
+        for i in 0..64 {
+            let phase = i as f32 / 64.;
+            assert_eq!(s.gain(phase, 0.8), s.gain(phase, 0.8));
+        }
+    }
+
+    #[test]
+    fn at_beat_is_unity_for_zero_depth_and_non_finite_or_negative_beats() {
+        let s = Shape::EXCHANGE;
+        assert_eq!(s.at_beat(f64::NAN, 0.0), 1.);
+        assert_eq!(s.at_beat(f64::INFINITY, 0.0), 1.);
+        assert_eq!(s.at_beat(-5., 0.0), 1.);
+        assert_eq!(s.at_beat(f64::NAN, 0.5), 1.);
+        assert_eq!(s.at_beat(f64::INFINITY, 0.5), 1.);
+        assert_eq!(s.at_beat(f64::NEG_INFINITY, 0.5), 1.);
+        assert_eq!(s.at_beat(-0.001, 0.5), 1.);
+    }
+
+    #[test]
+    fn at_beat_is_one_cycle_periodic() {
+        let s = Shape::EXCHANGE;
+        let cycle_len = f64::from(s.ticks) / 12.;
+        for i in 0..32 {
+            let beat = i as f64 / 32. * cycle_len;
+            assert!((s.at_beat(beat, 0.9) - s.at_beat(beat + cycle_len, 0.9)).abs() < 1e-6);
+        }
+    }
+
+    #[test]
+    fn at_beat_outputs_are_finite_and_within_unit_range() {
+        let s = Shape::EXCHANGE;
+        for i in 0..256 {
+            let beat = i as f64 / 256. * 4.;
+            let g = s.at_beat(beat, s.depth);
+            assert!(g.is_finite(), "beat {beat}: {g}");
+            assert!((0.0..=1.0).contains(&g), "beat {beat}: {g}");
+            assert_eq!(g, s.at_beat(beat, s.depth));
+        }
+    }
+
+    #[test]
+    fn at_beat_zero_beat_matches_gain_at_zero_phase() {
+        let s = Shape::EXCHANGE;
+        assert_eq!(s.at_beat(0.0, 0.9), s.gain(0.0, 0.9));
+    }
 }
