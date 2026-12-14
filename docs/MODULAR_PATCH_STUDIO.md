@@ -11,6 +11,10 @@ the bounded scheduler, exact latency, bypass semantics and callback measurements
 
 ## Workspace and project files
 
+- `leviathan-app --catalog --section patch` lists every module the palette adds: its
+  menu, label, saved JSON with the palette's settings, and numbered input and output
+  ports with their signal kinds. It also lists the cable endpoints, the lane return
+  modes, and the node and cable limits.
 - **F8** cycles hidden, split, and detached layouts; **Shift+F8** toggles the detached
   patching window. Both shortcuts work with either native window focused, while
   text fields and popups retain keyboard input. Android embeds the patching surface rather than opening another

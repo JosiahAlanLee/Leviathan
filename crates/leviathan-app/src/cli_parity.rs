@@ -52,6 +52,63 @@ pub struct AudioStats {
     pub clipped_samples: usize,
 }
 
+/// Patch Studio: every module the palette offers (its saved JSON with the palette's settings, and its ports), the
+/// cable endpoints with their signal kinds, the lane return modes and the graph limits.
+fn patch_catalog() -> Value {
+    use leviathan_dsp::patchbay::{
+        PatchDest, PatchGraph, PatchSource, SignalKind, MAX_PATCH_CABLES, MAX_PATCH_NODES,
+    };
+    use crate::patch_studio_ui::{palette_modules, StoredDest, StoredModule, StoredSource};
+    let kind = |k: SignalKind| match k {
+        SignalKind::Audio => "audio",
+        SignalKind::Cv => "cv",
+        SignalKind::Gate => "gate",
+        SignalKind::ByteBus => "byte_bus",
+    };
+    let ports = |list: &[(&str, SignalKind)]| -> Vec<Value> {
+        list.iter().map(|(name, k)| json!({ "name": name, "kind": kind(*k) })).collect()
+    };
+    let modules: Vec<Value> = palette_modules()
+        .into_iter()
+        .map(|(group, label, module)| {
+            let stored = serde_json::to_value(StoredModule::from(module)).unwrap_or(Value::Null);
+            json!({
+                "group": group,
+                "label": label,
+                "type": stored["type"].clone(),
+                "inputs": ports(module.input_ports()),
+                "outputs": ports(module.output_ports()),
+                "module": stored,
+            })
+        })
+        .collect();
+    let graph = PatchGraph::default();
+    let sources: Vec<Value> = [
+        PatchSource::LaneAudio(0), PatchSource::LanePitch(0), PatchSource::LaneGate(0), PatchSource::LaneVel(0),
+        PatchSource::TransportClock, PatchSource::TransportReset, PatchSource::TransportRun, PatchSource::TransportFill,
+        PatchSource::TrackerByteBus, PatchSource::ShaderReturn, PatchSource::AutomationZ, PatchSource::AutomationRoll,
+        PatchSource::AutomationFeedback, PatchSource::KitAudio, PatchSource::NodeOut { node_id: 1, port: 0 },
+    ]
+    .into_iter()
+    .map(|s| json!({ "source": StoredSource::from(s), "kind": graph.source_kind(s).map_or("the output port's kind", kind) }))
+    .collect();
+    let dests: Vec<Value> = [
+        PatchDest::NodeIn { node_id: 1, port: 0 }, PatchDest::LaneAudioReturn(0), PatchDest::LanePitchMod(0),
+        PatchDest::LaneGateOverride(0), PatchDest::LaneByteBus(0), PatchDest::MasterAuxReturn,
+    ]
+    .into_iter()
+    .map(|d| json!({ "dest": StoredDest::from(d), "kind": graph.dest_kind(d).map_or("the input port's kind", kind) }))
+    .collect();
+    json!({
+        "modules": modules,
+        "sources": sources,
+        "dests": dests,
+        "lane_return_modes": ["auto", "sum", "replace"],
+        "max_nodes": MAX_PATCH_NODES,
+        "max_cables": MAX_PATCH_CABLES,
+    })
+}
+
 pub fn build_catalog(section: Option<&str>) -> Result<Value, String> {
     let machines: Vec<Value> = MACHINE_SPECS
         .iter()
@@ -261,6 +318,7 @@ pub fn build_catalog(section: Option<&str>) -> Result<Value, String> {
             "optical": optical,
             "limits": limits,
             "quirks": quirks,
+            "patch": patch_catalog(),
         })),
         Some("machines") => Ok(json!({ "schema_version": 3, "machines": machines })),
         Some("enums") => Ok(json!({ "schema_version": 3, "enums": enums })),
@@ -270,8 +328,9 @@ pub fn build_catalog(section: Option<&str>) -> Result<Value, String> {
         Some("optical") => Ok(json!({ "schema_version": 3, "optical": optical })),
         Some("limits") => Ok(json!({ "schema_version": 3, "limits": limits })),
         Some("quirks") => Ok(json!({ "schema_version": 3, "quirks": quirks })),
+        Some("patch") => Ok(json!({ "schema_version": 3, "patch": patch_catalog() })),
         Some(other) => Err(format!(
-            "Unknown --section {other:?} (expected one of: machines, params, controls, fx, morph, optical, enums, limits, quirks)"
+            "Unknown --section {other:?} (expected one of: machines, params, controls, fx, morph, optical, enums, limits, quirks, patch)"
         )),
     }
 }

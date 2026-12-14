@@ -3450,7 +3450,7 @@ impl eframe::App for LeviathanApp {
 const CLI_USAGE: &str = "\
 Usage:
   leviathan-app
-  leviathan-app --catalog [--compact | --pretty] [--section <machines|params|controls|fx|morph|optical|enums|limits|quirks>]
+  leviathan-app --catalog [--compact | --pretty] [--section <machines|params|controls|fx|morph|optical|enums|limits|quirks|patch>]
   leviathan-app --validate <project.leviathan.json> [--json]
   leviathan-app --inspect <project.leviathan.json> [--pretty | --summary]
   leviathan-app --render-wav <project.leviathan.json> <out.wav|out_dir> [--chain] [--loops <n>] [--tail <sec>] [--end-fade <sec>] [--rate <hz>] [--float32|--pcm16] [--stems] [--stats-json <path>] [--probe OUT.json] [--probe-window bar|beat|pattern|seconds:N]
