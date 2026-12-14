@@ -48,6 +48,8 @@ pub const MAX_CHORUS_SLOTS: usize = 4;
 /// Two independent 32-site disordered resonators, including bypassed nodes.
 pub const MAX_DISORDER_SLOTS: usize = 2;
 pub const MAX_ION_FILTER_SLOTS: usize = 4;
+/// Dedicated stereo analysis banks, including bypassed nodes.
+pub const MAX_AGGREGATE_SLOTS: usize = 2;
 /// Up to two 8x time-stretched sperm whale coda vowel + spermaceti IPI waveguides per patch.
 pub const MAX_CODA_VOWEL_SLOTS: usize = 2;
 /// Bounded editor coordinates keep saved layouts renderable on every host.
@@ -398,6 +400,8 @@ pub enum PatchModule {
     Mn3209Chorus {
         params: crate::mn3209_chorus::Mn3209Params,
     },
+    /// Each of 32 stereo bands can morph between two assigned renderers.
+    Aggregate { params: crate::aggregate::Params },
     /// A seeded graph of 32 resonators with independent stereo excitation paths.
     DisorderResonator {
         base_hz: f32,
@@ -490,6 +494,7 @@ impl PatchModule {
             Self::IonDrive { level, output, .. } => unit(level) && unit(output),
             Self::IonEnvelope { env } => crate::ion_patch::valid_env(&env),
             Self::IonLfo { rate_hz } => range(rate_hz, 0.01, 1000.0),
+            Self::Aggregate { params } => params.is_valid(),
             Self::DisorderResonator { base_hz, params } => {
                 range(base_hz, 20.0, 2000.0) && params.is_valid()
             },
@@ -731,6 +736,7 @@ impl PatchModule {
             Self::Esq1Voice { .. } => "ESQ1",
             Self::Cz5000 { .. } => "CZ5K",
             Self::Mn3209Chorus { .. } => "BBD",
+            Self::Aggregate { .. } => "AGG32",
             Self::DisorderResonator { .. } => "DISORDER",
             Self::Gendyn { .. } => "GEND",
             Self::CodaVowel { .. } => "CODA",
@@ -789,6 +795,7 @@ impl PatchModule {
             Self::Esq1Voice { .. } => "ESQ-1 Hybrid Synth",
             Self::Cz5000 { .. } => "CZ-5000 Twin uPD933 + Chorus",
             Self::Mn3209Chorus { .. } => "MN3209-inspired Stereo Chorus",
+            Self::Aggregate { .. } => "Aggregate Synthesis",
             Self::DisorderResonator { .. } => "Disordered Resonator Network",
             Self::Gendyn { .. } => "GENDYN Stochastic Oscillator",
             Self::CodaVowel { .. } => "Coda Vowel + Spermaceti IPI",
@@ -1050,6 +1057,14 @@ impl PatchModule {
             Self::IonDrive { .. } => &[("Stereo in", SignalKind::Audio), ("Drive CV", SignalKind::Cv)],
             Self::IonEnvelope { .. } => &[("Gate", SignalKind::Gate), ("Velocity CV", SignalKind::Cv)],
             Self::IonLfo { .. } => &[("Rate V/Oct", SignalKind::Cv), ("Reset", SignalKind::Gate)],
+            Self::Aggregate { .. } => &[
+                ("Analyze L/R", SignalKind::Audio),
+                ("Material L/R", SignalKind::Audio),
+                ("Pitch V/Oct", SignalKind::Cv),
+                ("Morph CV", SignalKind::Cv),
+                ("Hold", SignalKind::Gate),
+                ("Octaves", SignalKind::ByteBus),
+            ],
             Self::DisorderResonator { .. } => &[
                 ("V/Oct", SignalKind::Cv),
                 ("Strike", SignalKind::Gate),
@@ -1245,6 +1260,10 @@ impl PatchModule {
                 ("Cos Saw", SignalKind::Cv),
                 ("Square", SignalKind::Cv),
                 ("Cos Square", SignalKind::Cv),
+            ],
+            Self::Aggregate { .. } => &[
+                ("Stereo", SignalKind::Audio),
+                ("Peak CV", SignalKind::Cv),
             ],
             Self::DisorderResonator { .. } => &[
                 ("Audio", SignalKind::Audio),
@@ -1471,6 +1490,7 @@ impl PatchGraph {
             (11, MAX_CHORUS_SLOTS),
             (12, MAX_DISORDER_SLOTS),
             (13, MAX_ION_FILTER_SLOTS),
+            (15, MAX_AGGREGATE_SLOTS),
             (14, MAX_CODA_VOWEL_SLOTS),
         ] {
             let count = self.nodes[..n]
@@ -1490,6 +1510,7 @@ impl PatchGraph {
                     11 => matches!(node.module, PatchModule::Mn3209Chorus { .. }),
                     12 => matches!(node.module, PatchModule::DisorderResonator { .. }),
                     13 => matches!(node.module, PatchModule::IonFilter { .. }),
+                    15 => matches!(node.module, PatchModule::Aggregate { .. }),
                     _ => matches!(node.module, PatchModule::CodaVowel { .. }),
                 })
                 .count();
@@ -1603,6 +1624,7 @@ pub struct PatchTelemetry {
     /// Live 3D particle & probe coordinates from the active `AquiferSwarm` node, if any.
     pub swarm_snapshot: Option<SwarmSnapshot>,
     /// Filled by `PatchState::telemetry_snapshot`, only when telemetry is requested.
+    pub aggregate_levels: [Option<(u16, [f32; 32])>; MAX_AGGREGATE_SLOTS],
     pub disorder_snapshots: [Option<DisorderSnapshot>; MAX_DISORDER_SLOTS],
 }
 
@@ -1618,6 +1640,7 @@ impl Default for PatchTelemetry {
             otis_capture_slot: 0,
             otis_capture_progress: 0.0_f32,
             swarm_snapshot: None,
+            aggregate_levels: [None; MAX_AGGREGATE_SLOTS],
             disorder_snapshots: [None; MAX_DISORDER_SLOTS],
         }
     }
@@ -1625,6 +1648,27 @@ impl Default for PatchTelemetry {
 
 /// Convenience preset graphs demonstrating the newly integrated Rust ecosystem!
 impl PatchGraph {
+    /// Transform lane 1 in place, using the same audio for an unpatched material input.
+    pub fn preset_aggregate() -> Self {
+        let mut graph = Self::default();
+        graph.nodes[0] = PatchNodeDef {
+            id: 1, pos: [280.0, 150.0], bypassed: false,
+            run_mode: leviathan_core::control::RunMode::Free,
+            module: PatchModule::Aggregate { params: Default::default() },
+        };
+        graph.node_count = 1;
+        graph.cables[0] = PatchCable {
+            source: PatchSource::LaneAudio(0), dest: PatchDest::NodeIn { node_id: 1, port: 0 },
+        };
+        graph.cables[1] = PatchCable {
+            source: PatchSource::NodeOut { node_id: 1, port: 0 }, dest: PatchDest::LaneAudioReturn(0),
+        };
+        graph.cable_count = 2;
+        graph.lane_return_modes[0] = LaneReturnMode::Replace;
+        graph.compile();
+        graph
+    }
+
     /// Play the 8x slowed sperm whale 1+1+3 diphthong coda from tracker lane 1 and return on lane 4.
     pub fn preset_coda_vowel() -> Self {
         let mut graph = Self::default();

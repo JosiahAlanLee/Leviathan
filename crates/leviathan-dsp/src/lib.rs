@@ -3,6 +3,7 @@
 #[macro_use]
 mod init;
 mod bbus;
+pub mod aggregate;
 pub mod audio_analysis;
 pub mod eq;
 pub mod loop_buffer;

@@ -12,6 +12,12 @@ The [UI specification](docs/UI_SPEC.md) records the desktop workflow pass and th
 
 - Implemented in [`91fa892`](https://github.com/JosiahAlanLee/Leviathan/commit/91fa892). The relay detects saves during startup and keeps the active graph on invalid endpoint types or excessive JSON nesting. No new shortcuts or audio commands.
 
+## Aggregate synthesis
+
+- [8dc4afa](https://github.com/JosiahAlanLee/Leviathan/commit/8dc4afabc264a61554e128fee80faef4519b4019) adds optional moving partials. Up to 32 peaks follow pitch while keeping their first map and ByteBus assignments. No new shortcuts or audio commands.
+
+- Implemented in [1d60f03](https://github.com/JosiahAlanLee/Leviathan/commit/1d60f035956ee401df3f622986a6ec4347a6264a). Patch Studio can resynthesize 32 stereo bands with two editable maps, ByteBus octave selection, spectrum hold and harmonic retuning. Two preallocated nodes per patch. Reuses existing shortcuts and audio commands. [Patching guide](docs/AGGREGATE.md) and [playable example](examples/aggregate-demo.leviathan.json).
+
 ## Disorder Resonator
 
 - **Native module — implemented** in [`56cc5b1`](https://github.com/JosiahAlanLee/Leviathan/commit/56cc5b138bd10fede529517d047cc0e304f06a9e) on `feat/disorder-resonator`. Patch Studio gains two bounded 32-site resonator bodies with Chain, Ring and Grid topology, seeded detuning, spatial stereo excitation and pickups, named controls/morphs, saved settings and live site-energy telemetry. Tracker pitch/gate/velocity drive the starter patch; all strikes share their node's existing tail. The default output is explicitly dual mono, and pickup separation is an authored stereo change with 5 ms smoothing. Original finite Hermitian DSP uses norm-preserving split rotations and amplitude RT60; it does not implement the reviewed `openai/math` infinite-lattice proofs or claim a new synthesis principle. All four local Linux gates passed on base main `b096620`, with zero warnings: 1,795 tests passed, zero failed, four existing ignored. Native/WAV/stem comparisons are sample-exact at 44.1/48/96 kHz; headless editor interaction and paused-reset behavior are covered. Optimized probes record zero heap activity in measured render/edit/reset windows, with scheduling outliers retained in the results. Reuses graph/project/telemetry commands and existing shortcuts. [Behavior, provenance, numerical limits and verification](docs/DISORDER_RESONATOR.md), [playable example](examples/disorder-resonator-demo.leviathan.json).

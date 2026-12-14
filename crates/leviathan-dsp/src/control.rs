@@ -285,6 +285,14 @@ pub const PARAMETERS: &[ParameterDescriptor] = &[
     ParameterDescriptor { id: 0xF0D, key: "coda_vowel.off_axis", name: "Zimmer off-axis angle", unit: "", min: 0.0, max: 1.0, default: 0.22, update: ParameterUpdate::Continuous },
     ParameterDescriptor { id: 0xF0E, key: "coda_vowel.valve_shunt", name: "Kirchhoff air-sac shunt", unit: "", min: 0.0, max: 1.0, default: 1.0, update: ParameterUpdate::Continuous },
     ParameterDescriptor { id: 0xFFF, key: "coda_vowel.output_gain", name: "Output gain", unit: "x", min: 0.0, max: 2.0, default: 1.0, update: ParameterUpdate::Continuous },
+    ParameterDescriptor { id: 0x1000, key: "aggregate.morph", name: "Map morph", unit: "", min: 0.0, max: 1.0, default: 0.7, update: ParameterUpdate::Continuous },
+    ParameterDescriptor { id: 0x1001, key: "aggregate.root_hz", name: "Harmonic root", unit: "Hz", min: 20.0, max: 1000.0, default: 110.0, update: ParameterUpdate::Continuous },
+    ParameterDescriptor { id: 0x1002, key: "aggregate.harmonic", name: "Harmonic tuning", unit: "", min: 0.0, max: 1.0, default: 0.0, update: ParameterUpdate::Continuous },
+    ParameterDescriptor { id: 0x1003, key: "aggregate.release_ms", name: "Envelope release", unit: "ms", min: 2.0, max: 2000.0, default: 55.0, update: ParameterUpdate::Continuous },
+    ParameterDescriptor { id: 0x1004, key: "aggregate.ring_ms", name: "Bell decay", unit: "ms", min: 10.0, max: 4000.0, default: 340.0, update: ParameterUpdate::Continuous },
+    ParameterDescriptor { id: 0x1005, key: "aggregate.mix", name: "Wet mix", unit: "", min: 0.0, max: 1.0, default: 1.0, update: ParameterUpdate::Continuous },
+    ParameterDescriptor { id: 0x1006, key: "aggregate.gain", name: "Wet gain", unit: "x", min: 0.0, max: 4.0, default: 1.0, update: ParameterUpdate::Continuous },
+    ParameterDescriptor { id: 0x10FF, key: "aggregate.output_gain", name: "Output gain", unit: "x", min: 0.0, max: 2.0, default: 1.0, update: ParameterUpdate::Continuous },
 ];
 
 /// Compact voice macro IDs (`0x001..=0x008` -> `LanePatch.params[0..8]`).
@@ -718,6 +726,7 @@ fn patch_family(module: &PatchModule) -> Option<u16> {
         PatchModule::Esq1Voice { .. } => Some(0xB00),
         PatchModule::Cz5000 { .. } => Some(0xC00),
         PatchModule::Mn3209Chorus { .. } => Some(0xD00),
+        PatchModule::Aggregate { .. } => Some(0x1000),
         PatchModule::DisorderResonator { .. } => Some(0xE00),
         PatchModule::CodaVowel { .. } => Some(0xF00),
         _ => None,
@@ -763,6 +772,16 @@ fn patch_field(module: &mut PatchModule, id: u16) -> Option<&mut f32> {
         PatchModule::BeaterImpulse { base_hz, params } => {
             if id == 0x640 { Some(base_hz) } else { beater_field(params, id) }
         }
+        PatchModule::Aggregate { params } => match id {
+            0x1000 => Some(&mut params.morph),
+            0x1001 => Some(&mut params.root_hz),
+            0x1002 => Some(&mut params.harmonic),
+            0x1003 => Some(&mut params.release_ms),
+            0x1004 => Some(&mut params.ring_ms),
+            0x1005 => Some(&mut params.mix),
+            0x1006 => Some(&mut params.gain),
+            _ => None,
+        },
         PatchModule::DisorderResonator { base_hz, params } => match id {
             0xE00 => Some(base_hz),
             0xE01 => Some(&mut params.coupling),
@@ -1415,6 +1434,12 @@ mod tests {
         assert_eq!(parameter_descriptor(0xE09).unwrap().update, ParameterUpdate::OnTrigger);
         assert!(parameter_by_key("disorder.seed").is_none());
         assert!(parameter_by_key("disorder.topology").is_none());
+
+        let aggregate = PatchModule::Aggregate { params: Default::default() };
+        for id in (0x1000..=0x1006).chain(core::iter::once(0x10FF)) {
+            assert_eq!(patch_parameter_base(&aggregate, id), Some(parameter_descriptor(id).unwrap().default));
+        }
+        assert!(patch_supports_action(&aggregate, ControlAction::Trigger));
 
         let coda_base = PatchModule::CodaVowel {
             params: crate::coda_vowel::CodaVowelParams::default(),
