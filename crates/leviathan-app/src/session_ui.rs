@@ -471,13 +471,19 @@ pub fn draw_song(
                 ui.monospace(format!("{length:.2}"));
                 let mut overrides = before;
                 ui.push_id(entry, |ui| {
-                    let mut caption = format!("×{}", before.repeats);
+                    let mut caption = String::new();
+                    if before.repeats > 1 { caption = format!("×{}", before.repeats); }
                     if before.fill_every != 0 {
-                        caption.push_str(&format!(" · FILL /{}", before.fill_every));
+                        if !caption.is_empty() { caption.push_str(" · "); }
+                        caption.push_str(&format!("FILL /{}", before.fill_every));
                     }
-                    if before.fill_last { caption.push_str(" · FILL last"); }
+                    if before.fill_last {
+                        if !caption.is_empty() { caption.push_str(" · "); }
+                        caption.push_str("FILL last");
+                    }
                     if before.transpose != 0 || before.mute_mask != 0 {
-                        caption.push_str(&format!(" · {:+} st · {} muted", before.transpose, before.mute_mask.count_ones()));
+                        if !caption.is_empty() { caption.push_str(" · "); }
+                        caption.push_str(&format!("{:+} st · {} muted", before.transpose, before.mute_mask.count_ones()));
                     }
                     if before == ChainOverrides::default() { caption = "Entry…".into(); }
                     ui.add_enabled_ui(editable, |ui| {
