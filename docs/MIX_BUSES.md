@@ -25,6 +25,20 @@ The CLI catalog lists these under `mix_buses`. They use the existing Master targ
 
 With Coda on C and percussion on D, try a two-bar pickup at normal speed. Set C1 to Group C level and C2 to Group D level. On row 00 set them to 0.38 and 1.0. On row 10 (hex) ramp them to 0.95 and 1.56 over four beats. This compresses the breakdown and re-entry into eight beats. For a delay throw, use C3 to raise Group C delay send on the last call and ramp it back to zero. Leave the delay return up so the tail rings out. The global delay send still sets the floor. Use a short Ramp for smooth send changes.
 
+## Parametric EQ and parallel processing
+
+Enable the bus mixer and expand **Parametric EQ** on a group or return. The editor shows the wet EQ curve at the session sample rate. Enable EQ, then drag a point or edit the frequency, gain and Q below it. The high-pass and low-pass bands offer 12 or 24 dB/octave slopes. The other four bands are low shelf, two peaks and high shelf. **Reset EQ** restores a disabled flat EQ.
+
+**Exchange clicks** replaces the EQ with a starting point for Coda after the resonators. It cuts 522 Hz by 6.5 dB at Q 8 and adds a 1.7 dB high shelf at 1.9 kHz. This approximates the original mix's blended notch and filtered boost. Set **Insert mix** to 1 to hear the full correction.
+
+**Insert mix** blends the strip input with the output of its high-pass, compressor, Drive, width, resonators and EQ. A return's input is the effect output, so Dry on a convolution return still plays the room. The mix is linear and stereo linked. At 0.35 you hear 65% input and 35% processed audio. The processed chain keeps running at zero so its tails and compressor envelope are ready when you bring it back. Rhythmic gain, level, balance, mute, sends and stem taps follow the blend.
+
+- For parallel drums, put percussion on D, set the compressor's own mix to full, compress until the room comes up between hits, then try **Insert mix** at 0.25. Match the level when comparing. Avoid blending twice unless you want that effect.
+- For parallel filtering, enable the EQ high-pass and low-pass, narrow the band and use compressor makeup or Drive for extra level in the processed path. A linear blend alone cannot boost a band above unity.
+- Active 2× and 4× Drive delay the dry tap by 16 and 24 samples respectively, including at zero insert mix. Crush and 1× use zero delay. This aligns the two branches within a strip. EQ phase shift remains audible when blending.
+
+Choose **Buses / returns → Insert mix** in C1–C8 or Morph. Master IDs are 0x8C8–0x8CB for A–D, 0x8CC for Delay, 0x8CD for Echo / BEND and 0x8CE for Convolution. Full-scale changes slew over 5 ms. EQ bands are saved settings. Old projects load with EQ disabled and insert mix at 1, preserving the existing chain.
+
 ## Tuned resonators
 
 Route Coda to Group C, expand **Tuned resonators** on C and choose **Exchange steel**. Listen for a pitched tail after each click. Use **Zero amount** to hear the dry clicks again. To put the ringing only in the room, enable a convolution send and load the preset on the convolution return instead.
@@ -68,7 +82,7 @@ Choose **Buses / returns → Duck depth** for the desired strip in C1–C8 or Mo
 3. Use a short ramp on C's convolution send at the end of a call. Turn the send down to let the response decay. Lowering the return instead also turns down the tail.
 4. For your own response, paste a local mono or stereo WAV path and choose **Load IR**. Save the project to embed the response. **Clear IR** stops the tail and removes the response. Changing responses resets the convolution history and return inserts, so switch during silence. Failed imports keep the current response.
 
-A single stereo response is shared by all four post-fader sends. Left feeds left and right feeds right. Mono responses use the same filter on both channels. There is no crossfeed or dry compensation. The wet strip includes high-pass, compression, Drive, width, tuned resonators, rhythmic gain, level, balance, mute, solo and meters. Neither the master delay floor nor Echo/BEND feeds this return.
+A single stereo response is shared by all four post-fader sends. Left feeds left and right feeds right. Mono responses use the same filter on both channels. There is no crossfeed or dry compensation. The wet strip includes high-pass, compression, Drive, width, tuned resonators, EQ, insert mix, rhythmic gain, level, balance, mute, solo and meters. Neither the master delay floor nor Echo/BEND feeds this return.
 
 The generated Small (540 ms), Cavern (950 ms), Tube (1.4 s) and Void (2.95 s) responses use independent stereo noise, exponential decay and 9, 22, 28 and 54 ms of leading silence respectively. These are new deterministic variations on the Exchange Mix spaces. The partitioned FIR adds **512 frames** to the wet path, about 10.7 ms at 48 kHz. The dry path keeps its timing.
 
@@ -83,7 +97,7 @@ The generated Small (540 ms), Cavern (950 ms), Tube (1.4 s) and Void (2.95 s) re
 ## Signal path
 
 - Each lane feeds one destination after its inserts, dynamics, fader, audible mask and pan. Direct keeps the existing lane sends. A grouped lane retains its lane send settings for later but uses only the group sends. This includes send automation and locks.
-- Group inserts run high-pass, compressor, Drive, stereo width, tuned resonators and rhythmic gain in that order. The compressor can listen to itself or a lane after its EQ, including a muted lane. Balance attenuates the opposite channel. Centre preserves stereo gain.
+- Group inserts run high-pass, compressor, Drive, stereo width, tuned resonators, EQ, insert mix and rhythmic gain in that order. The compressor can listen to itself or a lane after its EQ, including a muted lane. Balance attenuates the opposite channel. Centre preserves stereo gain.
 - Delay and FX sends follow the group fader. The global delay send sets the minimum just as it does on direct lanes. FX feeds the existing Echo / BEND path. All shared returns have their own inserts, balance, levels and meters. No return can feed itself.
 - Mute wins over solo. Group solo isolates the selected groups and excludes Direct and Patch AUX. Return solo keeps the effects fed and removes dry audio and AUX. Solo both a group and a return to isolate that group's send. Tails already in shared effects continue after source mute. Return mute silences the tail without clearing it.
 - Routing and solo selection are live switches. Set routes before playback for clean transitions. Fader gain ramps at one unit per 5 ms. Meters show stereo sample peaks after the strip.

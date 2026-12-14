@@ -608,6 +608,8 @@ fn rhythmic_gain_round_trips_and_matches_live_and_export() {
     let mut document: serde_json::Value = serde_json::from_slice(&legacy).unwrap();
     assert!(document["mix_buses"]["strips"][1].get("shape").is_none());
     assert!(document["mix_buses"]["strips"][1].get("resonators").is_none());
+    assert!(document["mix_buses"]["strips"][1].get("eq").is_none());
+    assert!(document["mix_buses"]["strips"][1].get("insert_mix").is_none());
     let mut project = crate::project::decode(&legacy).unwrap();
     let shape = Shape { ticks: 8, offset: 0.25, ..Shape::EXCHANGE };
     project.lane_mix.mix_buses.strips[1].shape = shape;
@@ -664,4 +666,31 @@ fn check_strip_render(project: Project, dry: Vec<[f32; 2]>, effect: &str) {
     for (v, b) in live.as_flattened().iter().zip(data[data.len()-FRAMES*8..].chunks_exact(4)) {
         assert_eq!(v.to_le_bytes().as_slice(), b);
     }
+}
+
+#[test]
+fn parallel_eq_round_trips_and_matches_live_and_export() {
+    let mut project = fixture();
+    project.lane_mix.mix_buses.enabled = true;
+    project.lane_mix.mix_buses.routes[0] = 2;
+    let dry = render(&project, 127, false, false).0;
+    let strip = &mut project.lane_mix.mix_buses.strips[1];
+    strip.eq.enabled = true;
+    strip.eq.bands[2].hz = 522.;
+    strip.eq.bands[2].gain_db = -6.5;
+    strip.eq.bands[2].q = 8.;
+    strip.insert_mix = 0.35;
+    let expected = *strip;
+    let lane = &mut project.patterns[0].controls.lanes[4];
+    lane.enabled = true;
+    lane.target = ControlTarget::Master { parameter: 0x8c9 };
+    lane.cells[2] = cell(ControlOp::Ramp, 1., 0.5);
+    lane.cells[6] = cell(ControlOp::Return, 0., 1.);
+    let bytes = crate::project::encode(project).unwrap();
+    let mut doc: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    doc["mix_buses"]["strips"][1]["eq"]["bands"][2]["q"] = 0.into();
+    assert!(crate::project::decode(&serde_json::to_vec(&doc).unwrap()).is_err());
+    let project = crate::project::decode(&bytes).unwrap();
+    assert_eq!(project.lane_mix.mix_buses.strips[1], expected);
+    check_strip_render(project, dry, "parallel-eq");
 }

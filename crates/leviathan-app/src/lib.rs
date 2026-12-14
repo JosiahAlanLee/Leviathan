@@ -1273,7 +1273,7 @@ impl LeviathanApp {
         let lane_meters = std::array::from_fn(|lane| self.probe_snapshot.mix[lane]);
         let drive_before = self.instruments.mixer_drive;
         let before = self.instruments.impulse.as_ref().map(|v| v.generation());
-        self.lane_mix.mix_buses.draw(ui, &self.bus_meters, &mut self.ir_editor, &mut self.instruments.impulse);
+        self.lane_mix.mix_buses.draw(ui, &self.bus_meters, self.audio_sample_rate, &mut self.ir_editor, &mut self.instruments.impulse);
         if before != self.instruments.impulse.as_ref().map(|v| v.generation()) {
             let kernel = convolution::prepare(self.instruments.impulse.as_deref(), self.audio_sample_rate);
             self.send_audio(AudioCommand::SetConvolution(kernel));

@@ -48,6 +48,21 @@ impl From<StoredEq> for EqSettings {
     }
 }
 
+// Use the same on-disk band representation for the bus editor.
+pub(crate) mod strip {
+    use super::*;
+
+    pub(crate) fn is_default(eq: &EqSettings) -> bool { *eq == EqSettings::default() }
+
+    pub(crate) fn serialize<S: serde::Serializer>(eq: &EqSettings, s: S) -> Result<S::Ok, S::Error> {
+        StoredEq::from(*eq).serialize(s)
+    }
+
+    pub(crate) fn deserialize<'de, D: serde::Deserializer<'de>>(d: D) -> Result<EqSettings, D::Error> {
+        StoredEq::deserialize(d).map(EqSettings::from)
+    }
+}
+
 #[derive(Default, Serialize, Deserialize)]
 #[serde(default)]
 pub(crate) struct EqFile {

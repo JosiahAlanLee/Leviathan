@@ -101,13 +101,19 @@ pub struct BusStrip {
     pub shape: Shape,
     #[serde(default, with = "crate::resonator_ui::BankDef", skip_serializing_if = "crate::resonator_ui::is_default")]
     pub resonators: leviathan_dsp::resonators::Bank,
+    #[serde(default, with = "crate::eq_file::strip", skip_serializing_if = "crate::eq_file::strip::is_default")]
+    pub eq: leviathan_dsp::eq::EqSettings,
+    #[serde(skip_serializing_if = "fully_wet")]
+    pub insert_mix: f32,
 }
+
+fn fully_wet(mix: &f32) -> bool { *mix == 1. }
 
 impl Default for BusStrip {
     fn default() -> Self {
         Self { print_stem: true, level: 1., balance: 0., mute: false, solo: false,
             dynamics: Default::default(), drive: Default::default(), shape: Shape::default(),
-            resonators: Default::default() }
+            resonators: Default::default(), eq: Default::default(), insert_mix: 1. }
     }
 }
 
@@ -142,20 +148,20 @@ impl MixBuses {
                 Strip {
                     level: s.level, balance: s.balance, mute: s.mute, solo: s.solo,
                     dynamics: s.dynamics.0, drive: s.drive.0, shape: s.shape,
-                    resonators: s.resonators,
+                    resonators: s.resonators, eq: s.eq, insert_mix: s.insert_mix,
                 }
             }),
         }
     }
 
-    pub fn draw(&mut self, ui: &mut egui::Ui, meters: &[MasterMeters; STRIPS],
+    pub fn draw(&mut self, ui: &mut egui::Ui, meters: &[MasterMeters; STRIPS], rate: u32,
         editor: &mut crate::convolution::Editor, impulse: &mut Option<std::sync::Arc<crate::capture::Take>>) {
         let now = ui.input(|i| i.time);
         let groups = ["Direct", "A", "B", "C", "D"];
         ui.collapsing("Mix buses & FX returns", |ui| {
             ui.checkbox(&mut self.enabled, "Enable bus mixer");
             ui.small("Grouped lanes use group sends instead of lane sends. Direct keeps the lane sends.");
-            ui.small("Choose Buses / returns in C1–C8 or Morph to automate level, balance and group sends. Disabled buses ignore automation.");
+            ui.small("Choose Buses / returns in C1–C8 or Morph to automate levels, sends, resonators, ducking and insert mix. Disabled buses ignore automation.");
             ui.add_enabled_ui(self.enabled, |ui| {
                 ui.horizontal_wrapped(|ui| {
                     for (lane, route) in self.routes.iter_mut().enumerate() {
@@ -193,6 +199,28 @@ impl MixBuses {
                                     ui.add(egui::DragValue::new(value).prefix(label).speed(0.01).range(0.0..=1.0));
                                 }
                             }
+                        });
+                        ui.horizontal_wrapped(|ui| {
+                            ui.add(egui::Slider::new(&mut strip.insert_mix, 0.0..=1.0).text("Insert mix"))
+                                .on_hover_text("0 = strip input, 1 = processed. Rhythmic gain and fader follow the blend.");
+                            if ui.button("Dry").clicked() { strip.insert_mix = 0.; }
+                            if ui.button("Wet").clicked() { strip.insert_mix = 1.; }
+                        });
+                        ui.collapsing("Parametric EQ", |ui| {
+                            ui.small("After resonators, before insert mix. The curve shows the wet EQ alone.");
+                            ui.horizontal_wrapped(|ui| {
+                                if ui.button("Exchange clicks").on_hover_text("Replace EQ with a 522 Hz cut and a high shelf").clicked() {
+                                    strip.eq = Default::default();
+                                    strip.eq.enabled = true;
+                                    strip.eq.bands[2].hz = 522.;
+                                    strip.eq.bands[2].gain_db = -6.5;
+                                    strip.eq.bands[2].q = 8.;
+                                    strip.eq.bands[4].hz = 1900.;
+                                    strip.eq.bands[4].gain_db = 1.7;
+                                }
+                                if ui.button("Reset EQ").clicked() { strip.eq = Default::default(); }
+                            });
+                            crate::probe_ui::spectrum_eq(ui, &mut strip.eq, None, rate);
                         });
                         ui.collapsing("Tuned resonators", |ui| crate::resonator_ui::draw(ui, &mut strip.resonators));
                         ui.collapsing("Rhythmic gain", |ui| draw_shape(ui, &mut strip.shape));

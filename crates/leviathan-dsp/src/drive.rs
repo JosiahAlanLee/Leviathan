@@ -50,6 +50,15 @@ impl Default for Params {
 }
 
 impl Params {
+    pub(crate) fn latency(self) -> usize {
+        if self.mix == 0. || self.mode == Mode::Crush { return 0; }
+        match self.oversampling {
+            Oversampling::X1 => 0,
+            Oversampling::X2 => 16,
+            Oversampling::X4 => 24,
+        }
+    }
+
     pub fn is_valid(self) -> bool {
         (0.0..=36.0).contains(&self.drive_db)
             && (-1.0..=1.0).contains(&self.bias)
@@ -216,11 +225,7 @@ impl Drive {
                 .outer
                 .process(input, |frame| self.inner.process(frame, shape)),
         };
-        let latency = match oversampling {
-            Oversampling::X1 => 0,
-            Oversampling::X2 => 16,
-            Oversampling::X4 => 24,
-        };
+        let latency = params.latency();
         let dry = if latency == 0 {
             input
         } else {
