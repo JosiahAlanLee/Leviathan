@@ -270,7 +270,10 @@ impl Cartridge for Cathedral {
             let gain = exp2_f32(-9.966 * *d / (sr * (0.18 + decay * 8.0)));
             let locked = line.get(n, (*d + 0.5) as usize);
             line.write(n, blend(drive + filtered * gain, locked, f.freeze));
-            chord[side] += a * 0.5;
+            // Both pickups hear each string. Alternating a hard assignment
+            // puts a sustained resonant note almost entirely on one side.
+            chord[side] += a * 0.28;
+            chord[1 - side] += a * 0.22;
         }
         // Freeze removes all injection and reads the integer-length orthogonal
         // network at unity. The same eight delays keep ringing across programs.
@@ -399,6 +402,33 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn a_centered_octave_resonance_reaches_both_pickups() {
+        let mut storage = Box::<Rack>::new_uninit();
+        let rack = Rack::init(&mut storage);
+        let mut p = Params {
+            program: 5.0,
+            mix: 1.0,
+            ..Default::default()
+        };
+        p.settings.modulation = 0.0;
+        let mut energy = [0.0; 2];
+        for i in 0..48000 {
+            let input = if i < 24000 {
+                0.08 * sine((i * 220 % 48000) as f32 / 48000.0)
+            } else {
+                0.0
+            };
+            let (_, y) = rack.process([input; 2], None, 48000.0, 120.0, &p, Default::default());
+            if i >= 24000 {
+                for k in 0..2 {
+                    energy[k] += y[k] * y[k];
+                }
+            }
+        }
+        assert!(energy[0] > 1.0 && (0.5..2.0).contains(&(energy[0] / energy[1])));
     }
 
     #[test]
