@@ -289,6 +289,9 @@ fn is_native_only_machine(machine: MachineKind) -> bool {
 }
 
 fn validate_request(project: &Project, request: &HeavyRequest) -> io::Result<(String, String, LaunchTarget, [usize; NUM_LANES])> {
+    if project.lane_mix.mix_buses.enabled {
+        return Err(invalid("Mix buses require native playback or WAV export. Disable the bus mixer to export a Heavy score."));
+    }
     if project.lane_mix.lane_dynamics.iter().any(|settings| settings.0.is_enabled()) {
         return Err(invalid("Lane high-pass, compressor and width require native playback or WAV export. Disable these stages to export a Heavy score."));
     }

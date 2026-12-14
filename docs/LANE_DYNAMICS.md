@@ -51,3 +51,5 @@ and timing. With Mono bass off, 100% width passes input through bit for bit.
 The stages work in playback and WAV renders, including stems. Heavy score
 export requires the stages to be off. See the [project fields](WRITING_PROJECTS.md#lane-dynamics)
 and [gain-reduction readings](PROBES.md#headless-json).
+
+See [Mix buses and FX returns](MIX_BUSES.md) for shared inserts, sends, return solo and group stems.

@@ -46,6 +46,7 @@ pub mod echo;
 pub mod drive;
 pub mod dynamics;
 pub mod lane_dynamics;
+pub mod buses;
 mod fs77;
 pub mod lane_fx;
 mod master;
@@ -2180,12 +2181,23 @@ impl SynthRack {
         self.master.reset(send);
     }
 
+    pub fn set_mix_buses(&mut self, settings: buses::Settings) {
+        self.master.buses.set(settings, self.sample_rate);
+    }
+
+    pub fn bus_peaks(&self) -> buses::Levels { self.master.buses.peaks }
+
+    pub fn bus_outputs(&self) -> (buses::Frame, buses::Levels) {
+        (self.master.buses.direct, self.master.buses.outputs)
+    }
+
     pub fn master_peaks(&self) -> MasterPeaks {
         self.master.peaks
     }
 
     pub fn clear_master_peaks(&mut self) {
         self.master.peaks = MasterPeaks::default();
+        self.master.buses.peaks = Default::default();
     }
 
     pub fn retrigger_gates(&mut self) {
@@ -2411,6 +2423,7 @@ impl SynthRack {
         };
         let active_morph = morph.filter(|(bank, _)| bank.has_active_targets());
         let has_controls = !cv.controls.is_empty();
+        let mut groups = [[0.; 2]; buses::GROUPS];
         let mut dry_mix = [0.0_f32; 2];
         let mut delay_mix = [0.0_f32; 2];
         let mut fx_mix = [0.0_f32; 2];
@@ -2775,7 +2788,9 @@ impl SynthRack {
         if let Some(host) = samples.patch_host {
             let aux = host.process_frame_with_return(cv,cv.bpm,self.sample_rate,&mut lane_pre_fader,kit_sum,&self.sample_bank,samples.extended_sampler,active_morph,samples.droid_memory,samples.canvas,samples.shader_return.map(|(word, clk)| bytebus_lab::BusSignal::clocked(word, clk)));
             patch_aux = aux;
-            dry_mix[0]+=aux[0];dry_mix[1]+=aux[1];
+            if !self.master.buses.enabled() {
+                dry_mix[0]+=aux[0];dry_mix[1]+=aux[1];
+            }
         }
         // Every lane and node has finished reading the previous bank state.
         // Commit capture only now, so routing cannot recurse in this sample.
@@ -2814,6 +2829,14 @@ impl SynthRack {
             let signal = voice.map(|sample| sample * v.output_gain * v.channel.level * 0.45);
             let dry = [signal[0] * pan_l, signal[1] * pan_r];
             lane_dry[lane] = dry;
+            let route = self.master.buses.route(lane);
+            if route != 0 || !self.master.buses.direct_audible() {
+                if route != 0 {
+                    for c in 0..2 { groups[route - 1][c] += dry[c]; }
+                }
+                if let Some(stems) = &mut stems { stems[lane] = dry; }
+                continue;
+            }
             // Reuse the already-slewed channel once for dry audio and all sends.
             let send_gain = master_send + v.channel.delay_send * (MAX_SEND - master_send);
             let send = dry.map(|sample| sample * send_gain);
@@ -2824,7 +2847,9 @@ impl SynthRack {
                 fx_mix[channel] += dry[channel] * fx_gain;
             }
             if let Some(stems) = &mut stems {
-                stems[lane] = if let Some(delays) = &mut stem_delays {
+                stems[lane] = if self.master.buses.enabled() {
+                    dry
+                } else if let Some(delays) = &mut stem_delays {
                     delays[lane].mix(dry, send)
                 } else {
                     dry
@@ -2832,6 +2857,12 @@ impl SynthRack {
             }
         }
 
+        if self.master.buses.enabled() {
+            self.master.buses.sum(groups, &lane_pre_fader, master_send, self.sample_rate,
+                &mut dry_mix, &mut delay_mix, &mut fx_mix);
+            if !self.master.buses.aux_audible() { patch_aux = [0.; 2]; }
+            for c in 0..2 { dry_mix[c] += patch_aux[c]; }
+        }
         self.master.eq = eq::effective(self.mixer_eq.master, None, &cv.controls, active_morph);
         self.master.drive_settings = drive::effective(self.mixer_drive.master, None, control::DRIVE_DB, &cv.controls, active_morph);
         self.master.echo_drive_settings = drive::effective(self.mixer_drive.echo, None, control::ECHO_DRIVE_DB, &cv.controls, active_morph);

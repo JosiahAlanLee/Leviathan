@@ -59,6 +59,7 @@ mod midi_output;
 mod midi_output_sequence;
 mod midi_output_ui;
 mod mixer_ui;
+mod mix_buses;
 mod morph_ui;
 mod control_lanes_ui;
 #[cfg(not(target_os = "android"))]
@@ -302,6 +303,7 @@ struct LeviathanApp {
     lane_mix: LaneMix,
     lane_patches: [LanePatch; NUM_LANES],
     master_meters: MasterMeters,
+    bus_meters: [MasterMeters; leviathan_dsp::buses::STRIPS],
     sound_link: SoundLinkBridge,
     bytebus_lan: bytebus_lan::Lan,
     bytebus_studio: bytebus_studio::StudioUi,
@@ -484,6 +486,7 @@ impl LeviathanApp {
             lane_mix: LaneMix::default(),
             lane_patches: calibrated_lane_patches(),
             master_meters: MasterMeters::default(),
+            bus_meters: Default::default(),
             sound_link: SoundLinkBridge::default(),
             bytebus_lan: bytebus_lan::Lan::default(),
             bytebus_studio: bytebus_studio::StudioUi::default(),
@@ -1265,6 +1268,7 @@ impl LeviathanApp {
     fn draw_mixer_deck(&mut self, ui: &mut egui::Ui) {
         let lane_meters = std::array::from_fn(|lane| self.probe_snapshot.mix[lane]);
         let drive_before = self.instruments.mixer_drive;
+        self.lane_mix.mix_buses.draw(ui, &self.bus_meters);
         mixer_ui::draw(ui, &mut self.lane_mix, &self.lane_patches, &lane_meters, &mut self.instruments.mixer_drive.lanes);
         let lane = self.cursor.lane;
         ui.horizontal_wrapped(|ui| {
@@ -2261,6 +2265,7 @@ impl LeviathanApp {
         self.latest_analysis = leviathan_dsp::AudioAnalysis::default();
         self.shader_recording = None;
         self.master_meters = MasterMeters::default();
+        self.bus_meters = Default::default();
         self.histories = (0..project.patterns.len())
             .map(|_| EditHistory::default())
             .collect();
@@ -2365,6 +2370,7 @@ impl eframe::App for LeviathanApp {
                 self.launch_android_file(kind, Some(stage), ctx);
             }
         }
+        let mut bus_peaks = [MasterPeaks::default(); leviathan_dsp::buses::STRIPS];
         let mut peaks = MasterPeaks::default();
         let mut visual_gates = [0.0_f32; NUM_LANES];
         let telemetry_generation = self.project_generation;
@@ -2403,6 +2409,9 @@ impl eframe::App for LeviathanApp {
                 self.kit_sounding = telemetry.kit_sounding;
                 self.clips_sounding = telemetry.clips_sounding;
                 peaks.merge(telemetry.master);
+                for (peak, output) in bus_peaks.iter_mut().zip(telemetry.bus_peaks) {
+                    peak.merge(MasterPeaks { output, clipped: output.map(|v| v > 1.) });
+                }
             }
         }
         if self
@@ -2460,6 +2469,9 @@ impl eframe::App for LeviathanApp {
         self.rework.poll(ctx, self.project_generation, &self.instruments);
         let now = ctx.input(|input| input.time);
         self.master_meters.update(peaks, now);
+        for (meter, peak) in self.bus_meters.iter_mut().zip(bus_peaks) {
+            meter.update(peak, now);
+        }
 
         // Reserve Space before any toolbar can turn it into a focused-button
         // click. Buttons may keep focus after a dialog closes; text entry and
@@ -2641,6 +2653,7 @@ impl eframe::App for LeviathanApp {
         let selected = self.selected_pattern;
         let previous_audible = self.lane_mix.audible_mask();
         let previous_channels = self.lane_mix.channels;
+        let previous_buses = self.lane_mix.mix_buses;
         let previous_dynamics = self.lane_mix.lane_dynamics;
         let editor_has_keys = !self.editor_input_blocked(ctx)
             && tracker_focus::owns_keyboard(ctx);
@@ -3414,6 +3427,9 @@ impl eframe::App for LeviathanApp {
         if !modal_open && self.cz_ui.draw(ctx, &mut self.instruments.cz) {
             self.send_audio(AudioCommand::SetCz(self.instruments.cz));
         }
+        if previous_buses != self.lane_mix.mix_buses {
+            self.send_audio(AudioCommand::SetMixBuses(self.lane_mix.mix_buses.settings()));
+        }
         let audible = self.lane_mix.audible_mask();
         if audible != previous_audible {
             self.send_audio(AudioCommand::SetLaneAudibleMask(audible));
@@ -3437,6 +3453,7 @@ impl eframe::App for LeviathanApp {
         if self.playing
             || self.applied_play_request != self.play_request
             || self.capture_port.busy()
+            || self.bus_meters.iter().any(|m| m.is_active(now))
             || self.master_meters.is_active(now)
         {
             if cfg!(target_os = "android") && option_env!("LEVIATHAN_ANDROID_BACKEND") == Some("glow") {

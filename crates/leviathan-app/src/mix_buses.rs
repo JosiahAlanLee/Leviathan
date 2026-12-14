@@ -1,0 +1,101 @@
+// SPDX-License-Identifier: BSD-3-Clause
+use crate::{drive_file::StoredDrive, lane_mix::StoredLaneDynamics, master_ui::MasterMeters};
+use eframe::egui;
+use leviathan_core::NUM_LANES;
+use leviathan_dsp::buses::{Settings, Strip, GROUPS, STRIPS};
+use serde::{Deserialize, Serialize};
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct BusStrip {
+    pub print_stem: bool,
+    pub level: f32,
+    pub balance: f32,
+    pub mute: bool,
+    pub solo: bool,
+    pub dynamics: StoredLaneDynamics,
+    pub drive: StoredDrive,
+}
+
+impl Default for BusStrip {
+    fn default() -> Self {
+        Self { print_stem: true, level: 1., balance: 0., mute: false, solo: false,
+            dynamics: Default::default(), drive: Default::default() }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct MixBuses {
+    pub enabled: bool,
+    pub routes: [u8; NUM_LANES],
+    pub sends: [[f32; 2]; GROUPS],
+    pub strips: [BusStrip; STRIPS],
+}
+
+impl MixBuses {
+    pub fn is_default(&self) -> bool { *self == Self::default() }
+
+    pub fn settings(&self) -> Settings {
+        Settings {
+            enabled: self.enabled,
+            routes: self.routes,
+            sends: self.sends,
+            strips: self.strips.map(|s| Strip {
+                level: s.level, balance: s.balance, mute: s.mute, solo: s.solo,
+                dynamics: s.dynamics.0, drive: s.drive.0,
+            }),
+        }
+    }
+
+    pub fn draw(&mut self, ui: &mut egui::Ui, meters: &[MasterMeters; STRIPS]) {
+        let now = ui.input(|i| i.time);
+        let groups = ["Direct", "A", "B", "C", "D"];
+        ui.collapsing("Mix buses & FX returns", |ui| {
+            ui.checkbox(&mut self.enabled, "Enable bus mixer");
+            ui.small("Grouped lanes use group sends instead of lane sends. Direct keeps the lane sends.");
+            ui.add_enabled_ui(self.enabled, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    for (lane, route) in self.routes.iter_mut().enumerate() {
+                        ui.vertical(|ui| {
+                            ui.label(format!("Lane {}", lane + 1));
+                            egui::ComboBox::from_id_salt(("route", lane))
+                                .width(66.).selected_text(groups[*route as usize])
+                                .show_ui(ui, |ui| {
+                                    for (i, name) in groups.iter().enumerate() {
+                                        ui.selectable_value(route, i as u8, *name);
+                                    }
+                                });
+                        });
+                    }
+                });
+                ui.small("Solo a return to hear wet audio alone. Group solo selects which groups feed it.");
+                for (i, strip) in self.strips.iter_mut().enumerate() {
+                    let name = ["Group A", "Group B", "Group C", "Group D", "Delay", "Echo / BEND"][i];
+                    ui.push_id(("bus", i), |ui| {
+                        ui.separator();
+                        ui.horizontal_wrapped(|ui| {
+                            ui.strong(name);
+                            meters[i].draw(ui, now);
+                            ui.toggle_value(&mut strip.mute, "Mute");
+                            ui.toggle_value(&mut strip.solo, "Solo");
+                            ui.add(egui::DragValue::new(&mut strip.level).prefix("Level ").speed(0.01).range(0.0..=2.0));
+                            ui.add(egui::DragValue::new(&mut strip.balance).prefix("Bal ").speed(0.01).range(-1.0..=1.0));
+                            if let Some(sends) = self.sends.get_mut(i) {
+                                ui.checkbox(&mut strip.print_stem, "Stem").on_hover_text("Include this group in stem bundles");
+                                for (value, label) in sends.iter_mut().zip(["Delay ", "FX "]) {
+                                    ui.add(egui::DragValue::new(value).prefix(label).speed(0.01).range(0.0..=1.0));
+                                }
+                            }
+                        });
+                        ui.collapsing("Inserts", |ui| {
+                            ui.small("High-pass → Compressor → Drive → Stereo width");
+                            crate::mixer_ui::draw_dynamics(ui, NUM_LANES, &mut strip.dynamics.0);
+                            ui.collapsing("Drive", |ui| crate::drive_ui::draw(ui, &mut strip.drive.0));
+                        });
+                    });
+                }
+            });
+        });
+    }
+}

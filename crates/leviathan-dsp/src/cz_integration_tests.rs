@@ -66,13 +66,14 @@ fn cz_extensions_disabled_keep_all_three_backends_bit_identical() {
                 }
             }
         }
-        // The original rack plus lane dynamics processors and their probe taps.
+        // The original rack plus the bus mixer, lane dynamics and probe taps.
         // Optional CZ state must remain outside the rack. The extended
         // sampler voice carries its lane-knob state (16 bytes per lane).
         #[cfg(target_pointer_width = "64")]
         assert_eq!(
             core::mem::size_of::<SynthRack>(),
             322_816
+                + core::mem::size_of::<crate::buses::Mixer>()
                 + core::mem::size_of::<[lane_dynamics::LaneDynamicsProcessor; NUM_LANES]>()
                 + 2 * core::mem::size_of::<[f32; NUM_LANES]>(),
             "optional CZ state must add zero rack bytes"

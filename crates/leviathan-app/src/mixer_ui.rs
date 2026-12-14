@@ -86,7 +86,7 @@ fn pan_control(ui: &mut egui::Ui, value: &mut f32) -> egui::Response {
     )
 }
 
-fn draw_dynamics(ui: &mut egui::Ui, lane: usize, settings: &mut LaneDynamics) {
+pub(crate) fn draw_dynamics(ui: &mut egui::Ui, lane: usize, settings: &mut LaneDynamics) {
     let high_pass = &mut settings.high_pass;
     ui.checkbox(&mut high_pass.enabled, "High-pass");
     ui.add_enabled_ui(high_pass.enabled, |ui| {
