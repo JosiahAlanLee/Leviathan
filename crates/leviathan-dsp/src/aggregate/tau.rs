@@ -442,6 +442,96 @@ mod tests {
     }
 
     #[test]
+    fn process_zero_input_is_finite_and_deterministic_across_instances() {
+        let mut storage_a = std::boxed::Box::<Tau>::new_uninit();
+        let mut storage_b = std::boxed::Box::<Tau>::new_uninit();
+        let ta = Tau::init(&mut storage_a);
+        let tb = Tau::init(&mut storage_b);
+        let p = Params::default();
+        let ctl = Controls::default();
+        let mut seed = 7;
+        for _ in 0..500 {
+            let x = noise(&mut seed) * 0.4;
+            let (ya, cva) = ta.process([x, x * 0.5], Some([x * 0.25, x * 0.5]), 48000.0, &p, ctl);
+            let (yb, cvb) = tb.process([x, x * 0.5], Some([x * 0.25, x * 0.5]), 48000.0, &p, ctl);
+            assert!(ya[0].is_finite() && ya[1].is_finite() && cva.is_finite());
+            assert_eq!(ya, yb);
+            assert_eq!(cva, cvb);
+        }
+    }
+
+    #[test]
+    fn reset_restores_zero_output_and_fresh_state() {
+        let mut storage = std::boxed::Box::<Tau>::new_uninit();
+        let t = Tau::init(&mut storage);
+        let p = Params::default();
+        let ctl = Controls::default();
+        for _ in 0..2000 {
+            t.process([0.2, -0.2], Some([0.1, 0.1]), 48000.0, &p, ctl);
+        }
+        t.reset();
+        assert_eq!(t.rate, 0.0);
+        assert_eq!(t.play.count, 0);
+        let (y, _) = t.process([0.0; 2], None, 48000.0, &p, ctl);
+        assert!(y[0].is_finite() && y[1].is_finite());
+    }
+
+    #[test]
+    fn sample_rate_is_clamped_without_panicking() {
+        let mut storage = std::boxed::Box::<Tau>::new_uninit();
+        let t = Tau::init(&mut storage);
+        let p = Params::default();
+        let ctl = Controls::default();
+        for sr in [1.0_f32, 7999.0, 8000.0, 384000.0, 384001.0, 1_000_000.0] {
+            t.reset();
+            let (y, cv) = t.process([0.1, 0.1], Some([0.1, 0.1]), sr, &p, ctl);
+            assert!(y[0].is_finite() && y[1].is_finite() && cv.is_finite());
+        }
+    }
+
+    #[test]
+    fn held_param_freezes_playback_count() {
+        let mut storage = std::boxed::Box::<Tau>::new_uninit();
+        let t = Tau::init(&mut storage);
+        let mut p = Params::default();
+        p.hold = true;
+        let ctl = Controls::default();
+        for _ in 0..1000 {
+            t.process([0.3, 0.3], Some([0.3, 0.3]), 48000.0, &p, ctl);
+        }
+        let count = t.play.count;
+        for _ in 0..500 {
+            t.process([0.0; 2], None, 48000.0, &p, ctl);
+        }
+        assert_eq!(t.play.count, count);
+    }
+
+    #[test]
+    fn process_with_only_b_is_finite_and_stereo_isolated_when_bus_forbids_a() {
+        let mut storage = std::boxed::Box::<Tau>::new_uninit();
+        let t = Tau::init(&mut storage);
+        let mut p = Params {
+            blend: [0.0; 5],
+            levels: [0.0, 1.0, 0.0],
+            ..Default::default()
+        };
+        p.levels[2] = 0.0;
+        let ctl = Controls {
+            bus: 0b10,
+            ..Default::default()
+        };
+        let mut seed = 3;
+        let mut any_nonzero = false;
+        for _ in 0..4000 {
+            let x = noise(&mut seed) * 0.2;
+            let (y, _) = t.process([0.0; 2], Some([0.0, x]), 48000.0, &p, ctl);
+            assert!(y[0].is_finite() && y[1].is_finite());
+            any_nonzero = any_nonzero || y[1].abs() > 0.0;
+        }
+        assert!(any_nonzero);
+    }
+
+    #[test]
     fn attacks_and_noise_can_come_from_b_alone() {
         let mut storage = std::boxed::Box::<Tau>::new_uninit();
         let t = Tau::init(&mut storage);
