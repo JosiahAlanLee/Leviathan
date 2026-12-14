@@ -47,6 +47,7 @@ pub mod drive;
 pub mod dynamics;
 pub mod lane_dynamics;
 pub mod buses;
+pub mod rhythmic_gain;
 pub mod convolution;
 mod fs77;
 pub mod lane_fx;
@@ -2863,6 +2864,7 @@ impl SynthRack {
         }
 
         if self.master.buses.enabled() {
+            self.master.buses.clock(cv.beat, cv.run_v > 0.);
             self.master.buses.sum(groups, &lane_pre_fader, master_send, self.sample_rate,
                 &mut dry_mix, &mut delay_mix, &mut fx_mix);
             if let Some(host) = samples.convolution {

@@ -5,6 +5,77 @@ use leviathan_core::NUM_LANES;
 use leviathan_dsp::buses::{Settings, Strip, GROUPS, IR, STRIPS};
 use serde::{Deserialize, Serialize};
 use leviathan_dsp::control::BUS_PARAMETERS;
+use leviathan_dsp::rhythmic_gain::Shape;
+
+#[derive(Serialize, Deserialize)]
+#[serde(remote = "Shape", deny_unknown_fields)]
+struct ShapeDef {
+    depth: f32,
+    ticks: u8,
+    offset: f32,
+    hold: f32,
+    recovery: f32,
+    lead: f32,
+    bend: f32,
+}
+
+fn default_shape(shape: &Shape) -> bool { *shape == Shape::default() }
+
+fn draw_shape(ui: &mut egui::Ui, s: &mut Shape) {
+    ui.horizontal_wrapped(|ui| {
+        for (label, amount) in [("Exchange", 1.), ("Keys", 0.64), ("Drums", 0.26)] {
+            if ui.button(label).clicked() {
+                *s = Shape::EXCHANGE;
+                s.depth *= amount;
+            }
+        }
+        if ui.button("Zero depth").clicked() { s.depth = 0.; }
+    });
+    ui.horizontal_wrapped(|ui| {
+        ui.add(egui::Slider::new(&mut s.depth, 0.0..=1.0).text("Depth"));
+        let periods = [(3, "1/16"), (4, "1/8 triplet"), (6, "1/8"), (8, "1/4 triplet"),
+            (9, "Dotted 1/8"), (12, "1/4"), (18, "Dotted 1/4"), (24, "1/2"),
+            (48, "4 beats"), (96, "8 beats")];
+        let current = periods.iter().find(|(ticks, _)| *ticks == s.ticks)
+            .map_or_else(|| format!("{}/12 beat", s.ticks), |(_, label)| label.to_string());
+        egui::ComboBox::from_id_salt("cycle").selected_text(current).show_ui(ui, |ui| {
+            for (ticks, label) in periods {
+                ui.selectable_value(&mut s.ticks, ticks, label);
+            }
+        });
+    });
+    ui.small("Timing in fractions of one cycle. Offset delays the dip. Lead starts it before the next hit.");
+    ui.horizontal_wrapped(|ui| {
+        ui.add(egui::DragValue::new(&mut s.offset).prefix("Offset ").speed(0.005).range(0.0..=1.0));
+        ui.add(egui::DragValue::new(&mut s.hold).prefix("Hold ").speed(0.005)
+            .range(0.0..=(s.recovery - 0.02).clamp(0., 0.75)));
+        ui.add(egui::DragValue::new(&mut s.recovery).prefix("Full by ").speed(0.005)
+            .range(s.hold + 0.02..=1. - s.lead));
+        ui.add(egui::DragValue::new(&mut s.lead).prefix("Lead ").speed(0.005)
+            .range(0.02..=(1. - s.recovery).clamp(0.02, 0.5)));
+        ui.add(egui::DragValue::new(&mut s.bend).prefix("Bend ").speed(0.005).range(0.0..=1.0))
+            .on_hover_text("Higher values bring the sound back sooner");
+    });
+    // Keep dependent endpoints valid after floating-point rounding at a limit.
+    s.recovery = (s.hold + 0.02).max(s.recovery.min(1. - s.lead));
+    if s.recovery > 1. - s.lead { s.lead = (1. - s.recovery - f32::EPSILON).max(0.02); }
+    let (rect, _) = ui.allocate_exact_size(
+        egui::vec2(ui.available_width().clamp(12., 460.), 64.), egui::Sense::hover());
+    let painter = ui.painter();
+    painter.rect_filled(rect, 3., ui.visuals().extreme_bg_color);
+    let graph = rect.shrink(3.);
+    for i in 1..4 {
+        let x = graph.left() + graph.width() * i as f32 / 4.;
+        painter.line_segment([egui::pos2(x, graph.top()), egui::pos2(x, graph.bottom())],
+            ui.visuals().widgets.noninteractive.bg_stroke);
+    }
+    let points = (0..=192).map(|i| {
+        let t = i as f32 / 192.;
+        egui::pos2(graph.left() + graph.width() * t, graph.bottom() - graph.height() * s.gain(t, s.depth))
+    }).collect();
+    painter.add(egui::Shape::line(points, egui::Stroke::new(2., ui.visuals().selection.stroke.color)));
+    ui.small("One cycle at the saved depth. Automate Duck depth in Buses / returns.");
+}
 
 pub const TARGETS: [(u16, &str); BUS_PARAMETERS.len()] = {
     let mut entries = [(0, ""); BUS_PARAMETERS.len()];
@@ -26,12 +97,14 @@ pub struct BusStrip {
     pub solo: bool,
     pub dynamics: StoredLaneDynamics,
     pub drive: StoredDrive,
+    #[serde(default, with = "ShapeDef", skip_serializing_if = "default_shape")]
+    pub shape: Shape,
 }
 
 impl Default for BusStrip {
     fn default() -> Self {
         Self { print_stem: true, level: 1., balance: 0., mute: false, solo: false,
-            dynamics: Default::default(), drive: Default::default() }
+            dynamics: Default::default(), drive: Default::default(), shape: Shape::default() }
     }
 }
 
@@ -65,7 +138,7 @@ impl MixBuses {
                 let s = self.strips.get(i).unwrap_or(&self.ir_return);
                 Strip {
                     level: s.level, balance: s.balance, mute: s.mute, solo: s.solo,
-                    dynamics: s.dynamics.0, drive: s.drive.0,
+                    dynamics: s.dynamics.0, drive: s.drive.0, shape: s.shape,
                 }
             }),
         }
@@ -117,6 +190,7 @@ impl MixBuses {
                                 }
                             }
                         });
+                        ui.collapsing("Rhythmic gain", |ui| draw_shape(ui, &mut strip.shape));
                         ui.collapsing("Inserts", |ui| {
                             ui.small("High-pass → Compressor → Drive → Stereo width");
                             crate::mixer_ui::draw_dynamics(ui, NUM_LANES, &mut strip.dynamics.0);
