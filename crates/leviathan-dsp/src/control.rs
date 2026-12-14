@@ -272,9 +272,9 @@ pub const PARAMETERS: &[ParameterDescriptor] = &[
     ParameterDescriptor { id: 0xF00, key: "coda_vowel.time_stretch", name: "Time stretch", unit: "x", min: 1.0, max: 16.0, default: 8.0, update: ParameterUpdate::Continuous },
     ParameterDescriptor { id: 0xF01, key: "coda_vowel.sac_length_cm", name: "Distal sac length", unit: "cm", min: 2.0, max: 5.0, default: 2.19, update: ParameterUpdate::Continuous },
     ParameterDescriptor { id: 0xF02, key: "coda_vowel.diphthong_cm", name: "Diphthong sac glide", unit: "cm", min: -1.5, max: 1.5, default: 0.66, update: ParameterUpdate::Continuous },
-    ParameterDescriptor { id: 0xF03, key: "coda_vowel.vowel_morph", name: "Vowel morph", unit: "", min: 0.0, max: 1.0, default: 0.0, update: ParameterUpdate::Continuous },
+    ParameterDescriptor { id: 0xF03, key: "coda_vowel.vowel_morph", name: "Distal valve morph", unit: "", min: 0.0, max: 1.0, default: 0.0, update: ParameterUpdate::Continuous },
     ParameterDescriptor { id: 0xF04, key: "coda_vowel.coarticulation", name: "Coarticulation inertia", unit: "", min: 0.0, max: 1.0, default: 0.35, update: ParameterUpdate::Continuous },
-    ParameterDescriptor { id: 0xF05, key: "coda_vowel.ipi_ms", name: "Spermaceti IPI", unit: "ms", min: 1.5, max: 6.0, default: 3.1, update: ParameterUpdate::Continuous },
+    ParameterDescriptor { id: 0xF05, key: "coda_vowel.ipi_ms", name: "Spermaceti IPI", unit: "ms", min: 1.5, max: 6.0, default: 3.104, update: ParameterUpdate::Continuous },
     ParameterDescriptor { id: 0xF06, key: "coda_vowel.echo_decay", name: "Spermaceti echo decay", unit: "", min: 0.0, max: 0.88, default: 0.45, update: ParameterUpdate::Continuous },
     ParameterDescriptor { id: 0xF07, key: "coda_vowel.first_pulse_gate", name: "First-pulse isolation", unit: "", min: 0.0, max: 1.0, default: 0.0, update: ParameterUpdate::Continuous },
     ParameterDescriptor { id: 0xF08, key: "coda_vowel.formant_q", name: "Cavity resonance Q", unit: "", min: 3.0, max: 16.0, default: 6.5, update: ParameterUpdate::Continuous },
@@ -282,6 +282,8 @@ pub const PARAMETERS: &[ParameterDescriptor] = &[
     ParameterDescriptor { id: 0xF0A, key: "coda_vowel.input_gain", name: "External excitation gain", unit: "x", min: 0.0, max: 2.0, default: 1.0, update: ParameterUpdate::Continuous },
     ParameterDescriptor { id: 0xF0B, key: "coda_vowel.stereo_spread", name: "Junk stereo spread", unit: "", min: 0.0, max: 1.0, default: 0.35, update: ParameterUpdate::Continuous },
     ParameterDescriptor { id: 0xF0C, key: "coda_vowel.strike_level", name: "Phonic lip strike level", unit: "", min: 0.0, max: 1.0, default: 0.85, update: ParameterUpdate::OnTrigger },
+    ParameterDescriptor { id: 0xF0D, key: "coda_vowel.off_axis", name: "Zimmer off-axis angle", unit: "", min: 0.0, max: 1.0, default: 0.22, update: ParameterUpdate::Continuous },
+    ParameterDescriptor { id: 0xF0E, key: "coda_vowel.valve_shunt", name: "Kirchhoff air-sac shunt", unit: "", min: 0.0, max: 1.0, default: 1.0, update: ParameterUpdate::Continuous },
     ParameterDescriptor { id: 0xFFF, key: "coda_vowel.output_gain", name: "Output gain", unit: "x", min: 0.0, max: 2.0, default: 1.0, update: ParameterUpdate::Continuous },
 ];
 
@@ -788,6 +790,8 @@ fn patch_field(module: &mut PatchModule, id: u16) -> Option<&mut f32> {
             0xF0A => Some(&mut params.input_gain),
             0xF0B => Some(&mut params.stereo_spread),
             0xF0C => Some(&mut params.strike_level),
+            0xF0D => Some(&mut params.off_axis),
+            0xF0E => Some(&mut params.valve_shunt),
             _ => None,
         },
         PatchModule::DroidGraph { params } => match id {
@@ -1415,7 +1419,7 @@ mod tests {
         let coda_base = PatchModule::CodaVowel {
             params: crate::coda_vowel::CodaVowelParams::default(),
         };
-        for parameter in (0xF00..=0xF0C).chain(core::iter::once(0xFFF)) {
+        for parameter in (0xF00..=0xF0E).chain(core::iter::once(0xFFF)) {
             let descriptor = parameter_descriptor(parameter).unwrap();
             assert_eq!(patch_parameter_base(&coda_base, parameter), Some(descriptor.default));
         }

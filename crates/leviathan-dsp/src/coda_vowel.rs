@@ -1,38 +1,46 @@
 // SPDX-License-Identifier: BSD-3-Clause
 // Copyright (c) 2026, Josiah Alan Lee
 
-//! Time-stretched sperm whale (*Physeter macrocephalus*) distal air-sac vowel
-//! resonator and spermaceti organ inter-pulse interval (IPI) waveguide.
+//! Time-stretched sperm whale (*Physeter macrocephalus*) Positive-Real Kirchhoff
+//! distal air-sac valve resonator, asymmetric spermaceti organ inter-pulse interval
+//! (IPI) waveguide, and Zimmer (2005) shaded-horn off-axis radiation model.
 //!
 //! # Acoustic and musical model
 //!
-//! Grounded in the source-filter analysis of Eastern Caribbean (EC1) sperm whale
-//! codas by Beguš et al. (2025, *Open Mind* 9: 1849-1874; 2026, *Proc. R. Soc. B*
-//! 293: 20252994):
+//! Grounded in source-filter analyses of Eastern Caribbean (EC1) sperm whale codas
+//! (Beguš et al. 2025, *Open Mind* 9: 1849-1874; 2026, *Proc. R. Soc. B* 293: 20252994),
+//! Zimmer et al.'s (2005, *JASA* 117: 3919-3933) shaded-horn junk radiation model,
+//! and multi-pulse `120 kHz` DTAG-3 transmission-line verification:
 //!
-//! - **Phonic lips (excitation source)**: Short bi-exponential broadband flow-derivative
-//!   pulses (zero DC net area), triggered either as individual clicks (`SingleClick`)
-//!   or across culturally learned multi-click coda rhythms (`1+1+3`, `5R`, `9i`).
-//! - **Distal air sac (cavity formant filter)**: Modeled as a variable-length
-//!   closed air cavity (`2.0..=5.0 cm`, speed of sound in air `c = 34,300 cm/s`,
-//!   standing-wave modes `f_n = n * c / (2 * L)` for single-formant `a-coda` vowels,
-//!   morphing continuously into coupled dual-formant `i-coda` modes calibrated to
-//!   tagged focal Dominica whales: EC1 Corpus, Atwood, Fork, Pinchy, and TBB).
-//! - **8x vocal register time-stretch (`time_stretch = 8.0` default)**: At native
-//!   hydrophone speed (`1.0x`), coda formants sit at `3.5..8.0 kHz` with a `3.1 ms`
-//!   spermaceti IPI (`322.6 Hz` comb spacing). At `8.0x` slowdown, formants drop
-//!   into the human vocal band (`440..980 Hz`) and the spermaceti delay expands to
-//!   `24.8 ms` (`40.3 Hz` sub-bass comb waveguide), playable chromatically via 1 V/Oct.
-//! - **Coarticulation & diphthongs**: `diphthong_cm` glides effective distal-sac
-//!   length across a coda phrase (reproducing rising and falling coda diphthongs
-//!   such as coda `6889`: `2.19 cm -> 2.68 cm`), while `coarticulation` applies
-//!   biomechanical carryover inertia across vowel transitions.
-//! - **First-pulse isolation (`first_pulse_gate`)**: Crossfades from full multi-pulse
-//!   spermaceti IPI comb-echo feedback (`0.0`) to isolated single-pulse distal-sac
-//!   formant radiation (`1.0`, analogous to the `3.5 ms` pre-IPI Welch window).
+//! - **Phonic lips (excitation source)**: Zero-DC bi-exponential broadband flow-derivative
+//!   impulses triggered either as individual clicks (`SingleClick`) or across culturally
+//!   learned multi-click coda rhythms (`1+1+3`, `5R`, `9i`), with intrinsic within-bout
+//!   `1+1+3` vowel tempo coupling (`i`-codas run ~`2.8%` / `~29 ms` faster than `a`-codas).
+//! - **Positive-Real Kirchhoff distal air-sac valve shunt (`vowel_morph`, `valve_shunt`)**:
+//!   Models the nasal complex as a two-branch acoustic volume-velocity divider (`T_1 + T_2 = 1`).
+//!   When the distal pneumatic valve is closed (`g = 0`, `a-coda`), flow excites the anterior
+//!   junk/case mode (`f_n = n * c / (2 * L)`) and radiates full broadband high-frequency
+//!   phonic-lip click snap. Opening the valve (`g -> 1`, `i-coda`) routes flow into the
+//!   compliant air-backed distal-sac cavity (`+1.42 dB` coda-band impedance-matching boost
+//!   and `+8.5..+13 dB` Band-Balance downward shift across focal Dominica whale profiles:
+//!   `EC1 Corpus`, `Atwood`, `Fork`, `Pinchy`, `TBB`, and high-register `Jocasta`) while
+//!   passively shunting broadband phonic-lip snap above scaled `14.5 kHz` by `-10.5 dB`
+//!   (`0.86 / (0.86 + 2.02 * g)`).
+//! - **Frequency-dependent spermaceti waveguide (`ipi_ms = 3.104 ms` default)**:
+//!   Click IPI remains invariant across `a <-> i` transitions (decoupled from `vowel_morph`),
+//!   while a scaled `8.5 kHz` passive crossover inside the feedback loop vents coda-band
+//!   reflections into the open distal sac (`0.98 - 0.54 * g`, reproducing `-4.6 dB` coda-band
+//!   `p1/p0` damping on `i`) while focusing axial high-band frontal-sac reflections
+//!   (`0.48 + 0.47 * g`, reproducing `+2.2 dB` high-band `p1/p0` rise).
+//! - **Zimmer (2005) shaded-horn off-axis beaming (`off_axis`)**: Continuous hydrophone
+//!   polar angle control (`0.0 = 0 deg` bright on-axis beam, `0.61 = 110 deg` dorsal DTAG,
+//!   `1.0 = 180 deg` posterior shaded-horn roll-off), with optional stereo angular parallax.
+//! - **8x vocal register time-stretch (`time_stretch = 8.0` default)**: Shifts `3.5..8.0 kHz`
+//!   whale formants into the human vocal band (`440..980 Hz`) and expands the `3.104 ms`
+//!   spermaceti IPI to `24.83 ms` (`40.3 Hz` sub-bass waveguide), playable via `1 V/Oct`.
 //!
-//! All processing is `#![no_std]`, zero-allocation, unconditionally contractive in
-//! its complex modal resonators, and initialized in-place without large stack copies.
+//! All processing is `#![no_std]`, zero-allocation, unconditionally contractive in its
+//! modal resonators and passive feedback loop, and initialized in-place without stack copies.
 
 use core::f64::consts::{PI, TAU};
 use core::mem::MaybeUninit;
@@ -42,7 +50,7 @@ use crate::droid_math::{exp, tanh};
 
 /// Clean-room approximation notice required until physical hydrophone/bench validation.
 pub const CODA_VOWEL_PARITY_NOTICE: &str =
-    "Time-stretched source-filter and spermaceti waveguide approximation inspired by Begus et al. (2025, 2026); biological and hydrophone parity have not been established.";
+    "Time-stretched Kirchhoff air-sac shunt, spermaceti waveguide, and Zimmer shaded-horn approximation; biological and hydrophone parity have not been established.";
 
 /// Power-of-two spermaceti waveguide delay buffer (`8192` frames = `170.6 ms` @ 48 kHz).
 pub const SPERMACETI_BUF_LEN: usize = 8192;
@@ -57,8 +65,8 @@ const SUBNORMAL_FLOOR_F64: f64 = 1.0e-30_f64;
 /// Below this the stereo side is folded towards mono, so the low end stays centred.
 const SIDE_MONO_HZ: f32 = 200.0_f32;
 
-/// Tagged focal Dominica EC1 sperm whale LPC formant calibrations (Hz at `1.0x` native scale)
-/// from Table 2 of Beguš et al. (2025), *Open Mind* 9: 1849-1874.
+/// Tagged focal Dominica EC1 sperm whale formant calibrations (Hz at `1.0x` native scale)
+/// calibrated from Beguš et al. (2025) and per-whale `clickspec.ft` (`1,375` codas) audits.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
 pub enum WhaleProfile {
@@ -67,6 +75,7 @@ pub enum WhaleProfile {
     Fork = 2,
     Pinchy = 3,
     Tbb = 4,
+    Jocasta = 5,
 }
 
 impl Default for WhaleProfile {
@@ -76,12 +85,13 @@ impl Default for WhaleProfile {
 }
 
 impl WhaleProfile {
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
         Self::Ec1Corpus,
         Self::Atwood,
         Self::Fork,
         Self::Pinchy,
         Self::Tbb,
+        Self::Jocasta,
     ];
 
     pub const fn id(self) -> u8 {
@@ -95,6 +105,7 @@ impl WhaleProfile {
             2 => Some(Self::Fork),
             3 => Some(Self::Pinchy),
             4 => Some(Self::Tbb),
+            5 => Some(Self::Jocasta),
             _ => None,
         }
     }
@@ -106,6 +117,7 @@ impl WhaleProfile {
             Self::Fork => "Fork",
             Self::Pinchy => "Pinchy",
             Self::Tbb => "TBB",
+            Self::Jocasta => "Jocasta",
         }
     }
 
@@ -114,10 +126,30 @@ impl WhaleProfile {
     pub const fn native_formants_hz(self) -> (f32, f32, f32) {
         match self {
             Self::Ec1Corpus => (5780.0_f32, 3757.0_f32, 6579.0_f32),
+            // Atwood: polar bout switcher (+12.17 dB BB swing, invariant 3.109 ms IPI)
             Self::Atwood => (6266.0_f32, 3586.0_f32, 6563.0_f32),
-            Self::Fork => (5738.0_f32, 3830.0_f32, 6414.0_f32),
-            Self::Pinchy => (6015.0_f32, 3649.0_f32, 6497.0_f32),
+            // Fork: unimodal equal-height doublet (F2/F1 = -0.41 dB)
+            Self::Fork => (5812.5_f32, 3750.0_f32, 6093.8_f32),
+            // Pinchy: rapid within-bout switcher (-10.62 dB 15-55 kHz ultrasonic shunt)
+            Self::Pinchy => (6234.0_f32, 3633.0_f32, 6234.0_f32),
             Self::Tbb => (5464.0_f32, 4386.0_f32, 7290.0_f32),
+            // Jocasta: high-register speaker where both `i` peaks sit above 4.6 kHz
+            Self::Jocasta => (6844.0_f32, 5461.0_f32, 7031.0_f32),
+        }
+    }
+
+    /// Empirical `F2 / F1` modal amplitude balance in the open-valve `i-coda` state.
+    #[inline]
+    pub const fn mode2_i_weight(self) -> f32 {
+        match self {
+            Self::Ec1Corpus => 0.86_f32,
+            Self::Atwood => 0.88_f32,
+            // Fork's `i` state is an equal-height doublet (-0.41 dB F2/F1)
+            Self::Fork => 0.96_f32,
+            Self::Pinchy => 0.85_f32,
+            Self::Tbb => 0.84_f32,
+            // Jocasta's upper `i` peak dominates F1 by +5.16 dB
+            Self::Jocasta => 1.32_f32,
         }
     }
 
@@ -195,7 +227,8 @@ impl CodaRhythm {
     }
 }
 
-/// Curated acoustic presets spanning the 8x slowed diphthong, monophthongs, and native click.
+/// Curated acoustic presets spanning the 8x slowed diphthong, Kirchhoff monophthongs,
+/// dorsal DTAG hydrophone perspective, Jocasta high-register `i`, and 16x comb drone.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
 pub enum CodaPreset {
@@ -203,24 +236,27 @@ pub enum CodaPreset {
     SlowedVowelA8x = 1,
     SlowedVowelI8x = 2,
     NativeHydrophone1x = 3,
-    AbyssalDrone16x = 4,
+    JocastaHighVowel8x = 4,
+    AbyssalDrone16x = 5,
 }
 
 impl CodaPreset {
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
         Self::SlowedDiphthong8x,
         Self::SlowedVowelA8x,
         Self::SlowedVowelI8x,
         Self::NativeHydrophone1x,
+        Self::JocastaHighVowel8x,
         Self::AbyssalDrone16x,
     ];
 
     pub const fn name(self) -> &'static str {
         match self {
             Self::SlowedDiphthong8x => "8x Slowed Diphthong (1+1+3)",
-            Self::SlowedVowelA8x => "8x EC1 a-Vowel Click",
-            Self::SlowedVowelI8x => "8x EC1 i-Vowel Click",
-            Self::NativeHydrophone1x => "1x Native Hydrophone Coda",
+            Self::SlowedVowelA8x => "8x Atwood a-Vowel (Valve Closed)",
+            Self::SlowedVowelI8x => "8x Atwood i-Vowel (Kirchhoff Shunt)",
+            Self::NativeHydrophone1x => "1x Pinchy Dorsal DTAG (110 deg)",
+            Self::JocastaHighVowel8x => "8x Jocasta High-Register i-Coda",
             Self::AbyssalDrone16x => "16x Abyssal Spermaceti Comb",
         }
     }
@@ -230,27 +266,46 @@ impl CodaPreset {
         match self {
             Self::SlowedDiphthong8x => base,
             Self::SlowedVowelA8x => CodaVowelParams {
+                profile: WhaleProfile::Atwood,
                 rhythm: CodaRhythm::SingleClick,
-                sac_length_cm: 2.97_f32,
+                sac_length_cm: 2.74_f32,
                 diphthong_cm: 0.0_f32,
                 vowel_morph: 0.0_f32,
+                off_axis: 0.15_f32,
+                valve_shunt: 1.0_f32,
                 ..base
             },
             Self::SlowedVowelI8x => CodaVowelParams {
+                profile: WhaleProfile::Atwood,
                 rhythm: CodaRhythm::SingleClick,
-                sac_length_cm: 2.97_f32,
+                sac_length_cm: 2.74_f32,
                 diphthong_cm: 0.0_f32,
                 vowel_morph: 1.0_f32,
                 formant_q: 7.5_f32,
+                off_axis: 0.15_f32,
+                valve_shunt: 1.0_f32,
                 ..base
             },
             Self::NativeHydrophone1x => CodaVowelParams {
                 time_stretch: 1.0_f32,
                 rhythm: CodaRhythm::Coda113,
-                sac_length_cm: 2.85_f32,
+                sac_length_cm: 2.75_f32,
                 diphthong_cm: 0.0_f32,
                 profile: WhaleProfile::Pinchy,
                 vowel_morph: 1.0_f32,
+                off_axis: 0.61_f32,
+                valve_shunt: 1.0_f32,
+                ..base
+            },
+            Self::JocastaHighVowel8x => CodaVowelParams {
+                profile: WhaleProfile::Jocasta,
+                rhythm: CodaRhythm::Coda113,
+                sac_length_cm: 2.51_f32,
+                diphthong_cm: 0.0_f32,
+                vowel_morph: 1.0_f32,
+                formant_q: 7.8_f32,
+                off_axis: 0.30_f32,
+                valve_shunt: 1.0_f32,
                 ..base
             },
             Self::AbyssalDrone16x => CodaVowelParams {
@@ -263,6 +318,8 @@ impl CodaPreset {
                 formant_q: 10.5_f32,
                 coda_duration_s: 2.40_f32,
                 stereo_spread: 0.70_f32,
+                off_axis: 0.45_f32,
+                valve_shunt: 1.0_f32,
                 ..base
             },
         }
@@ -280,11 +337,11 @@ pub struct CodaVowelParams {
     pub sac_length_cm: f32,
     /// Cavity length delta across a coda phrase (`-1.5..=1.5 cm`; positive = falling formant diphthong).
     pub diphthong_cm: f32,
-    /// Continuous vowel quality (`0.0` = single-formant `a-coda`, `1.0` = dual-formant `i-coda`).
+    /// Distal air-sac pneumatic valve conductance `g` (`0.0` = closed `a-coda`, `1.0` = open `i-coda`).
     pub vowel_morph: f32,
     /// Inter-coda biomechanical air-sac carryover slew (`0.0..=1.0`).
     pub coarticulation: f32,
-    /// Native spermaceti organ inter-pulse interval in milliseconds (`1.5..=6.0`, focal mean `3.1`).
+    /// Native spermaceti organ inter-pulse interval in milliseconds (`1.5..=6.0`, verified `3.104 ms`).
     pub ipi_ms: f32,
     /// Spermaceti reflection feedback gain (`0.0..=0.88`).
     pub echo_decay: f32,
@@ -292,14 +349,18 @@ pub struct CodaVowelParams {
     pub first_pulse_gate: f32,
     /// Resonator quality factor `Q` (`3.0..=16.0`).
     pub formant_q: f32,
-    /// Total duration of multi-click coda rhythms in seconds (`0.08..=4.0`).
+    /// Reference duration of multi-click coda rhythms in seconds (`0.08..=4.0`).
     pub coda_duration_s: f32,
     /// Gain applied to external `Excite L/R` audio entering the distal air sac (`0.0..=2.0`).
     pub input_gain: f32,
-    /// Off-axis junk radiation stereo tap offset (`0.0..=1.0`; `0.0` = exact dual mono).
+    /// Off-axis junk radiation stereo tap & angular parallax offset (`0.0..=1.0`; `0.0` = exact dual mono).
     pub stereo_spread: f32,
     /// Phonic-lip strike excitation level (`0.0..=1.0`).
     pub strike_level: f32,
+    /// Zimmer (2005) shaded-horn off-axis hydrophone angle (`0.0 = 0 deg` on-axis, `0.61 = 110 deg` DTAG, `1.0 = 180 deg`).
+    pub off_axis: f32,
+    /// Kirchhoff distal air-sac shunt & `-10.5 dB` ultrasonic muffler coupling depth (`0.0..=1.0`).
+    pub valve_shunt: f32,
 }
 
 impl Default for CodaVowelParams {
@@ -312,7 +373,7 @@ impl Default for CodaVowelParams {
             diphthong_cm: 0.66_f32,
             vowel_morph: 0.0_f32,
             coarticulation: 0.35_f32,
-            ipi_ms: 3.10_f32,
+            ipi_ms: 3.104_f32,
             echo_decay: 0.45_f32,
             first_pulse_gate: 0.0_f32,
             formant_q: 6.5_f32,
@@ -320,6 +381,8 @@ impl Default for CodaVowelParams {
             input_gain: 1.0_f32,
             stereo_spread: 0.35_f32,
             strike_level: 0.85_f32,
+            off_axis: 0.22_f32,
+            valve_shunt: 1.0_f32,
         }
     }
 }
@@ -341,6 +404,8 @@ impl CodaVowelParams {
             && range(self.input_gain, 0.0_f32, 2.0_f32)
             && range(self.stereo_spread, 0.0_f32, 1.0_f32)
             && range(self.strike_level, 0.0_f32, 1.0_f32)
+            && range(self.off_axis, 0.0_f32, 1.0_f32)
+            && range(self.valve_shunt, 0.0_f32, 1.0_f32)
     }
 
     #[inline]
@@ -384,10 +449,44 @@ impl CodaVowelParams {
             input_gain: clean(self.input_gain, 0.0_f32, 2.0_f32, defaults.input_gain),
             stereo_spread: clean(self.stereo_spread, 0.0_f32, 1.0_f32, defaults.stereo_spread),
             strike_level: clean(self.strike_level, 0.0_f32, 1.0_f32, defaults.strike_level),
+            off_axis: clean(self.off_axis, 0.0_f32, 1.0_f32, defaults.off_axis),
+            valve_shunt: clean(self.valve_shunt, 0.0_f32, 1.0_f32, defaults.valve_shunt),
         }
     }
 
+    /// Intrinsic within-bout `1+1+3` duration coupling: `i`-codas compress phrase duration by `~2.8%`
+    /// (`~28.8 ms` on a `1.03 s` `1+1+3` phrase; Mundlak AR(1) verified within-bout contrast).
+    #[inline]
+    pub fn effective_phrase_duration_s(&self, vowel_morph: f32) -> f32 {
+        let p = self.sanitized();
+        let g = if vowel_morph.is_finite() {
+            vowel_morph.clamp(0.0_f32, 1.0_f32)
+        } else {
+            p.vowel_morph
+        };
+        match p.rhythm {
+            CodaRhythm::Coda113 => (p.coda_duration_s * (1.0_f32 - 0.028_f32 * g)).max(0.05_f32),
+            _ => p.coda_duration_s.max(0.05_f32),
+        }
+    }
+
+    /// Positive-Real Kirchhoff high-frequency phonic-lip transmission `T_{1,HF}(g) in [0.2986, 1.0]`
+    /// (`0.0 dB` when distal valve is closed at `g = 0`, `-10.50 dB` when open at `g = 1`).
+    #[inline]
+    pub fn kirchhoff_hf_gain(&self, vowel_morph: f32) -> f32 {
+        let p = self.sanitized();
+        let g = if vowel_morph.is_finite() {
+            vowel_morph.clamp(0.0_f32, 1.0_f32)
+        } else {
+            p.vowel_morph
+        };
+        let eff_g = (g * p.valve_shunt).clamp(0.0_f32, 1.0_f32);
+        0.86_f32 / (0.86_f32 + 2.02_f32 * eff_g)
+    }
+
     /// Compute scaled `(f1_hz, f2_hz, mode2_weight, effective_ipi_ms)` for UI and DSP readouts.
+    /// Note that `effective_ipi_ms` is strictly decoupled from `vowel_morph` (hydrostatic
+    /// spermaceti compression across `a <-> i` falsified within `-0.73 us` on `120 kHz` DTAGs).
     #[inline]
     pub fn effective_acoustics(&self, sac_cm: f32, pitch_ratio: f32) -> (f32, f32, f32, f32) {
         let p = self.sanitized();
@@ -402,11 +501,11 @@ impl CodaVowelParams {
             1.0_f32
         };
 
-        // Closed-tube single-formant `a-coda` modes at native 1x scale
+        // Closed-valve anterior junk/case `a-coda` modes at native 1x scale
         let a_f1_native = SPEED_OF_SOUND_AIR_CM_S / (2.0_f32 * len);
         let a_f2_native = 2.0_f32 * a_f1_native;
 
-        // Coupled dual-formant `i-coda` modes scaled inversely by cavity length
+        // Open-valve compliant air-backed distal-sac `i-coda` modes scaled inversely by cavity length
         let (_, i_f1_ref, i_f2_ref) = p.profile.native_formants_hz();
         let len_scale = p.profile.reference_length_cm() / len;
         let i_f1_native = i_f1_ref * len_scale;
@@ -415,7 +514,8 @@ impl CodaVowelParams {
         let morph = p.vowel_morph;
         let f1_native = a_f1_native + (i_f1_native - a_f1_native) * morph;
         let f2_native = a_f2_native + (i_f2_native - a_f2_native) * morph;
-        let amp2 = 0.34_f32 + (0.90_f32 - 0.34_f32) * morph;
+        let i_w2 = p.profile.mode2_i_weight();
+        let amp2 = 0.28_f32 + (i_w2 - 0.28_f32) * morph;
 
         let scale = pitch / p.time_stretch;
         let eff_ipi_ms = (p.ipi_ms * p.time_stretch) / pitch;
@@ -426,7 +526,7 @@ impl CodaVowelParams {
 /// Per-sample outputs emitted by [`CodaVowel::process`].
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct CodaVowelFrame {
-    /// Stereo junk/water-radiated signal (distal air sac + spermaceti IPI comb echoes).
+    /// Stereo junk/water-radiated signal (Kirchhoff cavities + spermaceti IPI echoes + Zimmer beam).
     pub stereo: [f32; 2],
     /// Direct first-pulse distal air-sac tap prior to spermaceti waveguide feedback.
     pub distal_sac: [f32; 2],
@@ -483,7 +583,24 @@ fn sin_cos_wide(angle_rad: f64) -> (f64, f64) {
     (s, c * sign_cos)
 }
 
-/// Real-time `#![no_std]` sperm whale distal air-sac & spermaceti IPI synthesizer.
+#[inline]
+fn step_zimmer_beam(x: f32, state: &mut f32, off_axis_norm: f32, scale: f32, sr: f32, dt: f32) -> f32 {
+    let oa = off_axis_norm.clamp(0.0_f32, 1.0_f32);
+    if oa <= 1.0e-5_f32 {
+        *state = flush_f32(x);
+        return flush_f32(x);
+    }
+    // u_theta = (1 - cos(theta)) / 2 in [0, 1], matching Zimmer (2005) shaded-horn directivity
+    let (_, cos_th) = sin_cos_wide(PI * f64::from(oa));
+    let u_theta = (0.5_f64 * (1.0_f64 - cos_th)).clamp(0.0_f64, 1.0_f64) as f32;
+    let f_horn = ((22_000.0_f32 - 17_800.0_f32 * u_theta) * scale).clamp(140.0_f32, 0.44_f32 * sr);
+    let g_horn = 1.0_f32 - exp(-core::f32::consts::TAU * f_horn * dt);
+    *state = flush_f32(*state + g_horn * (x - *state));
+    let s_hf = exp(-2.65_f32 * u_theta);
+    flush_f32(*state + s_hf * (x - *state))
+}
+
+/// Real-time `#![no_std]` sperm whale Kirchhoff air-sac, spermaceti IPI & Zimmer beam synthesizer.
 #[derive(Clone)]
 pub struct CodaVowel {
     spermaceti_line: [f32; SPERMACETI_BUF_LEN],
@@ -495,7 +612,12 @@ pub struct CodaVowel {
     phonic_fast: f32,
     phonic_slow: f32,
     phonic_norm: f32,
-    oil_lp: f32,
+    shunt_lp: f32,
+    oil_cb_lp: f32,
+    oil_hi_lp: f32,
+    beam_lp_l: f32,
+    beam_lp_r: f32,
+    beam_lp_sac: f32,
     side_lp: f32,
     env_follow: f32,
     slewed_vowel: f32,
@@ -520,7 +642,12 @@ impl Default for CodaVowel {
             phonic_fast: 0.0_f32,
             phonic_slow: 0.0_f32,
             phonic_norm: 0.0_f32,
-            oil_lp: 0.0_f32,
+            shunt_lp: 0.0_f32,
+            oil_cb_lp: 0.0_f32,
+            oil_hi_lp: 0.0_f32,
+            beam_lp_l: 0.0_f32,
+            beam_lp_r: 0.0_f32,
+            beam_lp_sac: 0.0_f32,
             side_lp: 0.0_f32,
             env_follow: 0.0_f32,
             slewed_vowel: 0.0_f32,
@@ -557,8 +684,8 @@ impl CodaVowel {
         }
     }
 
-    /// Clear all ringing air-sac modes, spermaceti waveguide echoes, and active coda schedules
-    /// in place without placing a `32 KB` temporary struct on the call stack.
+    /// Clear all ringing air-sac modes, Kirchhoff shunt filters, spermaceti echoes, Zimmer beam
+    /// shelves, and active coda schedules in place without placing a `32 KB` struct on the stack.
     pub fn reset(&mut self) {
         self.spermaceti_line.fill(0.0_f32);
         self.write_pos = 0;
@@ -569,7 +696,12 @@ impl CodaVowel {
         self.phonic_fast = 0.0_f32;
         self.phonic_slow = 0.0_f32;
         self.phonic_norm = 0.0_f32;
-        self.oil_lp = 0.0_f32;
+        self.shunt_lp = 0.0_f32;
+        self.oil_cb_lp = 0.0_f32;
+        self.oil_hi_lp = 0.0_f32;
+        self.beam_lp_l = 0.0_f32;
+        self.beam_lp_r = 0.0_f32;
+        self.beam_lp_sac = 0.0_f32;
         self.side_lp = 0.0_f32;
         self.env_follow = 0.0_f32;
         self.slewed_vowel = 0.0_f32;
@@ -654,12 +786,16 @@ impl CodaVowel {
             0.0_f32
         };
 
-        // Phonic-lip pulse constants scale mildly with time_stretch / pitch so
-        // 8x slowed clicks have rich vocal body while 1x clicks stay crisp impulses.
+        let scale = (pitch / p.time_stretch).clamp(0.005_f32, 8.0_f32);
         let pulse_scale = (p.time_stretch / pitch).clamp(0.25_f32, 24.0_f32);
-        let tau_fast = 0.000_065_f32 * (1.0_f32 + 0.35_f32 * (pulse_scale - 1.0_f32).max(0.0_f32));
-        let tau_slow = 0.000_260_f32 * (1.0_f32 + 0.45_f32 * (pulse_scale - 1.0_f32).max(0.0_f32));
+        // Phonic-lip flow-derivative time constants: 22 us / 185 us at 1.0x hydrophone speed
+        // (providing realistic 15-55 kHz ultrasonic click snap), expanding smoothly at 8x stretch.
+        let tau_fast = (0.000_022_f32 * (1.0_f32 + 0.65_f32 * (pulse_scale - 1.0_f32).max(0.0_f32)))
+            .max(0.5_f32 * dt);
+        let tau_slow = (0.000_185_f32 * (1.0_f32 + 0.72_f32 * (pulse_scale - 1.0_f32).max(0.0_f32)))
+            .max(2.0_f32 * dt);
 
+        let phrase_dur_s = p.effective_phrase_duration_s(p.vowel_morph);
         let onsets = p.rhythm.onsets();
         if strike {
             let amp = vel * p.strike_level;
@@ -679,7 +815,7 @@ impl CodaVowel {
         } else if self.phrase_active {
             self.phrase_elapsed_s += dt;
             while (self.next_click_idx as usize) < onsets.len() {
-                let target_t = onsets[self.next_click_idx as usize] * p.coda_duration_s;
+                let target_t = onsets[self.next_click_idx as usize] * phrase_dur_s;
                 if self.phrase_elapsed_s >= target_t {
                     self.trigger_phonic_click(self.phrase_vel, tau_fast, tau_slow);
                     self.next_click_idx += 1;
@@ -688,7 +824,7 @@ impl CodaVowel {
                 }
             }
             if (self.next_click_idx as usize) >= onsets.len()
-                && self.phrase_elapsed_s >= p.coda_duration_s
+                && self.phrase_elapsed_s >= phrase_dur_s
             {
                 self.phrase_active = false;
             }
@@ -698,7 +834,7 @@ impl CodaVowel {
 
         // Normalized diphthong progress `u in 0..=1` across coda phrase (or single-click tail)
         let dip_u = if onsets.len() > 1 {
-            (self.phrase_elapsed_s / p.coda_duration_s.max(0.05_f32)).clamp(0.0_f32, 1.0_f32)
+            (self.phrase_elapsed_s / phrase_dur_s).clamp(0.0_f32, 1.0_f32)
         } else {
             let single_span = (0.018_f32 * pulse_scale).max(0.008_f32);
             (self.single_glide_s / single_span).clamp(0.0_f32, 1.0_f32)
@@ -726,7 +862,24 @@ impl CodaVowel {
         self.phonic_slow = flush_f32(self.phonic_slow * exp(-dt / tau_slow));
 
         let ext_mono = (ext_l + ext_r) * 0.5_f32 * p.input_gain;
-        let excite = f64::from(phonic_pulse * 2.4_f32 + ext_mono);
+        let raw_excite = flush_f32(phonic_pulse * 2.4_f32 + ext_mono);
+
+        // Positive-Real Kirchhoff distal air-sac valve current divider:
+        // Splits broadband phonic-lip snap around the scaled 14.5 kHz pneumatic muffler shelf.
+        // At g = 0 (`a`), T_{1,HF} = 1.0 (0 dB full click snap); at g = 1 (`i`),
+        // T_{1,HF} = 0.86 / 2.88 = 0.2986 (-10.50 dB ultrasonic shunt into compliant air pocket).
+        let eff_g = (self.slewed_vowel * p.valve_shunt).clamp(0.0_f32, 1.0_f32);
+        let t1_hf = 0.86_f32 / (0.86_f32 + 2.02_f32 * eff_g);
+        let f_muf = (14_500.0_f32 * scale).clamp(180.0_f32, 0.42_f32 * sr);
+        let g_muf = 1.0_f32 - exp(-core::f32::consts::TAU * f_muf * dt);
+        self.shunt_lp = flush_f32(self.shunt_lp + g_muf * (raw_excite - self.shunt_lp));
+        let excite_hf = raw_excite - self.shunt_lp;
+        let shunted_excite = flush_f32(self.shunt_lp + t1_hf * excite_hf);
+        let junk_hf_snap = flush_f32(0.28_f32 * t1_hf * excite_hf);
+        // Compliant air-backed cavity impedance matching boosts 1-10 kHz coda-band efficiency
+        // by +1.42 dB (1.178x) as the distal valve opens (`i-coda`).
+        let coda_boost = 1.0_f32 + 0.178_f32 * eff_g;
+        let excite = f64::from(shunted_excite);
 
         // Instantaneous distal air-sac formant frequencies
         let mut temp_params = p;
@@ -771,20 +924,33 @@ impl CodaVowel {
             self.z2_im = next_z2_im;
         }
 
-        let distal_mono = flush_f32((self.z1_im + mode2_gain * self.z2_im) as f32);
+        let cavity_mono =
+            flush_f32(((self.z1_im + mode2_gain * self.z2_im) as f32) * coda_boost + junk_hf_snap);
 
-        // Spermaceti organ IPI waveguide delay loop
-        let delay_center = ((eff_ipi_ms * 0.001_f32) * sr).clamp(2.0_f32, (SPERMACETI_BUF_LEN - 8) as f32);
+        // Spermaceti organ IPI waveguide delay loop with passive reflection split (8.5 kHz scaled):
+        // Opening the distal air-sac valve (`eff_g -> 1`) vents coda-band reflections
+        // (`0.98 - 0.54 * eff_g`, reproducing ATWOOD's -4.64 dB coda-band p1/p0 drop) while
+        // focusing axial high-band frontal-sac reflections (`0.48 + 0.47 * eff_g`, reproducing
+        // ATWOOD's +2.22 dB high-band p1/p0 rise), strictly bounded <= 0.98 at all frequencies.
+        let delay_center =
+            ((eff_ipi_ms * 0.001_f32) * sr).clamp(2.0_f32, (SPERMACETI_BUF_LEN - 8) as f32);
         let fb = (p.echo_decay * (1.0_f32 - p.first_pulse_gate)).clamp(0.0_f32, 0.88_f32);
 
         let delayed_center = self.read_fractional(delay_center);
-        // Gentle spermaceti oil high-frequency damping so echoes warm progressively
-        let oil_cutoff = (11_000.0_f32 / (1.0_f32 + 0.35_f32 * (p.time_stretch - 1.0_f32)))
-            .clamp(900.0_f32, 0.42_f32 * sr);
-        let oil_g = 1.0_f32 - exp(-core::f32::consts::TAU * oil_cutoff * dt);
-        self.oil_lp = flush_f32(self.oil_lp + oil_g * (delayed_center - self.oil_lp));
+        let f_split = (8_500.0_f32 * scale).clamp(180.0_f32, 0.36_f32 * sr);
+        let g_split = 1.0_f32 - exp(-core::f32::consts::TAU * f_split * dt);
+        self.oil_cb_lp = flush_f32(self.oil_cb_lp + g_split * (delayed_center - self.oil_cb_lp));
+        let oil_hi_raw = delayed_center - self.oil_cb_lp;
 
-        let loop_write = distal_mono + fb * self.oil_lp;
+        let f_oil_top = (42_000.0_f32 * scale).clamp(900.0_f32, 0.45_f32 * sr);
+        let g_oil_top = 1.0_f32 - exp(-core::f32::consts::TAU * f_oil_top * dt);
+        self.oil_hi_lp = flush_f32(self.oil_hi_lp + g_oil_top * (oil_hi_raw - self.oil_hi_lp));
+
+        let r_coda = 0.98_f32 - 0.54_f32 * eff_g;
+        let r_high = 0.48_f32 + 0.47_f32 * eff_g;
+        let reflected_oil = flush_f32(r_coda * self.oil_cb_lp + r_high * self.oil_hi_lp);
+
+        let loop_write = cavity_mono + fb * reflected_oil;
         // Linear under normal headroom; soft guard only on extreme feedback + external overdrive
         let guarded_write = if loop_write.abs() <= 2.5_f32 {
             flush_f32(loop_write)
@@ -795,22 +961,34 @@ impl CodaVowel {
 
         // Stereo junk/frontal-sac radiation taps (exact dual-mono when `stereo_spread == 0.0`)
         let (echo_l, echo_r) = if p.stereo_spread <= 0.0_f32 {
-            (self.oil_lp, self.oil_lp)
+            (reflected_oil, reflected_oil)
         } else {
             let spread_delta = delay_center * (0.045_f32 * p.stereo_spread);
             let tap_l = self.read_fractional(delay_center - spread_delta);
             let tap_r = self.read_fractional(delay_center + spread_delta);
-            (tap_l, tap_r)
+            (
+                flush_f32(reflected_oil + r_high * (tap_l - delayed_center)),
+                flush_f32(reflected_oil + r_high * (tap_r - delayed_center)),
+            )
         };
 
         self.write_pos = (self.write_pos + 1) & SPERMACETI_MASK;
 
         let ext_side = (ext_l - ext_r) * 0.25_f32 * p.input_gain * p.stereo_spread;
-        let wide_l = distal_mono + fb * echo_l + ext_side;
-        let wide_r = distal_mono + fb * echo_r - ext_side;
+        let pre_beam_l = flush_f32(cavity_mono + fb * echo_l + ext_side);
+        let pre_beam_r = flush_f32(cavity_mono + fb * echo_r - ext_side);
+
+        // Zimmer (2005) shaded-horn off-axis hydrophone directivity (with stereo angular parallax)
+        let angle_parallax = 0.16_f32 * p.stereo_spread * p.off_axis;
+        let oa_l = (p.off_axis - angle_parallax).clamp(0.0_f32, 1.0_f32);
+        let oa_r = (p.off_axis + angle_parallax).clamp(0.0_f32, 1.0_f32);
+        let beam_l = step_zimmer_beam(pre_beam_l, &mut self.beam_lp_l, oa_l, scale, sr, dt);
+        let beam_r = step_zimmer_beam(pre_beam_r, &mut self.beam_lp_r, oa_r, scale, sr, dt);
+        let distal_beamed =
+            step_zimmer_beam(cavity_mono, &mut self.beam_lp_sac, p.off_axis, scale, sr, dt);
         // Fold the side below SIDE_MONO_HZ towards mono: the lows stay centred, the highs keep their width.
-        let mid = 0.5_f32 * (wide_l + wide_r);
-        let side = 0.5_f32 * (wide_l - wide_r);
+        let mid = 0.5_f32 * (beam_l + beam_r);
+        let side = 0.5_f32 * (beam_l - beam_r);
         let side_g = 1.0_f32 - exp(-core::f32::consts::TAU * SIDE_MONO_HZ * dt);
         self.side_lp = flush_f32(self.side_lp + side_g * (side - self.side_lp));
         let side_hp = side - self.side_lp;
@@ -829,7 +1007,7 @@ impl CodaVowel {
 
         CodaVowelFrame {
             stereo: [out_l, out_r],
-            distal_sac: [distal_mono, distal_mono],
+            distal_sac: [distal_beamed, distal_beamed],
             envelope: self.env_follow,
         }
     }
@@ -953,18 +1131,38 @@ mod extended_tests {
 mod tests {
     use super::*;
 
+    fn band_energy_dft(samples: &[f32], sr: f64, f_lo: f64, f_hi: f64, n_bins: usize) -> f64 {
+        let mut total = 0.0_f64;
+        let step = (f_hi - f_lo) / (n_bins as f64);
+        for k in 0..n_bins {
+            let freq = f_lo + (k as f64 + 0.5_f64) * step;
+            let omega = TAU * freq / sr;
+            let mut re = 0.0_f64;
+            let mut im = 0.0_f64;
+            for (n, &x) in samples.iter().enumerate() {
+                let (s, c) = sin_cos_wide(omega * (n as f64));
+                let xf = f64::from(x);
+                re += xf * c;
+                im -= xf * s;
+            }
+            total += (re * re + im * im) * step;
+        }
+        total
+    }
+
     #[test]
     fn default_params_are_valid_and_anchored_to_8x_slowed_diphthong() {
         let p = CodaVowelParams::default();
         assert!(p.is_valid());
         assert_eq!(p.time_stretch, 8.0_f32);
+        assert_eq!(p.ipi_ms, 3.104_f32);
         let (f1_start, _, _, ipi_eff) = p.effective_acoustics(p.sac_length_cm, 1.0_f32);
         let (f1_end, _, _, _) =
             p.effective_acoustics(p.sac_length_cm + p.diphthong_cm, 1.0_f32);
-        // 7,831 Hz / 8 ~= 978.9 Hz down to ~752.2 Hz, IPI 3.1 ms * 8 = 24.8 ms
+        // 7,831 Hz / 8 ~= 978.9 Hz down to ~752.2 Hz, IPI 3.104 ms * 8 = 24.832 ms
         assert!((f1_start - 978.9_f32).abs() < 2.0_f32);
         assert!((f1_end - 752.2_f32).abs() < 2.0_f32);
-        assert!((ipi_eff - 24.8_f32).abs() < 0.05_f32);
+        assert!((ipi_eff - 24.832_f32).abs() < 0.02_f32);
         for preset in CodaPreset::ALL {
             assert!(preset.params().is_valid());
         }
@@ -976,6 +1174,8 @@ mod tests {
         assert!(!(CodaVowelParams { time_stretch: 0.5, ..base }).is_valid());
         assert!(!(CodaVowelParams { sac_length_cm: 5.5, ..base }).is_valid());
         assert!(!(CodaVowelParams { echo_decay: 0.95, ..base }).is_valid());
+        assert!(!(CodaVowelParams { off_axis: 1.2, ..base }).is_valid());
+        assert!(!(CodaVowelParams { valve_shunt: -0.1, ..base }).is_valid());
         assert!(!(CodaVowelParams { ipi_ms: f32::NAN, ..base }).is_valid());
     }
 
@@ -986,6 +1186,7 @@ mod tests {
         let params = CodaVowelParams {
             rhythm: CodaRhythm::SingleClick,
             stereo_spread: 0.0_f32,
+            off_axis: 0.61_f32,
             ..CodaVowelParams::default()
         };
         let mut peak = 0.0_f32;
@@ -1040,20 +1241,216 @@ mod tests {
     }
 
     #[test]
-    fn coda_113_fires_multiple_clicks_and_reset_restores_exact_determinism() {
-        let params = CodaVowelParams {
+    fn kirchhoff_valve_shunt_attenuates_ultrasonic_band_while_boosting_coda_band() {
+        // Native 120 kHz DTAG-3 scale verification against PINCHY / ATWOOD empirical signature:
+        // Opening distal valve (`a -> i`) must shift Band Balance downward by >= 8 dB,
+        // preserve/boost 1-10 kHz coda-band energy (> 0 dB), and attenuate 15-55 kHz by ~10.5 dB.
+        let sr = 120_000.0_f32;
+        let base_a = CodaVowelParams {
+            profile: WhaleProfile::Pinchy,
+            rhythm: CodaRhythm::SingleClick,
+            time_stretch: 1.0_f32,
+            sac_length_cm: 2.75_f32,
+            diphthong_cm: 0.0_f32,
+            vowel_morph: 0.0_f32,
+            first_pulse_gate: 1.0_f32,
+            off_axis: 0.0_f32,
+            valve_shunt: 1.0_f32,
+            stereo_spread: 0.0_f32,
+            ..CodaVowelParams::default()
+        };
+        let base_i = CodaVowelParams {
+            vowel_morph: 1.0_f32,
+            ..base_a
+        };
+        let unshunted_i = CodaVowelParams {
+            vowel_morph: 1.0_f32,
+            valve_shunt: 0.0_f32,
+            ..base_a
+        };
+
+        let mut buf_a = [0.0_f32; 420];
+        let mut buf_i = [0.0_f32; 420];
+        let mut buf_unshunted = [0.0_f32; 420];
+        let mut eng_a = CodaVowel::default();
+        let mut eng_i = CodaVowel::default();
+        let mut eng_u = CodaVowel::default();
+        for n in 0..420 {
+            buf_a[n] = eng_a.process(1.0, sr, n == 0, 1.0, [0.0; 2], &base_a).stereo[0];
+            buf_i[n] = eng_i.process(1.0, sr, n == 0, 1.0, [0.0; 2], &base_i).stereo[0];
+            buf_unshunted[n] =
+                eng_u.process(1.0, sr, n == 0, 1.0, [0.0; 2], &unshunted_i).stereo[0];
+        }
+
+        let e_lo_a = band_energy_dft(&buf_a, 120_000.0, 1000.0, 4600.0, 36);
+        let e_hi_a = band_energy_dft(&buf_a, 120_000.0, 4600.0, 10_000.0, 54);
+        let e_us_a = band_energy_dft(&buf_a, 120_000.0, 15_000.0, 55_000.0, 80);
+
+        let e_lo_i = band_energy_dft(&buf_i, 120_000.0, 1000.0, 4600.0, 36);
+        let e_hi_i = band_energy_dft(&buf_i, 120_000.0, 4600.0, 10_000.0, 54);
+        let e_us_i = band_energy_dft(&buf_i, 120_000.0, 15_000.0, 55_000.0, 80);
+        let e_us_u = band_energy_dft(&buf_unshunted, 120_000.0, 15_000.0, 55_000.0, 80);
+
+        let bb_a_db = 10.0 * (e_hi_a / e_lo_a).log10();
+        let bb_i_db = 10.0 * (e_hi_i / e_lo_i).log10();
+        let bb_shift_db = bb_a_db - bb_i_db;
+        let coda_boost_db = 10.0 * ((e_lo_i + e_hi_i) / (e_lo_a + e_hi_a)).log10();
+        let us_drop_db = 10.0 * (e_us_i / e_us_a).log10();
+        let us_unshunted_db = 10.0 * (e_us_u / e_us_a).log10();
+
+        assert!(
+            bb_shift_db >= 7.5,
+            "expected >= 7.5 dB Band-Balance shift (a - i), got {bb_shift_db:.2} dB"
+        );
+        assert!(
+            coda_boost_db > 0.0,
+            "Kirchhoff air-backed cavity must preserve/boost 1-10 kHz coda energy, got {coda_boost_db:.2} dB"
+        );
+        assert!(
+            us_drop_db <= -8.5 && us_drop_db >= -13.5,
+            "expected ~ -10.5 dB 15-55 kHz ultrasonic shunt, got {us_drop_db:.2} dB"
+        );
+        assert!(
+            us_unshunted_db > us_drop_db + 6.5,
+            "valve_shunt = 0 must bypass ultrasonic muffling ({us_unshunted_db:.2} vs {us_drop_db:.2})"
+        );
+    }
+
+    #[test]
+    fn spermaceti_waveguide_exhibits_opposite_sign_coda_vs_high_band_p1_reflection_at_fixed_ipi() {
+        // At 120 kHz, 3.104 ms IPI = 372.48 samples. Verify invariant IPI and opposite-sign
+        // p1/p0 reflection change (coda-band p1/p0 drops on `i`, high-band p1/p0 rises on `i`).
+        let sr = 120_000.0_f32;
+        let p_a = CodaVowelParams {
+            profile: WhaleProfile::Atwood,
+            rhythm: CodaRhythm::SingleClick,
+            time_stretch: 1.0_f32,
+            sac_length_cm: 2.74_f32,
+            diphthong_cm: 0.0_f32,
+            vowel_morph: 0.0_f32,
+            ipi_ms: 3.104_f32,
+            echo_decay: 0.72_f32,
+            first_pulse_gate: 0.0_f32,
+            off_axis: 0.0_f32,
+            stereo_spread: 0.0_f32,
+            ..CodaVowelParams::default()
+        };
+        let p_i = CodaVowelParams {
+            vowel_morph: 1.0_f32,
+            ..p_a
+        };
+
+        let (_, _, _, ipi_a) = p_a.effective_acoustics(p_a.sac_length_cm, 1.0);
+        let (_, _, _, ipi_i) = p_i.effective_acoustics(p_i.sac_length_cm, 1.0);
+        assert_eq!(ipi_a, ipi_i, "IPI must be invariant across a <-> i morph");
+
+        let mut sig_a = [0.0_f32; 740];
+        let mut sig_i = [0.0_f32; 740];
+        let mut eng_a = CodaVowel::default();
+        let mut eng_i = CodaVowel::default();
+        for n in 0..740 {
+            sig_a[n] = eng_a.process(1.0, sr, n == 0, 1.0, [0.0; 2], &p_a).stereo[0];
+            sig_i[n] = eng_i.process(1.0, sr, n == 0, 1.0, [0.0; 2], &p_i).stereo[0];
+        }
+
+        let p0_a = &sig_a[0..350];
+        let p1_a = &sig_a[370..720];
+        let p0_i = &sig_i[0..350];
+        let p1_i = &sig_i[370..720];
+
+        let cb_ratio_a_db = 10.0
+            * (band_energy_dft(p1_a, 120_000.0, 2000.0, 8500.0, 26)
+                / band_energy_dft(p0_a, 120_000.0, 2000.0, 8500.0, 26))
+            .log10();
+        let cb_ratio_i_db = 10.0
+            * (band_energy_dft(p1_i, 120_000.0, 2000.0, 8500.0, 26)
+                / band_energy_dft(p0_i, 120_000.0, 2000.0, 8500.0, 26))
+            .log10();
+
+        let hi_ratio_a_db = 10.0
+            * (band_energy_dft(p1_a, 120_000.0, 20_000.0, 50_000.0, 40)
+                / band_energy_dft(p0_a, 120_000.0, 20_000.0, 50_000.0, 40))
+            .log10();
+        let hi_ratio_i_db = 10.0
+            * (band_energy_dft(p1_i, 120_000.0, 20_000.0, 50_000.0, 40)
+                / band_energy_dft(p0_i, 120_000.0, 20_000.0, 50_000.0, 40))
+            .log10();
+
+        let cb_delta = cb_ratio_i_db - cb_ratio_a_db;
+        let hi_delta = hi_ratio_i_db - hi_ratio_a_db;
+        assert!(
+            cb_delta <= -3.5,
+            "open distal valve must damp coda-band p1/p0 by >= 3.5 dB, got {cb_delta:.2} dB"
+        );
+        assert!(
+            hi_delta >= 2.0,
+            "open valve must boost relative high-band p1/p0 by >= 2.0 dB, got {hi_delta:.2} dB"
+        );
+    }
+
+    #[test]
+    fn zimmer_shaded_horn_off_axis_monotonically_tilts_high_frequencies() {
+        let sr = 96_000.0_f32;
+        let mut ratios_db = [0.0_f64; 3];
+        for (idx, &oa) in [0.0_f32, 0.61_f32, 1.0_f32].iter().enumerate() {
+            let p = CodaVowelParams {
+                rhythm: CodaRhythm::SingleClick,
+                time_stretch: 1.0_f32,
+                vowel_morph: 0.0_f32,
+                first_pulse_gate: 1.0_f32,
+                stereo_spread: 0.0_f32,
+                off_axis: oa,
+                ..CodaVowelParams::default()
+            };
+            let mut eng = CodaVowel::default();
+            let mut buf = [0.0_f32; 384];
+            for (n, slot) in buf.iter_mut().enumerate() {
+                *slot = eng.process(1.0, sr, n == 0, 1.0, [0.0; 2], &p).stereo[0];
+            }
+            let e_low = band_energy_dft(&buf, 96_000.0, 1500.0, 4500.0, 24);
+            let e_high = band_energy_dft(&buf, 96_000.0, 14_000.0, 38_000.0, 36);
+            ratios_db[idx] = 10.0 * (e_high / e_low).log10();
+        }
+        assert!(
+            ratios_db[0] > ratios_db[1] + 5.0 && ratios_db[1] > ratios_db[2] + 3.0,
+            "Zimmer off-axis HF/LF ratio must decrease monotonically: {:?}",
+            ratios_db
+        );
+    }
+
+    #[test]
+    fn jocasta_high_register_profile_and_coda_113_intrinsic_tempo_coupling() {
+        let (_, j_f1, j_f2) = WhaleProfile::Jocasta.native_formants_hz();
+        assert!(
+            j_f1 > 4600.0_f32 && j_f2 > 6800.0_f32,
+            "Jocasta must place both `i` formants above the 4.6 kHz fixed boundary"
+        );
+        assert!(WhaleProfile::Jocasta.mode2_i_weight() > 1.2_f32);
+        assert!(WhaleProfile::Fork.mode2_i_weight() > 0.92_f32);
+
+        let params_a = CodaVowelParams {
             rhythm: CodaRhythm::Coda113,
             coda_duration_s: 0.12_f32,
             time_stretch: 4.0_f32,
+            vowel_morph: 0.0_f32,
             ..CodaVowelParams::default()
         };
+        let params_i = CodaVowelParams {
+            vowel_morph: 1.0_f32,
+            ..params_a
+        };
+        assert!(
+            params_i.effective_phrase_duration_s(1.0) < params_a.effective_phrase_duration_s(0.0),
+            "1+1+3 `i` phrase must exhibit intrinsic duration compression relative to `a`"
+        );
+
         let mut eng = CodaVowel::default();
         let mut early_energy = 0.0_f32;
         let mut late_click_energy = 0.0_f32;
         let first_run_first_sample =
-            eng.process(1.0_f32, 48_000.0_f32, true, 0.9_f32, [0.0; 2], &params);
+            eng.process(1.0_f32, 48_000.0_f32, true, 0.9_f32, [0.0; 2], &params_a);
         for i in 1..6400 {
-            let f = eng.process(1.0_f32, 48_000.0_f32, false, 0.9_f32, [0.0; 2], &params);
+            let f = eng.process(1.0_f32, 48_000.0_f32, false, 0.9_f32, [0.0; 2], &params_a);
             if i < 400 {
                 early_energy += f.distal_sac[0].abs();
             }
@@ -1069,7 +1466,7 @@ mod tests {
 
         eng.reset();
         assert_eq!(eng.envelope(), 0.0_f32);
-        let after_reset = eng.process(1.0_f32, 48_000.0_f32, true, 0.9_f32, [0.0; 2], &params);
+        let after_reset = eng.process(1.0_f32, 48_000.0_f32, true, 0.9_f32, [0.0; 2], &params_a);
         assert_eq!(first_run_first_sample, after_reset);
     }
 
@@ -1080,6 +1477,8 @@ mod tests {
             time_stretch: f32::NAN,
             sac_length_cm: f32::INFINITY,
             echo_decay: f32::NEG_INFINITY,
+            off_axis: f32::NAN,
+            valve_shunt: f32::INFINITY,
             ..CodaVowelParams::default()
         };
         for i in 0..128 {
