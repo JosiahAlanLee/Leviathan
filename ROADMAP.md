@@ -4,6 +4,10 @@ Read [AGENTS.md](AGENTS.md) before picking up a ticket for `#![no_std]`, lock-fr
 
 The [UI specification](docs/UI_SPEC.md) records the desktop workflow pass and the decisions to validate for future grid, sample, and performance controls.
 
+## Independent phrase clocks
+
+- [6a7d345](https://github.com/JosiahAlanLee/Leviathan/commit/6a7d34581c411e9f607b2b9c93056a5df29da4d4) adds per-link transport timing at 1–16 ticks per beat across loops and launches. See [clock examples](docs/control-lanes.md#independent-phrase-clocks). No new shortcuts or audio commands.
+
 ## Reusable automation phrases
 
 - [725feae](https://github.com/JosiahAlanLee/Leviathan/commit/725feae) links control rows across patterns with two source ranges, transforms, undo and local copies. See [Vespers](examples/automation-phrases.leviathan.json) and [controls](docs/control-lanes.md). No new shortcuts or audio commands.
