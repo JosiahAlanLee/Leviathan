@@ -4,6 +4,10 @@ Read [AGENTS.md](AGENTS.md) before picking up a ticket for `#![no_std]`, lock-fr
 
 The [UI specification](docs/UI_SPEC.md) records the desktop workflow pass and the decisions to validate for future grid, sample, and performance controls.
 
+## ByteBus USB hardware bridge
+
+- [b2ed283](https://github.com/JosiahAlanLee/Leviathan/commit/b2ed2831652cf9c2f2a3b40de4c5b9d608f18034) adds the [USB protocol draft and offline simulator](docs/BYTEBUS_USB.md) for one or two four-bit devices. No new shortcuts or audio commands.
+
 ## 24-bit WAV delivery
 
 - [0d3595e](https://github.com/JosiahAlanLee/Leviathan/commit/0d3595e23a6d356c485cb17a16841d66181a4a13) adds desktop and CLI PCM24 output, deterministic mastering dither, quick statistics and an [Exchange starting preset](docs/mastering/exchange.json). No new shortcuts or audio commands.
