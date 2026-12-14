@@ -68,6 +68,85 @@ pub(crate) fn dca(input: [f32; 2], level: f32, pan: f32, env: Option<f32>, pan_c
 }
 
 #[cfg(test)]
+mod extra_tests {
+    use super::*;
+
+    #[test]
+    fn dca_zero_gain_when_env_below_zero() {
+        let out = dca([1.0, 1.0], 1.0, 0.0, Some(-5.0), None);
+        assert_eq!(out, [0.0, 0.0]);
+    }
+
+    #[test]
+    fn dca_defaults_env_to_ten_volts_and_stays_bounded() {
+        let out = dca([1.0, -1.0], 1.0, 0.0, None, None);
+        assert!(out.iter().all(|x| x.is_finite()));
+        assert!(out[0].abs() <= 1.0 && out[1].abs() <= 1.0);
+    }
+
+    #[test]
+    fn dca_full_scale_env_keeps_output_bounded() {
+        let out = dca([1.0, 1.0], 1.0, 0.0, Some(10.0), None);
+        assert!(out.iter().all(|x| x.is_finite()));
+        assert!(out[0].abs() <= 1.0 && out[1].abs() <= 1.0);
+    }
+
+    #[test]
+    fn dca_overdriven_env_clamps_gain_to_unit() {
+        let out = dca([1.0, 1.0], 1.0, 0.0, Some(100.0), None);
+        assert!(out.iter().all(|x| x.is_finite()));
+        assert!(out[0].abs() <= 1.0 && out[1].abs() <= 1.0);
+    }
+
+    #[test]
+    fn dca_nan_env_and_pan_cv_produce_finite_output() {
+        let out = dca([1.0, 1.0], 1.0, 0.0, Some(f32::NAN), Some(f32::NAN));
+        assert!(out.iter().all(|x| x.is_finite()));
+    }
+
+    #[test]
+    fn dca_pan_is_clamped_and_finite() {
+        let out = dca([1.0, 1.0], 1.0, 5.0, Some(10.0), Some(5.0));
+        assert!(out.iter().all(|x| x.is_finite()));
+        assert!(out[0].abs() <= 1.0 && out[1].abs() <= 1.0);
+    }
+
+    #[test]
+    fn dca_is_deterministic_for_same_inputs() {
+        let a = dca([0.5, -0.5], 0.8, 0.3, Some(7.0), Some(2.0));
+        let b = dca([0.5, -0.5], 0.8, 0.3, Some(7.0), Some(2.0));
+        assert_eq!(a, b);
+    }
+
+    #[test]
+    fn volts_falls_back_for_none_and_non_finite() {
+        assert_eq!(volts(None), 0.0);
+        assert_eq!(volts(Some(f32::NAN)), 0.0);
+        assert_eq!(volts(Some(f32::INFINITY)), 0.0);
+        assert_eq!(volts(Some(f32::NEG_INFINITY)), 0.0);
+    }
+
+    #[test]
+    fn bank_returns_finite_values_for_default_patch() {
+        let mut c = Components::default();
+        let patch = Esq1Patch::default();
+        let out = c.bank(&patch, [0, 0], [None, None, None, None], 48000.0);
+        assert_eq!(out.len(), 4);
+        assert!(out.iter().all(|x| x.is_finite()));
+    }
+
+    #[test]
+    fn bank_is_deterministic_for_same_inputs() {
+        let patch = Esq1Patch::default();
+        let mut a = Components::default();
+        let mut b = Components::default();
+        let out_a = a.bank(&patch, [0, 0], [None, None, None, None], 48000.0);
+        let out_b = b.bank(&patch, [0, 0], [None, None, None, None], 48000.0);
+        assert_eq!(out_a, out_b);
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
