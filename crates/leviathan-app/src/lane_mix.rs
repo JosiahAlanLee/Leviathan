@@ -127,6 +127,7 @@ fn dynamics_are_default(settings: &[StoredLaneDynamics; NUM_LANES]) -> bool {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct LaneMix {
+    // Keep Project snapshots small. The audio worker receives fixed-size DSP settings only.
     #[serde(default, skip_serializing_if = "crate::mix_buses::MixBuses::is_default")]
     pub mix_buses: Box<crate::mix_buses::MixBuses>,
     #[serde(default)]
