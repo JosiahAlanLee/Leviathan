@@ -293,6 +293,29 @@ pub const PARAMETERS: &[ParameterDescriptor] = &[
     ParameterDescriptor { id: 0x1005, key: "aggregate.mix", name: "Wet mix", unit: "", min: 0.0, max: 1.0, default: 1.0, update: ParameterUpdate::Continuous },
     ParameterDescriptor { id: 0x1006, key: "aggregate.gain", name: "Wet gain", unit: "x", min: 0.0, max: 4.0, default: 1.0, update: ParameterUpdate::Continuous },
     ParameterDescriptor { id: 0x10FF, key: "aggregate.output_gain", name: "Output gain", unit: "x", min: 0.0, max: 2.0, default: 1.0, update: ParameterUpdate::Continuous },
+    ParameterDescriptor { id: 0x1100, key: "waveset.repeats", name: "Repeats", unit: "", min: 1.0, max: 16.0, default: 2.0, update: ParameterUpdate::Continuous },
+    ParameterDescriptor { id: 0x1101, key: "waveset.depth", name: "Depth", unit: "", min: 1.0, max: 16.0, default: 1.0, update: ParameterUpdate::Continuous },
+    ParameterDescriptor { id: 0x1102, key: "waveset.exchange", name: "Exchange", unit: "", min: 0.0, max: 1.0, default: 0.0, update: ParameterUpdate::Continuous },
+    ParameterDescriptor { id: 0x1103, key: "waveset.grid_ms", name: "Grid", unit: "ms", min: 0.0, max: 50.0, default: 0.0, update: ParameterUpdate::Continuous },
+    ParameterDescriptor { id: 0x1104, key: "waveset.min_ms", name: "Min", unit: "ms", min: 0.0, max: 10.0, default: 0.35, update: ParameterUpdate::Continuous },
+    ParameterDescriptor { id: 0x1105, key: "waveset.threshold", name: "Threshold", unit: "", min: 0.0, max: 0.25, default: 0.003, update: ParameterUpdate::Continuous },
+    ParameterDescriptor { id: 0x1106, key: "waveset.mix", name: "Mix", unit: "", min: 0.0, max: 1.0, default: 1.0, update: ParameterUpdate::Continuous },
+    ParameterDescriptor { id: 0x11FF, key: "waveset.output_gain", name: "Output gain", unit: "", min: 0.0, max: 2.0, default: 1.0, update: ParameterUpdate::Continuous },
+    ParameterDescriptor { id: 0x1200, key: "tau.partials", name: "Partials", unit: "", min: 0.0, max: 1.0, default: 0.0, update: ParameterUpdate::Continuous },
+    ParameterDescriptor { id: 0x1201, key: "tau.residual", name: "Residual", unit: "", min: 0.0, max: 1.0, default: 0.0, update: ParameterUpdate::Continuous },
+    ParameterDescriptor { id: 0x1202, key: "tau.attacks", name: "Attacks", unit: "", min: 0.0, max: 1.0, default: 0.0, update: ParameterUpdate::Continuous },
+    ParameterDescriptor { id: 0x1203, key: "tau.envelope", name: "Envelope", unit: "", min: 0.0, max: 1.0, default: 0.65, update: ParameterUpdate::Continuous },
+    ParameterDescriptor { id: 0x1204, key: "tau.pitch", name: "Pitch", unit: "", min: 0.0, max: 1.0, default: 0.0, update: ParameterUpdate::Continuous },
+    ParameterDescriptor { id: 0x1205, key: "tau.partials_rate", name: "Partials rate", unit: "", min: 0.0, max: 2.0, default: 1.0, update: ParameterUpdate::Continuous },
+    ParameterDescriptor { id: 0x1206, key: "tau.residual_rate", name: "Residual rate", unit: "", min: 0.0, max: 2.0, default: 1.0, update: ParameterUpdate::Continuous },
+    ParameterDescriptor { id: 0x1207, key: "tau.attacks_rate", name: "Attacks rate", unit: "", min: 0.0, max: 2.0, default: 1.0, update: ParameterUpdate::Continuous },
+    ParameterDescriptor { id: 0x1208, key: "tau.envelope_rate", name: "Envelope rate", unit: "", min: 0.0, max: 2.0, default: 1.0, update: ParameterUpdate::Continuous },
+    ParameterDescriptor { id: 0x1209, key: "tau.pitch_rate", name: "Pitch rate", unit: "", min: 0.0, max: 2.0, default: 1.0, update: ParameterUpdate::Continuous },
+    ParameterDescriptor { id: 0x120A, key: "tau.partials_level", name: "Partials level", unit: "", min: 0.0, max: 2.0, default: 1.0, update: ParameterUpdate::Continuous },
+    ParameterDescriptor { id: 0x120B, key: "tau.residual_level", name: "Residual level", unit: "", min: 0.0, max: 2.0, default: 1.0, update: ParameterUpdate::Continuous },
+    ParameterDescriptor { id: 0x120C, key: "tau.attacks_level", name: "Attacks level", unit: "", min: 0.0, max: 2.0, default: 1.0, update: ParameterUpdate::Continuous },
+    ParameterDescriptor { id: 0x120D, key: "tau.mix", name: "Mix", unit: "", min: 0.0, max: 1.0, default: 1.0, update: ParameterUpdate::Continuous },
+    ParameterDescriptor { id: 0x12FF, key: "tau.output_gain", name: "Output gain", unit: "", min: 0.0, max: 2.0, default: 1.0, update: ParameterUpdate::Continuous },
 ];
 
 /// Compact voice macro IDs (`0x001..=0x008` -> `LanePatch.params[0..8]`).
@@ -726,6 +749,8 @@ fn patch_family(module: &PatchModule) -> Option<u16> {
         PatchModule::Esq1Voice { .. } => Some(0xB00),
         PatchModule::Cz5000 { .. } => Some(0xC00),
         PatchModule::Mn3209Chorus { .. } => Some(0xD00),
+        PatchModule::Waveset { .. } => Some(0x1100),
+        PatchModule::Tau { .. } => Some(0x1200),
         PatchModule::Aggregate { .. } => Some(0x1000),
         PatchModule::DisorderResonator { .. } => Some(0xE00),
         PatchModule::CodaVowel { .. } => Some(0xF00),
@@ -772,6 +797,33 @@ fn patch_field(module: &mut PatchModule, id: u16) -> Option<&mut f32> {
         PatchModule::BeaterImpulse { base_hz, params } => {
             if id == 0x640 { Some(base_hz) } else { beater_field(params, id) }
         }
+        PatchModule::Waveset { params } => match id {
+            0x1100 => Some(&mut params.repeats),
+            0x1101 => Some(&mut params.depth),
+            0x1102 => Some(&mut params.exchange),
+            0x1103 => Some(&mut params.grid_ms),
+            0x1104 => Some(&mut params.min_ms),
+            0x1105 => Some(&mut params.threshold),
+            0x1106 => Some(&mut params.mix),
+            _ => None,
+        },
+        PatchModule::Tau { params } => match id {
+            0x1200 => Some(&mut params.blend[0]),
+            0x1201 => Some(&mut params.blend[1]),
+            0x1202 => Some(&mut params.blend[2]),
+            0x1203 => Some(&mut params.blend[3]),
+            0x1204 => Some(&mut params.blend[4]),
+            0x1205 => Some(&mut params.speed[0]),
+            0x1206 => Some(&mut params.speed[1]),
+            0x1207 => Some(&mut params.speed[2]),
+            0x1208 => Some(&mut params.speed[3]),
+            0x1209 => Some(&mut params.speed[4]),
+            0x120A => Some(&mut params.levels[0]),
+            0x120B => Some(&mut params.levels[1]),
+            0x120C => Some(&mut params.levels[2]),
+            0x120D => Some(&mut params.mix),
+            _ => None,
+        },
         PatchModule::Aggregate { params } => match id {
             0x1000 => Some(&mut params.morph),
             0x1001 => Some(&mut params.root_hz),
@@ -1435,6 +1487,14 @@ mod tests {
         assert!(parameter_by_key("disorder.seed").is_none());
         assert!(parameter_by_key("disorder.topology").is_none());
 
+        for (module, base, count) in [
+            (PatchModule::Waveset { params: Default::default() }, 0x1100, 7),
+            (PatchModule::Tau { params: Default::default() }, 0x1200, 14),
+        ] {
+            for id in (base..base+count).chain(core::iter::once(base+255)) {
+                assert_eq!(patch_parameter_base(&module, id), Some(parameter_descriptor(id).unwrap().default));
+            }
+        }
         let aggregate = PatchModule::Aggregate { params: Default::default() };
         for id in (0x1000..=0x1006).chain(core::iter::once(0x10FF)) {
             assert_eq!(patch_parameter_base(&aggregate, id), Some(parameter_descriptor(id).unwrap().default));

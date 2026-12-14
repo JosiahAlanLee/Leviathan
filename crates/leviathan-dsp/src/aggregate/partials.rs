@@ -58,6 +58,19 @@ impl Default for Analyzer {
 }
 
 impl Analyzer {
+    // Tau reads the centre of each analysis frame, including the opening attack.
+    pub(super) fn prime(&mut self) {
+        self.ring[..N/2].fill([0.0; 2]);
+        self.write = N/2;
+        self.valid = N/2;
+    }
+
+    pub(super) fn spectrum(&self) -> &[[f32; 2]] { &self.mags }
+
+    pub(super) fn centre_sample(&self, i: usize) -> [f32; 2] {
+        self.ring[(self.write + N / 2 + i) % N]
+    }
+
     pub(super) fn init(slot: &mut core::mem::MaybeUninit<Self>) -> &mut Self {
         init_fields!(slot, Self {
             ring => |s| crate::init::copy(s, &[[0.0; 2]; N]),
