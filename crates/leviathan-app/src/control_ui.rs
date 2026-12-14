@@ -551,6 +551,8 @@ mod tests {
         buses.strips[2].level = 0.38;
         buses.sends[3][1] = 0.81;
         buses.strips[5].balance = -0.4;
+        buses.strips[6].shape.depth = 0.37;
+        buses.strips[2].resonators.amount = 1.36;
         let live = crate::morph_ui::LiveMorphSnapshot {
             buses: buses.automation(),
             lane_patches: &voices, lane_channels: crate::lane_mix::LaneMix::default().dsp_channels(),
@@ -578,6 +580,8 @@ mod tests {
             (ControlTarget::Master { parameter: 0x8a8 }, 0.38),
             (ControlTarget::Master { parameter: 0x8af }, 0.81),
             (ControlTarget::Master { parameter: 0x8b3 }, -0.4),
+            (ControlTarget::Master { parameter: 0x8c0 }, 0.37),
+            (ControlTarget::Master { parameter: 0x8c3 }, 1.36),
             (ControlTarget::Performance { parameter: control::PERFORMANCE_MORPH }, 0.42),
         ] {
             assert_eq!(catalog.choice(target).unwrap().base, expected);

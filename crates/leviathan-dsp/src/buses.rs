@@ -7,7 +7,12 @@ use leviathan_core::morph_compiled::MorphInput;
 use crate::control::{BUS_PARAMETERS, resolve_scalar};
 
 pub const GROUPS: usize = 4;
-pub const STRIPS: usize = GROUPS + 2;
+pub const IR: usize = GROUPS + 2;
+pub const STRIPS: usize = IR + 1;
+const IR_SEND: usize = 4 * GROUPS + 2 * (STRIPS - GROUPS);
+const DEPTH: usize = IR_SEND + GROUPS;
+const RING: usize = DEPTH + STRIPS;
+const _: () = assert!(RING + STRIPS == BUS_PARAMETERS.len() && BUS_PARAMETERS.len() <= 64);
 pub type Frame = [f32; 2];
 pub type Levels = [Frame; STRIPS];
 
@@ -19,12 +24,15 @@ pub struct Strip {
     pub solo: bool,
     pub dynamics: LaneDynamics,
     pub drive: drive::Params,
+    pub shape: crate::rhythmic_gain::Shape,
+    pub resonators: crate::resonators::Bank,
 }
 
 impl Default for Strip {
     fn default() -> Self {
         Self { level: 1., balance: 0., mute: false, solo: false,
-            dynamics: Default::default(), drive: Default::default() }
+            dynamics: Default::default(), drive: Default::default(), shape: Default::default(),
+            resonators: Default::default() }
     }
 }
 
@@ -36,6 +44,7 @@ pub struct Settings {
     /// Post-fader delay and Echo/BEND sends. Returns cannot send to themselves.
     pub sends: [[f32; 2]; GROUPS],
     pub strips: [Strip; STRIPS],
+    pub ir_sends: [f32; GROUPS],
 }
 
 pub type Automation = [f32; BUS_PARAMETERS.len()];
@@ -55,20 +64,25 @@ impl Settings {
         let mut values = [0.; BUS_PARAMETERS.len()];
         for (i, strip) in self.strips.iter().enumerate() {
             let start = strip_offset(i);
+            values[RING + i] = strip.resonators.amount;
+            values[DEPTH + i] = strip.shape.depth;
             values[start] = strip.level;
             values[start + 1] = strip.balance;
             if i < GROUPS {
                 values[start + 2..start + 4].copy_from_slice(&self.sends[i]);
             }
         }
+        values[IR_SEND..DEPTH].copy_from_slice(&self.ir_sends);
         values
     }
 
     pub fn valid(&self) -> bool {
         self.routes.iter().all(|&r| usize::from(r) <= GROUPS)
+            && self.ir_sends.iter().all(|x| (0.0..=1.).contains(x))
             && self.sends.iter().flatten().all(|x| (0.0..=1.).contains(x))
             && self.strips.iter().all(|s| (0.0..=2.).contains(&s.level)
-                && (-1.0..=1.).contains(&s.balance) && s.drive.is_valid()
+                && (-1.0..=1.).contains(&s.balance) && s.drive.is_valid() && s.shape.valid()
+                && s.resonators.valid()
                 && s.dynamics.is_valid(NUM_LANES))
     }
 }
@@ -78,10 +92,11 @@ struct Channel {
     dynamics: LaneDynamicsProcessor,
     drive: drive::Drive,
     gain: Option<Frame>,
+    resonators: crate::resonators::Processor,
 }
 
-#[derive(Default)]
 pub(crate) struct Mixer {
+    beat: Option<f64>,
     settings: Settings,
     base: Automation,
     effective: Automation,
@@ -93,9 +108,28 @@ pub(crate) struct Mixer {
     pub peaks: Levels,
     pub outputs: Levels,
     pub direct: Frame,
+    ir_input: Frame,
+    ir_epoch: u64,
+}
+
+impl Default for Mixer {
+    fn default() -> Self {
+        let settings = Settings::default();
+        let base = settings.automation();
+        Self {
+            settings, base, effective: base, automated: false, beat: None,
+            channels: Default::default(), detectors: Default::default(),
+            group_solo: false, return_solo: false, peaks: Default::default(),
+            outputs: Default::default(), direct: [0.; 2], ir_input: [0.; 2], ir_epoch: 0,
+        }
+    }
 }
 
 impl Mixer {
+    pub fn clock(&mut self, beat: f64, running: bool) {
+        self.beat = running.then_some(beat);
+    }
+
     pub fn set(&mut self, settings: Settings, rate: f32) {
         if !settings.valid() { return; }
         if self.settings.enabled != settings.enabled {
@@ -109,6 +143,7 @@ impl Mixer {
         self.return_solo = settings.strips[GROUPS..].iter().any(|s| s.solo);
         for (channel, strip) in self.channels.iter_mut().zip(&settings.strips) {
             channel.dynamics.configure(strip.dynamics, rate);
+            channel.resonators.configure(&strip.resonators, rate);
         }
     }
 
@@ -121,7 +156,7 @@ impl Mixer {
             self.automated = false;
         }
         if !has_controls && morph.is_none() { return; }
-        let mut mask = 0_u32;
+        let mut mask = 0_u64;
         let mut mark = |target| {
             if let ControlTarget::Master { parameter } = target {
                 if let Some(i) = parameter_index(parameter) {
@@ -148,10 +183,13 @@ impl Mixer {
     }
 
     pub fn reset(&mut self) {
+        self.beat = None;
+        self.ir_epoch = self.ir_epoch.wrapping_add(1);
         self.effective = self.base;
         self.automated = false;
         for channel in &mut self.channels {
             channel.dynamics.reset();
+            channel.resonators.reset();
             channel.gain = None;
             channel.drive = Default::default();
         }
@@ -170,9 +208,16 @@ impl Mixer {
         let detector = d.sidechain_index.map_or(x, |lane| self.detectors[lane]);
         let x = d.compressor.process_with_detector(x, detector);
         let x = d.width.process(channel.drive.process(x, s.drive, rate));
+        let x = channel.resonators.process(x, &s.resonators, self.effective[RING + i], rate);
         let solo = if i < GROUPS { self.group_solo } else { self.return_solo };
         let offset = strip_offset(i);
         let gain = if s.mute || (solo && !s.solo) { 0. } else { self.effective[offset] };
+        // Shape before post-fader sends and the stem tap. Use the existing
+        // gain slew for live edits, abrupt score changes and transport stops.
+        let depth = self.effective[DEPTH + i];
+        let gain = if depth == 0. { gain } else {
+            gain * self.beat.map_or(1., |beat| s.shape.at_beat(beat, depth))
+        };
         let balance = self.effective[offset + 1];
         let target = [gain * (1. - balance.max(0.)), gain * (1. + balance.min(0.))];
         let current = channel.gain.get_or_insert(target);
@@ -213,8 +258,23 @@ impl Mixer {
         self.direct_audible() && (!self.enabled() || !self.return_solo)
     }
 
+    pub fn clear_ir(&mut self) {
+        self.channels[IR].dynamics.reset();
+        self.channels[IR].resonators.reset();
+        self.channels[IR].drive = Default::default();
+        self.channels[IR].gain = None;
+        self.outputs[IR] = [0.; 2];
+        self.peaks[IR] = [0.; 2];
+    }
+
+    pub fn convolve(&mut self, host: &dyn crate::convolution::Host, rate: f32) -> Frame {
+        let wet = host.process(self.ir_input, self.ir_epoch);
+        self.returns(IR - GROUPS, wet, rate)
+    }
+
     pub fn sum(&mut self, groups: [Frame; GROUPS], detectors: &[Frame; NUM_LANES],
         master_send: f32, rate: f32, dry: &mut Frame, delay: &mut Frame, fx: &mut Frame) {
+        self.ir_input = [0.; 2];
         self.detectors = *detectors;
         self.direct = if self.return_solo { [0.; 2] } else { *dry };
         *dry = self.direct;
@@ -225,6 +285,7 @@ impl Mixer {
             let out = if self.return_solo { [0.; 2] } else { y };
             self.tap(i, out);
             for c in 0..2 {
+                self.ir_input[c] += y[c] * self.effective[IR_SEND + i];
                 dry[c] += out[c];
                 delay[c] += y[c] * (master_send + a * (MAX_SEND - master_send));
                 fx[c] += y[c] * b * 0.5;
@@ -309,7 +370,7 @@ mod tests {
             assert_eq!(settings.automation()[index], descriptor.default);
         }
         assert_eq!(parameter_index(0x89f), None);
-        assert_eq!(parameter_index(0x8b4), None);
+        assert_eq!(parameter_index(0x8c8), None);
     }
 
     fn set_value(parameter: u16, value: f32) -> leviathan_core::control::ControlValue {
@@ -376,5 +437,98 @@ mod tests {
         m.set(s, 48000.);
         m.automate(&f, true, None);
         assert_eq!(m.effective, s.automation());
+    }
+
+    #[test]
+    fn convolution_solo_hears_automated_post_fader_send_and_taps_only_wet() {
+        struct Identity;
+        impl crate::convolution::Host for Identity {
+            fn process(&self, x: Frame, _: u64) -> Frame { x }
+        }
+        let mut m = Mixer::default();
+        let mut s = Settings { enabled: true, ..Default::default() };
+        s.strips[IR].solo = true;
+        s.strips[0].level = 0.5;
+        s.ir_sends[0] = 1.;
+        m.set(s, 48000.);
+        let mut f = ControlFrame::default();
+        f.values[0] = set_value(0x8b6, 0.25);
+        f.values[1] = set_value(0x8b4, 0.5);
+        f.values[2] = set_value(0x8b5, -0.5);
+        m.automate(&f, true, None);
+        assert_eq!(frame(&mut m)[0], [0.; 2]);
+        assert_eq!(m.convolve(&Identity, 48000.), [0.015625, -0.015625]);
+        assert_eq!(m.outputs[IR], [0.015625, -0.015625]);
+        m.clear_ir();
+        assert_eq!(m.outputs[IR], [0.; 2]);
+        s.ir_sends[1] = f32::NAN;
+        assert!(!s.valid());
+    }
+
+    #[test]
+    fn rhythmic_group_gain_reaches_sends_and_stems_and_releases_on_stop() {
+        let mut m = Mixer::default();
+        let mut s = Settings { enabled: true, ..Default::default() };
+        s.strips[0].shape = crate::rhythmic_gain::Shape::EXCHANGE;
+        s.sends[0] = [1., 1.];
+        s.ir_sends[0] = 0.25;
+        m.set(s, 48000.);
+        m.clock(128., true);
+        let [dry, delay, fx] = frame(&mut m);
+        let y = m.outputs[0];
+        assert!((y[0] - 0.25 * 0.075).abs() < 1e-6);
+        assert_eq!(y[1], -2. * y[0]);
+        assert_eq!(dry[0], (0.125 + y[0]) + 0.5);
+        assert_eq!(delay, y.map(|v| v * MAX_SEND));
+        assert_eq!(fx, y.map(|v| v * 0.5));
+        assert_eq!(m.ir_input, y.map(|v| v * 0.25));
+        assert_eq!(m.direct, [0.125; 2]);
+        m.clock(0., false);
+        for _ in 0..250 { frame(&mut m); }
+        assert_eq!(m.outputs[0], [0.25, -0.5]);
+        assert_eq!(m.settings, s);
+    }
+
+    #[test]
+    fn highest_depth_id_is_independent_of_group_zero_and_clears_on_return() {
+        let mut m = Mixer::default();
+        let mut s = Settings { enabled: true, ..Default::default() };
+        s.strips[IR].shape.depth = 0.25;
+        m.set(s, 48000.);
+        let mut f = ControlFrame::default();
+        f.values[0] = set_value(0x8c0, 1.);
+        f.values[1] = set_value(0x8a0, 0.5);
+        m.clock(12., true);
+        m.automate(&f, true, None);
+        frame(&mut m);
+        assert_eq!(m.outputs[0], [0.125, -0.25]);
+        assert_eq!(m.returns(2, [1.; 2], 48000.), [0.; 2]);
+        m.automate(&ControlFrame::default(), false, None);
+        for _ in 0..250 { m.returns(2, [1.; 2], 48000.); }
+        assert_eq!(m.outputs[IR], [0.75; 2]);
+        s.strips[IR].shape.hold = 0.7;
+        assert!(!s.valid());
+        m.set(s, 48000.);
+        assert!(m.settings.valid());
+    }
+
+    #[test]
+    fn ring_automation_feeds_post_fader_stem_and_send_and_resets() {
+        let mut m = Mixer::default();
+        let mut s = Settings { enabled: true, ..Default::default() };
+        s.ir_sends[0] = 1.;
+        m.set(s, 48000.);
+        let mut f = ControlFrame::default();
+        f.values[0] = set_value(0x8c1, 1.);
+        f.values[1] = set_value(0x8c7, 3.);
+        m.automate(&f, true, None);
+        assert_eq!(m.effective[RING + IR], 2.);
+        frame(&mut m);
+        assert_ne!(m.outputs[0], [0.25, -0.5]);
+        assert_eq!(m.ir_input, m.outputs[0]);
+        assert_eq!(m.outputs[1], [0.5, 0.5]);
+        m.reset();
+        frame(&mut m);
+        assert_eq!(m.outputs[0], [0.25, -0.5]);
     }
 }

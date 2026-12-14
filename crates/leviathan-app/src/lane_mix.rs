@@ -125,10 +125,11 @@ fn dynamics_are_default(settings: &[StoredLaneDynamics; NUM_LANES]) -> bool {
     *settings == [StoredLaneDynamics::default(); NUM_LANES]
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct LaneMix {
+    // Keep Project snapshots small. The audio worker receives fixed-size DSP settings only.
     #[serde(default, skip_serializing_if = "crate::mix_buses::MixBuses::is_default")]
-    pub mix_buses: crate::mix_buses::MixBuses,
+    pub mix_buses: Box<crate::mix_buses::MixBuses>,
     #[serde(default)]
     pub mute_mask: u8,
     #[serde(default)]
@@ -163,17 +164,17 @@ pub enum LaneMixAction {
 }
 
 impl LaneMix {
-    pub fn dsp_channels(self) -> [LaneChannel; NUM_LANES] {
+    pub fn dsp_channels(&self) -> [LaneChannel; NUM_LANES] {
         self.channels.map(|channel| channel.0)
     }
 
-    pub fn audible_mask(self) -> u8 {
+    pub fn audible_mask(&self) -> u8 {
         let solo = self.solo_mask;
         let selected = if solo == 0 { ALL_LANES_AUDIBLE } else { solo };
         selected & !self.mute_mask
     }
 
-    pub fn is_valid(self) -> bool {
+    pub fn is_valid(&self) -> bool {
         self.mix_buses.settings().valid() && self.channels.iter().all(|channel| channel.0.is_valid())
     }
 

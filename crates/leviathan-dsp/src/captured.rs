@@ -23,6 +23,7 @@ pub struct ClipLanesFrame {
 
 #[derive(Default)]
 pub struct CaptureSamples<'a> {
+    pub convolution: Option<&'a dyn crate::convolution::Host>,
     pub clip_lanes: Option<&'a ClipLanesFrame>,
     pub current: Option<CaptureSample<'a>>,
     pub kit: Option<&'a dyn crate::otis_kit::Memory>,

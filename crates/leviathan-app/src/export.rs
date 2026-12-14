@@ -285,8 +285,8 @@ pub(crate) fn render_with_probes(
 }
 
 // Direct, groups A–D and the actual shared delay. Echo/BEND already has a writer.
-const BUS_FILES: [&str; 6] = ["direct.wav", "group_a.wav", "group_b.wav",
-    "group_c.wav", "group_d.wav", "delay_return.wav"];
+const BUS_FILES: [&str; 7] = ["direct.wav", "group_a.wav", "group_b.wav",
+    "group_c.wav", "group_d.wav", "delay_return.wav", "convolution_return.wav"];
 type BusFrames = [[f32; 2]; BUS_FILES.len()];
 
 fn render_observed(
@@ -366,7 +366,15 @@ fn render_observed(
     project.instruments.cz.apply_extensions(&cz5000);
     let ion = crate::ion_host::IonLaneHost::new(plan.settings.sample_rate as f32);
     project.instruments.ion.apply(&ion);
+    let convolution = project.instruments.impulse.as_deref()
+        .filter(|_| project.lane_mix.mix_buses.enabled)
+        .map(|ir| {
+            let mut host = crate::convolution::Return::new(plan.settings.sample_rate);
+            host.install(crate::convolution::prepare(Some(ir), plan.settings.sample_rate));
+            host
+        });
     let samples = CaptureSamples {
+        convolution: convolution.as_ref().and_then(crate::convolution::Return::host),
         cz5000: Some(&cz5000),
         ion: Some(&ion),
         droid_memory: Some(&droid_memory),
@@ -456,7 +464,8 @@ fn render_observed(
         if plan.settings.stems && project.lane_mix.mix_buses.enabled {
             let (direct, outputs) = rack.bus_outputs();
             buses[0] = direct;
-            buses[1..].copy_from_slice(&outputs[..5]);
+            buses[1..6].copy_from_slice(&outputs[..5]);
+            buses[6] = outputs[leviathan_dsp::buses::IR];
         }
         let mut taps = rack.mix_taps();
         let mut aux = taps.as_ref().map_or([0.0; 2], |taps| taps.aux_return);
@@ -541,7 +550,8 @@ fn write_outputs_observed(
     let buses = &project.lane_mix.mix_buses;
     if plan.settings.stems && buses.enabled {
         for (i, name) in BUS_FILES.iter().enumerate() {
-            if i == 0 || i == 5 || buses.strips[i-1].print_stem {
+            if i == 6 && project.instruments.impulse.is_none() { continue; }
+            if i == 0 || i >= 5 || buses.strips[i-1].print_stem {
                 bus_writers.push((i, create_writer(name)?));
             }
         }
@@ -650,6 +660,12 @@ fn write_outputs_observed(
                 "Sum direct, all four post-insert groups, delay_return, fx_return and aux_return once. Do not add lane files.",
                 "Null groups were omitted by request. Master processing and output encoding can change the sum."
             ]);
+            if project.instruments.impulse.is_some() {
+                manifest["schema_version"] = 3.into();
+                manifest["mix_buses"]["convolution_return"] = BUS_FILES[6].into();
+                manifest["mix_buses"]["convolution_latency_frames"] = leviathan_dsp::convolution::BLOCK.into();
+                manifest["summing"][1] = "Sum direct, all four groups, delay_return, fx_return, convolution_return and aux_return once. Leave out lane files.".into();
+            }
         }
         let mut writer = BufWriter::new(File::create(stage.path.join("stems.json"))?);
         serde_json::to_writer_pretty(&mut writer, &manifest)?;

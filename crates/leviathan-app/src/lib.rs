@@ -60,6 +60,8 @@ mod midi_output_sequence;
 mod midi_output_ui;
 mod mixer_ui;
 mod mix_buses;
+mod resonator_ui;
+mod convolution;
 mod morph_ui;
 mod control_lanes_ui;
 #[cfg(not(target_os = "android"))]
@@ -303,6 +305,7 @@ struct LeviathanApp {
     lane_mix: LaneMix,
     lane_patches: [LanePatch; NUM_LANES],
     master_meters: MasterMeters,
+    ir_editor: convolution::Editor,
     bus_meters: [MasterMeters; leviathan_dsp::buses::STRIPS],
     sound_link: SoundLinkBridge,
     bytebus_lan: bytebus_lan::Lan,
@@ -486,6 +489,7 @@ impl LeviathanApp {
             lane_mix: LaneMix::default(),
             lane_patches: calibrated_lane_patches(),
             master_meters: MasterMeters::default(),
+            ir_editor: Default::default(),
             bus_meters: Default::default(),
             sound_link: SoundLinkBridge::default(),
             bytebus_lan: bytebus_lan::Lan::default(),
@@ -1268,7 +1272,12 @@ impl LeviathanApp {
     fn draw_mixer_deck(&mut self, ui: &mut egui::Ui) {
         let lane_meters = std::array::from_fn(|lane| self.probe_snapshot.mix[lane]);
         let drive_before = self.instruments.mixer_drive;
-        self.lane_mix.mix_buses.draw(ui, &self.bus_meters);
+        let before = self.instruments.impulse.as_ref().map(|v| v.generation());
+        self.lane_mix.mix_buses.draw(ui, &self.bus_meters, &mut self.ir_editor, &mut self.instruments.impulse);
+        if before != self.instruments.impulse.as_ref().map(|v| v.generation()) {
+            let kernel = convolution::prepare(self.instruments.impulse.as_deref(), self.audio_sample_rate);
+            self.send_audio(AudioCommand::SetConvolution(kernel));
+        }
         mixer_ui::draw(ui, &mut self.lane_mix, &self.lane_patches, &lane_meters, &mut self.instruments.mixer_drive.lanes);
         let lane = self.cursor.lane;
         ui.horizontal_wrapped(|ui| {
@@ -2188,7 +2197,7 @@ impl LeviathanApp {
             master_send: self.master_send,
             delay_mode: self.delay_mode,
             bender_params: self.bender_params,
-            lane_mix: self.lane_mix,
+            lane_mix: self.lane_mix.clone(),
             lane_patches: self.lane_patches,
             patterns: self.patterns.clone(),
             selected_pattern: self.selected_pattern,
@@ -2265,6 +2274,7 @@ impl LeviathanApp {
         self.latest_analysis = leviathan_dsp::AudioAnalysis::default();
         self.shader_recording = None;
         self.master_meters = MasterMeters::default();
+        self.ir_editor = Default::default();
         self.bus_meters = Default::default();
         self.histories = (0..project.patterns.len())
             .map(|_| EditHistory::default())
@@ -2653,7 +2663,7 @@ impl eframe::App for LeviathanApp {
         let selected = self.selected_pattern;
         let previous_audible = self.lane_mix.audible_mask();
         let previous_channels = self.lane_mix.channels;
-        let previous_buses = self.lane_mix.mix_buses;
+        let previous_buses = *self.lane_mix.mix_buses;
         let previous_dynamics = self.lane_mix.lane_dynamics;
         let editor_has_keys = !self.editor_input_blocked(ctx)
             && tracker_focus::owns_keyboard(ctx);
@@ -3428,7 +3438,7 @@ impl eframe::App for LeviathanApp {
         if !modal_open && self.cz_ui.draw(ctx, &mut self.instruments.cz) {
             self.send_audio(AudioCommand::SetCz(self.instruments.cz));
         }
-        if previous_buses != self.lane_mix.mix_buses {
+        if previous_buses != *self.lane_mix.mix_buses {
             self.send_audio(AudioCommand::SetMixBuses(self.lane_mix.mix_buses.settings()));
         }
         let audible = self.lane_mix.audible_mask();
@@ -4095,6 +4105,7 @@ mod tests {
         // Prepare the source on the test harness stack so the limited thread
         // measures the normal open, snapshot and save path.
         let mut source = offline_app(&egui::Context::default()).project_snapshot();
+        source.lane_mix.mix_buses.strips[1].resonators = leviathan_dsp::resonators::Bank::EXCHANGE;
         let pattern = &mut source.patterns[0];
         pattern.length = leviathan_core::ROWS_PER_PATTERN;
         for (index, lane) in pattern.lanes.iter_mut().enumerate() {
@@ -4133,6 +4144,7 @@ mod tests {
                 let snapshot = app.project_snapshot();
                 project::save(&output, snapshot).unwrap();
                 let reloaded = project::load(&output).unwrap();
+                assert_eq!(reloaded.lane_mix.mix_buses.strips[1].resonators, leviathan_dsp::resonators::Bank::EXCHANGE);
                 let pattern = &reloaded.patterns[0];
                 assert_eq!(pattern.lanes.len(), NUM_LANES);
                 assert_eq!(pattern.controls.lanes.len(), MAX_CONTROL_LANES);

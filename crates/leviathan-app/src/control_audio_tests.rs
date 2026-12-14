@@ -546,3 +546,122 @@ fn mix_bus_roundtrip_live_edit_and_float_bundle_agree() {
     }
     std::fs::remove_dir_all(path).unwrap();
 }
+
+#[test]
+fn convolution_project_live_stem_and_kernel_retention() {
+    use crate::convolution;
+    let mut project = fixture();
+    let buses = &mut project.lane_mix.mix_buses;
+    buses.enabled = true;
+    buses.routes[0] = 3;
+    buses.ir_sends[2] = 0.5;
+    buses.ir_return.solo = true;
+    let ir = crate::capture::Take::new(48000, vec![[16000, -8000], [0, 0]]).unwrap();
+    project.instruments.impulse = Some(ir.clone());
+    let bytes = crate::project::encode(project).unwrap();
+    let project = crate::project::decode(&bytes).unwrap();
+    assert_eq!(project.instruments.impulse.as_ref().unwrap().frames, ir.frames);
+    let (mut audio, mut worker) = worker_for(&project, false);
+    let kernel = convolution::prepare(Some(&ir), 48000).unwrap();
+    let weak = Arc::downgrade(&kernel);
+    audio.send(AudioCommand::SetConvolution(Some(kernel)));
+    let mut live = vec![[0.0_f32; 2]; FRAMES];
+    for block in live.chunks_mut(127) {
+        worker.render_output(block.as_flattened_mut(), 2, false, |sample| sample, 0.0);
+    }
+    audio.flush();
+    assert!(weak.strong_count() >= 2);
+    audio.send(AudioCommand::SetConvolution(None));
+    worker.drain_commands();
+    assert!(weak.upgrade().is_some());
+    audio.flush();
+    assert!(weak.upgrade().is_none());
+
+    let path = std::env::temp_dir().join(format!("leviathan-conv-{}", std::process::id()));
+    ExportJob::start(project, false, ExportRequest {
+        destination: path.clone(),
+        settings: ExportSettings { stems: true, encoding: WavEncoding::Float32,
+            tail_seconds: 0., ..Default::default() },
+    }).unwrap().finish().unwrap();
+    let manifest: serde_json::Value = serde_json::from_slice(&std::fs::read(path.join("stems.json")).unwrap()).unwrap();
+    assert_eq!(manifest["mix_buses"]["convolution_latency_frames"], 512);
+    let master = std::fs::read(path.join("master.wav")).unwrap();
+    let stem = std::fs::read(path.join("convolution_return.wav")).unwrap();
+    assert_eq!(stem.len(), master.len());
+    let wet = &stem[stem.len() - FRAMES * 8..];
+    assert!(wet[..512 * 8].chunks_exact(4).all(|b| f32::from_le_bytes(b.try_into().unwrap()) == 0.));
+    assert!(wet.chunks_exact(4).any(|b| f32::from_le_bytes(b.try_into().unwrap()).abs() > 1e-6));
+    for (v, b) in live.as_flattened().iter().zip(master[master.len()-FRAMES*8..].chunks_exact(4)) {
+        assert_eq!(v.to_le_bytes().as_slice(), b);
+    }
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
+fn rhythmic_gain_round_trips_and_matches_live_and_export() {
+    use leviathan_dsp::rhythmic_gain::Shape;
+    let mut project = fixture();
+    project.lane_mix.mix_buses.enabled = true;
+    project.lane_mix.mix_buses.routes[0] = 2;
+    let dry = render(&project, 127, false, false).0;
+    let legacy = crate::project::encode(project).unwrap();
+    let mut document: serde_json::Value = serde_json::from_slice(&legacy).unwrap();
+    assert!(document["mix_buses"]["strips"][1].get("shape").is_none());
+    assert!(document["mix_buses"]["strips"][1].get("resonators").is_none());
+    let mut project = crate::project::decode(&legacy).unwrap();
+    let shape = Shape { ticks: 8, offset: 0.25, ..Shape::EXCHANGE };
+    project.lane_mix.mix_buses.strips[1].shape = shape;
+    let lane = &mut project.patterns[0].controls.lanes[4];
+    lane.enabled = true;
+    lane.target = ControlTarget::Master { parameter: 0x8bb };
+    lane.cells[2] = cell(ControlOp::Ramp, 0.1, 0.5);
+    lane.cells[6] = cell(ControlOp::Return, 0., 1.);
+    let bytes = crate::project::encode(project).unwrap();
+    document = serde_json::from_slice(&bytes).unwrap();
+    document["mix_buses"]["strips"][1]["shape"]["ticks"] = 0.into();
+    assert!(crate::project::decode(&serde_json::to_vec(&document).unwrap()).is_err());
+    let project = crate::project::decode(&bytes).unwrap();
+    assert_eq!(project.lane_mix.mix_buses.strips[1].shape, shape);
+    check_strip_render(project, dry, "duck");
+}
+
+#[test]
+fn tuned_resonators_round_trip_and_match_live_and_export() {
+    use leviathan_dsp::resonators::Bank;
+    let mut project = fixture();
+    project.lane_mix.mix_buses.enabled = true;
+    project.lane_mix.mix_buses.routes[0] = 2;
+    let dry = render(&project, 127, false, false).0;
+    let mut bank = Bank::EXCHANGE;
+    bank.hz[0] = 220.;
+    bank.decay_ms[3] = 1400.;
+    project.lane_mix.mix_buses.strips[1].resonators = bank;
+    let lane = &mut project.patterns[0].controls.lanes[4];
+    lane.enabled = true;
+    lane.target = ControlTarget::Master { parameter: 0x8c2 };
+    lane.cells[2] = cell(ControlOp::Ramp, 0.25, 0.5);
+    lane.cells[6] = cell(ControlOp::Return, 0., 1.);
+    let bytes = crate::project::encode(project).unwrap();
+    let mut document: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    document["mix_buses"]["strips"][1]["resonators"]["decay_ms"][3] = 0.into();
+    assert!(crate::project::decode(&serde_json::to_vec(&document).unwrap()).is_err());
+    let project = crate::project::decode(&bytes).unwrap();
+    assert_eq!(project.lane_mix.mix_buses.strips[1].resonators, bank);
+    check_strip_render(project, dry, "ring");
+}
+
+fn check_strip_render(project: Project, dry: Vec<[f32; 2]>, effect: &str) {
+    let live = render(&project, 97, false, false).0;
+    assert_ne!(live, dry);
+    assert_eq!(live, render(&project, 512, false, false).0);
+    let path = std::env::temp_dir().join(format!("leviathan-{effect}-{}.wav", std::process::id()));
+    ExportJob::start(project, false, ExportRequest {
+        destination: path.clone(),
+        settings: ExportSettings { encoding: WavEncoding::Float32, tail_seconds: 0., ..Default::default() },
+    }).unwrap().finish().unwrap();
+    let data = std::fs::read(&path).unwrap();
+    std::fs::remove_file(path).unwrap();
+    for (v, b) in live.as_flattened().iter().zip(data[data.len()-FRAMES*8..].chunks_exact(4)) {
+        assert_eq!(v.to_le_bytes().as_slice(), b);
+    }
+}
