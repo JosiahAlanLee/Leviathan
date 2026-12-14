@@ -378,3 +378,52 @@ mod tests {
         assert_eq!(m.effective, s.automation());
     }
 }
+
+#[cfg(test)]
+mod focused_tests {
+    use super::*;
+
+    #[test]
+    fn reset_restores_zeroed_direct_and_levels() {
+        let mut m = Mixer::default();
+        m.reset();
+        assert_eq!(m.direct, [0.0; 2]);
+        for frame in m.peaks.iter() {
+            assert_eq!(frame, &[0.0; 2]);
+        }
+        for frame in m.outputs.iter() {
+            assert_eq!(frame, &[0.0; 2]);
+        }
+    }
+
+    #[test]
+    fn returns_output_is_finite_for_zero_and_nonzero_frames() {
+        let mut m = Mixer::default();
+        let y0 = m.returns(0, [0.0; 2], 48000.0);
+        let y1 = m.returns(0, [0.5, -0.5], 48000.0);
+        let y2 = m.returns(1, [1.0, -1.0], 48000.0);
+        for y in [y0, y1, y2] {
+            assert!(y[0].is_finite() && y[1].is_finite());
+        }
+    }
+
+    #[test]
+    fn route_is_deterministic_across_lanes() {
+        let m = Mixer::default();
+        for lane in 0..NUM_LANES {
+            assert_eq!(m.route(lane), m.route(lane));
+        }
+    }
+
+    #[test]
+    fn returns_are_deterministic_across_instances() {
+        let mut a = Mixer::default();
+        let mut b = Mixer::default();
+        let frame = [0.25_f32, -0.75];
+        for _ in 0..64 {
+            let ya = a.returns(0, frame, 48000.0);
+            let yb = b.returns(0, frame, 48000.0);
+            assert_eq!(ya, yb);
+        }
+    }
+}
