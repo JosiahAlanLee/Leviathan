@@ -53,6 +53,9 @@ pub struct Phrase {
     pub rotate: u8,
     pub stretch: u8,
     pub repeat: bool,
+    /// None follows swung pattern rows. Some uses straight transport ticks.
+    #[cfg_attr(feature = "serde", serde(default, skip_serializing_if = "Option::is_none"))]
+    pub ticks_per_beat: Option<u8>,
     pub scale: f32,
     pub offset: f32,
 }
@@ -66,6 +69,7 @@ impl Phrase {
             rotate: 0,
             stretch: 1,
             repeat: true,
+            ticks_per_beat: None,
             scale: 1.,
             offset: 0.,
         }
@@ -77,6 +81,7 @@ impl Phrase {
 
     pub fn valid(self) -> bool {
         self.first.valid()
+            && self.ticks_per_beat.is_none_or(|rate| (1..=16).contains(&rate))
             && self.second.is_none_or(Slice::valid)
             && (1..=8).contains(&self.stretch)
             && usize::from(self.rotate) < self.length()
@@ -90,6 +95,25 @@ impl Phrase {
             && self
                 .second
                 .is_none_or(|s| s.source(patterns, target).is_some())
+    }
+
+    /// Sample the transport directly. A pattern change between ticks must
+    /// neither replay an earlier trigger nor shift any future tick.
+    pub(crate) fn transport_cell(
+        &self, patterns: &[Pattern], target: ControlTarget, rate: u8,
+        previous: Option<f64>, beat: f64,
+    ) -> Option<ControlCell> {
+        let position = beat * f64::from(rate);
+        let tick = position as u64;
+        if previous.map_or(position != tick as f64, |prev| {
+            (prev * f64::from(rate)) as u64 == tick
+        }) {
+            return None;
+        }
+        // Bound before converting to usize, including on 32-bit hosts.
+        let span = (self.length() as u64 * u64::from(self.stretch)).max(1);
+        let index = if self.repeat { tick % span } else { tick.min(span) };
+        Some(self.cell(patterns, target, index as usize))
     }
 
     fn cell(self, patterns: &[Pattern], target: ControlTarget, row: usize) -> ControlCell {
@@ -211,6 +235,78 @@ mod tests {
         assert_eq!(lane.event_at(&patterns, 2).beats, 2.);
         assert_eq!(lane.event_at(&patterns, 4).op, ControlOp::Trigger);
         assert_eq!(lane.event_at(&patterns, 5).op, ControlOp::Empty);
+    }
+
+    fn clocked(rate: u8) -> ([Pattern; 2], SongPlayer) {
+        let mut patterns = bank();
+        patterns[1].length = 3;
+        patterns[1].swing = 0.7;
+        patterns[1].controls.lanes[0].phrase.as_mut().unwrap().ticks_per_beat = Some(rate);
+        let mut player = SongPlayer::new(EngineConfig {
+            sample_rate: 48000.,
+            bpm: 120.,
+            ..Default::default()
+        });
+        player.launch(LaunchTarget::Pattern(1), 2);
+        player.evaluator.playing = true;
+        (patterns, player)
+    }
+
+    #[test]
+    fn straight_ticks_cross_swung_loops_pause_tempo_and_restart() {
+        let (patterns, mut player) = clocked(3);
+        for i in 0..48000 {
+            if i == 12000 {
+                player.evaluator.playing = false;
+                for _ in 0..100 {
+                    assert_eq!(player.step_sample(&patterns).0.controls.apply(TARGET, -1.), 1.);
+                }
+                player.evaluator.playing = true;
+                player.evaluator.config.bpm = 60.;
+            }
+            let expected = match i {
+                0..8000 => 0.,
+                8000..20000 => 1.,
+                20000..36000 => 2.,
+                _ => 3.,
+            };
+            assert_eq!(player.step_sample(&patterns).0.controls.apply(TARGET, -1.), expected, "{i}");
+        }
+        player.reset_transport(2);
+        player.evaluator.playing = true;
+        assert_eq!(player.step_sample(&patterns).0.controls.apply(TARGET, -1.), 0.);
+    }
+
+    #[test]
+    fn queued_launch_between_ticks_never_replays_a_trigger() {
+        use crate::control::ControlAction;
+        let (mut patterns, mut player) = clocked(3);
+        patterns[0].length = 1;
+        for cell in &mut patterns[0].controls.lanes[2].cells {
+            cell.op = ControlOp::Trigger;
+        }
+        player.evaluator.playing = false;
+        player.launch(LaunchTarget::Pattern(0), 2);
+        player.evaluator.playing = true;
+        player.launch(LaunchTarget::Pattern(1), 2);
+        for i in 0..48001 {
+            let action = player.step_sample(&patterns).0.controls.values[0].action;
+            assert_eq!(action == ControlAction::Trigger, i != 0 && i % 8000 == 0, "{i}");
+        }
+    }
+
+    #[test]
+    fn fast_clock_crosses_slice_boundary_and_once_stays_finished() {
+        let (mut patterns, mut player) = clocked(16);
+        let phrase = patterns[1].controls.lanes[0].phrase.as_mut().unwrap();
+        phrase.first = slice(0, 64);
+        phrase.second = Some(slice(20, 2));
+        phrase.repeat = false;
+        for i in 0..105000 {
+            let value = player.step_sample(&patterns).0.controls.apply(TARGET, -1.);
+            let tick = i / 1500;
+            assert_eq!(value, match tick { 0..64 => tick as f32, 64 => 20., _ => 21. });
+        }
     }
 
     #[test]

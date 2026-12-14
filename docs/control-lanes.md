@@ -28,13 +28,24 @@ Play the chain in [Vespers · linked phrases](../examples/automation-phrases.lev
 
 ### Timing and values
 
-- The destination starts at row zero and follows its own pattern rate and swing. Repeat cycles A then B to fill the pattern. Without Repeat, rows after the phrase are empty and normal hold rules apply. Pattern boundaries restart the row mapping.
+- By default the destination starts at row zero and follows its own pattern rate and swing. Repeat cycles A then B to fill the pattern. Without Repeat, rows after the phrase are empty and normal hold rules apply. Pattern boundaries restart the row mapping.
 - Reverse reads the combined row sequence backwards, including rests. Rotate advances the start in that order. These operations move events, including Ramp destinations, without reversing the shape of a rendered curve.
 - Stretch spaces events by 1–8 rows and multiplies Ramp durations and LFO periods by the same factor, up to 256 beats. The intervening rows hold. A Trigger fires just once per mapped event.
 - Scale multiplies Set and Ramp values and LFO centre and depth. Offset then shifts values and centre in target units. The target still applies its limits. Reduce the transformation if the inspector warns that the result cannot be stored as local cells.
 - Changes reach consumers at the next mapped event, including during live playback. Changing a source binding to an incompatible target or mode suspends the link and restores the base. Restore the source or use **Replace A** or **Chain B** to repair it.
 
-Links are optional in the project format. Existing local rows need no migration. Use a build with phrase support for linked projects. The song player reads the current pattern bank directly on events. There is no expanded playback cache or independent phrase clock.
+Links are optional in the project format. Existing local rows need no migration. Use a build with phrase support for linked projects. The song player reads the current pattern bank directly on events. There is no expanded playback cache.
+
+### Independent phrase clocks
+
+Select a linked column and enable **Transport clock**. Choose 1–16 straight ticks per beat for that link. The default is four. Other columns can stay on swung rows or run at different rates. The header displays the rate. The grid previews successive ticks from beat zero, so the tracker row cursor still describes the notes. The inspector shows the full cycle length in ticks and beats.
+
+Try [Vespers](../examples/automation-phrases.leviathan.json) on P01 alone. Set C1 to three ticks per beat and repeat the pattern. Each eight-beat pass advances 24 ticks through the 32-tick phrase. Listen for the voicing order changing on each pass and lining up again after four passes. With five ticks per beat it advances 40 ticks instead.
+
+- Each link reads the transport beat, including time spent in other patterns. Returning to a link between ticks waits for the next tick. A queued launch never replays a missed trigger. Keep the same link across consecutive patterns for continuous movement.
+- Pause freezes phase. Tempo changes preserve phase. Transport reset starts at tick zero. Starting on a selected row uses its scheduled beat without replaying earlier events.
+- Repeat wraps after (A rows + B rows) × Stretch ticks. With Repeat off the phrase plays once from the transport origin, even if its column first becomes active later. Ramp and LFO times stay in beats with the normal Stretch multiplier.
+- **Make local** requires pattern timing. Disable Transport clock first to deliberately map ticks to rows. **Unlink** restores the original local cells. Use a build with clock support to open projects saved with this option.
 
 ## Enter events
 

@@ -189,7 +189,10 @@ impl ControlEditor {
         let choice = catalog.choice(lane.target);
         let missing = lane.target != ControlTarget::None && choice.is_none();
         let source = match lane.source { ControlSource::Rows => "ROWS".to_owned(), ControlSource::Notes(n) => format!("NOTE {}", n + 1) };
-        let source = lane.phrase.map_or(source, |p| format!("P{:02X} C{}", p.first.pattern, p.first.lane + 1));
+        let source = lane.phrase.map_or(source, |p| match p.ticks_per_beat {
+            Some(rate) => format!("{rate}/beat"),
+            None => format!("P{:02X} C{}", p.first.pattern, p.first.lane + 1),
+        });
         let name = choice.map_or_else(|| if missing { "MISSING".into() } else { "Unbound".into() }, |choice| choice.short_label.clone());
         let text = format!("C{} {} · {source}", index + 1, if lane.enabled { "ON" } else { "OFF" });
         let color = if missing { crate::ui_style::ACCENT_AMBER } else { crate::ui_style::ACCENT_CYAN };

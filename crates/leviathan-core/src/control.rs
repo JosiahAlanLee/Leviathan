@@ -236,6 +236,13 @@ struct LaneState {
     last_pulse: Option<(EventKey, u8)>,
     motion: Motion,
 }
+fn action(op: ControlOp) -> ControlAction {
+    match op {
+        ControlOp::Trigger => ControlAction::Trigger,
+        ControlOp::Reset => ControlAction::Reset,
+        _ => ControlAction::None,
+    }
+}
 impl LaneState {
     fn advance(&mut self, beat: f64) {
         match self.motion {
@@ -287,7 +294,10 @@ impl LaneState {
 }
 
 #[derive(Clone, Debug, Default)]
-pub(crate) struct ControlState { lanes: [LaneState; MAX_CONTROL_LANES] }
+pub(crate) struct ControlState {
+    lanes: [LaneState; MAX_CONTROL_LANES],
+    previous_beat: Option<f64>,
+}
 impl ControlState {
     pub fn held(&mut self, program: &ControlProgram) -> ControlFrame {
         self.reconcile(program);
@@ -317,10 +327,22 @@ impl ControlState {
     pub fn step(&mut self, patterns: &[crate::Pattern], program: &ControlProgram, key: EventKey, beat: f64,
         notes: [Option<usize>; NUM_LANES], pulses: [Option<(usize, u8)>; NUM_LANES]) -> ControlFrame {
         self.reconcile(program);
+        let previous = self.previous_beat.replace(beat);
         for (state, lane) in self.lanes.iter_mut().zip(&program.lanes) {
             state.value.action = ControlAction::None;
             if state.value.target == ControlTarget::None { continue; }
             state.advance(beat);
+            if let Some(phrase) = lane.phrase.as_ref() {
+                if let Some(rate) = phrase.ticks_per_beat {
+                    state.last = None;
+                    state.last_pulse = None;
+                    if let Some(cell) = phrase.transport_cell(patterns, lane.target, rate, previous, beat) {
+                        state.event(cell, beat, false);
+                        state.value.action = action(cell.op);
+                    }
+                    continue;
+                }
+            }
             let (row, pulse) = match lane.source {
                 ControlSource::Rows => (Some(key.row), Some(0)),
                 ControlSource::Notes(n) => {
@@ -342,8 +364,7 @@ impl ControlState {
             if let Some(pulse) = pulse {
                 if state.last_pulse != Some((event, pulse)) {
                     state.last_pulse = Some((event, pulse));
-                    state.value.action = match cell.op { ControlOp::Trigger => ControlAction::Trigger,
-                        ControlOp::Reset => ControlAction::Reset, _ => ControlAction::None };
+                    state.value.action = action(cell.op);
                 }
             }
         }
