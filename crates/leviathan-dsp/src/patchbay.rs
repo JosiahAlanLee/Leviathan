@@ -418,6 +418,11 @@ pub enum PatchModule {
     Delay {
         params: DelayParams,
     },
+    Esq1Osc { patch: crate::esq1::Esq1Patch, sources: [u8; 2] },
+    Esq1Filter { cutoff_hz: f32, resonance: f32 },
+    Esq1Envelope { env: crate::esq1::EnvRegs, reset: bool },
+    Esq1Lfo { regs: crate::esq1::LfoRegs },
+    Esq1Dca { level: f32, pan: f32 },
     /// The Ion's filter: 20 types, including combs and vocal formants.
     IonFilter {
         kind: crate::ion::IonFilterType,
@@ -466,6 +471,14 @@ impl PatchModule {
                 crate::cz5000::valid_tone(&tone_a) && crate::cz5000::valid_tone(&tone_b) && perf.is_valid()
             },
             Self::Mn3209Chorus { params } => params.is_valid(),
+            Self::Esq1Osc { patch, sources } => patch.is_valid() && sources.iter().all(|&s| s < 16),
+            Self::Esq1Filter { cutoff_hz, resonance } => range(cutoff_hz, 20.0, 20_000.0) && unit(resonance),
+            Self::Esq1Envelope { env, .. } => {
+                [env.l1, env.l2, env.l3].iter().all(|x| (-63..=63).contains(x))
+                    && [env.r1, env.r2, env.r3, env.r4, env.lvl_vel].iter().all(|&x| x <= 63)
+            }
+            Self::Esq1Lfo { regs } => [regs.freq, regs.l1, regs.l2, regs.delay].iter().all(|&x| x <= 63) && regs.cfg & 15 == 0,
+            Self::Esq1Dca { level, pan } => unit(level) && range(pan, -1.0, 1.0),
             Self::IonFilter { kind, cutoff_hz, resonance } => {
                 kind != crate::ion::IonFilterType::Bypass && range(cutoff_hz, 20.0, 20_000.0) && unit(resonance)
             }
@@ -719,6 +732,11 @@ impl PatchModule {
             Self::CodaVowel { .. } => "CODA",
             Self::PickupLooper { .. } => "LOOP",
             Self::Delay { .. } => "DELAY",
+            Self::Esq1Osc { .. } => "ESQOSC",
+            Self::Esq1Filter { .. } => "ESQVCF",
+            Self::Esq1Envelope { .. } => "ESQENV",
+            Self::Esq1Lfo { .. } => "ESQLFO",
+            Self::Esq1Dca { .. } => "ESQDCA",
             Self::IonFilter { .. } => "IONVCF",
             Self::IonOsc { .. } => "IONOSC",
             Self::IonDrive { .. } => "IONDRV",
@@ -771,6 +789,11 @@ impl PatchModule {
             Self::CodaVowel { .. } => "Coda Vowel + Spermaceti IPI",
             Self::PickupLooper { .. } => "Pickup Looper",
             Self::Delay { .. } => "Delay",
+            Self::Esq1Osc { .. } => "ESQ-1 Oscillators + DCA 1–3",
+            Self::Esq1Filter { .. } => "ESQ-1 Filter",
+            Self::Esq1Envelope { .. } => "ESQ-1 Envelope",
+            Self::Esq1Lfo { .. } => "ESQ-1 LFO",
+            Self::Esq1Dca { .. } => "ESQ-1 DCA4 + Pan",
             Self::IonFilter { .. } => "Ion Filter",
             Self::IonOsc { .. } => "Ion Oscillators",
             Self::IonDrive { .. } => "Ion Drive",
@@ -1004,6 +1027,11 @@ impl PatchModule {
                 ("Depth CV", SignalKind::Cv),
                 ("Rate CV", SignalKind::Cv),
             ],
+            Self::Esq1Osc { .. } => &[("Pitch V/Oct", SignalKind::Cv), ("Reset", SignalKind::Gate), ("Mod A", SignalKind::Cv), ("Mod B", SignalKind::Cv)],
+            Self::Esq1Filter { .. } => &[("Stereo in", SignalKind::Audio), ("Cutoff V/Oct", SignalKind::Cv), ("Resonance CV", SignalKind::Cv)],
+            Self::Esq1Envelope { .. } => &[("Gate", SignalKind::Gate), ("Velocity CV", SignalKind::Cv), ("Key V/Oct", SignalKind::Cv)],
+            Self::Esq1Lfo { .. } => &[("Trigger", SignalKind::Gate), ("Rate V/Oct", SignalKind::Cv), ("Depth CV", SignalKind::Cv)],
+            Self::Esq1Dca { .. } => &[("Stereo in", SignalKind::Audio), ("Envelope CV", SignalKind::Cv), ("Pan CV", SignalKind::Cv)],
             Self::IonFilter { .. } => &[
                 ("Audio In", SignalKind::Audio),
                 ("Cutoff V/Oct", SignalKind::Cv),
@@ -1180,6 +1208,11 @@ impl PatchModule {
                 ("Stereo", SignalKind::Audio),
                 ("Wet BBD", SignalKind::Audio),
             ],
+            Self::Esq1Osc { .. } => &[("Mix", SignalKind::Audio), ("OSC1", SignalKind::Audio), ("OSC2", SignalKind::Audio), ("OSC3", SignalKind::Audio)],
+            Self::Esq1Filter { .. } => &[("Stereo", SignalKind::Audio)],
+            Self::Esq1Envelope { .. } => &[("Envelope", SignalKind::Cv)],
+            Self::Esq1Lfo { .. } => &[("LFO", SignalKind::Cv)],
+            Self::Esq1Dca { .. } => &[("Stereo", SignalKind::Audio)],
             Self::IonFilter { .. } => &[("Audio", SignalKind::Audio)],
             Self::IonOsc { .. } => &[
                 ("Osc 1", SignalKind::Audio),

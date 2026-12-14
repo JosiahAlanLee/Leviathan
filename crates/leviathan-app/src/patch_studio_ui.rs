@@ -785,6 +785,11 @@ pub enum StoredModule {
         beats: f32,
         gain: f32,
     },
+    Esq1Osc { patch: crate::esq1_ui::StoredPatch, sources: [u8; 2] },
+    Esq1Filter { cutoff_hz: f32, resonance: f32 },
+    Esq1Envelope { #[serde(with = "crate::esq1_ui::EnvDef")] env: leviathan_dsp::esq1::EnvRegs, reset: bool },
+    Esq1Lfo { #[serde(with = "crate::esq1_ui::LfoDef")] regs: leviathan_dsp::esq1::LfoRegs },
+    Esq1Dca { level: f32, pan: f32 },
     /// Ion module enums are saved by table index (`ion_patch_ui`).
     IonFilter {
         kind: u8,
@@ -1266,6 +1271,11 @@ impl From<PatchModule> for StoredModule {
                 tone_a: tone_a.into(), tone_b: tone_b.into(),
                 perf: crate::cz5000_ui::StoredPerformance(perf),
             },
+            PatchModule::Esq1Osc { patch, sources } => Self::Esq1Osc { patch: patch.into(), sources },
+            PatchModule::Esq1Filter { cutoff_hz, resonance } => Self::Esq1Filter { cutoff_hz, resonance },
+            PatchModule::Esq1Envelope { env, reset } => Self::Esq1Envelope { env, reset },
+            PatchModule::Esq1Lfo { regs } => Self::Esq1Lfo { regs },
+            PatchModule::Esq1Dca { level, pan } => Self::Esq1Dca { level, pan },
             PatchModule::IonFilter { kind, cutoff_hz, resonance } => Self::IonFilter {
                 kind: crate::ion_patch_ui::filter_index(kind),
                 cutoff_hz,
@@ -1739,6 +1749,11 @@ impl From<StoredModule> for PatchModule {
                 tone_a: tone_a.tone(), tone_b: tone_b.tone(), perf: perf.0,
             },
             StoredModule::Mn3209Chorus { params } => Self::Mn3209Chorus { params: params.0 },
+            StoredModule::Esq1Osc { patch, sources } => Self::Esq1Osc { patch: patch.patch(), sources },
+            StoredModule::Esq1Filter { cutoff_hz, resonance } => Self::Esq1Filter { cutoff_hz, resonance },
+            StoredModule::Esq1Envelope { env, reset } => Self::Esq1Envelope { env, reset },
+            StoredModule::Esq1Lfo { regs } => Self::Esq1Lfo { regs },
+            StoredModule::Esq1Dca { level, pan } => Self::Esq1Dca { level, pan },
             StoredModule::IonFilter { kind, cutoff_hz, resonance } => Self::IonFilter {
                 kind: crate::ion_patch_ui::filter_from_index(kind),
                 cutoff_hz,
@@ -2949,6 +2964,15 @@ impl PatchStudioUi {
                 for (label, m) in items {
                     if ui.button(*label).clicked() {
                         actions.graph_changed |= self.add_module(*m);
+                        ui.close_menu();
+                    }
+                }
+            });
+
+            ui.menu_button("+ ESQ-1", |ui| {
+                for module in crate::esq1_ui::components() {
+                    if ui.button(module.title()).clicked() {
+                        actions.graph_changed |= self.add_module(module);
                         ui.close_menu();
                     }
                 }
@@ -5703,6 +5727,13 @@ impl PatchStudioUi {
             PatchModule::Mn3209Chorus { params } => {
                 changed |= crate::cz5000_ui::chorus_editor(ui, params);
             }
+            module @ (PatchModule::Esq1Osc { .. }
+            | PatchModule::Esq1Filter { .. }
+            | PatchModule::Esq1Envelope { .. }
+            | PatchModule::Esq1Dca { .. }
+            | PatchModule::Esq1Lfo { .. }) => {
+                changed |= crate::esq1_ui::component_editor(ui, module);
+            }
             module @ (PatchModule::IonFilter { .. }
             | PatchModule::IonOsc { .. }
             | PatchModule::IonDrive { .. }
@@ -6009,6 +6040,32 @@ impl PatchStudioUi {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn esq1_components_preserve_registers_and_reject_invalid_modulation_sources() {
+        let mut studio = PatchStudioUi::default();
+        let mut modules = crate::esq1_ui::components();
+        if let PatchModule::Esq1Osc { patch, sources } = &mut modules[0] {
+            patch.oscs[2].wave = 31;
+            *sources = [15, 7];
+        }
+        if let PatchModule::Esq1Envelope { env, .. } = &mut modules[2] {
+            env.l2 = -50;
+        }
+        for module in modules {
+            assert!(studio.add_module(module));
+        }
+        let settings = studio.snapshot();
+        assert!(settings.is_valid());
+        let mut saved = serde_json::to_value(&settings).unwrap();
+        let restored = serde_json::from_value::<PatchSettings>(saved.clone()).unwrap();
+        assert!(restored.is_valid());
+        for (node, expected) in restored.to_graph().nodes.iter().zip(modules) {
+            assert_eq!(node.module, expected);
+        }
+        saved["nodes"][0]["module"]["sources"][0] = 16.into();
+        assert!(!serde_json::from_value::<PatchSettings>(saved).unwrap().is_valid());
+    }
 
     #[test]
     fn ion_modules_save_and_reload_and_an_unknown_filter_is_refused() {

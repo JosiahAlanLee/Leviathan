@@ -1995,6 +1995,66 @@ impl Esq1Voice {
             return ([0.0_f32, 0.0_f32], 0.0_f32);
         }
 
+        let doc_mix = self.oscillator_mix(patch, &aux, &mod_bus, inv_sr);
+
+        // Authored four-pole nonlinear filter approximation.
+        let (fm1, fm2) = unpack_srcs(patch.filt.filt_srcs);
+        let mut fm1_amt = (patch.filt.mod1_depth as f32) * (1.0_f32 / 63.0_f32);
+        if fm1 == ModSrc::Env2 {
+            fm1_amt *= aux.env_mod_scale;
+        }
+        let fm2_amt = (patch.filt.mod2_depth as f32) * (1.0_f32 / 63.0_f32);
+        let ktrk = (patch.filt.key_track as f32) * (1.0_f32 / 63.0_f32);
+
+        let cutoff_semi = 21.0_f32
+            + (patch.filt.cutoff as f32) * 0.88_f32
+            + aux.cutoff_offset_semi
+            + (self.cur_pitch_semi - 60.0_f32) * ktrk
+            + (mod_bus[fm1 as usize] * fm1_amt + mod_bus[fm2 as usize] * fm2_amt) * 64.0_f32;
+        let cutoff_hz =
+            midi_note_to_hz(cutoff_semi.clamp(16.0_f32, 134.0_f32)) * (1.0_f32 + self.card_trim);
+        let reso_norm = aux
+            .reso_override
+            .unwrap_or((patch.filt.reso as f32) * (1.0_f32 / 31.0_f32));
+
+        let vcf_out = self.vcf.step(
+            doc_mix + aux.ext_audio_in * 0.5_f32,
+            cutoff_hz,
+            reso_norm,
+            sr,
+        );
+
+        // DCA4 (hardwired to ENV4) followed by the authored stereo pan law.
+        let env4_gain = if self.envs[3].stage != 0 {
+            let depth = (patch.filt.dca4_env4 as f32) * (1.0_f32 / 63.0_f32);
+            (mod_bus[ModSrc::Env4 as usize].max(0.0_f32) * depth).clamp(0.0_f32, 1.0_f32)
+        } else {
+            0.0_f32
+        };
+        let post_dca4 = vcf_out * env4_gain;
+
+        let pan_src = ModSrc::from_nibble(patch.filt.pan_mod_src);
+        let pan_setting = patch.filt.pan.min(15) as f32;
+        let pan_base = (pan_setting - 8.0_f32)
+            / if pan_setting <= 8.0_f32 {
+                8.0_f32
+            } else {
+                7.0_f32
+            };
+        let pan_mod =
+            mod_bus[pan_src as usize] * ((patch.filt.pan_mod_amt as f32) * (1.0_f32 / 63.0_f32));
+        let pan =
+            (pan_base + pan_mod + mod_bus[ModSrc::Lfo2 as usize] * aux.lfo_pan_boost * 0.45_f32)
+                .clamp(-1.0_f32, 1.0_f32);
+
+        let [gain_l, gain_r] = pan_gains(pan);
+
+        ([post_dca4 * gain_l, post_dca4 * gain_r], doc_mix)
+    }
+
+    /// Shared by the complete voice and the free-running Patch Studio bank.
+    #[inline]
+    fn oscillator_mix(&mut self, patch: &Esq1Patch, aux: &VoiceAuxMod, mod_bus: &[f32; 16], inv_sr: f32) -> f32 {
         let mode_bits = aux.xmod_override.unwrap_or(patch.filt.mode_bits);
         let sync_on = (mode_bits & MODE_SYNC) != 0;
         let am_on = (mode_bits & MODE_AM) != 0;
@@ -2086,59 +2146,7 @@ impl Esq1Voice {
             o0 * dca_gains[0] + o1 * dca_gains[1] + o2 * dca_gains[2]
         } * 0.42_f32;
 
-        // Authored four-pole nonlinear filter approximation.
-        let (fm1, fm2) = unpack_srcs(patch.filt.filt_srcs);
-        let mut fm1_amt = (patch.filt.mod1_depth as f32) * (1.0_f32 / 63.0_f32);
-        if fm1 == ModSrc::Env2 {
-            fm1_amt *= aux.env_mod_scale;
-        }
-        let fm2_amt = (patch.filt.mod2_depth as f32) * (1.0_f32 / 63.0_f32);
-        let ktrk = (patch.filt.key_track as f32) * (1.0_f32 / 63.0_f32);
-
-        let cutoff_semi = 21.0_f32
-            + (patch.filt.cutoff as f32) * 0.88_f32
-            + aux.cutoff_offset_semi
-            + (self.cur_pitch_semi - 60.0_f32) * ktrk
-            + (mod_bus[fm1 as usize] * fm1_amt + mod_bus[fm2 as usize] * fm2_amt) * 64.0_f32;
-        let cutoff_hz =
-            midi_note_to_hz(cutoff_semi.clamp(16.0_f32, 134.0_f32)) * (1.0_f32 + self.card_trim);
-        let reso_norm = aux
-            .reso_override
-            .unwrap_or((patch.filt.reso as f32) * (1.0_f32 / 31.0_f32));
-
-        let vcf_out = self.vcf.step(
-            doc_mix + aux.ext_audio_in * 0.5_f32,
-            cutoff_hz,
-            reso_norm,
-            sr,
-        );
-
-        // DCA4 (hardwired to ENV4) followed by the authored stereo pan law.
-        let env4_gain = if self.envs[3].stage != 0 {
-            let depth = (patch.filt.dca4_env4 as f32) * (1.0_f32 / 63.0_f32);
-            (mod_bus[ModSrc::Env4 as usize].max(0.0_f32) * depth).clamp(0.0_f32, 1.0_f32)
-        } else {
-            0.0_f32
-        };
-        let post_dca4 = vcf_out * env4_gain;
-
-        let pan_src = ModSrc::from_nibble(patch.filt.pan_mod_src);
-        let pan_setting = patch.filt.pan.min(15) as f32;
-        let pan_base = (pan_setting - 8.0_f32)
-            / if pan_setting <= 8.0_f32 {
-                8.0_f32
-            } else {
-                7.0_f32
-            };
-        let pan_mod =
-            mod_bus[pan_src as usize] * ((patch.filt.pan_mod_amt as f32) * (1.0_f32 / 63.0_f32));
-        let pan =
-            (pan_base + pan_mod + mod_bus[ModSrc::Lfo2 as usize] * aux.lfo_pan_boost * 0.45_f32)
-                .clamp(-1.0_f32, 1.0_f32);
-
-        let [gain_l, gain_r] = pan_gains(pan);
-
-        ([post_dca4 * gain_l, post_dca4 * gain_r], doc_mix)
+        doc_mix
     }
 }
 
@@ -2568,6 +2576,33 @@ mod tests {
         patch.envs = [EnvRegs::new(0, 0, 0, 0, 0, 0, 0, 0, 0, 0); 4];
         patch.envs[3] = EnvRegs::new(63, 63, 63, 0, 0, 0, 0, 0, 0, 0);
         patch
+    }
+
+    #[test]
+    fn modular_bank_matches_voice_mix_and_raw_taps_with_sync_am_and_cv() {
+        for sr in [8_000.0, 44_100.0, 96_000.0] {
+            for mode in [0, MODE_SYNC, MODE_AM, MODE_SYNC | MODE_AM] {
+                let mut patch = plain_patch();
+                patch.filt.mode_bits |= mode;
+                patch.oscs[1].semi = 7;
+                patch.oscs[2].oct = -1;
+                patch.oscs[1].mod_srcs = pack_srcs(ModSrc::Wheel, ModSrc::Off);
+                patch.oscs[1].mod1_depth = 11;
+                patch.dcas[1] = DcaRegs::new(true, 32, ModSrc::Press, 20, ModSrc::Off, 0);
+                patch.dcas[2] = patch.dcas[0];
+                let aux = VoiceAuxMod { wheel: 0.5, press: 1.0, ..Default::default() };
+                let mut voice = Esq1Voice::default();
+                voice.note_on(66.0, 1.0, &patch);
+                let mut bank = components::Components::default();
+                for _ in 0..1024 {
+                    let (_, mix) = voice.step_voice(&patch, &aux, sr);
+                    let taps = bank.bank(&patch, [ModSrc::Wheel as u8, ModSrc::Press as u8],
+                        [Some(0.5), None, Some(5.0), Some(10.0)], sr);
+                    assert_eq!(taps[0], mix);
+                    assert_eq!(taps[1..], voice.doc_zoh.map(|x| x as f32 / 128.0));
+                }
+            }
+        }
     }
 
     #[test]
@@ -3271,3 +3306,5 @@ mod focused_tests {
         assert!(s.is_valid());
     }
 }
+
+pub(crate) mod components;

@@ -17,6 +17,8 @@ have different allocation and control interfaces:
 Machine IDs 0–33 are unchanged. In particular, Digital Wave remains machine 19.
 The starter's suggested ID 19 was obsolete by integration time.
 
+For independent stages, see [ESQ-1 modules in Patch Studio](MODULAR_PATCH_STUDIO.md#esq-1-modules).
+
 ## Playing and editing
 
 Select **ESQ1** in the lane machine selector, then open its patch editor in the
