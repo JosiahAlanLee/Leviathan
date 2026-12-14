@@ -113,9 +113,14 @@ pub struct EqProcessor {
 
 impl EqProcessor {
     pub fn process(&mut self, frame: [f32; 2], settings: EqSettings, rate: f32) -> [f32; 2] {
+        self.configure(settings, rate);
+        self.apply(frame)
+    }
+
+    pub(crate) fn configure(&mut self, settings: EqSettings, rate: f32) {
         if !settings.enabled {
-            self.settings = None;
-            return frame;
+            if self.settings.is_some() { *self = Self::default(); }
+            return;
         }
         if self.settings != Some(settings) || self.rate != rate {
             let next = design(settings, rate);
@@ -128,6 +133,14 @@ impl EqProcessor {
             self.settings = Some(settings);
             self.rate = rate;
         }
+    }
+
+    pub(crate) fn clear(&mut self) {
+        for filter in self.filters.iter_mut().flatten() { filter.clear(); }
+    }
+
+    pub(crate) fn apply(&mut self, frame: [f32; 2]) -> [f32; 2] {
+        if self.settings.is_none() { return frame; }
         self.filters
             .iter_mut()
             .flatten()

@@ -12,7 +12,8 @@ pub const STRIPS: usize = IR + 1;
 const IR_SEND: usize = 4 * GROUPS + 2 * (STRIPS - GROUPS);
 const DEPTH: usize = IR_SEND + GROUPS;
 const RING: usize = DEPTH + STRIPS;
-const _: () = assert!(RING + STRIPS == BUS_PARAMETERS.len() && BUS_PARAMETERS.len() <= 64);
+const BLEND: usize = RING + STRIPS;
+const _: () = assert!(BLEND + STRIPS == BUS_PARAMETERS.len() && BUS_PARAMETERS.len() <= 64);
 pub type Frame = [f32; 2];
 pub type Levels = [Frame; STRIPS];
 
@@ -24,6 +25,8 @@ pub struct Strip {
     pub solo: bool,
     pub dynamics: LaneDynamics,
     pub drive: drive::Params,
+    pub eq: crate::eq::EqSettings,
+    pub insert_mix: f32,
     pub shape: crate::rhythmic_gain::Shape,
     pub resonators: crate::resonators::Bank,
 }
@@ -32,7 +35,7 @@ impl Default for Strip {
     fn default() -> Self {
         Self { level: 1., balance: 0., mute: false, solo: false,
             dynamics: Default::default(), drive: Default::default(), shape: Default::default(),
-            resonators: Default::default() }
+            resonators: Default::default(), eq: Default::default(), insert_mix: 1. }
     }
 }
 
@@ -64,6 +67,7 @@ impl Settings {
         let mut values = [0.; BUS_PARAMETERS.len()];
         for (i, strip) in self.strips.iter().enumerate() {
             let start = strip_offset(i);
+            values[BLEND + i] = strip.insert_mix;
             values[RING + i] = strip.resonators.amount;
             values[DEPTH + i] = strip.shape.depth;
             values[start] = strip.level;
@@ -82,8 +86,42 @@ impl Settings {
             && self.sends.iter().flatten().all(|x| (0.0..=1.).contains(x))
             && self.strips.iter().all(|s| (0.0..=2.).contains(&s.level)
                 && (-1.0..=1.).contains(&s.balance) && s.drive.is_valid() && s.shape.valid()
-                && s.resonators.valid()
+                && s.resonators.valid() && s.eq.is_valid() && (0.0..=1.).contains(&s.insert_mix)
                 && s.dynamics.is_valid(NUM_LANES))
+    }
+}
+
+// Keep the dry tap moving even at 100% wet so a score change has history.
+#[derive(Default)]
+struct Blend {
+    dry: [Frame; 24],
+    cursor: usize,
+    latency: usize,
+    mix: Option<f32>,
+}
+
+impl Blend {
+    fn process(&mut self, input: Frame, wet: Frame, target: f32, latency: usize, rate: f32) -> Frame {
+        if self.latency != latency {
+            self.dry.fill([0.; 2]);
+            self.cursor = 0;
+            self.latency = latency;
+        }
+        let dry = if latency == 0 {
+            input
+        } else {
+            let old = self.dry[self.cursor];
+            self.dry[self.cursor] = input;
+            self.cursor += 1;
+            if self.cursor == latency { self.cursor = 0; }
+            old
+        };
+        let mix = self.mix.get_or_insert(target);
+        let step = 200. / rate;
+        *mix += (target - *mix).clamp(-step, step);
+        if *mix == 1. { return wet; }
+        if *mix == 0. { return dry; }
+        core::array::from_fn(|i| dry[i] + *mix * (wet[i] - dry[i]))
     }
 }
 
@@ -91,6 +129,8 @@ impl Settings {
 struct Channel {
     dynamics: LaneDynamicsProcessor,
     drive: drive::Drive,
+    eq: crate::eq::EqProcessor,
+    blend: Blend,
     gain: Option<Frame>,
     resonators: crate::resonators::Processor,
 }
@@ -142,6 +182,7 @@ impl Mixer {
         self.group_solo = settings.strips[..GROUPS].iter().any(|s| s.solo);
         self.return_solo = settings.strips[GROUPS..].iter().any(|s| s.solo);
         for (channel, strip) in self.channels.iter_mut().zip(&settings.strips) {
+            channel.eq.configure(strip.eq, rate);
             channel.dynamics.configure(strip.dynamics, rate);
             channel.resonators.configure(&strip.resonators, rate);
         }
@@ -190,6 +231,8 @@ impl Mixer {
         for channel in &mut self.channels {
             channel.dynamics.reset();
             channel.resonators.reset();
+            channel.blend = Default::default();
+            channel.eq.clear();
             channel.gain = None;
             channel.drive = Default::default();
         }
@@ -209,6 +252,8 @@ impl Mixer {
         let x = d.compressor.process_with_detector(x, detector);
         let x = d.width.process(channel.drive.process(x, s.drive, rate));
         let x = channel.resonators.process(x, &s.resonators, self.effective[RING + i], rate);
+        let wet = channel.eq.apply(x);
+        let x = channel.blend.process(frame, wet, self.effective[BLEND + i], s.drive.latency(), rate);
         let solo = if i < GROUPS { self.group_solo } else { self.return_solo };
         let offset = strip_offset(i);
         let gain = if s.mute || (solo && !s.solo) { 0. } else { self.effective[offset] };
@@ -262,6 +307,8 @@ impl Mixer {
         self.channels[IR].dynamics.reset();
         self.channels[IR].resonators.reset();
         self.channels[IR].drive = Default::default();
+        self.channels[IR].eq.clear();
+        self.channels[IR].blend = Default::default();
         self.channels[IR].gain = None;
         self.outputs[IR] = [0.; 2];
         self.peaks[IR] = [0.; 2];
@@ -370,7 +417,7 @@ mod tests {
             assert_eq!(settings.automation()[index], descriptor.default);
         }
         assert_eq!(parameter_index(0x89f), None);
-        assert_eq!(parameter_index(0x8c8), None);
+        assert_eq!(parameter_index(0x8cf), None);
     }
 
     fn set_value(parameter: u16, value: f32) -> leviathan_core::control::ControlValue {
@@ -530,5 +577,87 @@ mod tests {
         m.reset();
         frame(&mut m);
         assert_eq!(m.outputs[0], [0.25, -0.5]);
+    }
+
+    #[test]
+    fn strip_eq_and_parallel_blend_reach_stems_and_sends() {
+        let mut s = Settings { enabled: true, ..Default::default() };
+        s.sends[0] = [1., 0.5];
+        s.ir_sends[0] = 1.;
+        let mut eq = crate::eq::EqSettings { enabled: true, ..Default::default() };
+        eq.bands[2].hz = 522.;
+        eq.bands[2].gain_db = -6.;
+        eq.bands[2].q = 8.;
+        s.strips[0].eq = eq;
+        for mix in [0., 0.35, 1.] {
+            s.strips[0].insert_mix = mix;
+            let mut m = Mixer::default();
+            m.set(s, 48000.);
+            let mut reference = crate::eq::EqProcessor::default();
+            let dry = [0.25, -0.5];
+            for n in 0..500 {
+                if n == 20 { m.set(s, 48000.); }
+                let wet = reference.process(dry, eq, 48000.);
+                let expected = if mix == 1. { wet } else {
+                    core::array::from_fn(|i| dry[i] + mix * (wet[i] - dry[i]))
+                };
+                let [_, delay, echo] = frame(&mut m);
+                assert_eq!(m.outputs[0], expected);
+                assert_eq!(m.ir_input, expected);
+                assert_eq!(delay, expected.map(|v| v * MAX_SEND));
+                assert_eq!(echo, expected.map(|v| v * 0.25));
+                assert_eq!(m.outputs[1], [0.5; 2]);
+            }
+            m.reset();
+            assert_eq!(m.strip(0, [0.; 2], 48000.), [0.; 2]);
+            assert_eq!(m.strip(0, dry, 48000.) == dry, mix == 0.);
+        }
+    }
+
+    #[test]
+    fn parallel_dry_tracks_drive_latency_and_ir_clear() {
+        use drive::Oversampling::*;
+        for (oversampling, mode, latency) in [
+            (X1, drive::Mode::Tape, 0), (X2, drive::Mode::Tape, 16),
+            (X4, drive::Mode::Tube, 24), (X4, drive::Mode::Crush, 0),
+        ] {
+            let mut m = Mixer::default();
+            let mut s = Settings { enabled: true, ..Default::default() };
+            let strip = &mut s.strips[IR];
+            strip.drive = drive::Params { mix: 1., mode, oversampling, ..Default::default() };
+            strip.insert_mix = 0.;
+            m.set(s, 48000.);
+            for n in 0..48 {
+                let impulse = [0.5, -0.25];
+                let x = if n == 0 { impulse } else { [0.; 2] };
+                assert_eq!(m.strip(IR, x, 48000.), if n == latency { impulse } else { [0.; 2] });
+            }
+            m.strip(IR, [1.; 2], 48000.);
+            m.clear_ir();
+            for _ in 0..32 { assert_eq!(m.strip(IR, [0.; 2], 48000.), [0.; 2]); }
+        }
+    }
+
+    #[test]
+    fn insert_mix_automation_slews_and_rejects_invalid_base() {
+        let mut m = Mixer::default();
+        let mut s = Settings { enabled: true, ..Default::default() };
+        s.strips[0].eq.bands[2].q = f32::NAN;
+        assert!(!s.valid());
+        s.strips[0].eq = Default::default();
+        s.strips[0].insert_mix = 1.01;
+        assert!(!s.valid());
+        s.strips[0].insert_mix = 1.;
+        m.set(s, 48000.);
+        frame(&mut m);
+        let mut f = ControlFrame::default();
+        f.values[0] = set_value(0x8c8, 0.);
+        m.automate(&f, true, None);
+        for _ in 0..120 { frame(&mut m); }
+        assert!((m.channels[0].blend.mix.unwrap() - 0.5).abs() < 1e-5);
+        assert_eq!(m.channels[1].blend.mix, Some(1.));
+        m.automate(&ControlFrame::default(), false, None);
+        for _ in 0..125 { frame(&mut m); }
+        assert_eq!(m.channels[0].blend.mix, Some(1.));
     }
 }
