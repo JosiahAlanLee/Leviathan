@@ -8,6 +8,10 @@ The [UI specification](docs/UI_SPEC.md) records the desktop workflow pass and th
 
 - [725feae](https://github.com/JosiahAlanLee/Leviathan/commit/725feae) links control rows across patterns with two source ranges, transforms, undo and local copies. See [Vespers](examples/automation-phrases.leviathan.json) and [controls](docs/control-lanes.md). No new shortcuts or audio commands.
 
+## Mix buses and FX returns
+
+- [9b5462a](https://github.com/JosiahAlanLee/Leviathan/commit/9b5462a4a9bd33ba7062258b3ab04c71fbea769d) adds [four stereo groups, return strips and post-insert stems](docs/MIX_BUSES.md). New audio command `SetMixBuses`. No new shortcuts.
+
 ## Voicing memory
 
 - [16bb5ff](https://github.com/JosiahAlanLee/Leviathan/commit/16bb5ff) adds a project bank of 16 four-string voicings, one-column Cathedral recall and [a playable example](examples/voicing-memory.leviathan.json). No new shortcuts or audio commands.
