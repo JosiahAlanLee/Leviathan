@@ -1,4 +1,5 @@
 //! ESQ-1 inspired patch persistence and the shared tracker/node patch editor.
+use leviathan_dsp::patchbay::PatchModule;
 use eframe::egui;
 use leviathan_dsp::{
     esq1::{
@@ -58,7 +59,7 @@ struct StoredFilter(#[serde(with = "FilterDef")] FilterPanRegs);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(remote = "LfoRegs")]
-struct LfoDef {
+pub(crate) struct LfoDef {
     freq: u8,
     l1: u8,
     l2: u8,
@@ -71,7 +72,7 @@ struct StoredLfo(#[serde(with = "LfoDef")] LfoRegs);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(remote = "EnvRegs")]
-struct EnvDef {
+pub(crate) struct EnvDef {
     l1: i8,
     l2: i8,
     l3: i8,
@@ -328,9 +329,7 @@ fn mode(ui: &mut egui::Ui, bits: &mut u8, mask: u8, label: &str) {
     }
 }
 
-/// Complete register editor shared by the tracker window and node inspector.
-pub fn patch_editor(ui: &mut egui::Ui, patch: &mut Esq1Patch) -> bool {
-    let before = *patch;
+fn oscillators(ui: &mut egui::Ui, patch: &mut Esq1Patch) {
     ui.horizontal_wrapped(|ui| {
         egui::ComboBox::from_id_salt("esq1-presets")
             .selected_text("Procedural presets")
@@ -387,6 +386,66 @@ pub fn patch_editor(ui: &mut egui::Ui, patch: &mut Esq1Patch) -> bool {
             });
         });
     }
+}
+
+fn levels(ui: &mut egui::Ui, e: &mut EnvRegs) {
+    ui.horizontal_wrapped(|ui| {
+        signed_register(ui, "Level 1", &mut e.l1, -63, 63);
+        signed_register(ui, "Level 2", &mut e.l2, -63, 63);
+        signed_register(ui, "Level 3", &mut e.l3, -63, 63);
+        ui.label("Level 4 = 0");
+    });
+    ui.horizontal_wrapped(|ui| {
+        register(ui, "Rate 1", &mut e.r1, 63);
+        register(ui, "Rate 2", &mut e.r2, 63);
+        register(ui, "Rate 3", &mut e.r3, 63);
+        register(ui, "Release", &mut e.r4, 63);
+    });
+    ui.horizontal_wrapped(|ui| {
+        register(ui, "Velocity → level", &mut e.lvl_vel, 63);
+        let mut velocity = e.atk_vel_kbd >> 4;
+        let mut keyboard = e.atk_vel_kbd & 15;
+        register(ui, "Velocity → attack", &mut velocity, 15);
+        register(ui, "Key → decay", &mut keyboard, 15);
+        e.atk_vel_kbd = (velocity << 4) | keyboard;
+    });
+}
+
+fn lfo_controls(ui: &mut egui::Ui, lfo: &mut LfoRegs, standalone: bool) {
+    ui.horizontal_wrapped(|ui| {
+        register(ui, "Frequency", &mut lfo.freq, 63);
+        register(ui, "Start depth", &mut lfo.l1, 63);
+        register(ui, "End depth", &mut lfo.l2, 63);
+        register(ui, "Delay", &mut lfo.delay, 63);
+    });
+    ui.horizontal_wrapped(|ui| {
+        let mut wave = LfoWave::from_bits(lfo.cfg >> 6);
+        egui::ComboBox::from_id_salt("wave")
+            .selected_text(wave.label())
+            .show_ui(ui, |ui| {
+                for candidate in LfoWave::ALL {
+                    ui.selectable_value(&mut wave, candidate, candidate.label());
+                }
+            });
+        let mut reset = lfo.cfg & 0x20 != 0;
+        let mut humanize = lfo.cfg & 0x10 != 0;
+        let mut mod_source = lfo.cfg & 15;
+        ui.checkbox(&mut reset, "Reset on note");
+        ui.checkbox(&mut humanize, "Humanize");
+        if !standalone {
+            source(ui, "lfo-source", &mut mod_source);
+        }
+        lfo.cfg = (wave as u8) << 6
+            | (u8::from(reset) << 5)
+            | (u8::from(humanize) << 4)
+            | mod_source;
+    });
+}
+
+/// Complete register editor shared by the tracker window and node inspector.
+pub fn patch_editor(ui: &mut egui::Ui, patch: &mut Esq1Patch) -> bool {
+    let before = *patch;
+    oscillators(ui, patch);
     ui.collapsing("Filter, DCA4 and stereo pan", |ui| {
         let f = &mut patch.filt;
         ui.horizontal_wrapped(|ui| {
@@ -417,64 +476,73 @@ pub fn patch_editor(ui: &mut egui::Ui, patch: &mut Esq1Patch) -> bool {
     for i in 0..4 {
         ui.push_id(("esq-env", i), |ui| {
             ui.collapsing(format!("Envelope {}", i + 1), |ui| {
-                let e = &mut patch.envs[i];
-                ui.horizontal_wrapped(|ui| {
-                    signed_register(ui, "Level 1", &mut e.l1, -63, 63);
-                    signed_register(ui, "Level 2", &mut e.l2, -63, 63);
-                    signed_register(ui, "Level 3", &mut e.l3, -63, 63);
-                    ui.label("Level 4 = 0");
-                });
-                ui.horizontal_wrapped(|ui| {
-                    register(ui, "Rate 1", &mut e.r1, 63);
-                    register(ui, "Rate 2", &mut e.r2, 63);
-                    register(ui, "Rate 3", &mut e.r3, 63);
-                    register(ui, "Release", &mut e.r4, 63);
-                });
-                ui.horizontal_wrapped(|ui| {
-                    register(ui, "Velocity → level", &mut e.lvl_vel, 63);
-                    let mut velocity = e.atk_vel_kbd >> 4;
-                    let mut keyboard = e.atk_vel_kbd & 15;
-                    register(ui, "Velocity → attack", &mut velocity, 15);
-                    register(ui, "Key → decay", &mut keyboard, 15);
-                    e.atk_vel_kbd = (velocity << 4) | keyboard;
-                });
+                levels(ui, &mut patch.envs[i]);
             });
         });
     }
     for i in 0..3 {
         ui.push_id(("esq-lfo", i), |ui| {
             ui.collapsing(format!("LFO {}", i + 1), |ui| {
-                let lfo = &mut patch.lfos[i];
-                ui.horizontal_wrapped(|ui| {
-                    register(ui, "Frequency", &mut lfo.freq, 63);
-                    register(ui, "Start depth", &mut lfo.l1, 63);
-                    register(ui, "End depth", &mut lfo.l2, 63);
-                    register(ui, "Delay", &mut lfo.delay, 63);
-                });
-                ui.horizontal_wrapped(|ui| {
-                    let mut wave = LfoWave::from_bits(lfo.cfg >> 6);
-                    egui::ComboBox::from_id_salt("wave")
-                        .selected_text(wave.label())
-                        .show_ui(ui, |ui| {
-                            for candidate in LfoWave::ALL {
-                                ui.selectable_value(&mut wave, candidate, candidate.label());
-                            }
-                        });
-                    let mut reset = lfo.cfg & 0x20 != 0;
-                    let mut humanize = lfo.cfg & 0x10 != 0;
-                    let mut mod_source = lfo.cfg & 15;
-                    ui.checkbox(&mut reset, "Reset on note");
-                    ui.checkbox(&mut humanize, "Humanize");
-                    source(ui, "lfo-source", &mut mod_source);
-                    lfo.cfg = (wave as u8) << 6
-                        | (u8::from(reset) << 5)
-                        | (u8::from(humanize) << 4)
-                        | mod_source;
-                });
+                lfo_controls(ui, &mut patch.lfos[i], false);
             });
         });
     }
     *patch != before
+}
+
+pub fn components() -> [PatchModule; 5] {
+    [
+        PatchModule::Esq1Osc {
+            patch: Esq1Patch::default(),
+            sources: [ModSrc::Env1 as u8, ModSrc::Lfo1 as u8],
+        },
+        PatchModule::Esq1Filter { cutoff_hz: 2200.0, resonance: 0.2 },
+        PatchModule::Esq1Envelope { env: Esq1Patch::default().envs[3], reset: true },
+        PatchModule::Esq1Lfo {
+            regs: LfoRegs::new(40, 63, 63, 0, LfoWave::Triangle, true, false, ModSrc::Off),
+        },
+        PatchModule::Esq1Dca { level: 1.0, pan: 0.0 },
+    ]
+}
+
+pub fn component_editor(ui: &mut egui::Ui, module: &mut PatchModule) -> bool {
+    let before = *module;
+    match module {
+        PatchModule::Esq1Osc { patch, sources } => {
+            ui.small("Free-running at C4. Reset restarts all three. Mix includes DCA and AM. OSC outputs are raw.");
+            oscillators(ui, patch);
+            mode(ui, &mut patch.filt.mode_bits, MODE_SYNC, "Sync OSC2 to OSC1");
+            mode(ui, &mut patch.filt.mode_bits, MODE_AM, "AM OSC1 × OSC2");
+            ui.small("Assign each ±10 V jack to a modulation source. Unassigned sources are silent.");
+            ui.horizontal_wrapped(|ui| {
+                ui.label("Mod A");
+                source(ui, "mod-a", &mut sources[0]);
+                ui.label("Mod B");
+                source(ui, "mod-b", &mut sources[1]);
+            });
+        }
+        PatchModule::Esq1Filter { cutoff_hz, resonance } => {
+            ui.small("Independent four-pole low-pass per side. Resonance CV adds 0.1/V.");
+            ui.add(egui::Slider::new(cutoff_hz, 20.0..=20_000.0).logarithmic(true).text("Cutoff Hz"));
+            ui.add(egui::Slider::new(resonance, 0.0..=1.0).text("Resonance"));
+        }
+        PatchModule::Esq1Envelope { env, reset } => {
+            ui.small("Signed ±10 V output. Velocity defaults to 10 V. Key tracks decay at 1 V/oct.");
+            ui.checkbox(reset, "Restart from zero");
+            levels(ui, env);
+        }
+        PatchModule::Esq1Lfo { regs } => {
+            ui.small("±5 V output. Trigger restarts the depth ramp. Depth CV adds up to full depth at 10 V.");
+            lfo_controls(ui, regs, true);
+        }
+        PatchModule::Esq1Dca { level, pan } => {
+            ui.small("Envelope defaults to 10 V. Pan CV spans ±5 V. Equal-power centre attenuates each side by 3 dB.");
+            ui.add(egui::Slider::new(level, 0.0..=1.0).text("Level"));
+            ui.add(egui::Slider::new(pan, -1.0..=1.0).text("Pan"));
+        }
+        _ => return false,
+    }
+    *module != before
 }
 
 #[cfg(test)]

@@ -130,6 +130,31 @@ The [triplet demo](../examples/delay-triplets-demo.leviathan.json) sends dark
 eighth-note triplets and ping-pong quarter-note triplets to AUX through
 separate Probe nodes.
 
+## ESQ-1 modules
+
+Use **+ ESQ-1** for individual stages. The complete eight-voice [Hybrid Synth](ESQ1.md)
+stays under **+ Synths & Capture**. These stages use the same procedural waves
+and DSP as the Leviathan voice. They do not consume either full-synth slot.
+
+| Module | Patching |
+| --- | --- |
+| Oscillators + DCA 1–3 | Free-running, 0 V = C4, 1 V/oct. A rising Reset restarts the bank. Mix includes levels and AM. OSC1–3 are pre-DCA taps. Sync resets OSC2 when OSC1 wraps. AM replaces direct OSC1 and OSC2 with their product through DCA2. |
+| Filter | Independent nonlinear four-pole low-pass on each side. Cutoff tracks 1 V/oct. Resonance adds 0.1/V. |
+| Envelope | Gate starts three signed levels and falling gate releases to zero. Velocity is sampled at attack (default 10 V). Key CV controls decay at 1 V/oct. Output spans ±10 V. |
+| LFO | ±5 V output. Trigger restarts the depth ramp and optionally the phase. Rate CV scales at 1 V/oct (±6 octaves), including ramp speed. Depth CV pushes the current depth toward full at +10 V. |
+| DCA4 + Pan | Unpatched envelope is open. 0–10 V scales gain, negative CV closes it. ±5 V offsets pan by ±1. The ESQ equal-power law attenuates both channels by about 3 dB at centre. Hard pan silences the opposite side without summing channels. |
+
+For a playable patch, connect lane pitch to the bank and lane gate to the envelope.
+Route Mix through Filter into DCA4, connect the envelope to DCA4's Envelope CV
+and send DCA4 to Master Aux Return. Try the LFO on Pan CV or send OSC2 through
+an Ion drive on a separate path.
+
+Bank presets supply oscillator and DCA registers plus sync and AM. Assign Mod A
+and B to source names used in the register editor (defaults ENV1 and LFO1).
+Each jack maps ±10 V to ±1. Inputs assigned to the same source add and clamp.
+Unwired sources contribute zero, including XCtrl. There are no implicit links to
+other modules, the tracker program or the ByteBus.
+
 ## Ion modules
 
 The **+ Ion** menu adds five modules built from the [Ion](ION.md) engine's own

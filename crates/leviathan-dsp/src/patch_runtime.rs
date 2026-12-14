@@ -324,6 +324,7 @@ struct NodeRuntime {
     droid_reset: SchmittGate,
     disorder_trig: SchmittGate,
     disorder_reset: SchmittGate,
+    esq: crate::esq1::components::Components,
     ion: crate::ion_patch::IonNode,
     coda_trig: SchmittGate,
     coda_reset: SchmittGate,
@@ -368,6 +369,7 @@ impl Default for NodeRuntime {
             droid_reset: SchmittGate::default(),
             disorder_trig: SchmittGate::default(),
             disorder_reset: SchmittGate::default(),
+            esq: Default::default(),
             ion: Default::default(),
             coda_trig: SchmittGate::default(),
             coda_reset: SchmittGate::default(),
@@ -2431,6 +2433,24 @@ impl PatchState {
                     }
                 }
                 PatchModule::OtisCapture { .. } => unreachable!("validated runtime"),
+                PatchModule::Esq1Osc { patch, sources } => {
+                    let bank = rt.esq.bank(&patch, sources, [cv0, cv1, cv2, cv3], sr);
+                    for (port, sample) in bank.into_iter().enumerate() {
+                        out.audio[port] = [sample; 2];
+                    }
+                }
+                PatchModule::Esq1Filter { cutoff_hz, resonance } => {
+                    out.audio[0] = rt.esq.filter(in_a.unwrap_or_default(), cutoff_hz, resonance, [cv1, cv2], sr);
+                }
+                PatchModule::Esq1Envelope { env, reset } => {
+                    out.cv[0] = rt.esq.envelope(&env, reset, [cv0, cv1, cv2], sr);
+                }
+                PatchModule::Esq1Lfo { regs } => {
+                    out.cv[0] = rt.esq.lfo(&regs, [cv0, cv1, cv2], sr);
+                }
+                PatchModule::Esq1Dca { level, pan } => {
+                    out.audio[0] = crate::esq1::components::dca(in_a.unwrap_or_default(), level, pan, cv1, cv2);
+                }
                 PatchModule::IonFilter { kind, cutoff_hz, resonance } => {
                     if let Some(slot) = self.ion_filter_owner.iter().position(|&id| id == Some(def.id)) {
                         out.audio[0] = crate::ion_patch::filter(
@@ -4447,6 +4467,61 @@ mod runtime_tests {
                 rows,
             );
             assert!(out[0].is_finite() && out[1].is_finite());
+        });
+    }
+
+    #[test]
+    fn esq1_components_patch_together_and_replay_after_reset() {
+        use crate::esq1::{EnvRegs, Esq1Patch, LfoRegs, LfoWave, ModSrc};
+        with_host(|state, rows| {
+            let bank = SampleBank::new();
+            let mut graph = PatchGraph::default();
+            graph.aux_gain = 1.0;
+            let modules = [
+                PatchModule::Esq1Osc { patch: Esq1Patch::default(), sources: [4, 1] },
+                PatchModule::Esq1Lfo {
+                    regs: LfoRegs::new(40, 63, 63, 0, LfoWave::Triangle, true, false, ModSrc::Off),
+                },
+                PatchModule::Esq1Filter { cutoff_hz: 2000.0, resonance: 0.2 },
+                PatchModule::Esq1Envelope {
+                    env: EnvRegs::new(63, 63, 63, 0, 0, 0, 0, 0, 0, 0), reset: true,
+                },
+                PatchModule::Esq1Dca { level: 1.0, pan: -1.0 },
+            ];
+            for (i, module) in modules.into_iter().enumerate() {
+                graph.nodes[i].id = i as u16 + 1;
+                graph.nodes[i].module = module;
+                graph.node_count += 1;
+            }
+            let output = |node_id| PatchSource::NodeOut { node_id, port: 0 };
+            let input = |node_id, port| PatchDest::NodeIn { node_id, port };
+            for (source, dest) in [
+                (PatchSource::LanePitch(0), input(1, 0)),
+                (output(1), input(3, 0)),
+                (output(2), input(3, 1)),
+                (PatchSource::LaneGate(0), input(4, 0)),
+                (output(3), input(5, 0)),
+                (output(4), input(5, 1)),
+                (output(5), PatchDest::MasterAuxReturn),
+            ] {
+                graph.cables[usize::from(graph.cable_count)] = PatchCable { source, dest };
+                graph.cable_count += 1;
+            }
+            state.set_graph(graph, rows).unwrap();
+            let mut first = [0.0; 2048];
+            for pass in 0..2 {
+                state.reset_transport(rows);
+                let mut cv = CvFrame { run_v: 10.0, ..Default::default() };
+                for (frame, sample) in first.iter_mut().enumerate() {
+                    cv.gate_v[0] = if (64..1024).contains(&frame) { 10.0 } else { 0.0 };
+                    let mut lanes = [[0.0; 2]; NUM_LANES];
+                    let [l, r] = state.step_frame(&cv, 120.0, 48_000.0, &mut lanes, [0.0; 2], &bank, None, rows);
+                    assert_eq!(r, 0.0);
+                    if frame < 64 || frame > 1900 { assert_eq!(l, 0.0); }
+                    if pass == 0 { *sample = l; } else { assert_eq!(*sample, l); }
+                }
+            }
+            assert!(first.iter().any(|x| x.abs() > 0.001));
         });
     }
 
