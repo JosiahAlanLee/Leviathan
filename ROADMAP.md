@@ -4,6 +4,10 @@ Read [AGENTS.md](AGENTS.md) before picking up a ticket for `#![no_std]`, lock-fr
 
 The [UI specification](docs/UI_SPEC.md) records the desktop workflow pass and the decisions to validate for future grid, sample, and performance controls.
 
+## Cathedral and the FX cartridge host
+
+- [fc76cc7](https://github.com/JosiahAlanLee/Leviathan/commit/fc76cc79586d03987b133ea4656a010b76f84253) adds eight live programs, dual shimmer, a tunable four-string bank and a dedicated stereo feedback return. Includes [Vespers](examples/cathedral.leviathan.json) and the [cartridge guide](docs/CATHEDRAL.md). No new shortcuts or audio commands.
+
 ## Waveset and Tau Transform
 
 - [8616b8f](https://github.com/JosiahAlanLee/Leviathan/commit/8616b8f591793515a57b0b618040210854f1bcff) adds stereo cycle processing and five independently timed layers of two-source transformation to Patch Studio. Includes [Glass Relay](examples/waveset-tau.leviathan.json) and a [patching guide](docs/WAVESET_TAU.md). No new keyboard shortcuts or audio commands.
