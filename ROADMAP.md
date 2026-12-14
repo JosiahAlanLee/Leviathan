@@ -3,10 +3,10 @@
 Read [AGENTS.md](AGENTS.md) before picking up a ticket for `#![no_std]`, lock-free audio, and `BSD-3-Clause` clean-room invariants.
 
 The [UI specification](docs/UI_SPEC.md) records the desktop workflow pass and the decisions to validate for future grid, sample, and performance controls.
+
 ## Voicing memory
 
 - [16bb5ff](https://github.com/JosiahAlanLee/Leviathan/commit/16bb5ff) adds a project bank of 16 four-string voicings, one-column Cathedral recall and [a playable example](examples/voicing-memory.leviathan.json). No new shortcuts or audio commands.
-
 
 ## Cathedral and the FX cartridge host
 

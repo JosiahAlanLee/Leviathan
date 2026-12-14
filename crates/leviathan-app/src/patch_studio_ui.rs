@@ -331,6 +331,7 @@ pub(crate) fn palette_modules() -> Vec<(&'static str, String, PatchModule)> {
     let mut add = |group: &'static str, label: &str, module: PatchModule| out.push((group, label.to_string(), module));
     add("Probe", "Probe", PatchModule::Probe { name: Default::default() });
     for module in [
+        PatchModule::Cathedral { params: Default::default() },
         PatchModule::Vca { gain_db: 0.0, exponential: false },
         PatchModule::Mixer { levels: [1.0; 4], pans: [0.0; 4] },
         PatchModule::Drive { params: Default::default() },
@@ -451,6 +452,7 @@ fn palette_covers(module: &StoredModule) {
         StoredModule::DacStage { .. } => {}
         StoredModule::OtisCapture { .. } => {}
         StoredModule::BesselMembrane { .. } => {}
+        StoredModule::Cathedral { .. } => {}
         StoredModule::Waveset { .. } => {}
         StoredModule::Tau { .. } => {}
         StoredModule::Aggregate { .. } => {}
@@ -7091,6 +7093,8 @@ mod tests {
 
     #[test]
     fn voicing_memory_is_project_scoped_and_validated() {
+        assert_eq!(palette_modules().iter().filter(|(_, _, module)|
+            matches!(module, PatchModule::Cathedral { .. })).count(), 1);
         let mut studio = PatchStudioUi::default();
         studio.graph.voicings[15] = [-9.5, 0.12, 7.18, 23.];
         assert!(studio.load_preset(PatchGraph::preset_cathedral(), 1));
