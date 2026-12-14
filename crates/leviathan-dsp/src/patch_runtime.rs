@@ -666,7 +666,7 @@ impl PatchState {
             chorus_pool => |slot| crate::init::array(slot, |_| Mn3209Chorus::default()),
             disorder_pool => |slot| crate::init::array(slot, |_| DisorderResonator::default()),
             ion_filter_pool => |slot| crate::init::array(slot, |_| crate::ion_patch::stereo_filter()),
-            aggregate_pool => |slot| crate::init::array(slot, |_| crate::aggregate::Bank::default()),
+            aggregate_pool => |slot| crate::init::array_with(slot, |s, _| crate::aggregate::Bank::init(s)),
             coda_vowel_pool => |slot| crate::init::array_with(slot, |slot, _| CodaVowel::init(slot)),
         })
     }

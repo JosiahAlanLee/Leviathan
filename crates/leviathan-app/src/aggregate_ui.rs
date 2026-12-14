@@ -6,6 +6,8 @@ use serde::{Deserialize, Serialize};
 #[derive(Serialize, Deserialize)]
 #[serde(remote = "Params")]
 pub(crate) struct ParamDef {
+    #[serde(default)]
+    moving: bool,
     a: [u8; BANDS],
     b: [u8; BANDS],
     morph: f32,
@@ -19,6 +21,11 @@ pub(crate) struct ParamDef {
 
 pub(crate) fn editor(ui: &mut egui::Ui, p: &mut Params, levels: Option<&[f32; BANDS]>) -> bool {
     let before = *p;
+    ui.checkbox(&mut p.moving, "Track moving partials")
+        .on_hover_text("Follow up to 32 peaks. Switching modes clears held audio and tails.");
+    if p.moving {
+        ui.small("Meters follow pitch. Each partial keeps its starting map cell and ByteBus bit.");
+    }
     let (rect, _) = ui.allocate_exact_size(
         egui::vec2(ui.available_width().min(480.0), 40.0), egui::Sense::hover(),
     );

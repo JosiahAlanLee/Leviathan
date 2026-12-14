@@ -6726,6 +6726,15 @@ mod tests {
         let restored: PatchSettings = serde_json::from_value(saved.clone()).unwrap();
         assert_eq!(restored, settings);
         assert!(restored.is_valid());
+        let mut legacy = saved.clone();
+        legacy["nodes"][0]["module"]["params"].as_object_mut().unwrap().remove("moving");
+        assert_eq!(serde_json::from_value::<PatchSettings>(legacy).unwrap(), settings);
+        let mut tracking = saved.clone();
+        tracking["nodes"][0]["module"]["params"]["moving"] = true.into();
+        let loaded: PatchSettings = serde_json::from_value(tracking).unwrap();
+        let PatchModule::Aggregate { params } = loaded.to_graph().nodes[0].module else { panic!() };
+        assert!(params.moving);
+        assert_eq!(serde_json::to_value(&loaded).unwrap()["nodes"][0]["module"]["params"]["moving"], true);
         for map in ["a", "b"] {
             let mut invalid = saved.clone();
             invalid["nodes"][0]["module"]["params"][map][31] = 7.into();
