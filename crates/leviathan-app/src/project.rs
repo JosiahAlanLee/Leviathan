@@ -42,9 +42,10 @@ const ADDITIONAL_PATTERN_BYTES: u64 = 128 * 1024;
 
 fn visual_mode_free(mode: &RunMode) -> bool { *mode == RunMode::Free }
 
-const fn project_bytes(patterns: usize, extended: bool) -> u64 {
+const fn project_bytes(patterns: usize, extended: bool, impulse: bool) -> u64 {
     MAX_PROJECT_BYTES + patterns.saturating_sub(LEGACY_PATTERN_CAPACITY) as u64 * ADDITIONAL_PATTERN_BYTES
         + if extended { EXTENDED_PCM_BYTES } else { 0 }
+        + if impulse { (MAX_CAPTURE_FRAMES * 4).div_ceil(3) as u64 * 4 + 256 } else { 0 }
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CustomShader {
@@ -74,6 +75,7 @@ pub struct InstrumentSettings {
     pub clip_lanes: Option<Arc<ClipLibrary>>,
     pub routing: RackRouting,
     pub take: Option<Arc<Take>>,
+    pub impulse: Option<Arc<Take>>,
     pub kit: Kit,
     pub echo: echo::Params,
     pub note_gates: NoteGateSettings,
@@ -577,6 +579,12 @@ impl Project {
                 return Err("OtisKit sample name, rate or frame budget is invalid".into());
             }
         }
+        if instruments.impulse.is_none() && self.lane_mix.mix_buses.ir_return.solo {
+            return Err("Convolution solo requires an impulse response".into());
+        }
+        if instruments.impulse.as_deref().is_some_and(|ir| !crate::convolution::valid(ir)) {
+            return Err("Invalid convolution response (silent, over 3 seconds or unsupported rate)".into());
+        }
         if instruments.take.as_ref().is_some_and(|take| {
             take.rate == 0 || take.frames.is_empty() || take.frames.len() > MAX_CAPTURE_FRAMES
         }) {
@@ -761,6 +769,8 @@ struct InstrumentFile {
     routing: RackRouting,
     take: Option<CaptureFile>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    impulse: Option<CaptureFile>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     kit: Option<KitFile>,
     #[serde(default, with = "EchoParamsDef")]
     echo: echo::Params,
@@ -822,6 +832,7 @@ impl InstrumentFile {
             && self.clip_lanes.is_none()
             && self.routing == RackRouting::default()
             && self.take.is_none()
+            && self.impulse.is_none()
             && self.kit.is_none()
             && self.echo == echo::Params::default()
             && self.note_gates.is_default()
@@ -1400,6 +1411,7 @@ impl ProjectFile {
                     ClipLibrary::load(file, path).map(Arc::new)
                 }).transpose()?,
                 routing,
+                impulse: self.instruments.impulse.map(CaptureFile::decode).transpose()?,
                 take,
                 kit,
                 echo,
@@ -1537,7 +1549,7 @@ pub fn load_for_validation(
 fn read_project_bytes(path: &Path) -> Result<Vec<u8>, String> {
     let mut bytes = Vec::new();
     File::open(path)
-        .and_then(|file| file.take(project_bytes(PATTERN_BANK_CAPACITY, true) + 1).read_to_end(&mut bytes))
+        .and_then(|file| file.take(project_bytes(PATTERN_BANK_CAPACITY, true, true) + 1).read_to_end(&mut bytes))
         .map_err(|error| error.to_string())?;
     Ok(bytes)
 }
@@ -1587,11 +1599,11 @@ pub fn decode(bytes: &[u8]) -> Result<Project, String> {
 }
 
 fn decode_file(bytes: &[u8]) -> Result<ProjectFile, String> {
-    if bytes.len() as u64 > project_bytes(PATTERN_BANK_CAPACITY, true) {
+    if bytes.len() as u64 > project_bytes(PATTERN_BANK_CAPACITY, true, true) {
         return Err("Project exceeds the maximum size limit".into());
     }
     let file: ProjectFile = serde_json::from_slice(bytes).map_err(|error| error.to_string())?;
-    if bytes.len() as u64 > project_bytes(file.patterns.len(), file.instruments.extended_sampler.is_some()) {
+    if bytes.len() as u64 > project_bytes(file.patterns.len(), file.instruments.extended_sampler.is_some(), file.instruments.impulse.is_some()) {
         return Err("Project exceeds its size limit".into());
     }
     Ok(file)
@@ -1641,6 +1653,11 @@ fn encode_at(project: Project, path: Option<&Path>) -> Result<Vec<u8>, String> {
             clip_lanes: project.instruments.clip_lanes.as_deref()
                 .map(|clips| clips.file_for(path)).transpose()?,
             routing: project.instruments.routing,
+            impulse: project.instruments.impulse.as_deref().map(|take| CaptureFile::Compact {
+                rate: take.rate,
+                frame_count: take.frames.len(),
+                pcm_s16le: pcm::encode(&take.frames),
+            }),
             take: project.instruments.take.as_deref().map(|take| CaptureFile::Compact {
                 rate: take.rate,
                 frame_count: take.frames.len(),
@@ -1677,7 +1694,7 @@ fn encode_at(project: Project, path: Option<&Path>) -> Result<Vec<u8>, String> {
     };
     let mut bytes = serde_json::to_vec(&project).map_err(|error| error.to_string())?;
     bytes.push(b'\n');
-    let size_limit = project_bytes(project.patterns.len(), project.instruments.extended_sampler.is_some());
+    let size_limit = project_bytes(project.patterns.len(), project.instruments.extended_sampler.is_some(), project.instruments.impulse.is_some());
     if bytes.len() as u64 > size_limit {
         return Err("Project exceeds its size limit".into());
     }

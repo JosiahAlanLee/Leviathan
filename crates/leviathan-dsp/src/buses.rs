@@ -7,7 +7,9 @@ use leviathan_core::morph_compiled::MorphInput;
 use crate::control::{BUS_PARAMETERS, resolve_scalar};
 
 pub const GROUPS: usize = 4;
-pub const STRIPS: usize = GROUPS + 2;
+pub const IR: usize = GROUPS + 2;
+pub const STRIPS: usize = IR + 1;
+const IR_SEND: usize = 4 * GROUPS + 2 * (STRIPS - GROUPS);
 pub type Frame = [f32; 2];
 pub type Levels = [Frame; STRIPS];
 
@@ -36,6 +38,7 @@ pub struct Settings {
     /// Post-fader delay and Echo/BEND sends. Returns cannot send to themselves.
     pub sends: [[f32; 2]; GROUPS],
     pub strips: [Strip; STRIPS],
+    pub ir_sends: [f32; GROUPS],
 }
 
 pub type Automation = [f32; BUS_PARAMETERS.len()];
@@ -61,11 +64,13 @@ impl Settings {
                 values[start + 2..start + 4].copy_from_slice(&self.sends[i]);
             }
         }
+        values[IR_SEND..].copy_from_slice(&self.ir_sends);
         values
     }
 
     pub fn valid(&self) -> bool {
         self.routes.iter().all(|&r| usize::from(r) <= GROUPS)
+            && self.ir_sends.iter().all(|x| (0.0..=1.).contains(x))
             && self.sends.iter().flatten().all(|x| (0.0..=1.).contains(x))
             && self.strips.iter().all(|s| (0.0..=2.).contains(&s.level)
                 && (-1.0..=1.).contains(&s.balance) && s.drive.is_valid()
@@ -93,6 +98,8 @@ pub(crate) struct Mixer {
     pub peaks: Levels,
     pub outputs: Levels,
     pub direct: Frame,
+    ir_input: Frame,
+    ir_epoch: u64,
 }
 
 impl Mixer {
@@ -148,6 +155,7 @@ impl Mixer {
     }
 
     pub fn reset(&mut self) {
+        self.ir_epoch = self.ir_epoch.wrapping_add(1);
         self.effective = self.base;
         self.automated = false;
         for channel in &mut self.channels {
@@ -213,8 +221,22 @@ impl Mixer {
         self.direct_audible() && (!self.enabled() || !self.return_solo)
     }
 
+    pub fn clear_ir(&mut self) {
+        self.channels[IR].dynamics.reset();
+        self.channels[IR].drive = Default::default();
+        self.channels[IR].gain = None;
+        self.outputs[IR] = [0.; 2];
+        self.peaks[IR] = [0.; 2];
+    }
+
+    pub fn convolve(&mut self, host: &dyn crate::convolution::Host, rate: f32) -> Frame {
+        let wet = host.process(self.ir_input, self.ir_epoch);
+        self.returns(IR - GROUPS, wet, rate)
+    }
+
     pub fn sum(&mut self, groups: [Frame; GROUPS], detectors: &[Frame; NUM_LANES],
         master_send: f32, rate: f32, dry: &mut Frame, delay: &mut Frame, fx: &mut Frame) {
+        self.ir_input = [0.; 2];
         self.detectors = *detectors;
         self.direct = if self.return_solo { [0.; 2] } else { *dry };
         *dry = self.direct;
@@ -225,6 +247,7 @@ impl Mixer {
             let out = if self.return_solo { [0.; 2] } else { y };
             self.tap(i, out);
             for c in 0..2 {
+                self.ir_input[c] += y[c] * self.effective[IR_SEND + i];
                 dry[c] += out[c];
                 delay[c] += y[c] * (master_send + a * (MAX_SEND - master_send));
                 fx[c] += y[c] * b * 0.5;
@@ -309,7 +332,7 @@ mod tests {
             assert_eq!(settings.automation()[index], descriptor.default);
         }
         assert_eq!(parameter_index(0x89f), None);
-        assert_eq!(parameter_index(0x8b4), None);
+        assert_eq!(parameter_index(0x8ba), None);
     }
 
     fn set_value(parameter: u16, value: f32) -> leviathan_core::control::ControlValue {
@@ -376,5 +399,31 @@ mod tests {
         m.set(s, 48000.);
         m.automate(&f, true, None);
         assert_eq!(m.effective, s.automation());
+    }
+
+    #[test]
+    fn convolution_solo_hears_automated_post_fader_send_and_taps_only_wet() {
+        struct Identity;
+        impl crate::convolution::Host for Identity {
+            fn process(&self, x: Frame, _: u64) -> Frame { x }
+        }
+        let mut m = Mixer::default();
+        let mut s = Settings { enabled: true, ..Default::default() };
+        s.strips[IR].solo = true;
+        s.strips[0].level = 0.5;
+        s.ir_sends[0] = 1.;
+        m.set(s, 48000.);
+        let mut f = ControlFrame::default();
+        f.values[0] = set_value(0x8b6, 0.25);
+        f.values[1] = set_value(0x8b4, 0.5);
+        f.values[2] = set_value(0x8b5, -0.5);
+        m.automate(&f, true, None);
+        assert_eq!(frame(&mut m)[0], [0.; 2]);
+        assert_eq!(m.convolve(&Identity, 48000.), [0.015625, -0.015625]);
+        assert_eq!(m.outputs[IR], [0.015625, -0.015625]);
+        m.clear_ir();
+        assert_eq!(m.outputs[IR], [0.; 2]);
+        s.ir_sends[1] = f32::NAN;
+        assert!(!s.valid());
     }
 }

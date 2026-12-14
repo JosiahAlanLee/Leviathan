@@ -60,6 +60,7 @@ mod midi_output_sequence;
 mod midi_output_ui;
 mod mixer_ui;
 mod mix_buses;
+mod convolution;
 mod morph_ui;
 mod control_lanes_ui;
 #[cfg(not(target_os = "android"))]
@@ -303,6 +304,7 @@ struct LeviathanApp {
     lane_mix: LaneMix,
     lane_patches: [LanePatch; NUM_LANES],
     master_meters: MasterMeters,
+    ir_editor: convolution::Editor,
     bus_meters: [MasterMeters; leviathan_dsp::buses::STRIPS],
     sound_link: SoundLinkBridge,
     bytebus_lan: bytebus_lan::Lan,
@@ -486,6 +488,7 @@ impl LeviathanApp {
             lane_mix: LaneMix::default(),
             lane_patches: calibrated_lane_patches(),
             master_meters: MasterMeters::default(),
+            ir_editor: Default::default(),
             bus_meters: Default::default(),
             sound_link: SoundLinkBridge::default(),
             bytebus_lan: bytebus_lan::Lan::default(),
@@ -1268,7 +1271,12 @@ impl LeviathanApp {
     fn draw_mixer_deck(&mut self, ui: &mut egui::Ui) {
         let lane_meters = std::array::from_fn(|lane| self.probe_snapshot.mix[lane]);
         let drive_before = self.instruments.mixer_drive;
-        self.lane_mix.mix_buses.draw(ui, &self.bus_meters);
+        let before = self.instruments.impulse.as_ref().map(|v| v.generation());
+        self.lane_mix.mix_buses.draw(ui, &self.bus_meters, &mut self.ir_editor, &mut self.instruments.impulse);
+        if before != self.instruments.impulse.as_ref().map(|v| v.generation()) {
+            let kernel = convolution::prepare(self.instruments.impulse.as_deref(), self.audio_sample_rate);
+            self.send_audio(AudioCommand::SetConvolution(kernel));
+        }
         mixer_ui::draw(ui, &mut self.lane_mix, &self.lane_patches, &lane_meters, &mut self.instruments.mixer_drive.lanes);
         let lane = self.cursor.lane;
         ui.horizontal_wrapped(|ui| {
@@ -2265,6 +2273,7 @@ impl LeviathanApp {
         self.latest_analysis = leviathan_dsp::AudioAnalysis::default();
         self.shader_recording = None;
         self.master_meters = MasterMeters::default();
+        self.ir_editor = Default::default();
         self.bus_meters = Default::default();
         self.histories = (0..project.patterns.len())
             .map(|_| EditHistory::default())

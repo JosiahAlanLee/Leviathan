@@ -47,6 +47,7 @@ pub mod drive;
 pub mod dynamics;
 pub mod lane_dynamics;
 pub mod buses;
+pub mod convolution;
 mod fs77;
 pub mod lane_fx;
 mod master;
@@ -2185,6 +2186,9 @@ impl SynthRack {
         self.master.buses.set(settings, self.sample_rate);
     }
 
+    /// Clear only the convolution return inserts when swapping the host kernel.
+    pub fn clear_convolution_return(&mut self) { self.master.buses.clear_ir(); }
+
     pub fn bus_peaks(&self) -> buses::Levels { self.master.buses.peaks }
 
     pub fn bus_outputs(&self) -> (buses::Frame, buses::Levels) {
@@ -2861,6 +2865,10 @@ impl SynthRack {
         if self.master.buses.enabled() {
             self.master.buses.sum(groups, &lane_pre_fader, master_send, self.sample_rate,
                 &mut dry_mix, &mut delay_mix, &mut fx_mix);
+            if let Some(host) = samples.convolution {
+                let wet = self.master.buses.convolve(host, self.sample_rate);
+                for c in 0..2 { dry_mix[c] += wet[c]; }
+            }
             if !self.master.buses.aux_audible() { patch_aux = [0.; 2]; }
             for c in 0..2 { dry_mix[c] += patch_aux[c]; }
         }
