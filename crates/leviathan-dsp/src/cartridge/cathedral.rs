@@ -367,6 +367,95 @@ mod tests {
     use std::boxed::Box;
 
     #[test]
+    fn factory_bank_has_sixteen_entries() {
+        assert_eq!(FACTORY.len(), 16);
+    }
+
+    #[test]
+    fn zero_input_produces_finite_output() {
+        let mut mem = Box::<Rack>::new_uninit();
+        let rack = Rack::init(&mut mem);
+        let p = Params {
+            mix: 1.0,
+            ..Default::default()
+        };
+        for _ in 0..2048 {
+            let (main, wet) = rack.process([0.0; 2], None, 48000.0, 120.0, &p, Default::default());
+            for x in main.iter().chain(wet.iter()) {
+                assert!(x.is_finite());
+            }
+        }
+    }
+
+    #[test]
+    fn output_stays_bounded_and_finite_over_a_strike() {
+        let mut mem = Box::<Rack>::new_uninit();
+        let rack = Rack::init(&mut mem);
+        let p = Params {
+            mix: 1.0,
+            ..Default::default()
+        };
+        for i in 0..48000 {
+            let ctl = Controls {
+                strike: i == 0,
+                ..Default::default()
+            };
+            let (main, wet) = rack.process([0.0; 2], None, 48000.0, 120.0, &p, ctl);
+            for x in main.iter().chain(wet.iter()) {
+                assert!(x.is_finite());
+                assert!(x.abs() <= 2.0);
+            }
+        }
+    }
+
+    #[test]
+    fn reset_makes_rack_behave_like_fresh_instance() {
+        let mut mem = Box::<Rack>::new_uninit();
+        let rack = Rack::init(&mut mem);
+        let p = Params {
+            mix: 1.0,
+            ..Default::default()
+        };
+        let mut outs_before = [0.0f32; 8];
+        for i in 0..2048 {
+            let (_, wet) = rack.process([0.0; 2], None, 48000.0, 120.0, &p, Default::default());
+            if i < 8 {
+                outs_before[i] = wet.iter().next().copied().unwrap_or(f32::NAN);
+            }
+        }
+        rack.reset();
+        for i in 0..2048 {
+            let (_, wet) = rack.process([0.0; 2], None, 48000.0, 120.0, &p, Default::default());
+            if i < 8 {
+                let cur = wet.iter().next().copied().unwrap_or(f32::NAN);
+                assert!((cur - outs_before[i]).abs() < 1e-6, "sample {i}");
+            }
+        }
+    }
+
+    #[test]
+    fn identical_inputs_produce_identical_outputs_across_instances() {
+        let mut mem = Box::<Rack>::new_uninit();
+        let mut mem2 = Box::<Rack>::new_uninit();
+        let rack = Rack::init(&mut mem);
+        let rack2 = Rack::init(&mut mem2);
+        let p = Params {
+            mix: 0.8,
+            ..Default::default()
+        };
+        for i in 0..2048 {
+            let ctl = Controls {
+                strike: i == 0,
+                ..Default::default()
+            };
+            let (m1, w1) = rack.process([0.1; 2], None, 48000.0, 120.0, &p, ctl);
+            let (m2, w2) = rack2.process([0.1; 2], None, 48000.0, 120.0, &p, ctl);
+            assert!(m1.iter().zip(m2.iter()).all(|(a, b)| a == b));
+            assert!(w1.iter().zip(w2.iter()).all(|(a, b)| a == b));
+        }
+    }
+
+    #[test]
     fn byte_programs_are_distinct_and_preserve_the_live_tail() {
         let mut mem = Box::<Rack>::new_uninit();
         let rack = Rack::init(&mut mem);
