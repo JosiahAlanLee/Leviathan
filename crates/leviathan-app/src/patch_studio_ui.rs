@@ -132,6 +132,282 @@ pub struct StoredNode {
     pub module: StoredModule,
 }
 
+/// The ByteBusLab modules as the Patch Studio palette adds them.
+fn bytebus_palette() -> [(&'static str, PatchModule); 15] {
+    [
+        (
+            "Clocked Register",
+            PatchModule::BbRegister {
+                seed: 0,
+                source: ClockSource::Auto,
+                rate_hz: 8.0,
+            },
+        ),
+        (
+            "Converter (ADC / DAC)",
+            PatchModule::BbConverter {
+                params: ConverterParams::default(),
+            },
+        ),
+        (
+            "Adapter (Offset/Signed/CZ/YM)",
+            PatchModule::BbAdapter {
+                params: AdapterParams::default(),
+                source: ClockSource::Auto,
+                rate_hz: 8.0,
+            },
+        ),
+        (
+            "Lookup (10 Families)",
+            PatchModule::BbLookup {
+                family: LookupFamily::Harmonic,
+                shape: 8.0,
+                phase: 0.0,
+                seed: 0,
+                jump_bit: 0,
+            },
+        ),
+        (
+            "Lookup2 (Logic/Math/Fold/Walsh)",
+            PatchModule::BbLookup2 {
+                family: Lookup2Family::Logic,
+                shape: 3.0,
+                b_word: 0x55,
+            },
+        ),
+        (
+            "Switch (Select/Bits/Mix)",
+            PatchModule::BbSwitch {
+                mode: SwitchMode::Select,
+                sel_bit: 0,
+                b_word: 0,
+                c_word: 0,
+            },
+        ),
+        (
+            "Counter (Loop/1-Shot/Pend)",
+            PatchModule::BbCounter {
+                mode: CounterRunMode::Loop,
+                inc: 1,
+                modulus: 256,
+                seed: 0,
+                source: ClockSource::Auto,
+                rate_hz: 8.0,
+            },
+        ),
+        (
+            "Counter 2 (N/D Polymeter)",
+            PatchModule::BbCounter2 {
+                n: 3,
+                d: 16,
+                seed: 0,
+                source: ClockSource::Auto,
+                rate_hz: 8.0,
+            },
+        ),
+        (
+            "Pipeline (1–64 Delay & Spread)",
+            PatchModule::BbPipeline {
+                delay: 16,
+                spread: 0,
+                loop_on: false,
+                source: ClockSource::Auto,
+                rate_hz: 8.0,
+            },
+        ),
+        (
+            "Fan (32-Way Router + Glitch)",
+            PatchModule::BbFan {
+                length: 32,
+                count_down: false,
+                seed: 0,
+                hold_unselected: false,
+                glitch: false,
+                source: ClockSource::Auto,
+                rate_hz: 8.0,
+            },
+        ),
+        (
+            "Lattice (4x4 XY Bindubba)",
+            PatchModule::BbLattice {
+                steps: [
+                    0.0, 0.2, 0.4, 0.6, 0.25, 0.5, 0.75, 1.0, -0.2, 0.3, 0.7, 0.9, 0.1,
+                    0.4, 0.8, 1.2,
+                ],
+                jump_mode: LatticeJumpMode::Follow,
+                dir_h_down: false,
+                dir_v_down: false,
+                slew_a_s: 0.015,
+                slew_b_s: 0.08,
+                seed: 0,
+                source: ClockSource::Auto,
+                rate_hz: 8.0,
+            },
+        ),
+        (
+            "Parallel Sum (8-Stage FIR)",
+            PatchModule::BbParallelSum {
+                mask: 0xb8,
+                xnor_sense: true,
+                threshold_v: 1.2,
+                weights: [1.0; 8],
+                hot: false,
+                seed: 0,
+                source: ClockSource::Auto,
+                rate_hz: 120.0,
+            },
+        ),
+        (
+            "Wheel (24-Stage Pseudo Loop)",
+            PatchModule::BbWheel {
+                loop_length: 16,
+                offset: 0,
+                stride: 1,
+                seed: 0xa5,
+                source: ClockSource::Auto,
+                rate_hz: 8.0,
+            },
+        ),
+        (
+            "Roulette (4046 PLL Coast VCO)",
+            PatchModule::BbRoulette {
+                f_max_hz: 2000.0,
+                filter_kohm: 50.0,
+                cap_scale: 1.0,
+            },
+        ),
+        (
+            "Namagiri (Ramanujan CF)",
+            PatchModule::BbNamagiri {
+                params: NamagiriParams::default(),
+                source: ClockSource::Auto,
+                rate_hz: 6.0,
+            },
+        ),
+    ]
+}
+
+/// The Séance core with its four expanders, as the palette adds it.
+fn seance_default() -> PatchModule {
+    PatchModule::Seance {
+        size: FftSize::S2048,
+        seed: 42,
+        mix: 1.0,
+        release_ms: leviathan_dsp::patchbay::SEANCE_RELEASE_MS,
+        slots: [
+            SeanceSlotConfig::Freeze {
+                active: false,
+                drift: 0.1,
+            },
+            SeanceSlotConfig::Scramble {
+                range_semitones: 0.0,
+                hold_frames: 8,
+                phase_diffuse: 0.0,
+            },
+            SeanceSlotConfig::Wipe {
+                wipe: 0.0,
+                soft: 0.25,
+            },
+            SeanceSlotConfig::Bridge {
+                thresh_dbfs: -36.0,
+                hyst_db: 6.0,
+                slew_ms: 20.0,
+            },
+        ],
+    }
+}
+
+/// Every module the Patch Studio palette offers, with the settings it adds them with: (menu, label, module).
+/// `--catalog --section patch` lists these. Keep it in step with the palette menus above.
+pub(crate) fn palette_modules() -> Vec<(&'static str, String, PatchModule)> {
+    let mut out: Vec<(&'static str, String, PatchModule)> = Vec::new();
+    let mut add = |group: &'static str, label: &str, module: PatchModule| out.push((group, label.to_string(), module));
+    add("Probe", "Probe", PatchModule::Probe { name: Default::default() });
+    for module in [
+        PatchModule::Vca { gain_db: 0.0, exponential: false },
+        PatchModule::Mixer { levels: [1.0; 4], pans: [0.0; 4] },
+        PatchModule::Drive { params: Default::default() },
+        PatchModule::Mn3209Chorus { params: crate::cz5000_ui::audible_chorus() },
+    ] {
+        add("Gain / FX", module.title(), module);
+    }
+    add("Gain / FX", "Delay", PatchModule::Delay { params: DelayParams::default() });
+    add("Gain / FX", "Pickup Looper (Synced Overdub)", PatchModule::PickupLooper { feedback: 0.5, beats: 4.0, gain: 1.0 });
+    add("Séance STFT", "Séance Core + 4 Expanders (Freeze/Scramble/Cross/Wipe/Bridge)", seance_default());
+    for (label, module) in bytebus_palette() {
+        add("ByteBusLab", label, module);
+    }
+    for module in crate::esq1_ui::components() {
+        add("ESQ-1", module.title(), module);
+    }
+    for (label, module) in crate::ion_patch_ui::new_modules() {
+        add("Ion", label, module);
+    }
+    let synths = "Synths & Capture";
+    add(synths, "GENDYN · stochastic oscillator", PatchModule::Gendyn {
+        params: leviathan_dsp::MachineKind::Gendyn.spec().default_params(),
+    });
+    add(synths, "Coda Vowel · 8x Kirchhoff whale voice", PatchModule::CodaVowel { params: Default::default() });
+    add(synths, "Aggregate · 32-band resynthesis", PatchModule::Aggregate { params: Default::default() });
+    add(synths, "Disorder Resonator · 32-site body", PatchModule::DisorderResonator {
+        base_hz: crate::disorder_ui::default_base_hz(),
+        params: Default::default(),
+    });
+    add(synths, "CZ-5000 · twin uPD933", PatchModule::Cz5000 {
+        tone_a: Default::default(), tone_b: Default::default(), perf: Default::default(),
+    });
+    add(synths, "ESQ-1 · 8-voice hybrid", PatchModule::Esq1Voice {
+        patch: Default::default(), wave_scan_mode: false, bytebus_modes: false, performance: [0.0; 3],
+    });
+    for source in droid_graph::Source::ALL {
+        add(synths, &format!("Leviathan Droid Graph · {}", source.label()), PatchModule::DroidGraph {
+            params: droid_graph::Params { source, ..Default::default() },
+        });
+    }
+    add(synths, "K2000 31-Alg V.A.S.T. Voice", PatchModule::K2000Vast {
+        preset: K2000Preset::GrandAndStrings, mono: false, portamento_keys_s: 40.0, gain: 0.85,
+    });
+    add(synths, "ES5505 Register OTIS Chip", PatchModule::Es5505Chip {
+        bank: 0, clock_scale: 1.0, cutoff: 0.75, loop_on: true, gain: 1.2,
+    });
+    add(synths, "PVX Subtractive + Ext Filter In", PatchModule::PvxVoice {
+        wave_mix: 0.35, cutoff: 0.45, resonance: 0.65, drive: 0.30, bandpass: false, decay: 0.40,
+    });
+    add(synths, "Fischinger Chladni Dual A/V Osc", PatchModule::DualAvOsc {
+        params: leviathan_dsp::dual_av_osc::DualAvOscPreset::ChladniSandLoop.params(),
+    });
+    add(synths, "Murzin ANS Optical Photosynth (72-Track)", PatchModule::MurzinAns {
+        params: leviathan_dsp::murzin_ans::AnsPreset::CoilAnsDrone.params(),
+    });
+    add(synths, "K2600 KB3 Tonewheel Organ (79 Wheels)", PatchModule::K2600Kb3 {
+        drawbars: [8, 0, 8, 6, 0, 4, 0, 5, 7], percussion: true, percussion_high: true, percussion_fast: false,
+        keyclick: 44, gain: 0.95,
+    });
+    add(synths, "3D Aquifer Pulsar Swarm + Probes (25 Scales)", PatchModule::AquiferSwarm {
+        params: leviathan_dsp::aquifer_swarm::AquiferPreset::DeepListeningHive.params(),
+    });
+    add(synths, "Otis Capture (Beat-Loop -> OtisKit Slot)", PatchModule::OtisCapture {
+        slot: 0, beats: 4.0, source: OtisCaptureSource::ExternalIn, gain: 1.0, arm_latch: 0,
+    });
+    let drums = "Membrane / Transient Drums";
+    add(drums, "Bessel Modal Membrane + Shell", PatchModule::BesselMembrane {
+        base_hz: 110.0,
+        params: leviathan_dsp::bessel_membrane::MembranePreset::TightFieldSnare.params(),
+    });
+    add(drums, "Beater-Algebra Transient Impulse", PatchModule::BeaterImpulse {
+        base_hz: 132.0,
+        params: leviathan_dsp::beater_impulse::BeaterPreset::SubPunchClick.params(),
+    });
+    let genesis = "Genesis / DAC Stage";
+    add(genesis, "Genesis Host PCM DAC (8/9-Bit)", PatchModule::GenesisPcmDac { mode: PcmMode::Ladder9 });
+    add(genesis, "Genesis Motherboard (VA2/VA6/M2)", PatchModule::GenesisBoard { model: BoardModel::Model1Va2 });
+    add(genesis, "CRT TV Speaker (13\" / 20\")", PatchModule::CrtSpeaker { model: CrtModel::Bedroom13Inch });
+    add(genesis, "DAC Stage (YM3012 / CZ / Linear)", PatchModule::DacStage {
+        profile: PatchGraph::dac_cz_syllabic(), clock_hold: 0.0, drive: 1.0,
+    });
+    out
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum StoredSource {
@@ -2790,191 +3066,16 @@ impl PatchStudioUi {
                     .button("Séance Core + 4 Expanders (Freeze/Scramble/Cross/Wipe/Bridge)")
                     .clicked()
                 {
-                    actions.graph_changed |= self.add_module(PatchModule::Seance {
-                        size: FftSize::S2048,
-                        seed: 42,
-                        mix: 1.0,
-                        release_ms: leviathan_dsp::patchbay::SEANCE_RELEASE_MS,
-                        slots: [
-                            SeanceSlotConfig::Freeze {
-                                active: false,
-                                drift: 0.1,
-                            },
-                            SeanceSlotConfig::Scramble {
-                                range_semitones: 0.0,
-                                hold_frames: 8,
-                                phase_diffuse: 0.0,
-                            },
-                            SeanceSlotConfig::Wipe {
-                                wipe: 0.0,
-                                soft: 0.25,
-                            },
-                            SeanceSlotConfig::Bridge {
-                                thresh_dbfs: -36.0,
-                                hyst_db: 6.0,
-                                slew_ms: 20.0,
-                            },
-                        ],
-                    });
+                    actions.graph_changed |= self.add_module(seance_default());
                     ui.close_menu();
                 }
             });
 
             ui.menu_button("+ ByteBusLab (15)", |ui| {
-                let items: &[(&str, PatchModule)] = &[
-                    (
-                        "Clocked Register",
-                        PatchModule::BbRegister {
-                            seed: 0,
-                            source: ClockSource::Auto,
-                            rate_hz: 8.0,
-                        },
-                    ),
-                    (
-                        "Converter (ADC / DAC)",
-                        PatchModule::BbConverter {
-                            params: ConverterParams::default(),
-                        },
-                    ),
-                    (
-                        "Adapter (Offset/Signed/CZ/YM)",
-                        PatchModule::BbAdapter {
-                            params: AdapterParams::default(),
-                            source: ClockSource::Auto,
-                            rate_hz: 8.0,
-                        },
-                    ),
-                    (
-                        "Lookup (10 Families)",
-                        PatchModule::BbLookup {
-                            family: LookupFamily::Harmonic,
-                            shape: 8.0,
-                            phase: 0.0,
-                            seed: 0,
-                            jump_bit: 0,
-                        },
-                    ),
-                    (
-                        "Lookup2 (Logic/Math/Fold/Walsh)",
-                        PatchModule::BbLookup2 {
-                            family: Lookup2Family::Logic,
-                            shape: 3.0,
-                            b_word: 0x55,
-                        },
-                    ),
-                    (
-                        "Switch (Select/Bits/Mix)",
-                        PatchModule::BbSwitch {
-                            mode: SwitchMode::Select,
-                            sel_bit: 0,
-                            b_word: 0,
-                            c_word: 0,
-                        },
-                    ),
-                    (
-                        "Counter (Loop/1-Shot/Pend)",
-                        PatchModule::BbCounter {
-                            mode: CounterRunMode::Loop,
-                            inc: 1,
-                            modulus: 256,
-                            seed: 0,
-                            source: ClockSource::Auto,
-                            rate_hz: 8.0,
-                        },
-                    ),
-                    (
-                        "Counter 2 (N/D Polymeter)",
-                        PatchModule::BbCounter2 {
-                            n: 3,
-                            d: 16,
-                            seed: 0,
-                            source: ClockSource::Auto,
-                            rate_hz: 8.0,
-                        },
-                    ),
-                    (
-                        "Pipeline (1–64 Delay & Spread)",
-                        PatchModule::BbPipeline {
-                            delay: 16,
-                            spread: 0,
-                            loop_on: false,
-                            source: ClockSource::Auto,
-                            rate_hz: 8.0,
-                        },
-                    ),
-                    (
-                        "Fan (32-Way Router + Glitch)",
-                        PatchModule::BbFan {
-                            length: 32,
-                            count_down: false,
-                            seed: 0,
-                            hold_unselected: false,
-                            glitch: false,
-                            source: ClockSource::Auto,
-                            rate_hz: 8.0,
-                        },
-                    ),
-                    (
-                        "Lattice (4x4 XY Bindubba)",
-                        PatchModule::BbLattice {
-                            steps: [
-                                0.0, 0.2, 0.4, 0.6, 0.25, 0.5, 0.75, 1.0, -0.2, 0.3, 0.7, 0.9, 0.1,
-                                0.4, 0.8, 1.2,
-                            ],
-                            jump_mode: LatticeJumpMode::Follow,
-                            dir_h_down: false,
-                            dir_v_down: false,
-                            slew_a_s: 0.015,
-                            slew_b_s: 0.08,
-                            seed: 0,
-                            source: ClockSource::Auto,
-                            rate_hz: 8.0,
-                        },
-                    ),
-                    (
-                        "Parallel Sum (8-Stage FIR)",
-                        PatchModule::BbParallelSum {
-                            mask: 0xb8,
-                            xnor_sense: true,
-                            threshold_v: 1.2,
-                            weights: [1.0; 8],
-                            hot: false,
-                            seed: 0,
-                            source: ClockSource::Auto,
-                            rate_hz: 120.0,
-                        },
-                    ),
-                    (
-                        "Wheel (24-Stage Pseudo Loop)",
-                        PatchModule::BbWheel {
-                            loop_length: 16,
-                            offset: 0,
-                            stride: 1,
-                            seed: 0xa5,
-                            source: ClockSource::Auto,
-                            rate_hz: 8.0,
-                        },
-                    ),
-                    (
-                        "Roulette (4046 PLL Coast VCO)",
-                        PatchModule::BbRoulette {
-                            f_max_hz: 2000.0,
-                            filter_kohm: 50.0,
-                            cap_scale: 1.0,
-                        },
-                    ),
-                    (
-                        "Namagiri (Ramanujan CF)",
-                        PatchModule::BbNamagiri {
-                            params: NamagiriParams::default(),
-                            source: ClockSource::Auto,
-                            rate_hz: 6.0,
-                        },
-                    ),
-                ];
+                let items = bytebus_palette();
                 for (label, m) in items {
-                    if ui.button(*label).clicked() {
-                        actions.graph_changed |= self.add_module(*m);
+                    if ui.button(label).clicked() {
+                        actions.graph_changed |= self.add_module(m);
                         ui.close_menu();
                     }
                 }

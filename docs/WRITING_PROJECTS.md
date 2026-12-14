@@ -1,7 +1,8 @@
 # Writing projects as an agent
 
 Start from a saved project or an [example](../examples). Use `--catalog --section controls`
-for parameter IDs and ranges, `--validate` for input diagnostics, and
+for parameter IDs and ranges, `--catalog --section patch` for every Patch Studio
+module's saved settings and ports, `--validate` for input diagnostics, and
 `--inspect project.leviathan.json --summary` for the saved setup and warnings.
 
 ```sh
