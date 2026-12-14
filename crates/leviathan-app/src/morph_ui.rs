@@ -22,16 +22,18 @@ pub enum TargetGroup {
     VoiceMacro,
     Mixer,
     LaneInsert,
+    Buses,
     Master,
     Optical,
     Visual,
 }
 
 impl TargetGroup {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::VoiceMacro,
         Self::Mixer,
         Self::LaneInsert,
+        Self::Buses,
         Self::Master,
         Self::Optical,
         Self::Visual,
@@ -42,6 +44,7 @@ impl TargetGroup {
             Self::VoiceMacro => "Voice Macro",
             Self::Mixer => "Mixer",
             Self::LaneInsert => "Lane FX",
+            Self::Buses => "Buses / returns",
             Self::Master => "Master / BEND",
             Self::Optical => "Optical A/V",
             Self::Visual => "Visual",
@@ -76,6 +79,7 @@ impl TargetGroup {
                 (INSERT_DEPTH, "Insert Depth"),
                 (INSERT_TONE, "Insert Tone"),
             ],
+            Self::Buses => &crate::mix_buses::TARGETS,
             Self::Master => &[
                 (MASTER_DELAY_SEND, "Master Delay Send"),
                 (MASTER_BEND_SHIFT, "BEND Shift"),
@@ -109,7 +113,7 @@ impl TargetGroup {
             Self::VoiceMacro => ControlTarget::Voice { lane, parameter },
             Self::Mixer => ControlTarget::Mixer { lane, parameter },
             Self::LaneInsert => ControlTarget::LaneInsert { lane, parameter },
-            Self::Master => ControlTarget::Master { parameter },
+            Self::Buses | Self::Master => ControlTarget::Master { parameter },
             Self::Optical => ControlTarget::Optical { parameter },
             Self::Visual => ControlTarget::Visual { parameter },
         }
@@ -123,6 +127,7 @@ pub struct LiveMorphSnapshot<'a> {
     pub lane_inserts: &'a [LaneInsert; NUM_LANES],
     pub mixer_eq: leviathan_dsp::eq::MixerEq,
     pub mixer_drive: leviathan_dsp::drive::MixerDrive,
+    pub buses: leviathan_dsp::buses::Automation,
     pub master_send: f32,
     pub space_level: f32,
     pub bender_params: BenderParams,
@@ -198,7 +203,10 @@ impl LiveMorphSnapshot<'_> {
                 MASTER_BEND_FREEZE => if self.bender_params.freeze { 1.0 } else { 0.0 },
                 0x860..=0x862 => self.mixer_drive.master.parameter(parameter - 0x860).unwrap_or(0.0),
                 0x870..=0x872 => self.mixer_drive.echo.parameter(parameter - 0x870).unwrap_or(0.0),
-                _ => self.mixer_eq.master.parameter(parameter).unwrap_or(0.0),
+                _ => match leviathan_dsp::buses::parameter_index(parameter) {
+                    Some(i) => self.buses[i],
+                    None => self.mixer_eq.master.parameter(parameter).unwrap_or(0.0),
+                },
             },
             ControlTarget::Optical { parameter } => match parameter {
                 OPTICAL_GAIN => self.optical.gain,
@@ -722,6 +730,8 @@ pub fn describe_target(target: ControlTarget, lane_patches: &[LanePatch; NUM_LAN
         ControlTarget::LaneInsert { lane, parameter } => {
             format!("{} · {}", lane_tag(lane), param_name(parameter))
         }
+        ControlTarget::Master { parameter } if leviathan_dsp::buses::parameter_index(parameter).is_some() =>
+            format!("Buses / returns · {}", param_name(parameter)),
         ControlTarget::Master { parameter } => format!("Master · {}", param_name(parameter)),
         ControlTarget::Optical { parameter } => format!("Optical · {}", param_name(parameter)),
         ControlTarget::Visual { parameter } => {
@@ -847,6 +857,7 @@ mod tests {
         cz.extensions[0].macro_depth = 0.625;
         cz.extensions[0].chorus.0 = leviathan_dsp::mn3209_chorus::ChorusPreset::CzSliderHalf.params();
         let live = LiveMorphSnapshot {
+            buses: leviathan_dsp::buses::Settings::default().automation(),
             lane_patches: &patches, cz: &cz,
             lane_channels: crate::lane_mix::LaneMix::default().dsp_channels(),
             lane_inserts: &inserts, mixer_eq: Default::default(), mixer_drive: Default::default(),
@@ -879,6 +890,7 @@ mod tests {
             let cv = leviathan_core::CvFrame { roll_v, ..Default::default() };
             let original = leviathan_gpu::VisualUniforms::from_cv(&cv, 0, 640, 480);
             let live = LiveMorphSnapshot {
+                buses: leviathan_dsp::buses::Settings::default().automation(),
                 lane_patches: &patches,
                 cz: &Default::default(),
                 lane_channels: crate::lane_mix::LaneMix::default().dsp_channels(),
@@ -909,6 +921,7 @@ mod tests {
         let patches = leviathan_dsp::default_lane_patches();
         let inserts = [LaneInsert::default(); NUM_LANES];
         let live = LiveMorphSnapshot {
+            buses: leviathan_dsp::buses::Settings::default().automation(),
             lane_patches: &patches,
             cz: &Default::default(),
             lane_channels: [LaneChannel {

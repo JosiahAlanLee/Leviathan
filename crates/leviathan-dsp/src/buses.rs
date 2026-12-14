@@ -2,6 +2,10 @@
 //! Feed-forward stereo subgroups and the two shared effects returns.
 use crate::{drive, lane_dynamics::{LaneDynamics, LaneDynamicsProcessor}, MAX_SEND, NUM_LANES};
 
+use leviathan_core::control::{ControlFrame, ControlTarget};
+use leviathan_core::morph_compiled::MorphInput;
+use crate::control::{BUS_PARAMETERS, resolve_scalar};
+
 pub const GROUPS: usize = 4;
 pub const STRIPS: usize = GROUPS + 2;
 pub type Frame = [f32; 2];
@@ -34,7 +38,32 @@ pub struct Settings {
     pub strips: [Strip; STRIPS],
 }
 
+pub type Automation = [f32; BUS_PARAMETERS.len()];
+
+pub fn parameter_index(parameter: u16) -> Option<usize> {
+    let index = usize::from(parameter.wrapping_sub(BUS_PARAMETERS[0].id));
+    (index < BUS_PARAMETERS.len()).then_some(index)
+}
+
+fn strip_offset(i: usize) -> usize {
+    if i < GROUPS { i * 4 } else { GROUPS * 4 + (i - GROUPS) * 2 }
+}
+
 impl Settings {
+    /// Flatten authored values once per mix edit, never on the sample path.
+    pub fn automation(&self) -> Automation {
+        let mut values = [0.; BUS_PARAMETERS.len()];
+        for (i, strip) in self.strips.iter().enumerate() {
+            let start = strip_offset(i);
+            values[start] = strip.level;
+            values[start + 1] = strip.balance;
+            if i < GROUPS {
+                values[start + 2..start + 4].copy_from_slice(&self.sends[i]);
+            }
+        }
+        values
+    }
+
     pub fn valid(&self) -> bool {
         self.routes.iter().all(|&r| usize::from(r) <= GROUPS)
             && self.sends.iter().flatten().all(|x| (0.0..=1.).contains(x))
@@ -54,6 +83,9 @@ struct Channel {
 #[derive(Default)]
 pub(crate) struct Mixer {
     settings: Settings,
+    base: Automation,
+    effective: Automation,
+    automated: bool,
     channels: [Channel; STRIPS],
     detectors: [Frame; NUM_LANES],
     group_solo: bool,
@@ -70,6 +102,9 @@ impl Mixer {
             self.reset();
         }
         self.settings = settings;
+        self.base = settings.automation();
+        self.effective = self.base;
+        self.automated = false;
         self.group_solo = settings.strips[..GROUPS].iter().any(|s| s.solo);
         self.return_solo = settings.strips[GROUPS..].iter().any(|s| s.solo);
         for (channel, strip) in self.channels.iter_mut().zip(&settings.strips) {
@@ -77,7 +112,44 @@ impl Mixer {
         }
     }
 
+    /// Resolve only the addressed controls. Releasing a target restores the
+    /// latest mixer setting without reconfiguring inserts or clearing FX tails.
+    pub fn automate(&mut self, frame: &ControlFrame, has_controls: bool, morph: MorphInput<'_>) {
+        if !self.enabled() { return; }
+        if self.automated {
+            self.effective = self.base;
+            self.automated = false;
+        }
+        if !has_controls && morph.is_none() { return; }
+        let mut mask = 0_u32;
+        let mut mark = |target| {
+            if let ControlTarget::Master { parameter } = target {
+                if let Some(i) = parameter_index(parameter) {
+                    mask |= 1 << i;
+                }
+            }
+        };
+        if has_controls {
+            for value in &frame.values { mark(value.target); }
+        }
+        let (bank, m) = if let Some((bank, m)) = morph {
+            bank.visit_targets(&mut mark);
+            (Some(bank), m)
+        } else {
+            (None, 0.)
+        };
+        self.automated = mask != 0;
+        while mask != 0 {
+            let i = mask.trailing_zeros() as usize;
+            mask &= mask - 1;
+            let target = ControlTarget::Master { parameter: BUS_PARAMETERS[i].id };
+            self.effective[i] = resolve_scalar(self.base[i], target, frame, bank, m);
+        }
+    }
+
     pub fn reset(&mut self) {
+        self.effective = self.base;
+        self.automated = false;
         for channel in &mut self.channels {
             channel.dynamics.reset();
             channel.gain = None;
@@ -99,8 +171,10 @@ impl Mixer {
         let x = d.compressor.process_with_detector(x, detector);
         let x = d.width.process(channel.drive.process(x, s.drive, rate));
         let solo = if i < GROUPS { self.group_solo } else { self.return_solo };
-        let gain = if s.mute || (solo && !s.solo) { 0. } else { s.level };
-        let target = [gain * (1. - s.balance.max(0.)), gain * (1. + s.balance.min(0.))];
+        let offset = strip_offset(i);
+        let gain = if s.mute || (solo && !s.solo) { 0. } else { self.effective[offset] };
+        let balance = self.effective[offset + 1];
+        let target = [gain * (1. - balance.max(0.)), gain * (1. + balance.min(0.))];
         let current = channel.gain.get_or_insert(target);
         let mut y = [0.; 2];
         for c in 0..2 {
@@ -146,7 +220,8 @@ impl Mixer {
         *dry = self.direct;
         for (i, input) in groups.into_iter().enumerate() {
             let y = self.strip(i, input, rate);
-            let [a, b] = self.settings.sends[i];
+            let a = self.effective[4 * i + 2];
+            let b = self.effective[4 * i + 3];
             let out = if self.return_solo { [0.; 2] } else { y };
             self.tap(i, out);
             for c in 0..2 {
@@ -223,5 +298,83 @@ mod tests {
         s.strips[0].level = f32::NAN;
         m.set(s, 48000.);
         assert!(!m.enabled());
+    }
+
+    #[test]
+    fn bus_ids_are_contiguous_and_match_strip_bases() {
+        let settings = Settings::default();
+        for (index, descriptor) in BUS_PARAMETERS.iter().enumerate() {
+            assert_eq!(parameter_index(descriptor.id), Some(index));
+            assert_eq!(crate::control::parameter_descriptor(descriptor.id).unwrap().key, descriptor.key);
+            assert_eq!(settings.automation()[index], descriptor.default);
+        }
+        assert_eq!(parameter_index(0x89f), None);
+        assert_eq!(parameter_index(0x8b4), None);
+    }
+
+    fn set_value(parameter: u16, value: f32) -> leviathan_core::control::ControlValue {
+        leviathan_core::control::ControlValue {
+            target: ControlTarget::Master { parameter }, base_mix: 0., offset: value, ..Default::default()
+        }
+    }
+
+    #[test]
+    fn control_frame_drives_post_fader_sends_and_both_wet_taps() {
+        let mut m = Mixer::default();
+        let s = Settings { enabled: true, ..Default::default() };
+        m.set(s, 48000.);
+        let mut f = ControlFrame::default();
+        for (i, x) in [0.5, -0.5, 1.2, 0.25].into_iter().enumerate() {
+            f.values[i] = set_value(0x8a0 + i as u16, x);
+        }
+        f.values[4] = set_value(0x8b0, 0.5);
+        f.values[5] = set_value(0x8b1, 1.);
+        f.values[6] = set_value(0x8b2, 0.25);
+        f.values[7] = set_value(0x8b3, -2.);
+        m.automate(&f, true, None);
+        let [_, delay, fx] = frame(&mut m);
+        assert_eq!(m.outputs[0], [0.125, -0.125]);
+        assert_eq!(delay, [0.125 * MAX_SEND, -0.125 * MAX_SEND]);
+        assert_eq!(fx, [0.015625, -0.015625]);
+        assert_eq!(m.returns(0, [1.; 2], 48000.), [0., 0.5]);
+        assert_eq!(m.returns(1, [1.; 2], 48000.), [0.25, 0.]);
+        assert_eq!(m.settings, s);
+        m.automate(&ControlFrame::default(), false, None);
+        for _ in 0..250 { frame(&mut m); }
+        assert_eq!(m.outputs[0], [0.25, -0.5]);
+        assert_eq!(frame(&mut m)[1], [0.; 2]);
+    }
+
+    #[test]
+    fn exchange_faders_morph_and_release_to_edited_base() {
+        use leviathan_core::{morph::{MorphBank, MorphEntry}, morph_compiled::CompiledMorph};
+        let mut m = Mixer::default();
+        let mut s = Settings { enabled: true, ..Default::default() };
+        s.strips[2].level = 0.38;
+        m.set(s, 48000.);
+        let mut f = ControlFrame::default();
+        f.values[0] = set_value(0x8a8, 0.95 * 0.5);
+        f.values[0].base_mix = 0.5;
+        f.values[1] = set_value(0x8ac, 1.56);
+        m.automate(&f, true, None);
+        assert!((m.effective[8] - 0.665).abs() < 1e-6);
+        assert_eq!(m.effective[12], 1.56);
+        let mut bank = MorphBank { active_a: 0, active_b: 1, ..Default::default() };
+        bank.snapshots[1].entries[0] = MorphEntry { target: f.values[0].target, value: 1., depth: 1. };
+        let compiled = CompiledMorph::new(&bank);
+        m.automate(&f, true, Some((&compiled, 0.5)));
+        assert!((m.effective[8] - 0.8325).abs() < 1e-6);
+        s.strips[2].level = 0.76;
+        m.set(s, 48000.);
+        f.values[0] = Default::default();
+        m.automate(&f, true, None);
+        assert_eq!(m.effective[8], 0.76);
+        assert_eq!(m.effective[12], 1.56);
+        m.reset();
+        assert_eq!(m.effective, s.automation());
+        s.enabled = false;
+        m.set(s, 48000.);
+        m.automate(&f, true, None);
+        assert_eq!(m.effective, s.automation());
     }
 }

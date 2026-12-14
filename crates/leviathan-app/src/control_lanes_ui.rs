@@ -25,17 +25,19 @@ pub enum ControlGroup {
     VoiceMacro,
     Mixer,
     LaneInsert,
+    Buses,
     Master,
     Optical,
     Visual,
 }
 
 impl ControlGroup {
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 8] = [
         Self::Performance,
         Self::VoiceMacro,
         Self::Mixer,
         Self::LaneInsert,
+        Self::Buses,
         Self::Master,
         Self::Optical,
         Self::Visual,
@@ -47,6 +49,7 @@ impl ControlGroup {
             Self::VoiceMacro => "Voice Macro",
             Self::Mixer => "Mixer",
             Self::LaneInsert => "Lane FX",
+            Self::Buses => "Buses / returns",
             Self::Master => "Master / BEND",
             Self::Optical => "Optical A/V",
             Self::Visual => "Visual",
@@ -69,6 +72,8 @@ impl ControlGroup {
             ControlTarget::LaneInsert { lane, parameter } => {
                 (Self::LaneInsert, usize::from(lane).min(NUM_LANES - 1), parameter)
             }
+            ControlTarget::Master { parameter } if leviathan_dsp::buses::parameter_index(parameter).is_some() =>
+                (Self::Buses, 0, parameter),
             ControlTarget::Master { parameter } => (Self::Master, 0, parameter),
             ControlTarget::Optical { parameter } => (Self::Optical, 0, parameter),
             ControlTarget::Visual { parameter } => (Self::Visual, 0, parameter),
@@ -119,6 +124,7 @@ impl ControlGroup {
                 (INSERT_DEPTH, "Insert Depth"),
                 (INSERT_TONE, "Insert Tone"),
             ],
+            Self::Buses => &crate::mix_buses::TARGETS,
             Self::Master => &[
                 (MASTER_DELAY_SEND, "Master Delay Send"),
                 (MASTER_BEND_SHIFT, "BEND Shift"),
@@ -179,7 +185,7 @@ impl ControlGroup {
             Self::VoiceMacro => ControlTarget::Voice { lane, parameter },
             Self::Mixer => ControlTarget::Mixer { lane, parameter },
             Self::LaneInsert => ControlTarget::LaneInsert { lane, parameter },
-            Self::Master => ControlTarget::Master { parameter },
+            Self::Buses | Self::Master => ControlTarget::Master { parameter },
             Self::Optical => ControlTarget::Optical { parameter },
             Self::Visual => ControlTarget::Visual { parameter },
         }

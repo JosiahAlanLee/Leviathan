@@ -491,6 +491,16 @@ fn mix_bus_roundtrip_live_edit_and_float_bundle_agree() {
     buses.strips[1].print_stem = false;
     buses.strips[4].balance = 0.25;
     buses.strips[5].dynamics.0.high_pass.enabled = true;
+    // Group A level, delay send, delay return level and Echo/BEND balance.
+    for (lane, (parameter, start, end)) in project.patterns[0].controls.lanes[4..].iter_mut()
+        .zip([(0x8a0, 0., 0.95), (0x8a2, 0.2, 0.8), (0x8b0, 1., 0.25), (0x8b3, -0.5, 0.5)])
+    {
+        *lane = ControlLane { enabled: true, target: ControlTarget::Master { parameter },
+            source: ControlSource::Rows, ..Default::default() };
+        lane.cells[0] = cell(ControlOp::Set, start, 1.);
+        lane.cells[1] = cell(ControlOp::Ramp, end, 0.5);
+        lane.cells[5] = cell(ControlOp::Return, 0., 1.);
+    }
     assert!(baseline == render(&project, 97, false, false).0);
     let (mut audio, mut worker) = worker_for(&project, false);
     project.lane_mix.mix_buses.enabled = true;
@@ -525,6 +535,12 @@ fn mix_bus_roundtrip_live_edit_and_float_bundle_agree() {
     for name in ["group_a.wav", "delay_return.wav", "fx_return.wav"] {
         let data = std::fs::read(path.join(name)).unwrap();
         assert_eq!(data.len(), master.len());
+        if name == "group_a.wav" {
+            let samples = &data[data.len()-FRAMES*8..];
+            // The first row holds the group at zero while the FM note plays.
+            assert!(samples[..1024*8].chunks_exact(4)
+                .all(|b| f32::from_le_bytes(b.try_into().unwrap()) == 0.));
+        }
         assert!(data[data.len()-FRAMES*8..].chunks_exact(4)
             .any(|b| f32::from_le_bytes(b.try_into().unwrap()).abs() > 1e-6), "{name}");
     }

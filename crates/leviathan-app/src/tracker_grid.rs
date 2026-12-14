@@ -53,6 +53,7 @@ impl LeviathanApp {
             &self.patch_studio_ui.graph, &self.instruments, &self.lane_patches, &base_cv);
         let visual_base = leviathan_gpu::VisualUniforms::from_cv(&base_cv, 0, 1, 1);
         control_catalog.add_performance_targets(&morph_ui::LiveMorphSnapshot {
+            buses: self.lane_mix.mix_buses.settings().automation(),
             lane_patches: &self.lane_patches,
             cz: &self.instruments.cz,
             lane_channels: self.lane_mix.dsp_channels(),

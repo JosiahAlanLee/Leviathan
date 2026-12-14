@@ -45,6 +45,35 @@ fn effective(base: f32, value: &ControlValue, descriptor: &ParameterDescriptor) 
 
 const ESQ1_DEFAULT: crate::esq1::Esq1Patch = crate::esq1::Esq1Preset::SizzlyPulseBass.patch();
 
+const fn bus_parameter(id: u16, key: &'static str, name: &'static str, unit: &'static str,
+    min: f32, max: f32, default: f32) -> ParameterDescriptor {
+    ParameterDescriptor { id, key, name, unit, min, max, default, update: ParameterUpdate::Continuous }
+}
+
+/// Stable Master-domain IDs. Four controls per group followed by two per return.
+pub const BUS_PARAMETERS: [ParameterDescriptor; 20] = [
+    bus_parameter(0x8A0, "bus.a.level", "Group A level", "x", 0., 2., 1.),
+    bus_parameter(0x8A1, "bus.a.balance", "Group A balance", "", -1., 1., 0.),
+    bus_parameter(0x8A2, "bus.a.delay_send", "Group A delay send", "", 0., 1., 0.),
+    bus_parameter(0x8A3, "bus.a.fx_send", "Group A FX send", "", 0., 1., 0.),
+    bus_parameter(0x8A4, "bus.b.level", "Group B level", "x", 0., 2., 1.),
+    bus_parameter(0x8A5, "bus.b.balance", "Group B balance", "", -1., 1., 0.),
+    bus_parameter(0x8A6, "bus.b.delay_send", "Group B delay send", "", 0., 1., 0.),
+    bus_parameter(0x8A7, "bus.b.fx_send", "Group B FX send", "", 0., 1., 0.),
+    bus_parameter(0x8A8, "bus.c.level", "Group C level", "x", 0., 2., 1.),
+    bus_parameter(0x8A9, "bus.c.balance", "Group C balance", "", -1., 1., 0.),
+    bus_parameter(0x8AA, "bus.c.delay_send", "Group C delay send", "", 0., 1., 0.),
+    bus_parameter(0x8AB, "bus.c.fx_send", "Group C FX send", "", 0., 1., 0.),
+    bus_parameter(0x8AC, "bus.d.level", "Group D level", "x", 0., 2., 1.),
+    bus_parameter(0x8AD, "bus.d.balance", "Group D balance", "", -1., 1., 0.),
+    bus_parameter(0x8AE, "bus.d.delay_send", "Group D delay send", "", 0., 1., 0.),
+    bus_parameter(0x8AF, "bus.d.fx_send", "Group D FX send", "", 0., 1., 0.),
+    bus_parameter(0x8B0, "bus.delay.level", "Delay return level", "x", 0., 2., 1.),
+    bus_parameter(0x8B1, "bus.delay.balance", "Delay return balance", "", -1., 1., 0.),
+    bus_parameter(0x8B2, "bus.echo.level", "Echo / BEND return level", "x", 0., 2., 1.),
+    bus_parameter(0x8B3, "bus.echo.balance", "Echo / BEND return balance", "", -1., 1., 0.),
+];
+
 pub const PARAMETERS: &[ParameterDescriptor] = &[
     ParameterDescriptor { id: 0x001, key: "voice.macro_0", name: "Macro 1", unit: "", min: 0.0, max: 1.0, default: 0.5, update: ParameterUpdate::Continuous },
     ParameterDescriptor { id: 0x002, key: "voice.macro_1", name: "Macro 2", unit: "", min: 0.0, max: 1.0, default: 0.5, update: ParameterUpdate::Continuous },
@@ -201,6 +230,26 @@ pub const PARAMETERS: &[ParameterDescriptor] = &[
     ParameterDescriptor { id: 0x893, key: "delay.tone", name: "Delay tone", unit: "", min: 0.0, max: 1.0, default: 0.5, update: ParameterUpdate::Continuous },
     ParameterDescriptor { id: 0x894, key: "delay.low_cut_hz", name: "Delay low cut", unit: "Hz", min: 20.0, max: 2000.0, default: 20.0, update: ParameterUpdate::Continuous },
     ParameterDescriptor { id: 0x895, key: "delay.mix", name: "Delay mix", unit: "", min: 0.0, max: 1.0, default: 1.0, update: ParameterUpdate::Continuous },
+    BUS_PARAMETERS[0],
+    BUS_PARAMETERS[1],
+    BUS_PARAMETERS[2],
+    BUS_PARAMETERS[3],
+    BUS_PARAMETERS[4],
+    BUS_PARAMETERS[5],
+    BUS_PARAMETERS[6],
+    BUS_PARAMETERS[7],
+    BUS_PARAMETERS[8],
+    BUS_PARAMETERS[9],
+    BUS_PARAMETERS[10],
+    BUS_PARAMETERS[11],
+    BUS_PARAMETERS[12],
+    BUS_PARAMETERS[13],
+    BUS_PARAMETERS[14],
+    BUS_PARAMETERS[15],
+    BUS_PARAMETERS[16],
+    BUS_PARAMETERS[17],
+    BUS_PARAMETERS[18],
+    BUS_PARAMETERS[19],
     ParameterDescriptor { id: 0x900, key: "pickup_looper.feedback", name: "Overdub feedback", unit: "", min: 0.0, max: 1.0, default: 0.5, update: ParameterUpdate::Continuous },
     ParameterDescriptor { id: 0x901, key: "pickup_looper.beats", name: "Loop length", unit: "beats", min: 1.0, max: 16.0, default: 4.0, update: ParameterUpdate::Continuous },
     ParameterDescriptor { id: 0x902, key: "pickup_looper.gain", name: "Loop gain", unit: "x", min: 0.0, max: 2.0, default: 1.0, update: ParameterUpdate::Continuous },

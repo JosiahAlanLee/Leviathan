@@ -4,6 +4,17 @@ use eframe::egui;
 use leviathan_core::NUM_LANES;
 use leviathan_dsp::buses::{Settings, Strip, GROUPS, STRIPS};
 use serde::{Deserialize, Serialize};
+use leviathan_dsp::control::BUS_PARAMETERS;
+
+pub const TARGETS: [(u16, &str); BUS_PARAMETERS.len()] = {
+    let mut entries = [(0, ""); BUS_PARAMETERS.len()];
+    let mut i = 0;
+    while i < entries.len() {
+        entries[i] = (BUS_PARAMETERS[i].id, BUS_PARAMETERS[i].name);
+        i += 1;
+    }
+    entries
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -54,6 +65,7 @@ impl MixBuses {
         ui.collapsing("Mix buses & FX returns", |ui| {
             ui.checkbox(&mut self.enabled, "Enable bus mixer");
             ui.small("Grouped lanes use group sends instead of lane sends. Direct keeps the lane sends.");
+            ui.small("Choose Buses / returns in C1–C8 or Morph to automate level, balance and group sends. Disabled buses ignore automation.");
             ui.add_enabled_ui(self.enabled, |ui| {
                 ui.horizontal_wrapped(|ui| {
                     for (lane, route) in self.routes.iter_mut().enumerate() {
