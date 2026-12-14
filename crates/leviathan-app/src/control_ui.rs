@@ -189,6 +189,7 @@ impl ControlEditor {
         let choice = catalog.choice(lane.target);
         let missing = lane.target != ControlTarget::None && choice.is_none();
         let source = match lane.source { ControlSource::Rows => "ROWS".to_owned(), ControlSource::Notes(n) => format!("NOTE {}", n + 1) };
+        let source = lane.phrase.map_or(source, |p| format!("P{:02X} C{}", p.first.pattern, p.first.lane + 1));
         let name = choice.map_or_else(|| if missing { "MISSING".into() } else { "Unbound".into() }, |choice| choice.short_label.clone());
         let text = format!("C{} {} · {source}", index + 1, if lane.enabled { "ON" } else { "OFF" });
         let color = if missing { crate::ui_style::ACCENT_AMBER } else { crate::ui_style::ACCENT_CYAN };
@@ -228,7 +229,7 @@ impl ControlEditor {
             crate::tracker_focus::acquire(ui.ctx());
             self.select(lane, row, ui.input(|input| input.modifiers.shift));
         }
-        let edit = if response.double_clicked() && cell.op == ControlOp::Empty {
+        let edit = if control.phrase.is_none() && response.double_clicked() && cell.op == ControlOp::Empty {
             catalog.choice(control.target).map(|choice| ControlCell {
                 op: if choice.scalar { ControlOp::Set } else if choice.can_trigger { ControlOp::Trigger } else { ControlOp::Reset },
                 value: choice.base.clamp(choice.min, choice.max),
@@ -245,6 +246,7 @@ impl ControlEditor {
         let index = selection.lane;
         let row = selection.row.min(pattern.length.saturating_sub(1));
         let original = pattern.controls.lanes[index];
+        if original.phrase.is_some() { return false; }
         let mut lane = original;
         ui.group(|ui| {
             ui.horizontal_wrapped(|ui| {
@@ -325,6 +327,11 @@ impl ControlEditor {
         let (first, last) = selection.rows();
         let mut action = None;
         ui.horizontal_wrapped(|ui| {
+            if pattern.controls.lanes[selection.lane].phrase.is_some() {
+                ui.small("Edit the source or make a local copy to edit rows.");
+                if ui.button("Back to notes").clicked() { self.clear_selection(); }
+                return;
+            }
             ui.monospace(format!("C{} · {first:02X}–{last:02X}", selection.lane + 1));
             for (name, command) in [("Copy controls", EditAction::Copy), ("Cut controls", EditAction::Cut), ("Clear controls", EditAction::Clear)] {
                 if ui.button(name).clicked() { action = Some(command); }
@@ -348,6 +355,7 @@ impl ControlEditor {
     fn edit(&mut self, ctx: &egui::Context, action: EditAction, pattern: &mut Pattern, history: &mut EditHistory) -> bool {
         let Some(selection) = self.selection else { return false; };
         let (first, last) = selection.rows();
+        if pattern.controls.lanes[selection.lane].phrase.is_some() { return false; }
         match action {
             EditAction::Copy | EditAction::Cut => {
                 self.clipboard = ControlClipboard::capture(pattern, selection.lane, first, last);

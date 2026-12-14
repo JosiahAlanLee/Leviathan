@@ -73,6 +73,12 @@ impl LeviathanApp {
                 leviathan_core::control::ControlTarget::Visual { .. })) {
             self.draw_visual_run_mode(ui);
         }
+        if let Some(selection) = self.control_editor.selection {
+            if crate::phrase_ui::editor(ui, &mut self.patterns, selected, selection.lane,
+                &mut self.histories[selected], &control_catalog) {
+                self.push_full_pattern(selected);
+            }
+        }
         if self.control_editor.inspector(ui, &mut self.patterns[selected],
             &mut self.histories[selected], &control_catalog) {
             self.push_full_pattern(selected);
@@ -514,7 +520,10 @@ impl LeviathanApp {
                                         for lane in 0..leviathan_core::control::MAX_CONTROL_LANES {
                                             column(ui, control_width, row_height, |ui| {
                                                 let rect = ui.max_rect();
-                                                let control = self.patterns[selected].controls.lanes[lane];
+                                                let mut control = self.patterns[selected].controls.lanes[lane];
+                                                if control.phrase.is_some() {
+                                                    control.cells[row] = control.event_at(&self.patterns, row);
+                                                }
                                                 let (response, edit) = ui.add_enabled_ui(row < pat_len, |ui| {
                                                     self.control_editor.cell(ui, lane, row, &control, &control_catalog, control_width, row_height)
                                                 }).inner;

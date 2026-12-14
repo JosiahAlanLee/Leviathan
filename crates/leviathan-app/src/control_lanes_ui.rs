@@ -275,7 +275,9 @@ impl ControlLanesUiState {
                     .filter(|c| c.op != ControlOp::Empty)
                     .count();
                 let dot = if cl.enabled { "● " } else { "○ " };
-                let label = if steps > 0 {
+                let label = if let Some(p) = cl.phrase {
+                    format!("{dot}C{} ← P{:02X} C{}", i + 1, p.first.pattern, p.first.lane + 1)
+                } else if steps > 0 {
                     format!("{dot}C{} ({steps})", i + 1)
                 } else {
                     format!("{dot}C{}", i + 1)
@@ -294,6 +296,10 @@ impl ControlLanesUiState {
         ui.add_space(4.0);
 
         let sel = self.selected_lane;
+        if pattern.controls.lanes[sel].phrase.is_some() {
+            ui.label("Shared phrase. Select this column in the tracker to edit its link or make a local copy.");
+            return false;
+        }
         let current_target = pattern.controls.lanes[sel].target;
         let other_enabled_targets: Vec<ControlTarget> = pattern
             .controls

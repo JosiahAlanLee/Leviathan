@@ -6,6 +6,7 @@ pub mod lane_serde;
 mod pattern_serde;
 pub mod rack_routing;
 pub mod control;
+pub mod phrase;
 pub mod morph;
 pub mod modulation;
 pub mod morph_compiled;
@@ -570,7 +571,7 @@ impl TrackerEvaluator {
 
     pub fn step_sample(&mut self, pattern: &Pattern) -> CvFrame {
         let beat = self.take_sample();
-        self.evaluate_sample(pattern, pattern.timing(), beat, 0.0, 0, ChainOverrides::default())
+        self.evaluate_sample(core::slice::from_ref(pattern), pattern, pattern.timing(), beat, 0.0, 0, ChainOverrides::default())
     }
 
     fn take_sample(&mut self) -> f64 {
@@ -583,6 +584,7 @@ impl TrackerEvaluator {
 
     fn evaluate_sample(
         &mut self,
+        patterns: &[Pattern],
         pattern: &Pattern,
         timing: PatternTiming,
         beat: f64,
@@ -747,7 +749,7 @@ impl TrackerEvaluator {
 
         let auto = &pattern.automation[row];
         let bus_word = auto.fixed_byte().unwrap_or(hit_mask);
-        let controls = self.control_state.step(&pattern.controls, control::EventKey {
+        let controls = self.control_state.step(patterns, &pattern.controls, control::EventKey {
             start: pattern_start_beat.to_bits(), pattern: self.active_pattern,
             cycle: bar_count, row,
         }, beat, control_notes, control_pulses);

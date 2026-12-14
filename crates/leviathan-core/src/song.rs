@@ -260,6 +260,7 @@ impl SongPlayer {
         }
         let overrides = self.chain_entry.and_then(|index| self.chain.entry_overrides(index)).unwrap_or_default();
         let cv = self.evaluator.evaluate_sample(
+            patterns,
             pattern,
             timing,
             beat,
