@@ -178,6 +178,7 @@ impl Request<'_> {
                 frames,
                 encoding: match self.encoding {
                     WavEncoding::Pcm16 => "pcm16",
+                    WavEncoding::Pcm24 => "pcm24",
                     WavEncoding::Float32 => "float32",
                 },
                 input,

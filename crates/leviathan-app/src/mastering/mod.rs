@@ -258,6 +258,17 @@ impl Encoder {
 
     fn encode(&mut self, frame: Frame) -> io::Result<Frame> {
         let frame = finite(frame)?;
+        if self.encoding == WavEncoding::Pcm24 {
+            // Keep sub-LSB dither intact near full scale until the final rounding.
+            const SCALE: f64 = 8_388_608.0;
+            return Ok(frame.map(|s| {
+                let raw = f64::from(s) * SCALE;
+                let code = (raw + f64::from(self.uniform()) - f64::from(self.uniform())).round();
+                let range = -SCALE..=SCALE - 1.0;
+                self.clipped |= !range.contains(&raw) || !range.contains(&code);
+                (code.clamp(-SCALE, SCALE - 1.0) / SCALE) as f32
+            }));
+        }
         if self.encoding == WavEncoding::Pcm16 {
             const LSB: f32 = 1.0 / 32_768.0;
             let dithered = frame.map(|s| s + (self.uniform() - self.uniform()) * LSB);

@@ -484,6 +484,7 @@ impl MasteringUi {
                         });
                         ui.horizontal_wrapped(|ui| {
                             ui.radio_value(&mut self.encoding, WavEncoding::Pcm16, "16-bit PCM (dithered)");
+                            ui.radio_value(&mut self.encoding, WavEncoding::Pcm24, "24-bit PCM (dithered)");
                             ui.radio_value(&mut self.encoding, WavEncoding::Float32, "32-bit float");
                             ui.checkbox(&mut self.match_loudness, "Render loudness-matched comparison");
                         });

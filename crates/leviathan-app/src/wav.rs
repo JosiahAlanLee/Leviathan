@@ -474,6 +474,7 @@ pub fn sample_peaks(pcm: &[i16]) -> [f32; 64] {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WavEncoding {
     Pcm16,
+    Pcm24,
     Float32,
 }
 
@@ -481,6 +482,7 @@ impl WavEncoding {
     fn bits(self) -> u16 {
         match self {
             Self::Pcm16 => 16,
+            Self::Pcm24 => 24,
             Self::Float32 => 32,
         }
     }
@@ -509,7 +511,8 @@ impl WavEncoding {
     }
 
     pub fn max_frames_for(self, channels: u16) -> u32 {
-        (u32::MAX - self.riff_overhead(channels))
+        // An odd-sized data chunk needs one pad byte inside RIFF.
+        (u32::MAX - 1 - self.riff_overhead(channels))
             .checked_div(self.frame_bytes(channels))
             .unwrap_or(0)
     }
@@ -519,9 +522,14 @@ fn pcm16_sample(sample: f32) -> i16 {
     (sample.clamp(-1.0, 1.0) * 32_768.0).round() as i16
 }
 
+fn pcm24_sample(sample: f32) -> i32 {
+    ((sample.clamp(-1.0, 1.0) * 8_388_608.0).round() as i32).min(8_388_607)
+}
+
 pub(crate) fn encoded_frame(encoding: WavEncoding, frame: [f32; 2]) -> [f32; 2] {
     match encoding {
         WavEncoding::Pcm16 => frame.map(|s| f32::from(pcm16_sample(s)) * (1.0 / 32_768.0)),
+        WavEncoding::Pcm24 => frame.map(|s| pcm24_sample(s) as f32 / 8_388_608.0),
         WavEncoding::Float32 => frame,
     }
 }
@@ -532,6 +540,7 @@ pub struct WavWriter<W: Write, const CHANNELS: usize> {
     writer: W,
     encoding: WavEncoding,
     remaining: u32,
+    pad: bool,
 }
 
 impl<W: Write, const CHANNELS: usize> WavWriter<W, CHANNELS> {
@@ -553,6 +562,7 @@ impl<W: Write, const CHANNELS: usize> WavWriter<W, CHANNELS> {
             .filter(|&bytes| bytes > 0)
             .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "Invalid WAV sample rate"))?;
         let data_size = frames * u32::from(block_align);
+        let pad = data_size & 1;
         let float = encoding == WavEncoding::Float32;
         let extensible = channels > 2;
         let subformat = if float { 3_u16 } else { 1_u16 };
@@ -560,7 +570,7 @@ impl<W: Write, const CHANNELS: usize> WavWriter<W, CHANNELS> {
         let format_size = encoding.format_size(channels);
 
         writer.write_all(b"RIFF")?;
-        writer.write_all(&(encoding.riff_overhead(channels) + data_size).to_le_bytes())?;
+        writer.write_all(&(encoding.riff_overhead(channels) + data_size + pad).to_le_bytes())?;
         writer.write_all(b"WAVEfmt ")?;
         writer.write_all(&format_size.to_le_bytes())?;
         writer.write_all(&format_tag.to_le_bytes())?;
@@ -586,7 +596,7 @@ impl<W: Write, const CHANNELS: usize> WavWriter<W, CHANNELS> {
         }
         writer.write_all(b"data")?;
         writer.write_all(&data_size.to_le_bytes())?;
-        Ok(Self { writer, encoding, remaining: frames })
+        Ok(Self { writer, encoding, remaining: frames, pad: pad != 0 })
     }
 
     pub fn write_frame(&mut self, frame: [f32; CHANNELS]) -> io::Result<()> {
@@ -597,6 +607,13 @@ impl<W: Write, const CHANNELS: usize> WavWriter<W, CHANNELS> {
         match self.encoding {
             WavEncoding::Pcm16 => {
                 let bytes = frame.map(|s| pcm16_sample(s).to_le_bytes());
+                self.writer.write_all(bytes.as_flattened())?;
+            }
+            WavEncoding::Pcm24 => {
+                let bytes = frame.map(|s| {
+                    let [lo, mid, hi, _] = pcm24_sample(s).to_le_bytes();
+                    [lo, mid, hi]
+                });
                 self.writer.write_all(bytes.as_flattened())?;
             }
             WavEncoding::Float32 => {
@@ -610,6 +627,9 @@ impl<W: Write, const CHANNELS: usize> WavWriter<W, CHANNELS> {
     pub fn finish(mut self) -> io::Result<W> {
         if self.remaining != 0 {
             return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "WAV export ended early"));
+        }
+        if self.pad {
+            self.writer.write_all(&[0])?;
         }
         self.writer.flush()?;
         Ok(self.writer)
@@ -667,4 +687,15 @@ mod tests {
         let duration_s = wav.samples.len() as f32 / wav.c4_rate_hz;
         assert!((duration_s - 0.50).abs() < 0.01);
     }
+}
+
+#[cfg(test)]
+#[test]
+fn pcm24_odd_data_size_is_padded_outside_the_data_chunk() {
+    let mut wav = WavWriter::<_, 1>::new(Vec::new(), WavEncoding::Pcm24, 48000, 1).unwrap();
+    wav.write_frame([-0.5]).unwrap();
+    let bytes = wav.finish().unwrap();
+    assert_eq!(&bytes[4..8], &40_u32.to_le_bytes());
+    assert_eq!(&bytes[40..44], &3_u32.to_le_bytes());
+    assert_eq!(&bytes[44..], &[0, 0, 192, 0]);
 }

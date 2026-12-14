@@ -91,7 +91,7 @@ fn limiter_holds_true_peak_with_intersample_overs() {
     let before = levels(&mut probe);
     assert!(before.true_peak_dbtp > before.sample_peak_dbfs + 2.0);
     assert!(before.sample_peak_dbfs < spec.limiter.ceiling_dbtp);
-    for encoding in [WavEncoding::Float32, WavEncoding::Pcm16] {
+    for encoding in [WavEncoding::Float32, WavEncoding::Pcm16, WavEncoding::Pcm24] {
         let mut source = input.iter().copied();
         let mut i = 0;
         let mut centre = [0.0; 4];
@@ -643,6 +643,11 @@ fn project_mastering_round_trips_and_stems_remain_pre_mastering() {
 
 #[test]
 fn desktop_and_cli_mastering_are_byte_identical_with_the_same_spec() {
+    check_master_parity("--float32", WavEncoding::Float32);
+    check_master_parity("--pcm24", WavEncoding::Pcm24);
+}
+
+fn check_master_parity(flag: &str, encoding: WavEncoding) {
     let dir = TestDir::new();
     let input = dir.path("original.wav");
     write_input(&input, RATE, |t| {
@@ -669,12 +674,12 @@ fn desktop_and_cli_mastering_are_byte_identical_with_the_same_spec() {
         "--master".into(), path_arg(&input),
         "--master-spec".into(), path_arg(&spec_path),
         "--render-wav".into(), path_arg(&cli),
-        "--float32".into(),
+        flag.into(),
         "--match-loudness".into(),
         "--stats-json".into(), path_arg(&cli_stats),
     ]).unwrap();
     super::cli::render_gui(
-        &input, &spec, Some(&spec_path), None, &gui, Some(&gui_stats), true, WavEncoding::Float32,
+        &input, &spec, Some(&spec_path), None, &gui, Some(&gui_stats), true, encoding,
     ).unwrap();
     assert_eq!(fs::read(&cli).unwrap(), fs::read(&gui).unwrap());
     assert_eq!(
@@ -685,6 +690,7 @@ fn desktop_and_cli_mastering_are_byte_identical_with_the_same_spec() {
         serde_json::from_slice(&fs::read(cli_stats).unwrap()).unwrap();
     let gui_report: serde_json::Value =
         serde_json::from_slice(&fs::read(gui_stats).unwrap()).unwrap();
+    assert_eq!(cli_report["encoding"], &flag[2..]);
     assert_eq!(cli_report, gui_report);
 }
 
@@ -705,4 +711,50 @@ fn stereo_mastering_preview_seeks_to_same_offset_for_both_channels() {
         }
         _ => panic!("mastering preview must preserve decoded stereo"),
     }
+}
+
+#[test]
+fn pcm24_delivery_round_trips_signed_samples_and_reports_rails() {
+    let dir = TestDir::new();
+    let path = dir.path("delivery.wav");
+    let encoding = crate::cli_parity::parse_render_wav_encoding("--pcm24").unwrap();
+    assert_eq!(encoding, WavEncoding::Pcm24);
+    let mut writer = StereoWav::new(Vec::new(), encoding, RATE, 3).unwrap();
+    let lsb = 1.0 / 8_388_608.0;
+    let frames = [[-1.2, 1.2], [-lsb, lsb], [-0.5, 0.25]];
+    for frame in frames {
+        writer.write_frame(frame).unwrap();
+    }
+    let bytes = writer.finish().unwrap();
+    assert_eq!(bytes.len(), 44 + 18);
+    assert_eq!(&bytes[32..36], &[6, 0, 24, 0]);
+    assert_eq!(&bytes[44..56], &[0, 0, 128, 255, 255, 127, 255, 255, 255, 1, 0, 0]);
+    fs::write(&path, bytes).unwrap();
+    let mut reader = StereoWavReader::open(&path).unwrap();
+    for frame in frames {
+        assert_eq!(reader.read_frame().unwrap(), encoded_frame(encoding, frame));
+    }
+    let stats = crate::cli_parity::compute_wav_stats(&path).unwrap();
+    assert_eq!((stats.frames, stats.clipped_samples), (3, 2));
+    assert_eq!(stats.dc_offset, (-0.25 - f64::from(lsb)) / 6.0);
+}
+
+#[test]
+fn pcm24_master_dither_is_repeatable_and_bounded() {
+    let mut first = Encoder::new(WavEncoding::Pcm24);
+    let mut second = Encoder::new(WavEncoding::Pcm24);
+    let mut changed = 0;
+    for _ in 0..4096 {
+        let frame = first.encode([0.0; 2]).unwrap();
+        assert_eq!(frame, second.encode([0.0; 2]).unwrap());
+        assert_eq!(frame, encoded_frame(WavEncoding::Pcm24, frame));
+        for s in frame {
+            assert!(s.abs() <= 1.0 / 8_388_608.0);
+            changed += usize::from(s != 0.0);
+        }
+    }
+    assert!((1700..2400).contains(&changed));
+    assert!(!first.clipped);
+    first.encode([1.1, -1.1]).unwrap();
+    assert!(first.clipped);
 }

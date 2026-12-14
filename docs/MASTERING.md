@@ -7,7 +7,15 @@ leviathan-app --master mix.wav --master-spec docs/mastering/smile-softclip.json 
   --render-wav master.wav --float32 --stats-json master.json --match-loudness
 ```
 
-The input must be a stereo RIFF/WAVE file at 44.1, 48, 88.2, 96, 176.4 or 192 kHz. The decoder accepts 16-, 24- and 32-bit PCM and 32- or 64-bit IEEE float, including standard WAVE_FORMAT_EXTENSIBLE subformats. Finite float samples above full scale are kept on input. Mastering uses the input rate and frame count. An explicit `--rate` must agree with the input. The WAV is 16-bit PCM by default. Use `--float32` for floating-point export and bit-exact bypass of a float32 input. Mastered PCM16 output uses deterministic TPDF dither before rounding and bounding to the PCM range.
+The input must be a stereo RIFF/WAVE file at 44.1, 48, 88.2, 96, 176.4 or 192 kHz. The decoder accepts 16-, 24- and 32-bit PCM and 32- or 64-bit IEEE float, including standard WAVE_FORMAT_EXTENSIBLE subformats. Finite float samples above full scale are kept on input. Mastering uses the input rate and frame count. An explicit `--rate` must agree with the input. The WAV is 16-bit PCM by default. Use `--float32` for floating-point export and bit-exact bypass of a float32 input. Use `--pcm24` for a packed 24-bit WAV. Mastered PCM16 and PCM24 outputs use deterministic TPDF dither at the selected bit depth before rounding and bounding to the PCM range. Plain project renders and stems use rounding without dither.
+
+For a 24-bit delivery master, open **Mastering → Stereo WAV master**, load [Exchange](mastering/exchange.json), select **24-bit PCM (dithered)** and render. For project mastering, enable the chain and select **24-bit PCM** in Export. The equivalent standalone command is
+
+```sh
+leviathan-app --master mix.wav --master-spec docs/mastering/exchange.json --render-wav delivery.wav --pcm24 --stats-json delivery.json
+```
+
+Exchange takes its 23 Hz high-pass, 19.2 kHz low-pass and 95 ms release from the Sounding Line session. It uses Leviathan’s true-peak limiter at −1.55 dBTP and leaves trim at unity. Set trim for the source. This starting point omits the external bus effects, fades and resampling chain.
 
 The render streams in bounded memory and uses temporary files in the output directory. Each float scratch stream takes eight bytes per input frame. Saturation uses an extra stream for its level measurement. Temporary files are removed at the end of a render or on a handled error. Final WAVs are bounded by RIFF's size limit. The DSP runs offline and introduces no leading delay or extra tail frames in the file.
 
@@ -22,7 +30,7 @@ The render streams in bounded memory and uses temporary files in the output dire
 On Linux, macOS and Windows, click **Mastering…** in the main toolbar. The workspace has two modes:
 
 - **Project master:** enable/disable the project's optional mastering block and edit every stage (trim, eight EQ bands, compressor, saturation, clipper, stereo width/mono bass, true-peak limiter and target loudness). **Save Project** persists the same top-level `mastering` object used by CLI exports. Live playback, probes and stem exports (including the bundled `master.wav`) remain **pre-mastering**; ordinary stereo WAV export applies the project chain.
-- **Stereo WAV master:** choose an existing stereo input WAV, output WAV and stats JSON path, then edit the same parameters and render offline on a worker thread. Choose dithered PCM16 or float32 and optionally create a loudness-matched `OUT.matched.wav` comparison. The report includes input/output integrated LUFS, loudness range, true peak, clipping, PLR, processing activity, limiter ceiling verification and comparison measurements.
+- **Stereo WAV master:** choose an existing stereo input WAV, output WAV and stats JSON path, then edit the same parameters and render offline on a worker thread. Choose dithered PCM16, dithered PCM24 or float32 and optionally create a loudness-matched `OUT.matched.wav` comparison. The report includes input/output integrated LUFS, loudness range, true peak, clipping, PLR, processing activity, limiter ceiling verification and comparison measurements.
 
 In either mode, **Load** and **Save** read/write the strict JSON spec used by `--master-spec`. Desktop rendering uses the **current in-memory settings**, even when they have not been saved to a spec file, and executes the same validation, DSP and atomic publication code as the CLI. Save Project separately to retain changes in the current session.
 

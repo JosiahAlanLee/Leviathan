@@ -3455,8 +3455,8 @@ Usage:
   leviathan-app --catalog [--compact | --pretty] [--section <machines|params|controls|fx|morph|optical|enums|limits|quirks|patch>]
   leviathan-app --validate <project.leviathan.json> [--json]
   leviathan-app --inspect <project.leviathan.json> [--pretty | --summary]
-  leviathan-app --render-wav <project.leviathan.json> <out.wav|out_dir> [--chain] [--loops <n>] [--tail <sec>] [--end-fade <sec>] [--rate <hz>] [--float32|--pcm16] [--stems] [--stats-json <path>] [--probe OUT.json] [--probe-window bar|beat|pattern|seconds:N]
-  leviathan-app --master IN.wav --master-spec SPEC.json --render-wav OUT.wav [--rate <hz>] [--float32|--pcm16] [--stats-json PATH] [--match-loudness]
+  leviathan-app --render-wav <project.leviathan.json> <out.wav|out_dir> [--chain] [--loops <n>] [--tail <sec>] [--end-fade <sec>] [--rate <hz>] [--float32|--pcm24|--pcm16] [--stems] [--stats-json <path>] [--probe OUT.json] [--probe-window bar|beat|pattern|seconds:N]
+  leviathan-app --master IN.wav --master-spec SPEC.json --render-wav OUT.wav [--rate <hz>] [--float32|--pcm24|--pcm16] [--stats-json PATH] [--match-loudness]
   leviathan-app --probe OUT.json <project.leviathan.json> [--chain] [--loops <n>] [--tail <sec>] [--rate <hz>] [--probe-window bar|beat|pattern|seconds:N]
   leviathan-app --export-heavy <project.leviathan.json | --starter> <out_dir> [options]
 
@@ -3464,7 +3464,7 @@ Options:
   --chain               Export the project's song chain instead of a single pattern
   --end-fade <sec>      Fade the end of WAV audio, within its existing length (0 = off)
   --rate <hz>           Output WAV sample rate in Hz (default: 48000)
-  --float32 / --pcm16   Output WAV encoding (default: pcm16; float32 for MERT/LUFS analysis)
+  --float32 / --pcm24 / --pcm16   Output WAV encoding (default: pcm16; float32 for MERT/LUFS analysis)
   --stems               Export lane, FX/AUX and master WAVs with a stems.json manifest
   --probe OUT.json      Measure mix taps and Patch Studio Probe nodes
   --probe-window        Analysis window (default: bar)
