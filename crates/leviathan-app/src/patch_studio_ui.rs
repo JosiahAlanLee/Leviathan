@@ -719,6 +719,10 @@ pub enum StoredModule {
         base_hz: f32,
         params: StoredMembrane,
     },
+    Aggregate {
+        #[serde(with = "crate::aggregate_ui::ParamDef")]
+        params: leviathan_dsp::aggregate::Params,
+    },
     DisorderResonator {
         #[serde(default = "crate::disorder_ui::default_base_hz")]
         base_hz: f32,
@@ -1223,6 +1227,7 @@ impl From<PatchModule> for StoredModule {
                 base_hz,
                 params: params.into(),
             },
+            PatchModule::Aggregate { params } => Self::Aggregate { params },
             PatchModule::DisorderResonator { base_hz, params } => Self::DisorderResonator {
                 base_hz,
                 params: params.into(),
@@ -1696,6 +1701,7 @@ impl From<StoredModule> for PatchModule {
                 base_hz,
                 params: params.into(),
             },
+            StoredModule::Aggregate { params } => Self::Aggregate { params },
             StoredModule::DisorderResonator { base_hz, params } => Self::DisorderResonator {
                 base_hz,
                 params: params.into(),
@@ -2396,6 +2402,8 @@ impl PatchStudioUi {
                     format!("Maximum of {} standalone MN3209 chorus modules per patch, including bypassed modules.", leviathan_dsp::patchbay::MAX_CHORUS_SLOTS),
                 (Some(GraphError::ProcessorCapacity), PatchModule::IonFilter { .. }) =>
                     format!("Maximum of {} Ion filters per patch, including bypassed modules.", leviathan_dsp::patchbay::MAX_ION_FILTER_SLOTS),
+                (Some(GraphError::ProcessorCapacity), PatchModule::Aggregate { .. }) =>
+                    format!("Maximum of {} Aggregate modules per patch, including bypassed modules.", leviathan_dsp::patchbay::MAX_AGGREGATE_SLOTS),
                 (Some(GraphError::ProcessorCapacity), PatchModule::DisorderResonator { .. }) =>
                     format!("Maximum of {} Disorder Resonator modules per patch, including bypassed modules.", leviathan_dsp::patchbay::MAX_DISORDER_SLOTS),
                 (Some(GraphError::ProcessorCapacity), PatchModule::CodaVowel { .. }) =>
@@ -2970,6 +2978,10 @@ impl PatchStudioUi {
                     });
                     ui.close_menu();
                 }
+                if ui.button("Aggregate · 32-band resynthesis").clicked() {
+                    actions.graph_changed |= self.add_module(PatchModule::Aggregate { params: Default::default() });
+                    ui.close_menu();
+                }
                 if ui.button("Disorder Resonator · 32-site body").clicked() {
                     actions.graph_changed |= self.add_module(PatchModule::DisorderResonator {
                         base_hz: crate::disorder_ui::default_base_hz(),
@@ -3137,6 +3149,13 @@ impl PatchStudioUi {
             ui.menu_button("Starter Patches", |ui| {
                 if ui.button("Coda Vowel · 8x slowed 1+1+3 diphthong").clicked() {
                     if !self.load_preset(PatchGraph::preset_coda_vowel(), 1) { ui.close_menu(); return; }
+                    self.pending_wire = None;
+                    self.canvas_action = CanvasAction::Fit;
+                    actions.graph_changed = true;
+                    ui.close_menu();
+                }
+                if ui.button("Aggregate · transform lane 1").clicked() {
+                    if !self.load_preset(PatchGraph::preset_aggregate(), 1) { ui.close_menu(); return; }
                     self.pending_wire = None;
                     self.canvas_action = CanvasAction::Fit;
                     actions.graph_changed = true;
@@ -4043,6 +4062,14 @@ impl PatchStudioUi {
                     crate::ui_style::TEXT_PRIMARY,
                 );
             }
+            PatchModule::Aggregate { params } => {
+                painter.text(
+                    egui::pos2(rect.left() + 7.0, rect.center().y),
+                    egui::Align2::LEFT_CENTER,
+                    format!("B {:.0}% · wet {:.0}%", params.morph * 100.0, params.mix * 100.0),
+                    egui::FontId::monospace(9.0), crate::ui_style::ACCENT_CYAN,
+                );
+            }
             PatchModule::DisorderResonator { base_hz, params } => {
                 painter.text(
                     egui::pos2(rect.left() + 7.0, rect.center().y),
@@ -4769,6 +4796,10 @@ impl PatchStudioUi {
             PatchModule::BesselMembrane { .. } => {
                 ui.small("Center pickup is left; rim pickup is right. Separate pickup outputs are mono on both channels. Excite In uses (L+R)/2 as a mono force.");
                 ui.small("Modal approximation; acoustic and hardware parity have not been established. Up to four membrane modules, including bypassed modules.");
+            }
+            PatchModule::Aggregate { .. } => {
+                ui.small("Analyze drives separate L/R envelopes. Grain and Carrier use Material or fall back to Analyze. Resynthesis replaces source phase.");
+                ui.small("Hold ≥1 V freezes levels and grain history. Pitch is V/oct. Morph adds V/10. Set bits force B. Trigger strikes bells.");
             }
             PatchModule::DisorderResonator { .. } => {
                 ui.small("A seeded 32-site resonant body. Strike starts a new excitation while retaining the existing tail. Up to two bodies per patch.");
@@ -5668,6 +5699,11 @@ impl PatchStudioUi {
                     *params = stored.into();
                     changed = true;
                 }
+            }
+            PatchModule::Aggregate { params } => {
+                let levels = telemetry.aggregate_levels.iter().flatten()
+                    .find(|(id, _)| *id == def.id).map(|(_, levels)| levels);
+                changed |= crate::aggregate_ui::editor(ui, params, levels);
             }
             PatchModule::DisorderResonator { base_hz, params } => {
                 let energy = telemetry.disorder_snapshots.iter().flatten()
@@ -6679,6 +6715,23 @@ mod tests {
         studio_frame(&ctx, &mut studio, size, tap_key(egui::Key::Z, egui::Modifiers::COMMAND));
         assert_eq!(studio.graph.aux_gain, original);
         assert!(studio.history.undo_label().is_none(), "all drag frames are one edit");
+    }
+
+    #[test]
+    fn aggregate_roundtrip_validates_both_maps_and_example() {
+        let mut studio = PatchStudioUi::default();
+        assert!(studio.load_preset(PatchGraph::preset_aggregate(), 1));
+        let settings = studio.snapshot();
+        let saved = serde_json::to_value(&settings).unwrap();
+        let restored: PatchSettings = serde_json::from_value(saved.clone()).unwrap();
+        assert_eq!(restored, settings);
+        assert!(restored.is_valid());
+        for map in ["a", "b"] {
+            let mut invalid = saved.clone();
+            invalid["nodes"][0]["module"]["params"][map][31] = 7.into();
+            assert!(!serde_json::from_value::<PatchSettings>(invalid).unwrap().is_valid());
+        }
+        crate::project::decode(include_bytes!("../../../examples/aggregate-demo.leviathan.json")).unwrap();
     }
 
     #[test]
