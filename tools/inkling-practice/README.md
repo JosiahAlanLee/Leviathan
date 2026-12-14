@@ -94,7 +94,7 @@ python3 tools/inkling-practice/queue/inkling_queue.py
 The model has the whole instrument, not only the eight lanes:
 
 - **`"patch"`:** a Patch Studio graph of nodes and cables.
-  - Any of the 54 module types can be used. A node gives only the settings it changes; the rest keep the palette's.
+  - Any of the 56 module types can be used. A node gives only the settings it changes; the rest keep the palette's.
   - A lane's notes can play a synthesis module through `lane_pitch` and `lane_gate`.
   - A lane's audio can run through effect modules and return to a lane, or go straight to the master.
   - The room checks every cable's endpoints and signal kinds before Leviathan sees the graph.
@@ -136,8 +136,8 @@ Each row of the practice log has a `kind`, a `session` and a time `t` (Unix seco
 **Re-rendering a take.** Leviathan renders the same etude to the same audio. Sessions 1 to 24 used commit `f92c352`,
 sessions 25 to 28 used `2008b3a`, and sessions 29 to 31 used `9ad1aa3`. Those three sessions played Coda Vowel's first
 version, with the room's coda knobs 0-7 only. Coda Vowel 2 came later and sounds different, so their 123 coda takes
-need `9ad1aa3` and the room as it stood then. The room now renders at `8fe69b6`, which adds the GENDYN lane machine
-and the Aggregate, GENDYN and ESQ-1 component modules. With a clone at the right commit:
+need `9ad1aa3` and the room as it stood then. The room now renders at `350f880`, which adds the GENDYN lane machine
+and the Aggregate, GENDYN, ESQ-1 component, Waveset and Tau Transform modules. With a clone at the right commit:
 
 ```python
 import gzip, json, sys

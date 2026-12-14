@@ -601,7 +601,7 @@ def lane_levels(probe, names):
 
 
 KIND = {"audio": "a", "cv": "c", "gate": "g", "byte_bus": "b"}
-# What the renderer refuses (checked at Leviathan 8fe69b6, every module played once through the room).
+# What the renderer refuses (checked at Leviathan 350f880, every module played once through the room).
 PATCH_LIMITS = {"bb_fan": "not available in renders yet", "es5505_chip": "not available in renders yet",
                 "otis_capture": "not available in renders yet",
                 "k2000_vast": "takes no audio input yet: cable only its pitch and gate",

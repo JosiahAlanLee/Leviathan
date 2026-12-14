@@ -360,3 +360,6 @@
 {"time": "2026-12-14 07:55:34", "event": "published", "slug": "tests-dsp-aggregate", "pr": 247}
 {"time": "2026-12-14 07:56:22", "event": "brief", "slug": "tests-dsp-partials", "file": "crates/leviathan-dsp/src/aggregate/partials.rs", "tests": 4, "lines": 291}
 {"time": "2026-12-14 07:56:23", "event": "job", "slug": "tests-dsp-partials", "scope": "tests", "base": "main"}
+{"time": "2026-12-14 08:11:54", "event": "published", "slug": "tests-dsp-partials", "pr": 248}
+{"time": "2026-12-14 08:12:43", "event": "brief", "slug": "tests-dsp-tau", "file": "crates/leviathan-dsp/src/aggregate/tau.rs", "tests": 2, "lines": 482}
+{"time": "2026-12-14 08:12:44", "event": "job", "slug": "tests-dsp-tau", "scope": "tests", "base": "main"}
