@@ -157,6 +157,7 @@ pub fn build_catalog(section: Option<&str>) -> Result<Value, String> {
                 0x870..=0x872 => "echo_drive",
                 0x880..=0x885 => "patch_seance",
                 0x890..=0x895 => "patch_delay",
+                0x8A0..=0x8B3 => "mix_buses",
                 0x900..=0x9FF => "patch_pickup_looper",
                 0xB00..=0xBFF => "voice_esq1",
                 0xC00..=0xCFF => "voice_cz5000",
@@ -272,7 +273,7 @@ pub fn build_catalog(section: Option<&str>) -> Result<Value, String> {
             { "voice": { "lane": lane_indices, "parameter": "u16" } },
             { "mixer": { "lane": lane_indices, "parameter": "0x800..=0x803, 0x850..=0x85B, 0x860..=0x862" } },
             { "lane_insert": { "lane": lane_indices, "parameter": "0x810..=0x813" } },
-            { "master": { "parameter": "0x820..=0x825, 0x850..=0x85B, 0x860..=0x862, 0x870..=0x872" } },
+            { "master": { "parameter": "0x820..=0x825, 0x850..=0x85B, 0x860..=0x862, 0x870..=0x872, 0x8A0..=0x8B3" } },
             { "optical": { "parameter": "0x830..=0x835" } },
             { "performance": { "parameter": "0x840..=0x842" } },
         ],
@@ -1002,6 +1003,11 @@ mod tests {
             .map(|control| control["id"].as_u64().unwrap())
             .collect();
         assert_eq!(delay_ids, (0x890..=0x895).collect::<Vec<_>>());
+        let bus_ids: Vec<_> = full["controls"].as_array().unwrap().iter()
+            .filter(|control| control["group"] == "mix_buses")
+            .map(|control| control["id"].as_u64().unwrap())
+            .collect();
+        assert_eq!(bus_ids, (0x8A0..=0x8B3).collect::<Vec<_>>());
         assert_eq!(full["enums"]["run_mode"], json!(["free", "composition"]));
 
         let sec = build_catalog(Some("morph")).unwrap();

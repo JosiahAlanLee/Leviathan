@@ -2428,6 +2428,7 @@ impl SynthRack {
         let mut delay_mix = [0.0_f32; 2];
         let mut fx_mix = [0.0_f32; 2];
         let master_morph = active_morph.filter(|(bank, _)| bank.affects(leviathan_core::control::ControlTarget::Master { parameter: 0 }));
+        self.master.buses.automate(&cv.controls, has_controls, master_morph);
         let master_send = if master_morph.is_some() || has_controls {
             let (bank, m) = match master_morph {
                 Some((bank, m)) => (Some(bank), m),

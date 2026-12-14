@@ -3070,6 +3070,7 @@ impl eframe::App for LeviathanApp {
         if self.morph_ui.open {
             let live_uniforms = leviathan_gpu::VisualUniforms::from_cv(&visual_cv, 0, 1, 1);
             let live = morph_ui::LiveMorphSnapshot {
+                buses: self.lane_mix.mix_buses.settings().automation(),
                 lane_patches: &self.lane_patches,
                 cz: &self.instruments.cz,
                 lane_channels: self.lane_mix.dsp_channels(),

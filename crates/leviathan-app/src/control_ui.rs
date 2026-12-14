@@ -547,7 +547,12 @@ mod tests {
         instruments.performance_morph.live_morph = 0.42;
         let mut catalog = TargetCatalog::new(&PatchGraph::default(), &instruments,
             &voices, &CvFrame::default());
+        let mut buses = leviathan_dsp::buses::Settings::default();
+        buses.strips[2].level = 0.38;
+        buses.sends[3][1] = 0.81;
+        buses.strips[5].balance = -0.4;
         let live = crate::morph_ui::LiveMorphSnapshot {
+            buses: buses.automation(),
             lane_patches: &voices, lane_channels: crate::lane_mix::LaneMix::default().dsp_channels(),
             cz: &instruments.cz,
             lane_inserts: &instruments.lane_inserts, mixer_eq: instruments.mixer_eq, mixer_drive: instruments.mixer_drive, master_send: 0.13,
@@ -570,6 +575,9 @@ mod tests {
             (ControlTarget::Voice { lane: 4, parameter: control::VOICE_MACRO_BASE + 2 }, 0.31),
             (ControlTarget::Optical { parameter: control::OPTICAL_SLIT_X }, 0.27),
             (ControlTarget::Master { parameter: control::MASTER_DELAY_SEND }, 0.13),
+            (ControlTarget::Master { parameter: 0x8a8 }, 0.38),
+            (ControlTarget::Master { parameter: 0x8af }, 0.81),
+            (ControlTarget::Master { parameter: 0x8b3 }, -0.4),
             (ControlTarget::Performance { parameter: control::PERFORMANCE_MORPH }, 0.42),
         ] {
             assert_eq!(catalog.choice(target).unwrap().base, expected);
