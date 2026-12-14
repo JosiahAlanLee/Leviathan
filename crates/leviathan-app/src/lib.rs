@@ -22,6 +22,7 @@ mod swarm_ui;
 mod patch_host;
 mod droid_memory_host;
 mod coda_vowel_ui;
+mod cartridge_ui;
 mod aggregate_ui;
 mod transform_ui;
 mod disorder_ui;

@@ -316,6 +316,26 @@ pub const PARAMETERS: &[ParameterDescriptor] = &[
     ParameterDescriptor { id: 0x120C, key: "tau.attacks_level", name: "Attacks level", unit: "", min: 0.0, max: 2.0, default: 1.0, update: ParameterUpdate::Continuous },
     ParameterDescriptor { id: 0x120D, key: "tau.mix", name: "Mix", unit: "", min: 0.0, max: 1.0, default: 1.0, update: ParameterUpdate::Continuous },
     ParameterDescriptor { id: 0x12FF, key: "tau.output_gain", name: "Output gain", unit: "", min: 0.0, max: 2.0, default: 1.0, update: ParameterUpdate::Continuous },
+    ParameterDescriptor { id: 0x1300, key: "cathedral.program", name: "Program", unit: "", min: 0.0, max: 7.0, default: 0.0, update: ParameterUpdate::Continuous },
+    ParameterDescriptor { id: 0x1301, key: "cathedral.decay", name: "Decay", unit: "", min: 0.0, max: 1.0, default: 0.72, update: ParameterUpdate::Continuous },
+    ParameterDescriptor { id: 0x1302, key: "cathedral.diffusion", name: "Diffusion", unit: "", min: 0.0, max: 1.0, default: 0.75, update: ParameterUpdate::Continuous },
+    ParameterDescriptor { id: 0x1303, key: "cathedral.shimmer", name: "Shimmer", unit: "", min: 0.0, max: 1.0, default: 0.18, update: ParameterUpdate::Continuous },
+    ParameterDescriptor { id: 0x1304, key: "cathedral.mix", name: "Mix", unit: "", min: 0.0, max: 1.0, default: 0.42, update: ParameterUpdate::Continuous },
+    ParameterDescriptor { id: 0x1305, key: "cathedral.return_gain", name: "Return gain", unit: "", min: 0.0, max: 1.0, default: 0.0, update: ParameterUpdate::Continuous },
+    ParameterDescriptor { id: 0x1306, key: "cathedral.root_hz", name: "Root", unit: "Hz", min: 30.0, max: 880.0, default: 110.0, update: ParameterUpdate::Continuous },
+    ParameterDescriptor { id: 0x1307, key: "cathedral.damping", name: "Damping", unit: "", min: 0.0, max: 1.0, default: 0.35, update: ParameterUpdate::Continuous },
+    ParameterDescriptor { id: 0x1308, key: "cathedral.modulation", name: "Modulation", unit: "", min: 0.0, max: 1.0, default: 0.25, update: ParameterUpdate::Continuous },
+    ParameterDescriptor { id: 0x1309, key: "cathedral.rate_hz", name: "Rate", unit: "Hz", min: 0.01, max: 12.0, default: 0.23, update: ParameterUpdate::Continuous },
+    ParameterDescriptor { id: 0x130A, key: "cathedral.predelay_ms", name: "Predelay", unit: "ms", min: 0.0, max: 1000.0, default: 18.0, update: ParameterUpdate::Continuous },
+    ParameterDescriptor { id: 0x130B, key: "cathedral.beats", name: "Beats", unit: "", min: 0.0625, max: 2.0, default: 0.5, update: ParameterUpdate::Continuous },
+    ParameterDescriptor { id: 0x130C, key: "cathedral.strings", name: "Strings", unit: "", min: 0.0, max: 1.0, default: 0.15, update: ParameterUpdate::Continuous },
+    ParameterDescriptor { id: 0x130D, key: "cathedral.course_1", name: "Course 1", unit: "st", min: -12.0, max: 36.0, default: 0.0, update: ParameterUpdate::Continuous },
+    ParameterDescriptor { id: 0x130E, key: "cathedral.course_2", name: "Course 2", unit: "st", min: -12.0, max: 36.0, default: 7.0, update: ParameterUpdate::Continuous },
+    ParameterDescriptor { id: 0x130F, key: "cathedral.course_3", name: "Course 3", unit: "st", min: -12.0, max: 36.0, default: 12.0, update: ParameterUpdate::Continuous },
+    ParameterDescriptor { id: 0x1310, key: "cathedral.course_4", name: "Course 4", unit: "st", min: -12.0, max: 36.0, default: 15.0, update: ParameterUpdate::Continuous },
+    ParameterDescriptor { id: 0x1311, key: "cathedral.interval_1", name: "Interval 1", unit: "st", min: -24.0, max: 24.0, default: 12.0, update: ParameterUpdate::Continuous },
+    ParameterDescriptor { id: 0x1312, key: "cathedral.interval_2", name: "Interval 2", unit: "st", min: -24.0, max: 24.0, default: 7.0, update: ParameterUpdate::Continuous },
+    ParameterDescriptor { id: 0x13FF, key: "cathedral.output_gain", name: "Output gain", unit: "", min: 0.0, max: 2.0, default: 1.0, update: ParameterUpdate::Continuous },
 ];
 
 /// Compact voice macro IDs (`0x001..=0x008` -> `LanePatch.params[0..8]`).
@@ -749,6 +769,7 @@ fn patch_family(module: &PatchModule) -> Option<u16> {
         PatchModule::Esq1Voice { .. } => Some(0xB00),
         PatchModule::Cz5000 { .. } => Some(0xC00),
         PatchModule::Mn3209Chorus { .. } => Some(0xD00),
+        PatchModule::Cathedral { .. } => Some(0x1300),
         PatchModule::Waveset { .. } => Some(0x1100),
         PatchModule::Tau { .. } => Some(0x1200),
         PatchModule::Aggregate { .. } => Some(0x1000),
@@ -797,6 +818,28 @@ fn patch_field(module: &mut PatchModule, id: u16) -> Option<&mut f32> {
         PatchModule::BeaterImpulse { base_hz, params } => {
             if id == 0x640 { Some(base_hz) } else { beater_field(params, id) }
         }
+        PatchModule::Cathedral { params } => match id {
+            0x1300 => Some(&mut params.program),
+            0x1301 => Some(&mut params.macros[0]),
+            0x1302 => Some(&mut params.macros[1]),
+            0x1303 => Some(&mut params.macros[2]),
+            0x1304 => Some(&mut params.mix),
+            0x1305 => Some(&mut params.feedback),
+            0x1306 => Some(&mut params.settings.root_hz),
+            0x1307 => Some(&mut params.settings.damping),
+            0x1308 => Some(&mut params.settings.modulation),
+            0x1309 => Some(&mut params.settings.rate_hz),
+            0x130A => Some(&mut params.settings.predelay_ms),
+            0x130B => Some(&mut params.settings.beats),
+            0x130C => Some(&mut params.settings.strings),
+            0x130D => Some(&mut params.settings.chord[0]),
+            0x130E => Some(&mut params.settings.chord[1]),
+            0x130F => Some(&mut params.settings.chord[2]),
+            0x1310 => Some(&mut params.settings.chord[3]),
+            0x1311 => Some(&mut params.settings.intervals[0]),
+            0x1312 => Some(&mut params.settings.intervals[1]),
+            _ => None,
+        },
         PatchModule::Waveset { params } => match id {
             0x1100 => Some(&mut params.repeats),
             0x1101 => Some(&mut params.depth),
@@ -1488,6 +1531,7 @@ mod tests {
         assert!(parameter_by_key("disorder.topology").is_none());
 
         for (module, base, count) in [
+            (PatchModule::Cathedral { params: Default::default() }, 0x1300, 19),
             (PatchModule::Waveset { params: Default::default() }, 0x1100, 7),
             (PatchModule::Tau { params: Default::default() }, 0x1200, 14),
         ] {
