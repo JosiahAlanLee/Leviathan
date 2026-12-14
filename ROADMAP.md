@@ -16,6 +16,7 @@ The [UI specification](docs/UI_SPEC.md) records the desktop workflow pass and th
 - [f6d1c69](https://github.com/JosiahAlanLee/Leviathan/commit/f6d1c69cc94221066191e0dce64a029a9a85fe28) adds [rhythmic gain](docs/MIX_BUSES.md#rhythmic-gain) with independent timing and automatable depth on all seven strips. No new shortcuts or audio commands.
 - [fb99e5e](https://github.com/JosiahAlanLee/Leviathan/commit/fb99e5ee68e8f79b40c9eb4a3260c6b1227145e9) adds [tuned resonators](docs/MIX_BUSES.md#tuned-resonators) on all seven strips with automatable wet amount. No new shortcuts or audio commands.
 - [4cfc407](https://github.com/JosiahAlanLee/Leviathan/commit/4cfc407b4661b1c9732e36dc87040cda31bcee7c) moves saved bus settings off the project stack. The 384 KiB round-trip test now includes an active resonator bank. No new shortcuts or audio commands.
+- [775cc4f](https://github.com/JosiahAlanLee/Leviathan/commit/775cc4fda9c71a8e326f9cc8aedd10d84feb2918) adds [per-strip parametric EQ and parallel insert mix](docs/MIX_BUSES.md#parametric-eq-and-parallel-processing) with seven automation targets. No new shortcuts or audio commands.
 
 ## Voicing memory
 
