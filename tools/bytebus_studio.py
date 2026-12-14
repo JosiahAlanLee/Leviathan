@@ -15,12 +15,15 @@ from bytebus_control import Health, HealthReceiver, SIZE as HEALTH_SIZE
 MAX_NODES = 32
 MAX_FILE = 262144
 
-def load(path):
+def read_snapshot(path):
     with open(path, "rb") as f:
         data = f.read(MAX_FILE + 1)
     if len(data) > MAX_FILE:
         raise ValueError("Session too large")
-    return json.loads(data)
+    return data
+
+def load(path):
+    return json.loads(read_snapshot(path))
 
 def integer(value, lo, hi):
     return type(value) is int and lo <= value <= hi
@@ -217,9 +220,10 @@ def run(path, status):
     path, status = Path(path).resolve(), Path(status).resolve()
     if path == status:
         raise ValueError("Session and status paths must differ")
-    data = load(path)
-    studio = Studio(data, time.monotonic())
-    signature = path.read_bytes()
+    # The signature must describe exactly the graph we applied. A second
+    # read could silently acknowledge a concurrent save without applying it.
+    signature = read_snapshot(path)
+    studio = Studio(json.loads(signature), time.monotonic())
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
         sock.bind(studio.bind)
         sock.settimeout(.01)
@@ -232,16 +236,13 @@ def run(path, status):
                 if now >= next_reload:
                     next_reload = now + .25
                     try:
-                        with open(path, "rb") as f:
-                            current = f.read(MAX_FILE+1)
+                        current = read_snapshot(path)
                         if current != signature:
-                            if len(current) > MAX_FILE:
-                                raise ValueError("Session too large")
                             studio.apply(json.loads(current), now)
                             signature = current
                         else:
                             studio.error = None
-                    except (OSError, ValueError, KeyError, TypeError) as exc:
+                    except (OSError, ValueError, KeyError, TypeError, RecursionError) as exc:
                         studio.error = str(exc)[:240]
                 if now >= next_tick:
                     studio.tick(sock, now)

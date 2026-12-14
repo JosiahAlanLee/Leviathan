@@ -7,9 +7,10 @@ import sys
 import time
 import tempfile
 import unittest
+from unittest.mock import patch
 from bytebus_lan import Frame
 from bytebus_control import Health, UNKNOWN32, UNKNOWN64
-from bytebus_studio import Studio, validate, atomic_json, load, host_pressure
+from bytebus_studio import Studio, validate, atomic_json, load, host_pressure, run
 
 def fixture():
     return dict(version=1, revision=1, name="Test", bind="127.0.0.1:9488",
@@ -88,8 +89,29 @@ class StudioTest(unittest.TestCase):
         self.assertEqual((h["client"],h["callbacks"],h["deadline_misses"],h["xruns"],h["load_p99_permille"]),("Leviathan Droid",123,2,1,900))
         self.assertEqual(s.word(2,4.4),1)
 
+    def test_startup_save_is_applied_on_first_poll(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "session.json"
+            status = Path(tmp) / "status.json"
+            data = fixture()
+            atomic_json(path, data)
+            original_init = Studio.__init__
+
+            def save_after_init(studio, initial, now):
+                original_init(studio, initial, now)
+                data["revision"] = 2
+                atomic_json(path, data)
+
+            # Simulate an editor save after validation but before the socket opens.
+            with patch.object(Studio, "__init__", save_after_init), patch("socket.socket") as sock:
+                sock.return_value.__enter__.return_value.recvfrom.side_effect = KeyboardInterrupt
+                run(path, status)
+            self.assertEqual(load(status)["revision"], 2)
+
     def test_validation(self):
-        for change in (lambda d:d["routes"].append(dict(d["routes"][0])),
+        for change in (lambda d:d.update(bind=None),
+                       lambda d:d["nodes"][0].update(endpoint=123),
+                       lambda d:d["routes"].append(dict(d["routes"][0])),
                        lambda d:d["routes"][0].update(source=2),
                        lambda d:d["nodes"][1].update(endpoint=d["nodes"][0]["endpoint"]),
                        lambda d:d["nodes"][0].update(endpoint="8.8.8.8:9489"),
@@ -194,10 +216,16 @@ class StudioTest(unittest.TestCase):
                 self.assertGreater(second.seq,first.seq)
                 invalid=copy.deepcopy(d)
                 invalid["revision"]=3
-                invalid["routes"][0]["source"]=2
+                invalid["nodes"][0]["endpoint"]=None
                 atomic_json(session,invalid)
                 third=pump(90,2,True)
                 self.assertEqual(third.session,second.session)
+                # Recover before testing a decoder failure so stale errors
+                # cannot satisfy the next pump.
+                atomic_json(session,d)
+                pump(90,2)
+                session.write_bytes(b"[" * 5000 + b"]" * 5000)
+                self.assertEqual(pump(90,2,True).session, first.session)
                 d["revision"]=4
                 d["routes"]=[]
                 atomic_json(session,d)

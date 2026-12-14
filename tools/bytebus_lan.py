@@ -15,6 +15,8 @@ LEASE = .75
 PERIOD = .04
 
 def endpoint(text):
+    if not isinstance(text, str):
+        raise ValueError("Expected IPv4:port string")
     host, sep, port = text.rpartition(":")
     ip = ipaddress.IPv4Address(host)
     if not any(ip in ipaddress.IPv4Network(net) for net in
