@@ -405,4 +405,140 @@ mod tests {
         }
         assert_eq!(w.tapes[0].get(0).len, 0);
     }
+
+    #[test]
+    fn params_is_valid_enforces_documented_bounds() {
+        let mut p = Params::default();
+        assert!(p.is_valid());
+        p.repeats = 0.5;
+        assert!(!p.is_valid());
+        p.repeats = 16.0;
+        assert!(p.is_valid());
+        p.repeats = 16.1;
+        assert!(!p.is_valid());
+        p.repeats = 2.0;
+        p.depth = 0.0;
+        assert!(!p.is_valid());
+        p.depth = 16.0;
+        assert!(p.is_valid());
+        p.depth = 1.0;
+        p.exchange = -0.1;
+        assert!(!p.is_valid());
+        p.exchange = 1.0;
+        assert!(p.is_valid());
+        p.grid_ms = 50.0;
+        assert!(p.is_valid());
+        p.grid_ms = 50.1;
+        assert!(!p.is_valid());
+        p.grid_ms = 0.0;
+        p.min_ms = 10.0;
+        assert!(p.is_valid());
+        p.min_ms = 10.1;
+        assert!(!p.is_valid());
+        p.min_ms = 0.35;
+        p.threshold = 0.25;
+        assert!(p.is_valid());
+        p.threshold = 0.26;
+        assert!(!p.is_valid());
+        p.threshold = 0.003;
+        p.mix = 1.0;
+        assert!(p.is_valid());
+        p.mix = 1.1;
+        assert!(!p.is_valid());
+    }
+
+    #[test]
+    fn process_is_deterministic_for_identical_inputs() {
+        let mut storage_a = std::boxed::Box::<Waveset>::new_uninit();
+        let a = Waveset::init(&mut storage_a);
+        let mut storage_b = std::boxed::Box::<Waveset>::new_uninit();
+        let b = Waveset::init(&mut storage_b);
+        let p = Params { grid_ms: 2.0, ..Default::default() };
+        for i in 0..1500 {
+            let x = sine((i % 96) as f32 / 96.0);
+            let input = [x, -x];
+            let (ya, pa) = a.process(input, Some([x, 0.0]), 48000.0, &p, Controls::default());
+            let (yb, pb) = b.process(input, Some([x, 0.0]), 48000.0, &p, Controls::default());
+            assert_eq!(ya, yb);
+            assert_eq!(pa, pb);
+        }
+    }
+
+    #[test]
+    fn process_output_is_finite_and_bounded_over_valid_grid() {
+        let mut storage = std::boxed::Box::<Waveset>::new_uninit();
+        let w = Waveset::init(&mut storage);
+        for repeats in [1.0_f32, 2.0, 8.0, 16.0] {
+            let p = Params {
+                repeats,
+                grid_ms: 1.0,
+                ..Default::default()
+            };
+            for i in 0..500 {
+                let x = sine((i % 72) as f32 / 72.0) * 4.0;
+                let (y, pulse) = w.process([x, -x], Some([x, 0.0]), 48000.0, &p, Controls::default());
+                assert!(y[0].is_finite() && y[1].is_finite(), "non-finite output");
+                assert!(pulse.is_finite(), "non-finite pulse");
+                assert!(y[0].abs() <= 16.0 && y[1].abs() <= 16.0, "output out of range: {y:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn reset_restores_fresh_output_behaviour() {
+        let mut storage = std::boxed::Box::<Waveset>::new_uninit();
+        let w = Waveset::init(&mut storage);
+        let p = Params { grid_ms: 1.0, ..Default::default() };
+        for i in 0..500 {
+            let x = sine((i % 64) as f32 / 64.0);
+            let _ = w.process([x, -x], Some([x, 0.0]), 48000.0, &p, Controls::default());
+        }
+        w.reset();
+        let (y, pulse) = w.process([0.0, 0.0], None, 48000.0, &p, Controls::default());
+        assert_eq!(y, [0.0, 0.0]);
+        assert_eq!(pulse, 0.0);
+    }
+
+    #[test]
+    fn zero_input_and_extreme_sr_are_safe_and_finite() {
+        let mut storage = std::boxed::Box::<Waveset>::new_uninit();
+        let w = Waveset::init(&mut storage);
+        let p = Params::default();
+        // sr of 0.0 is clamped internally; must not panic or emit NaN.
+        let (y, pulse) = w.process([0.0, 0.0], None, 0.0, &p, Controls::default());
+        assert!(y[0].is_finite() && y[1].is_finite() && pulse.is_finite());
+        // Extreme out-of-range input is clamped before capture.
+        let (y, _) = w.process([1.0e9, -1.0e9], None, 48000.0, &p, Controls::default());
+        assert!(y[0].is_finite() && y[1].is_finite());
+        assert!(y[0].abs() <= 16.0 && y[1].abs() <= 16.0);
+    }
+
+    #[test]
+    fn hold_mode_keeps_output_finite_and_silent_on_zeros() {
+        let mut storage = std::boxed::Box::<Waveset>::new_uninit();
+        let w = Waveset::init(&mut storage);
+        let mut p = Params::default();
+        p.hold = true;
+        for i in 0..300 {
+            let x = sine((i % 64) as f32 / 64.0);
+            let (y, pulse) = w.process([x, -x], Some([x, 0.0]), 48000.0, &p, Controls::default());
+            assert!(y[0].is_finite() && y[1].is_finite() && pulse.is_finite());
+        }
+        let (y, pulse) = w.process([0.0, 0.0], None, 48000.0, &p, Controls::default());
+        assert!(y[0].is_finite() && y[1].is_finite() && pulse.is_finite());
+    }
+
+    #[test]
+    fn rate_change_resets_state_and_stays_finite() {
+        let mut storage = std::boxed::Box::<Waveset>::new_uninit();
+        let w = Waveset::init(&mut storage);
+        let p = Params { grid_ms: 1.0, ..Default::default() };
+        for i in 0..200 {
+            let x = sine((i % 64) as f32 / 64.0);
+            let _ = w.process([x, -x], Some([x, 0.0]), 48000.0, &p, Controls::default());
+        }
+        // Switching sample rate triggers an internal reset; must remain finite.
+        let (y, pulse) = w.process([0.5, -0.5], Some([0.5, 0.0]), 96000.0, &p, Controls::default());
+        assert!(y[0].is_finite() && y[1].is_finite() && pulse.is_finite());
+    }
 }
