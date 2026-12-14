@@ -4154,7 +4154,7 @@ mod tests {
                 ..bender_params
             },
             lane_patches,
-            lane_mix,
+            lane_mix: lane_mix.clone(),
             patterns: vec![pattern.clone()],
             selected_pattern: 0,
             chain: PatternChain::default(),
