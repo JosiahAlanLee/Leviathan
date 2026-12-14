@@ -1348,6 +1348,7 @@ pub enum GraphError {
 pub struct PatchGraph {
     pub enabled: bool,
     pub aux_gain: f32,
+    pub voicings: crate::cartridge::cathedral::Voicings,
     pub lane_return_modes: [LaneReturnMode; NUM_LANES],
     pub node_count: u8,
     pub nodes: [PatchNodeDef; MAX_PATCH_NODES],
@@ -1381,6 +1382,7 @@ impl Default for PatchGraph {
         Self {
             enabled: true,
             aux_gain: 0.8_f32,
+            voicings: crate::cartridge::cathedral::FACTORY,
             lane_return_modes: [LaneReturnMode::Auto; NUM_LANES],
             node_count: 0,
             nodes: [dummy; MAX_PATCH_NODES],
@@ -1451,6 +1453,9 @@ impl PatchGraph {
         let c = self.cable_count as usize;
         if n > MAX_PATCH_NODES || c > MAX_PATCH_CABLES {
             return Err(GraphError::Capacity);
+        }
+        if !self.voicings.iter().flatten().all(|v| (-12.0..=36.0).contains(v)) {
+            return Err(GraphError::Parameter);
         }
         if !self.aux_gain.is_finite() || !(0.0..=1.5).contains(&self.aux_gain) {
             return Err(GraphError::Parameter);

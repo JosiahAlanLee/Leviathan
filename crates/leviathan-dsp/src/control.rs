@@ -335,6 +335,7 @@ pub const PARAMETERS: &[ParameterDescriptor] = &[
     ParameterDescriptor { id: 0x1310, key: "cathedral.course_4", name: "Course 4", unit: "st", min: -12.0, max: 36.0, default: 15.0, update: ParameterUpdate::Continuous },
     ParameterDescriptor { id: 0x1311, key: "cathedral.interval_1", name: "Interval 1", unit: "st", min: -24.0, max: 24.0, default: 12.0, update: ParameterUpdate::Continuous },
     ParameterDescriptor { id: 0x1312, key: "cathedral.interval_2", name: "Interval 2", unit: "st", min: -24.0, max: 24.0, default: 7.0, update: ParameterUpdate::Continuous },
+    ParameterDescriptor { id: crate::cartridge::cathedral::VOICING, key: "cathedral.voicing", name: "Voicing", unit: "slot", min: 0.0, max: 16.0, default: 0.0, update: ParameterUpdate::Continuous },
     ParameterDescriptor { id: 0x13FF, key: "cathedral.output_gain", name: "Output gain", unit: "", min: 0.0, max: 2.0, default: 1.0, update: ParameterUpdate::Continuous },
 ];
 
@@ -838,6 +839,7 @@ fn patch_field(module: &mut PatchModule, id: u16) -> Option<&mut f32> {
             0x1310 => Some(&mut params.settings.chord[3]),
             0x1311 => Some(&mut params.settings.intervals[0]),
             0x1312 => Some(&mut params.settings.intervals[1]),
+            crate::cartridge::cathedral::VOICING => Some(&mut params.settings.voicing),
             _ => None,
         },
         PatchModule::Waveset { params } => match id {
@@ -1531,7 +1533,7 @@ mod tests {
         assert!(parameter_by_key("disorder.topology").is_none());
 
         for (module, base, count) in [
-            (PatchModule::Cathedral { params: Default::default() }, 0x1300, 19),
+            (PatchModule::Cathedral { params: Default::default() }, 0x1300, 20),
             (PatchModule::Waveset { params: Default::default() }, 0x1100, 7),
             (PatchModule::Tau { params: Default::default() }, 0x1200, 14),
         ] {

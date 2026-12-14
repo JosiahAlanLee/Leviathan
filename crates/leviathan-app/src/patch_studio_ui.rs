@@ -98,12 +98,18 @@ pub struct PatchSettings {
     pub aux_gain: f32,
     #[serde(deserialize_with = "leviathan_core::lane_serde::deserialize")]
     pub lane_return_modes: [crate::drive_file::StoredReturnMode; NUM_LANES],
+    #[serde(skip_serializing_if = "factory_voicings")]
+    pub voicings: leviathan_dsp::cartridge::cathedral::Voicings,
     pub layout: PatchLayoutMode,
     /// Monotonic allocation watermark. Zero identifies pre-control-lane files.
     #[serde(default)]
     pub next_node_id: u32,
     pub nodes: Vec<StoredNode>,
     pub cables: Vec<StoredCable>,
+}
+
+fn factory_voicings(bank: &leviathan_dsp::cartridge::cathedral::Voicings) -> bool {
+    *bank == leviathan_dsp::cartridge::cathedral::FACTORY
 }
 
 impl Default for PatchSettings {
@@ -113,6 +119,7 @@ impl Default for PatchSettings {
             enabled: true,
             aux_gain: 0.8,
             lane_return_modes: Default::default(),
+            voicings: leviathan_dsp::cartridge::cathedral::FACTORY,
             layout: PatchLayoutMode::Off,
             next_node_id: 1,
             nodes: Vec::new(),
@@ -2187,6 +2194,7 @@ impl PatchSettings {
             enabled: self.enabled,
             aux_gain: self.aux_gain.clamp(0.0, 1.5),
             lane_return_modes: self.lane_return_modes.map(|mode| mode.0),
+            voicings: self.voicings,
             ..PatchGraph::default()
         };
         let n = self.nodes.len().min(MAX_PATCH_NODES);
@@ -2220,6 +2228,7 @@ impl PatchSettings {
             enabled: g.enabled,
             aux_gain: g.aux_gain,
             lane_return_modes: g.lane_return_modes.map(crate::drive_file::StoredReturnMode),
+            voicings: g.voicings,
             layout,
             next_node_id: next_id_after_graph(g),
             nodes: (0..n)
@@ -2300,6 +2309,7 @@ fn patch_change_label(before: &PatchGraph, after: &PatchGraph) -> String {
         return if after.enabled { "Activate patch" } else { "Disable patch" }.into();
     }
     if before.aux_gain != after.aux_gain { return "Patch auxiliary gain".into(); }
+    if before.voicings != after.voicings { return "Edit voicing memory".into(); }
     if before.lane_return_modes != after.lane_return_modes { return "Lane return mode".into(); }
     for (a, b) in old.iter().zip(new) {
         if a.run_mode != b.run_mode {
@@ -2806,6 +2816,7 @@ impl PatchStudioUi {
     /// Replacing a patch must not silently redirect controls for an old node to
     /// the unrelated node that happens to occupy the same preset slot.
     fn load_preset(&mut self, mut graph: PatchGraph, selected: u16) -> bool {
+        graph.voicings = self.graph.voicings;
         self.next_node_id = self.next_node_id.max(next_id_after_graph(&self.graph));
         let count = usize::from(graph.node_count);
         if self.next_node_id + count as u32 > u16::MAX as u32 + 1 {
@@ -3504,7 +3515,7 @@ impl PatchStudioUi {
                 }
                 ui.separator();
                 if ui.button("Clear Patchbay").clicked() {
-                    self.graph = PatchGraph::default();
+                    self.graph = PatchGraph { voicings: self.graph.voicings, ..Default::default() };
                     self.canvas_action = CanvasAction::Fit;
                     self.selected_node = None;
                     self.pending_wire = None;
@@ -5040,6 +5051,7 @@ impl PatchStudioUi {
         };
 
         let mut def = self.graph.nodes[ni];
+        let mut voicings = self.graph.voicings;
         let mut changed = false;
         ui.horizontal_wrapped(|ui| {
             ui.strong(format!("Inspector · {} #{}", def.module.title(), def.id));
@@ -5990,7 +6002,7 @@ impl PatchStudioUi {
                 }
             }
             PatchModule::Cathedral { params } => {
-                changed |= crate::cartridge_ui::editor(ui, params, telemetry.node_bus_words[ni]);
+                changed |= crate::cartridge_ui::editor(ui, params, telemetry.node_bus_words[ni], &mut voicings);
             }
             PatchModule::Waveset { params } => {
                 changed |= crate::transform_ui::waveset(ui, params);
@@ -6247,6 +6259,7 @@ impl PatchStudioUi {
         if changed {
             let mut next = self.graph;
             next.nodes[ni] = def;
+            next.voicings = voicings;
             if next.compile() {
                 self.graph = next;
                 actions.graph_changed = true;
@@ -7074,6 +7087,25 @@ mod tests {
         studio_frame(&ctx, &mut studio, size, tap_key(egui::Key::Z, egui::Modifiers::COMMAND));
         assert_eq!(studio.graph.aux_gain, original);
         assert!(studio.history.undo_label().is_none(), "all drag frames are one edit");
+    }
+
+    #[test]
+    fn voicing_memory_is_project_scoped_and_validated() {
+        let mut studio = PatchStudioUi::default();
+        studio.graph.voicings[15] = [-9.5, 0.12, 7.18, 23.];
+        assert!(studio.load_preset(PatchGraph::preset_cathedral(), 1));
+        assert_eq!(studio.graph.voicings[15][0], -9.5);
+        let PatchModule::Cathedral { params } = &mut studio.graph.nodes[0].module else { panic!() };
+        params.settings.voicing = 16.;
+        let saved = studio.snapshot();
+        let mut decoded: PatchSettings = serde_json::from_slice(&serde_json::to_vec(&saved).unwrap()).unwrap();
+        assert!(decoded.is_valid());
+        assert_eq!(decoded, saved);
+        assert_eq!(decoded.to_graph().voicings, studio.graph.voicings);
+        decoded.voicings[15][0] = -13.;
+        assert!(!decoded.is_valid());
+        let project = crate::project::decode(include_bytes!("../../../examples/voicing-memory.leviathan.json")).unwrap();
+        assert_eq!(project.patterns[0].controls.lanes.iter().filter(|l| l.enabled).count(), 1);
     }
 
     #[test]
