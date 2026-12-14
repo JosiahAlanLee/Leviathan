@@ -466,16 +466,20 @@ pub fn draw_song(
                     action = Some(ArrangementAction::Select(index));
                 }
                 ui.monospace(format!("{total:.2}"));
-                let length = pattern.duration_beats();
-                ui.monospace(format!("{length:.2}"));
                 let before = chain.entry_overrides(entry).unwrap_or_default();
+                let length = pattern.duration_beats() * f64::from(before.repeats);
+                ui.monospace(format!("{length:.2}"));
                 let mut overrides = before;
                 ui.push_id(entry, |ui| {
-                    let caption = if before == ChainOverrides::default() {
-                        "Entry…".into()
-                    } else {
-                        format!("{:+} st · {} muted", before.transpose, before.mute_mask.count_ones())
-                    };
+                    let mut caption = format!("×{}", before.repeats);
+                    if before.fill_every != 0 {
+                        caption.push_str(&format!(" · FILL /{}", before.fill_every));
+                    }
+                    if before.fill_last { caption.push_str(" · FILL last"); }
+                    if before.transpose != 0 || before.mute_mask != 0 {
+                        caption.push_str(&format!(" · {:+} st · {} muted", before.transpose, before.mute_mask.count_ones()));
+                    }
+                    if before == ChainOverrides::default() { caption = "Entry…".into(); }
                     ui.add_enabled_ui(editable, |ui| {
                         menu_ids[entry] = Some(ui.id());
                         ui.menu_button(caption, |ui| {
@@ -491,6 +495,19 @@ pub fn draw_song(
                                     ui.close_menu();
                                 }
                             }
+                            ui.separator();
+                            ui.add(egui::DragValue::new(&mut overrides.repeats)
+                                .range(1..=leviathan_core::MAX_PASSES).prefix("Passes ").update_while_editing(false))
+                                .on_hover_text("Total plays of this pattern, including the first.");
+                            if overrides.fill_every > overrides.repeats { overrides.fill_every = 0; }
+                            ui.checkbox(&mut overrides.fill_last, "FILL on last pass");
+                            ui.add(egui::DragValue::new(&mut overrides.fill_every)
+                                .range(0..=overrides.repeats).prefix("FILL every ").suffix(" passes").update_while_editing(false))
+                                .on_hover_text("0 turns off the interval. 2 fills passes 2, 4, 6…");
+                            ui.small("0 = interval off. Set note conditions to FILL or !FILL.");
+                            let fills = (1..=overrides.repeats).filter(|&n| overrides.fills(n))
+                                .map(|n| n.to_string()).collect::<Vec<_>>();
+                            if !fills.is_empty() { ui.label(format!("FILL passes  {}", fills.join(", "))); }
                             ui.separator();
                             ui.add(egui::DragValue::new(&mut overrides.transpose).range(-48..=48)
                                 .prefix("Transpose ").suffix(" st").update_while_editing(false));

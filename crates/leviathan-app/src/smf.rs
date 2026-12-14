@@ -64,7 +64,17 @@ pub fn load(path: &Path, rate: PlaybackRate, scope: Scope) -> Result<Import> {
 }
 
 pub fn save(path: &Path, patterns: &[&Pattern], bpm: f64, format: Format) -> Result<()> {
-    let bytes = encode(patterns, bpm, format)?;
+    write_file(path, encode(patterns, bpm, format)?)
+}
+
+pub fn save_chain(path: &Path, bank: &[Pattern], chain: &PatternChain, fill: bool, bpm: f64, format: Format) -> Result<()> {
+    let passes = chain.passes().map(|(id, settings, pass)| {
+        (&bank[usize::from(id)], Some((settings, fill || settings.fills(pass))))
+    });
+    write_file(path, encode_passes(passes, bpm, format)?)
+}
+
+fn write_file(path: &Path, bytes: Vec<u8>) -> Result<()> {
     let mut file = OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -505,7 +515,15 @@ fn midi_tempo(bpm: f64) -> u32 {
 }
 
 fn encode(patterns: &[&Pattern], bpm: f64, format: Format) -> Result<Vec<u8>> {
-    if patterns.is_empty() || patterns.len() > MAX_CHAIN_ENTRIES {
+    encode_passes(patterns.iter().map(|&pattern| (pattern, None)), bpm, format)
+}
+
+fn encode_passes<'a>(
+    patterns: impl Iterator<Item = (&'a Pattern, Option<(leviathan_core::ChainOverrides, bool)>)>,
+    bpm: f64, format: Format,
+) -> Result<Vec<u8>> {
+    let mut patterns = patterns.peekable();
+    if patterns.peek().is_none() {
         return Err("Select a pattern or a nonempty chain to export".into());
     }
     if !(40.0..=240.0).contains(&bpm) {
@@ -517,7 +535,7 @@ fn encode(patterns: &[&Pattern], bpm: f64, format: Format) -> Result<Vec<u8>> {
     ];
     let mut lanes = std::array::from_fn::<_, NUM_LANES, _>(|_| Vec::new());
     let mut tick = 0;
-    for pattern in patterns {
+    for (pattern, entry) in patterns {
         let length = pattern.length.clamp(1, ROWS_PER_PATTERN);
         let resolution = rows_per_beat(pattern.rate);
         let row_ticks = u64::from(EXPORT_PPQN) / resolution;
@@ -527,8 +545,11 @@ fn encode(patterns: &[&Pattern], bpm: f64, format: Format) -> Result<Vec<u8>> {
         ));
         for (lane, events) in lanes.iter_mut().enumerate() {
             for (row, &cell) in pattern.lanes[lane][..length].iter().enumerate() {
-                if !cell.active {
-                    continue;
+                if !cell.active { continue; }
+                let mut cell = cell;
+                if let Some((settings, fill)) = entry {
+                    if settings.mute_mask & (1 << lane) != 0 || !cell.fill.allows(fill) { continue; }
+                    cell.midi = (i16::from(cell.midi) + i16::from(settings.transpose)).clamp(0, 127) as u8;
                 }
                 let lane = lane as u8;
                 let start = tick + row as u64 * row_ticks;
@@ -690,6 +711,30 @@ mod tests {
             assert_eq!((loaded.length, loaded.rate), (pattern.length, pattern.rate));
             assert_eq!(loaded.lanes, pattern.lanes);
         }
+    }
+
+    #[test]
+    fn chain_midi_prints_scheduled_passes_with_entry_settings() {
+        let mut p = Pattern { length: 4, ..Default::default() };
+        p.lanes[0][0] = note(60, 112);
+        p.lanes[0][0].fill = leviathan_core::FillCondition::WhenNoFill;
+        p.lanes[0][2] = note(62, 112);
+        p.lanes[0][2].fill = leviathan_core::FillCondition::WhenFill;
+        p.lanes[1][0] = note(36, 112);
+        let mut chain = PatternChain::default();
+        chain.push_with_overrides(0, leviathan_core::ChainOverrides {
+            repeats: 4, fill_last: true, mute_mask: 2, transpose: 7, ..Default::default()
+        });
+        let path = std::env::temp_dir().join(format!("leviathan-fills-{}.mid", std::process::id()));
+        save_chain(&path, &[p], &chain, false, 120., Format::MultiTrack).unwrap();
+        let imported = load(&path, PlaybackRate::OneX, Scope::Chain).unwrap();
+        std::fs::remove_file(path).unwrap();
+        assert_eq!(imported.chain.as_slice(), &[0, 0, 0, 1]);
+        assert_eq!(imported.patterns[0].lanes[0][0].midi, 67);
+        assert!(!imported.patterns[0].lanes[0][2].active);
+        assert!(!imported.patterns[1].lanes[0][0].active);
+        assert_eq!(imported.patterns[1].lanes[0][2].midi, 69);
+        assert!(!imported.patterns[1].lanes[1][0].active);
     }
 
     #[test]

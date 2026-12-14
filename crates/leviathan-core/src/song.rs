@@ -2,16 +2,46 @@ use crate::{CvFrame, EngineConfig, Pattern, PatternTiming, TrackerEvaluator};
 
 pub const MAX_CHAIN_ENTRIES: usize = 64;
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub const MAX_PASSES: u8 = 16;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Deserialize, serde::Serialize), serde(default))]
 pub struct ChainOverrides {
     pub mute_mask: u8,
     pub transpose: i8,
+    /// Total plays including the first one.
+    #[cfg_attr(feature = "serde", serde(skip_serializing_if = "one_pass"))]
+    pub repeats: u8,
+    #[cfg_attr(feature = "serde", serde(skip_serializing_if = "no_interval"))]
+    pub fill_every: u8,
+    #[cfg_attr(feature = "serde", serde(skip_serializing_if = "not_last"))]
+    pub fill_last: bool,
+}
+
+#[cfg(feature = "serde")]
+fn one_pass(n: &u8) -> bool { *n == 1 }
+#[cfg(feature = "serde")]
+fn no_interval(n: &u8) -> bool { *n == 0 }
+#[cfg(feature = "serde")]
+fn not_last(value: &bool) -> bool { !*value }
+
+impl Default for ChainOverrides {
+    fn default() -> Self {
+        Self { mute_mask: 0, transpose: 0, repeats: 1, fill_every: 0, fill_last: false }
+    }
 }
 
 impl ChainOverrides {
     pub fn is_valid(self) -> bool {
         (-48..=48).contains(&self.transpose)
+            && (1..=MAX_PASSES).contains(&self.repeats)
+            && self.fill_every <= self.repeats
+    }
+
+    /// One-based within this entry. Manual FILL can also enable any pass.
+    pub fn fills(self, pass: u8) -> bool {
+        pass != 0 && pass <= self.repeats && ((self.fill_last && pass == self.repeats)
+            || (self.fill_every != 0 && pass % self.fill_every == 0))
     }
 }
 
@@ -35,6 +65,13 @@ impl Default for PatternChain {
 impl PatternChain {
     pub fn as_slice(&self) -> &[u8] {
         &self.entries[..self.len]
+    }
+
+    /// Expand lazily for file writers without changing the 64-slot editor.
+    pub fn passes(&self) -> impl Iterator<Item = (u8, ChainOverrides, u8)> + '_ {
+        self.as_slice().iter().zip(&self.overrides).flat_map(|(&id, &settings)| {
+            (1..=settings.repeats).map(move |pass| (id, settings, pass))
+        })
     }
 
     pub fn push(&mut self, pattern: u8) -> bool {
@@ -83,6 +120,9 @@ pub struct SongStatus {
     pub pattern: usize,
     pub chain_entry: Option<usize>,
     pub queued: Option<LaunchTarget>,
+    /// One-based pass, or zero outside chain playback.
+    pub chain_pass: u8,
+    pub auto_fill: bool,
 }
 
 /// Adds pattern-local timing and launches to a single continuous sample clock.
@@ -90,6 +130,7 @@ pub struct SongPlayer {
     pub evaluator: TrackerEvaluator,
     chain: PatternChain,
     chain_entry: Option<usize>,
+    chain_pass: u8,
     queued: Option<LaunchTarget>,
     pattern_start_beat: f64,
     timing: Option<PatternTiming>,
@@ -103,6 +144,7 @@ impl SongPlayer {
             evaluator: TrackerEvaluator::new(config),
             chain: PatternChain::default(),
             chain_entry: None,
+            chain_pass: 0,
             queued: None,
             pattern_start_beat: 0.0,
             timing: None,
@@ -116,6 +158,9 @@ impl SongPlayer {
             pattern: self.evaluator.active_pattern,
             chain_entry: self.chain_entry,
             queued: self.queued,
+            chain_pass: self.chain_pass,
+            auto_fill: self.chain_entry.and_then(|i| self.chain.entry_overrides(i))
+                .is_some_and(|settings| settings.fills(self.chain_pass)),
         }
     }
 
@@ -132,6 +177,7 @@ impl SongPlayer {
         self.chain = chain;
         if chain.as_slice().is_empty() {
             self.chain_entry = None;
+            self.chain_pass = 0;
             if self.queued == Some(LaunchTarget::Chain) {
                 self.queued = None;
             }
@@ -171,6 +217,7 @@ impl SongPlayer {
     fn select(&mut self, pattern: usize, entry: Option<usize>, beat: f64) {
         self.evaluator.active_pattern = pattern;
         self.chain_entry = entry;
+        self.chain_pass = u8::from(entry.is_some());
         self.pattern_start_beat = beat;
         self.timing = None;
         self.previous_plays = 0;
@@ -202,14 +249,19 @@ impl SongPlayer {
         self.select(index, None, 0.0);
     }
 
-    fn next_pattern(&mut self, pattern_count: usize) -> (usize, Option<usize>) {
+    fn next_pattern(&mut self, pattern_count: usize) -> (usize, Option<usize>, u8) {
         if let Some(target) = self.queued.take() {
             if let Some(resolved) = self.resolve(target, pattern_count) {
-                return resolved;
+                return (resolved.0, resolved.1, u8::from(resolved.1.is_some()));
             }
         }
         let entries = self.chain.as_slice();
         if let Some(entry) = self.chain_entry.filter(|_| !entries.is_empty()) {
+            if let Some(settings) = self.chain.entry_overrides(entry) {
+                if self.chain_pass < settings.repeats && usize::from(entries[entry]) < pattern_count {
+                    return (usize::from(entries[entry]), Some(entry), self.chain_pass + 1);
+                }
+            }
             let next = if entry < entries.len() {
                 (entry + 1) % entries.len()
             } else {
@@ -217,10 +269,10 @@ impl SongPlayer {
             };
             let pattern = usize::from(entries[next]);
             if pattern < pattern_count {
-                return (pattern, Some(next));
+                return (pattern, Some(next), 1);
             }
         }
-        (self.evaluator.active_pattern, None)
+        (self.evaluator.active_pattern, None, 0)
     }
 
     /// Returns the CV frame and whether the instrument rack should retrigger held gates.
@@ -236,7 +288,7 @@ impl SongPlayer {
                 if beat < boundary || boundary <= self.pattern_start_beat {
                     break;
                 }
-                let (next, entry) = self.next_pattern(patterns.len());
+                let (next, entry, pass) = self.next_pattern(patterns.len());
                 self.previous_plays = if next == self.evaluator.active_pattern {
                     self.previous_plays.wrapping_add(1)
                 } else {
@@ -245,6 +297,7 @@ impl SongPlayer {
                 ;
                 self.evaluator.active_pattern = next;
                 self.chain_entry = entry;
+                self.chain_pass = pass;
                 // Advance by the musical duration, keeping sub-sample overshoot out of the anchor.
                 self.pattern_start_beat = boundary;
                 self.needs_retrigger = true;
@@ -267,6 +320,7 @@ impl SongPlayer {
             self.pattern_start_beat,
             self.previous_plays,
             overrides,
+            self.chain_pass,
         );
         (cv, retrigger)
     }
@@ -698,5 +752,83 @@ mod tests {
         let (beat, row) = song.cursor_position(&patterns);
         assert!(beat.is_finite());
         assert_eq!(row, 0);
+    }
+
+    #[test]
+    fn passes_fill_on_schedule_and_restart_at_each_entry() {
+        use crate::FillCondition::*;
+        let mut pattern = Pattern { length: 1, ..Pattern::default() };
+        for (lane, fill) in [Always, WhenFill, WhenNoFill].into_iter().enumerate() {
+            pattern.lanes[lane][0] = NoteCell { active: true, fill, ..Default::default() };
+        }
+        let bank = [pattern];
+        let mut chain = PatternChain::default();
+        let first = ChainOverrides { repeats: 5, fill_last: true, fill_every: 2, ..Default::default() };
+        assert!(chain.push_with_overrides(0, first));
+        assert!(chain.push_with_overrides(0, ChainOverrides { repeats: 2, ..Default::default() }));
+        let mut song = groove_player();
+        song.evaluator.playing = false;
+        song.set_chain(chain);
+        song.launch(LaunchTarget::Chain, 1);
+        song.evaluator.playing = true;
+        for n in 0..14 {
+            let (cv, boundary) = song.step_sample(&bank);
+            let slot = n % 7;
+            let fill = matches!(slot, 1 | 3 | 4);
+            let status = song.status();
+            assert!(boundary);
+            assert_eq!(status.chain_entry, Some(usize::from(slot >= 5)));
+            assert_eq!(status.chain_pass, if slot < 5 { slot + 1 } else { slot - 4 });
+            assert_eq!(status.auto_fill, fill);
+            assert!(!song.evaluator.fill_active);
+            assert!(cv.gate_v[0] > 0.);
+            assert_eq!(cv.gate_v[1] > 0., fill);
+            assert_eq!(cv.gate_v[2] > 0., !fill);
+            for _ in 1..48 { assert!(!song.step_sample(&bank).1); }
+        }
+    }
+
+    #[test]
+    fn manual_fill_queue_and_reset_are_independent_of_entry_passes() {
+        let mut pattern = Pattern { length: 1, ..Default::default() };
+        pattern.lanes[0][0] = NoteCell { active: true, fill: crate::FillCondition::WhenFill, ..Default::default() };
+        let bank = [pattern];
+        let mut chain = PatternChain::default();
+        assert!(chain.push_with_overrides(0, ChainOverrides { repeats: 4, fill_last: true, ..Default::default() }));
+        let mut song = groove_player();
+        song.evaluator.playing = false;
+        song.set_chain(chain);
+        song.launch(LaunchTarget::Chain, 1);
+        song.evaluator.playing = true;
+        song.evaluator.fill_active = true;
+        assert!(song.step_sample(&bank).0.gate_v[0] > 0.);
+        assert!(!song.status().auto_fill);
+        song.evaluator.fill_active = false;
+        for _ in 1..=48 { song.step_sample(&bank); }
+        assert_eq!(song.status().chain_pass, 2);
+        song.reset_transport(1);
+        assert_eq!(song.status().chain_pass, 1);
+        song.evaluator.playing = true;
+        assert_eq!(song.step_sample(&bank).0.gate_v[0], 0.);
+        song.launch(LaunchTarget::Pattern(0), 1);
+        for _ in 1..=48 { song.step_sample(&bank); }
+        assert_eq!(song.status().chain_entry, None);
+        assert_eq!(song.status().chain_pass, 0);
+    }
+
+    #[test]
+    fn bounded_repeat_programs_preserve_the_chain_capacity() {
+        let mut chain = PatternChain::default();
+        for (repeats, fill_every) in [(0, 0), (17, 0), (2, 3)] {
+            assert!(!chain.push_with_overrides(0, ChainOverrides { repeats, fill_every, ..Default::default() }));
+        }
+        for i in 0..MAX_CHAIN_ENTRIES {
+            assert!(chain.push_with_overrides(i as u8, ChainOverrides {
+                repeats: MAX_PASSES, fill_every: 4, fill_last: true, ..Default::default()
+            }));
+        }
+        assert_eq!(chain.as_slice().len(), 64);
+        assert_eq!(chain.passes().count(), 1024);
+        assert_eq!(chain.passes().filter(|(_, s, n)| s.fills(*n)).count(), 256);
     }
 }

@@ -106,7 +106,8 @@ pub fn transport_status(
         .on_hover_text("Transport pattern / row");
     ui.monospace(format!("Beat {beat:.2}"));
     if let Some(entry) = song.chain_entry {
-        ui.monospace(format!("Chain {:02}", entry + 1));
+        ui.monospace(format!("Chain {:02} · pass {}", entry + 1, song.chain_pass));
+        if song.auto_fill { ui.strong("Auto FILL"); }
     }
     if let Some(target) = song.queued {
         let label = match target {

@@ -219,6 +219,8 @@ pub(crate) struct ProbeRequest {
 #[derive(Clone, Copy, Serialize)]
 struct WindowStart {
     chain_index: Option<usize>,
+    chain_pass: u8,
+    auto_fill: bool,
     pattern: usize,
     bar: u32,
     beat: u32,
@@ -375,6 +377,8 @@ impl OfflineProbes {
             self.end_window(seconds)?;
             self.start = Some(WindowStart {
                 chain_index: pos.song.chain_entry,
+                chain_pass: pos.song.chain_pass,
+                auto_fill: pos.song.auto_fill,
                 pattern: pos.song.pattern,
                 bar: beat / 4 + 1,
                 beat: beat % 4 + 1,
@@ -442,7 +446,7 @@ impl OfflineProbes {
         self.segment_compressor = Default::default();
         self.segment_start_sample = self.samples;
         let window = json!({
-            "chain_index": start.chain_index, "pattern": start.pattern, "bar": start.bar, "beat": start.beat,
+            "chain_index": start.chain_index, "chain_pass": start.chain_pass, "auto_fill": start.auto_fill, "pattern": start.pattern, "bar": start.bar, "beat": start.beat,
             "start_seconds": start.start_seconds, "duration_seconds": seconds - start.start_seconds,
             "tail": start.tail, "taps": readings,
         });

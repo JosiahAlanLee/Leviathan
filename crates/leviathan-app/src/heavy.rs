@@ -634,9 +634,8 @@ fn extract_timeline(
         LaunchTarget::Pattern(idx) => vec![idx],
         LaunchTarget::Chain => project
             .chain
-            .as_slice()
-            .iter()
-            .map(|&id| usize::from(id))
+            .passes()
+            .map(|(id, _, _)| usize::from(id))
             .collect(),
     };
     let loop_beats: f64 = entries
@@ -650,9 +649,9 @@ fn extract_timeline(
     let heavy_tick_ms = format!("{tick_ms:.6}").parse::<f32>().expect("positive tick period");
     let heavy_tick_frames = (heavy_tick_ms * (EXPORT_SAMPLE_RATE as f32 / 1000.0)) as usize;
 
-    // Build deterministic shadow patterns with probability=100 and FillCondition::Always
-    // so every authored step is captured with SongPlayer's exact swung/nudged/ratcheted timing,
-    // while retaining live probability and FILL metadata for runtime evaluation in Heavy.
+    // Shadow patterns capture both live FILL choices. Keep !FILL conditional
+    // so SongPlayer excludes those attacks on scheduled fill passes. Only
+    // unscheduled passes need Heavy's runtime FILL switch.
     let mut normalized_patterns: Vec<Pattern> = project.patterns.clone();
     let mut cell_meta: BTreeMap<(usize, usize, usize), CellMeta> = BTreeMap::new();
     for (pat_idx, pat) in normalized_patterns.iter_mut().enumerate() {
@@ -670,7 +669,7 @@ fn extract_timeline(
                         },
                     );
                     cell.probability = 100;
-                    cell.fill = FillCondition::Always;
+                    if cell.fill != FillCondition::WhenNoFill { cell.fill = FillCondition::Always; }
                 } else {
                     cell.active = false;
                 }
@@ -691,7 +690,7 @@ fn extract_timeline(
         .set_retrigger_held_notes(project.instruments.note_gates.enabled);
     player.set_chain(project.chain);
     player.launch(target, normalized_patterns.len());
-    player.evaluator.fill_active = fill;
+    player.evaluator.fill_active = false; // manual FILL is applied at runtime
     player.evaluator.playing = true;
 
     let mut lanes: [Vec<StepEvent>; NUM_LANES] = std::array::from_fn(|_| Vec::new());
@@ -766,7 +765,8 @@ fn extract_timeline(
             last_bus = Some(snap);
         }
 
-        let pat_idx = player.status().pattern;
+        let status = player.status();
+        let pat_idx = status.pattern;
         for lane in 0..NUM_LANES {
             let gate = cv.gate_v[lane] > 2.5;
             let attack = gate && (!prev_gate[lane] || (cv.retrigger_mask & (1 << lane)) != 0
@@ -847,7 +847,7 @@ fn extract_timeline(
                     machine,
                     params,
                     probability: meta.probability,
-                    fill_code: fill_code(meta.fill),
+                    fill_code: if status.auto_fill { 0 } else { fill_code(meta.fill) },
                     salt: encode_meta_tag(usize::from(salt.max(1))) as u16,
                     sampler_window,
                     mix: cv.mixer_locks[lane],
@@ -5187,6 +5187,25 @@ mod tests {
             value.abs()
         }).sum::<f32>();
         assert!(energy > 1.0, "silent after classic frame limit: {energy}");
+    }
+
+    #[test]
+    fn scheduled_heavy_fills_keep_live_choices_on_other_passes() {
+        let mut p = crate::project::decode(include_bytes!(
+            "../../../examples/carbon/chain-overrides.leviathan.json"
+        )).unwrap();
+        p.patterns[0].length = 1;
+        p.patterns[0].lanes[0][0].fill = FillCondition::WhenNoFill;
+        p.patterns[0].lanes[1][0].fill = FillCondition::WhenFill;
+        p.chain = Default::default();
+        assert!(p.chain.push_with_overrides(0, leviathan_core::ChainOverrides {
+            repeats: 4, fill_last: true, ..Default::default()
+        }));
+        let timeline = extract_timeline(&p, false, LaunchTarget::Chain, &AtomicU32::new(0));
+        assert_eq!(timeline.loop_beats, 1.);
+        let codes = |lane: usize| timeline.lanes[lane].iter().map(|e| e.fill_code).collect::<Vec<_>>();
+        assert_eq!(codes(0), vec![2, 2, 2]);
+        assert_eq!(codes(1), vec![1, 1, 1, 0]);
     }
 
     #[test]
