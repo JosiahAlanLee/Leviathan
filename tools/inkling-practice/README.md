@@ -18,6 +18,7 @@ to Leviathan were removed from the queue. One switch was added for this publicat
 | `room/etude.py` | The etude format and its validator, the player's manual, and the build from an etude to a full project to a WAV. It also builds the Patch Studio graph that plays Coda Vowel from a lane (see [Coda Vowel](#coda-vowel)). |
 | `room/hear.py` | The measurements of each take (levels, five energy bands, centroid, onsets, stereo width), and the ears: MERT features and the adapter's 32 audio tokens. |
 | `room/zap_ears.py` | A Zap worker that writes a take's audio tokens into the model's input in place of 32 placeholder words. |
+| `room/patch-catalog.json` | Every Patch Studio module: its saved settings, as the palette adds it, and its ports. This is the output of `leviathan-app --catalog --section patch`. The room asks the binary first and uses this file when the build has no such section. |
 | `room/atlas.py` | The knob atlas: sweeps every parameter of every machine and measures what changes. |
 | `room/long_session.sh` | A long run: restarts the driver when a session ends early. |
 | `queue/inkling_queue.py` | The queue. It runs one brief at a time, writes a test-coverage brief for the least-tested module when it has none, and opens a draft pull request when a job passes. |
@@ -88,11 +89,25 @@ python3 tools/inkling-practice/queue/inkling_queue.py
 - A brief is Markdown with a small header (`slug`, `title`, `scope: tests | code`, `base`). The format is in
   `inkling_queue.py`'s docstring.
 
+### Beyond the lanes
+
+The model has the whole instrument, not only the eight lanes:
+
+- **`"patch"`:** a Patch Studio graph of nodes and cables.
+  - Any of the 54 module types can be used. A node gives only the settings it changes; the rest keep the palette's.
+  - A lane's notes can play a synthesis module through `lane_pitch` and `lane_gate`.
+  - A lane's audio can run through effect modules and return to a lane, or go straight to the master.
+  - The room checks every cable's endpoints and signal kinds before Leviathan sees the graph.
+  - `manual("patch")` lists the modules and `manual("patch:<type>")` shows one.
+- **`"song"`:** up to 16 sections, each with its own rows, rate, swing, automation and notes by lane, played in a chain of up to 64. The take renders with `--chain`, and `manual("song")` describes it.
+- **`"insert"` on a lane:** chorus, phaser or ring mod. `manual("fx")` covers the routing: sends, inserts, the delay, the BEND, the master send and Patch Studio.
+- **Documents:** `manual("doc:<NAME>@<offset>")` reads long ones in 6,000-character parts.
+
 ### Coda Vowel
 
 Coda Vowel is a Patch Studio module, not a lane machine. The room offers it as the machine `coda`: the lane's notes
 drive the module (pitch, strike, velocity) through a Patch Studio graph, and the module's sound, raised 15 dB by a VCA,
-replaces the lane's own voice. All 17 of the module's settings are knobs (0-16), and Profile and Rhythm pick from
+replaces the lane's own voice. Those nodes are added after the model's own `"patch"` nodes. All 17 of the module's settings are knobs (0-16), and Profile and Rhythm pick from
 lists. A coda lane can also name another, non-coda lane in `"excite"`: that lane's audio goes into the module's
 Excite input. A take holds at most two coda lanes, and per-note locks do not reach them. `manual("coda")` has the
 details.
@@ -121,7 +136,8 @@ Each row of the practice log has a `kind`, a `session` and a time `t` (Unix seco
 **Re-rendering a take.** Leviathan renders the same etude to the same audio. Sessions 1 to 24 used commit `f92c352`,
 sessions 25 to 28 used `2008b3a`, and sessions 29 to 31 used `9ad1aa3`. Those three sessions played Coda Vowel's first
 version, with the room's coda knobs 0-7 only. Coda Vowel 2 came later and sounds different, so their 123 coda takes
-need `9ad1aa3` and the room as it stood then. With a clone at the right commit:
+need `9ad1aa3` and the room as it stood then. The room now renders at `8fe69b6`, which adds the GENDYN lane machine
+and the Aggregate, GENDYN and ESQ-1 component modules. With a clone at the right commit:
 
 ```python
 import gzip, json, sys
