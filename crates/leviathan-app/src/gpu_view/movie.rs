@@ -42,7 +42,7 @@ mod desktop {
     use leviathan_dsp::{AudioAnalysis, AudioAnalyzer};
     use leviathan_gpu::AudioScopeTap;
     use std::{
-        io::{self, BufWriter, Write},
+        io::{self, Write},
         process::{Child, Command, Stdio},
     };
 
@@ -58,7 +58,6 @@ mod desktop {
         reactive: bool,
         rate: u32,
         frames: u64,
-        audio: BufWriter<fs::File>,
         encoder: Child,
         stage: StagingDirectory,
     }
@@ -80,7 +79,6 @@ mod desktop {
                 ));
             }
             let stage = StagingDirectory::new(path)?;
-            let audio = BufWriter::new(fs::File::create(stage.path.join("master.f32"))?);
             let rs = headless().map_err(io::Error::other)?;
             let gpu = GpuPingPong::new(&rs, GPU_WIDTH, GPU_HEIGHT);
             let mut viewport =
@@ -149,7 +147,6 @@ mod desktop {
                 reactive: project.instruments.audio_reactive,
                 rate,
                 frames: 0,
-                audio,
                 encoder,
                 stage,
             })
@@ -164,9 +161,6 @@ mod desktop {
             m: f32,
             word: Option<u8>,
         ) -> io::Result<()> {
-            for v in master {
-                self.audio.write_all(&v.to_le_bytes())?;
-            }
             self.scope.push_stereo(master[0], master[1]);
             if self.reactive {
                 let i = frame as usize % self.block.len();
@@ -247,12 +241,11 @@ mod desktop {
             Ok(())
         }
 
-        pub(crate) fn finish(mut self, path: &Path, samples: u32) -> io::Result<()> {
+        pub(crate) fn finish(mut self, path: &Path, samples: u32, wav: &Path) -> io::Result<()> {
             if self.frames != (u64::from(samples - 1) * TICKS_PER_SECOND / u64::from(self.rate)) + 1
             {
                 return Err(io::Error::other("Incomplete video"));
             }
-            self.audio.flush()?;
             drop(self.encoder.stdin.take());
             if !self.encoder.wait()?.success() {
                 return Err(io::Error::other("FFmpeg video encode failed"));
@@ -261,16 +254,8 @@ mod desktop {
             let status = Command::new("ffmpeg")
                 .args(["-nostdin", "-v", "error", "-i"])
                 .arg(self.stage.path.join("picture.mp4"))
-                .args([
-                    "-f",
-                    "f32le",
-                    "-ar",
-                    &self.rate.to_string(),
-                    "-ac",
-                    "2",
-                    "-i",
-                ])
-                .arg(self.stage.path.join("master.f32"))
+                .arg("-i")
+                .arg(wav)
                 .args([
                     "-c:v",
                     "copy",
