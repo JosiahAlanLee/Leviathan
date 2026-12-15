@@ -275,7 +275,7 @@ mod tests {
         for (kind, half_float) in ALL.into_iter().flat_map(|k| [(k, false), (k, true)]) {
             cfg.half_float = half_float;
             cfg.passes[0].effect = Effect::Source(kind);
-            gpu.graph = Some(Graph::new(&gpu, cfg, FEEDBACK_SHADER_WGSL).unwrap());
+            gpu.graph = Some(Graph::new(&gpu, cfg.clone(), FEEDBACK_SHADER_WGSL).unwrap());
             let mut render = |frame_index, z_norm| {
                 gpu.step(
                     &VisualUniforms {

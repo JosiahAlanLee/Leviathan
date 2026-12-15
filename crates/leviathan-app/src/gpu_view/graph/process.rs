@@ -434,7 +434,7 @@ mod tests {
         let white = TRANSFER.replace("return value;", "return vec4f(1.0);");
         for fp in [false, true] {
             cfg.half_float = fp;
-            gpu.graph = Some(Graph::new(&gpu, cfg, &white).unwrap());
+            gpu.graph = Some(Graph::new(&gpu, cfg.clone(), &white).unwrap());
             for _ in 0..2 {
                 gpu.graph.as_mut().unwrap().clear(&rs);
                 for (zoom, expected) in [(1.0, 0), (1.0, 0), (1.0, 255), (0.0, 0), (0.25, 64)] {
@@ -480,7 +480,7 @@ mod tests {
                 mix: 100,
                 ..Default::default()
             };
-            gpu.graph = Some(Graph::new(&gpu, cfg, &red).unwrap());
+            gpu.graph = Some(Graph::new(&gpu, cfg.clone(), &red).unwrap());
             let image = pixels(&mut gpu, 0.0);
             assert!(
                 image[..4]
@@ -551,7 +551,7 @@ mod tests {
         }
         for fp in [false, true] {
             cfg.half_float = fp;
-            gpu.graph = Some(Graph::new(&gpu, cfg, FEEDBACK_SHADER_WGSL).unwrap());
+            gpu.graph = Some(Graph::new(&gpu, cfg.clone(), FEEDBACK_SHADER_WGSL).unwrap());
             let mut reference = Vec::new();
             for (index, params) in cases.iter().enumerate() {
                 let g = gpu.graph.as_mut().unwrap();

@@ -511,7 +511,7 @@ mod tests {
     }
 
     fn configure(gpu: &mut GpuPingPong, cfg: Settings) {
-        let mut graph = Graph::new(gpu, cfg, FEEDBACK_SHADER_WGSL)
+        let mut graph = Graph::new(gpu, cfg.clone(), FEEDBACK_SHADER_WGSL)
             .unwrap_or_else(|err| panic!("{:?} {err}", cfg.passes[1]));
         graph.clear(&gpu.render_state);
         gpu.graph = Some(graph);
@@ -564,7 +564,7 @@ mod tests {
             cfg.half_float = fp;
             for kind in ALL {
                 cfg.passes[1].effect = Effect::Field(kind);
-                configure(&mut gpu, cfg);
+                configure(&mut gpu, cfg.clone());
                 let first = frame(&mut gpu, 0);
                 let next = frame(&mut gpu, 1);
                 let later = frame(&mut gpu, 37);
@@ -612,7 +612,7 @@ mod tests {
         };
         for kind in [Physarum, Marble] {
             cfg.passes[1].effect = Effect::Field(kind);
-            configure(&mut gpu, cfg);
+            configure(&mut gpu, cfg.clone());
             let run = |gpu: &mut GpuPingPong, amount: f32| {
                 gpu.graph.as_mut().unwrap().clear(&rs);
                 let mut last = Vec::new();

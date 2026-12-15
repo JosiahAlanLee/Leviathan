@@ -344,7 +344,7 @@ mod tests {
 
     fn install(gpu: &mut GpuPingPong, cfg: Settings, shader: &str) {
         let mut graph =
-            Graph::new(gpu, cfg, shader).unwrap_or_else(|e| panic!("{:?}: {e}", cfg.passes[1]));
+            Graph::new(gpu, cfg.clone(), shader).unwrap_or_else(|e| panic!("{:?}: {e}", cfg.passes[1]));
         graph.clear(&gpu.render_state);
         gpu.graph = Some(graph);
     }
@@ -384,11 +384,11 @@ mod tests {
         for fp in [false, true] {
             cfg.half_float = fp;
             cfg.passes[1].effect = Effect::Copy;
-            install(&mut gpu, cfg, FEEDBACK_SHADER_WGSL);
+            install(&mut gpu, cfg.clone(), FEEDBACK_SHADER_WGSL);
             let reference = frame(&mut gpu, 0);
             for kind in ALL {
                 cfg.passes[1].effect = Effect::Texture(kind);
-                install(&mut gpu, cfg, FEEDBACK_SHADER_WGSL);
+                install(&mut gpu, cfg.clone(), FEEDBACK_SHADER_WGSL);
                 let first = frame(&mut gpu, 0);
                 assert!(
                     first != reference && first.chunks_exact(4).any(|p| p != &first[..4]),
@@ -433,12 +433,12 @@ mod tests {
             ..Default::default()
         };
         let white = TRANSFER.replace("return value;", "return vec4f(1.0);");
-        install(&mut gpu, cfg, &white);
+        install(&mut gpu, cfg.clone(), &white);
         assert_eq!(frame(&mut gpu, 0)[0], 255);
         assert_eq!(frame(&mut gpu, 1)[0], 0);
         assert_eq!(frame_with_zoom(&mut gpu, 2, 1.0)[0], 255);
         cfg.passes[1].effect = Effect::Texture(Sobel);
-        install(&mut gpu, cfg, &white);
+        install(&mut gpu, cfg.clone(), &white);
         assert_eq!(frame(&mut gpu, 0)[0], 255);
         assert_eq!(frame_with_zoom(&mut gpu, 1, 1.0)[0], 0);
     }
@@ -456,7 +456,7 @@ mod tests {
             "return value;",
             "return vec4f(select(0.0,1.0,pixel.y==15 && abs(pixel.x-30)<=1));",
         );
-        install(&mut gpu, cfg, &line);
+        install(&mut gpu, cfg.clone(), &line);
         let a = frame(&mut gpu, 0);
         let b = frame(&mut gpu, 1);
         assert!(a == frame(&mut gpu, 2));
@@ -471,7 +471,7 @@ mod tests {
             "return value;",
             "return vec4f(select(0.0,1.0,pixel.y==15 && pixel.x==30));",
         );
-        install(&mut gpu, cfg, &dot);
+        install(&mut gpu, cfg.clone(), &dot);
         let img = frame(&mut gpu, 0);
         for (i, expected) in [(0, 64), (1, 32), (65, 16), (2, 0)] {
             assert!(img[4 * (64 * 15 + 30 + i)].abs_diff(expected) <= 1);
@@ -495,7 +495,7 @@ mod tests {
         for vertical in [false, true] {
             cfg.textures[1].vertical = vertical;
             cfg.textures[1].descending = true;
-            install(&mut gpu, cfg, &ramp);
+            install(&mut gpu, cfg.clone(), &ramp);
             let img = frame(&mut gpu, 0);
             let len = if vertical { 36 } else { 64 };
             let mut values: Vec<_> = (0..len).map(|n| n % 11).collect();

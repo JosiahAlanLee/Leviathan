@@ -30,7 +30,7 @@ struct Pass {
     delay: u8,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct Settings {
     width: u32,
     height: u32,
@@ -101,7 +101,7 @@ fn uses_input(effect: Effect, settings: texture::Params, field: field::Params) -
 }
 
 impl Settings {
-    pub(crate) fn plan(self) -> Result<Plan, String> {
+    pub(crate) fn plan(&self) -> Result<Plan, String> {
         self.transition.validate()?;
         for params in self.textures {
             params.validate()?;
@@ -278,7 +278,7 @@ impl FeedbackViewport {
             }
         }
         if ui.button("Apply and clear history").clicked() {
-            *saved = draft.0.then(|| Box::new(*cfg));
+            *saved = draft.0.then(|| Box::new(cfg.clone()));
             self.graph_dirty = true;
         }
     }
@@ -310,7 +310,7 @@ impl FeedbackViewport {
             .active_shader
             .as_ref()
             .map_or(FEEDBACK_SHADER_WGSL, |s| s.wgsl.as_str());
-        let result = if let Some(cfg) = saved.as_deref().copied() {
+        let result = if let Some(cfg) = saved.as_deref().cloned() {
             Graph::new(&next, cfg, shader).map(|graph| next.graph = Some(graph))
         } else {
             next.replace_shader(shader)
@@ -322,7 +322,7 @@ impl FeedbackViewport {
             .or_else(|| allocation.or(validation).map(|e| e.to_string()))
         {
             self.graph_error = Some(error);
-            *saved = gpu.graph.as_ref().map(|g| Box::new(g.cfg));
+            *saved = gpu.graph.as_ref().map(|g| Box::new(g.cfg.clone()));
             return;
         }
         self.status_label = format!(
@@ -409,7 +409,7 @@ impl Graph {
         for (i, p) in cfg.passes.iter().enumerate() {
             stages[i] = Some(match p.effect {
                 Effect::Mesh => {
-                    meshes[i] = Some(Box::new(mesh::Stage::new(rs, &layout, format, cfg.width, cfg.height, cfg.meshes[i])?));
+                    meshes[i] = Some(Box::new(mesh::Stage::new(rs, &layout, format, cfg.width, cfg.height, &cfg.meshes[i])?));
                     continue;
                 }
                 Effect::Scene | Effect::Field(field::Kind::Physarum) => continue,
@@ -601,7 +601,7 @@ fn graph_reads_current_then_delayed_frames_and_resets() {
         height: 36,
         ..Default::default()
     };
-    gpu.graph = Some(Graph::new(&gpu, cfg, FEEDBACK_SHADER_WGSL).unwrap());
+    gpu.graph = Some(Graph::new(&gpu, cfg.clone(), FEEDBACK_SHADER_WGSL).unwrap());
     gpu.replace_shader(AQUIFER_SWARM_SHADER_WGSL).unwrap();
     gpu.step_composition(
         &Default::default(),
@@ -622,7 +622,7 @@ fn graph_reads_current_then_delayed_frames_and_resets() {
     let white = TRANSFER.replace("return value;", "return vec4<f32>(1.0);");
     for fp in [false, true] {
         cfg.half_float = fp;
-        gpu.graph = Some(Graph::new(&gpu, cfg, &white).unwrap());
+        gpu.graph = Some(Graph::new(&gpu, cfg.clone(), &white).unwrap());
         for _ in 0..2 {
             gpu.graph.as_mut().unwrap().clear(&rs);
             for expected in [0, 0, 128, 191, 223] {
