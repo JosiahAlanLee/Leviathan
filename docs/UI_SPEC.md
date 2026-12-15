@@ -1,8 +1,34 @@
 # Leviathan UI Specification
 
-**Status** · v0.3, December 4, 2026
+**Status** · v0.4, December 15, 2026
 
 **Provenance** · Claude drafted v0.1 from Josiah and Gemini's design session. This revision checks the proposal against the Wave 7 implementation and records the first desktop workflow pass. [Wave 7 baseline](https://github.com/JosiahAlanLee/Leviathan/commit/1641232e44256feed0bbd6bd20cde543163b2aad)
+
+## Desktop workspaces
+
+![Tracker workspace showing the transport, task tabs, pattern controls and step editor](media/desktop-workspaces.png)
+
+The desktop has three rows above the score. The first handles the project, playback and devices. The second selects a workspace and its tools. The third controls the pattern and shows the play position. At smaller widths these rows wrap. The screenshot uses the offline clock, so its audio device is unavailable.
+
+| Workspace | Start here |
+|---|---|
+| Tracker | Choose **Grid** for maximum width or **Step editor** to change one event. **Step Lock** affects the selected step. |
+| Studio | **Lane sound** opens **Lane Patch**, which changes the instrument across the lane. Use **Samples** to load a WAV or record a take. Choose **Routing** for signal paths and ByteBus. |
+| Mixer | Adjust channels, sends, effects and buses while the pattern plays. |
+| Visuals | Edit the scene, open **Visual patch** to connect generators and effects, or send the picture to a projector. |
+| Song | Add patterns to the chain, set repeats and assign visual scenes. Cue the chain before playing it. |
+| Performance | Capture snapshots in **Morph**, crossfade A/B, connect ByteBus devices and check the projected picture. MIDI and clock settings stay in the transport bar. |
+| Output | Open **Mastering…**, **Export…** for audio and video, or **Export Heavy…** for a game score. You can switch workspaces while the render runs and monitor progress at the top. |
+
+**Patchbay** opens the modular editor in a split or a second window. **Controls** opens pattern automation. Both remain accessible across workspaces. The active workspace follows the editor, including when you switch between Step Lock and Lane Patch or use a function key. Re-selecting the active workspace keeps its current tool. Android retains its existing deck tabs.
+
+### Walkthrough for a first session
+
+1. Choose **Studio → Samples → Waveform** and drop a WAV on the target. Use **Lane sound** to check the instrument on the lane you intend to play.
+2. Return to **Tracker**, click a note cell, type a note and press Space. Compare a change in **Step Lock** with a change in **Lane Patch**.
+3. In **Visuals**, open **Visual patch**. Use **Controls** to automate a visual parameter. Check the resulting picture in **Performance**.
+4. Add three entries in **Song**, assign different scene slots and cue the chain. Check the transitions during playback.
+5. Select **Output → Export…**, choose the chain and render a movie. Movie rendering needs FFmpeg and a working GPU backend.
 
 ## Desktop workflow
 
@@ -13,9 +39,7 @@ The tracker remains visible while working in a context deck. The deck and the Vo
 The lane names and mute/solo controls stay above the vertically scrolling rows.
 They share horizontal scrolling with their note/velocity columns. With split
 patching open, Voice, Mixer, Routing, and the other context decks use a resizable
-drawer below the tracker. A narrow desktop window also uses that drawer. The split
-reserves space for all six desktop lanes at 1024 pixels and wider; smaller windows
-can scroll the tracker horizontally. Selecting a patch module preserves the divider.
+drawer below the tracker. A narrow desktop window also uses that drawer. The eight audio lanes and additional control columns can scroll horizontally. Selecting a patch module preserves the divider.
 
 **File** contains Open and Save As; Save and export progress remain in the session
 bar. **MIDI** opens device, recording, and clock controls, with an armed REC indicator

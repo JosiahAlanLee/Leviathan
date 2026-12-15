@@ -3200,7 +3200,7 @@ impl PatchStudioUi {
                 self.layout = PatchLayoutMode::RightWindow;
                 actions.entered_right_window = true;
             }
-            bytebus_studio.draw(ui);
+            bytebus_studio.button(ui);
         });
 
         // 2. Module Browser & 1-Click Starter Templates

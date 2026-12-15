@@ -147,12 +147,15 @@ impl StudioUi {
         })();
         match result {Ok(s)=>{self.status_error.clear();self.status=Some(s);},Err(e)=>{self.status_error=e;self.status=None;}}
     }
-    pub fn draw(&mut self,ui:&mut egui::Ui){
+    pub fn button(&mut self,ui:&mut egui::Ui){
         if ui.button("Studio control plane").clicked(){self.open=!self.open;}
+    }
+
+    pub fn show_window(&mut self, ctx: &egui::Context) {
         if !self.open{return}
-        self.poll();ui.ctx().request_repaint_after(Duration::from_millis(250));
+        self.poll();ctx.request_repaint_after(Duration::from_millis(250));
         let mut open=self.open;
-        egui::Window::new("ByteBus Studio · Control plane").open(&mut open).default_width(760.0).default_height(560.0).resizable(true).show(ui.ctx(),|ui|{
+        egui::Window::new("ByteBus Studio · Control plane").open(&mut open).default_width(760.0).default_height(560.0).resizable(true).show(ctx,|ui|{
             ui.label("Independent control plane · BBL1 state routing · BBC1 health · local clocks");
             ui.horizontal(|ui|{ui.label("Session file");ui.text_edit_singleline(&mut self.path);if ui.button("Load").clicked(){self.load();}if ui.button("Save / apply").clicked(){self.apply();}});
             ui.horizontal(|ui|{ui.label("Session");ui.text_edit_singleline(&mut self.session.name);ui.label("Relay");ui.text_edit_singleline(&mut self.session.bind);});
@@ -249,5 +252,5 @@ mod tests{
     #[test]fn routes_replace_and_clear(){let mut s=Session::default();s.connect(1,2);s.connect(3,2);assert_eq!(s.routes.len(),1);assert_eq!(s.routes[0].source,3);assert!(s.validate().is_ok());s.connect(2,3);assert!(s.cycle());s.remove(3);assert!(s.routes.is_empty());}
     #[test]fn validation(){let mut s=Session::default();s.nodes[1].endpoint=s.nodes[0].endpoint.clone();assert!(s.validate().is_err());let mut s=Session::default();s.routes.push(Route{source:1,destination:1,operation:Operation::Identity,mask:255});assert!(s.validate().is_err());}
     #[test]fn session_roundtrip(){let s=Session::default();let bytes=serde_json::to_vec(&s).unwrap();let other:Session=serde_json::from_slice(&bytes).unwrap();assert_eq!(s,other);}
-    #[test]fn headless(){let ctx=egui::Context::default();let mut panel=StudioUi::default();panel.open=true;let _=ctx.run(egui::RawInput::default(),|ctx|{egui::CentralPanel::default().show(ctx,|ui|panel.draw(ui));});}
+    #[test]fn headless(){let ctx=egui::Context::default();let mut panel=StudioUi::default();panel.open=true;let _=ctx.run(egui::RawInput::default(),|ctx|{egui::CentralPanel::default().show(ctx,|ui|{panel.button(ui);panel.show_window(ui.ctx());});});}
 }

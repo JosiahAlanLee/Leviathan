@@ -4,6 +4,16 @@ Read [AGENTS.md](AGENTS.md) before picking up a ticket for `#![no_std]`, lock-fr
 
 The [UI specification](docs/UI_SPEC.md) records the desktop workflow pass and the decisions to validate for future grid, sample, and performance controls.
 
+## Desktop workspaces · phase 1
+
+Implemented in f8232f04. [Desktop workspaces](docs/UI_SPEC.md#desktop-workspaces) groups the existing editors by task and adds Performance and Output beside the score. No new shortcuts or AudioCommand variants.
+
+Next, test sample import through the first audible note, patching and the transition from pattern playback to a song render with first-time users. Check the detached view on a second monitor.
+
+## Image controls
+
+Implemented in 6685509b. [Image controls](docs/visual-composition.md#image-controls) maps picture measurements to the clocked shader return and performance morph. Existing ShaderReply carries compact measurements. No new shortcuts or AudioCommand variants.
+
 ## Release folder
 
 Implemented in a40540e4. [Release folder](docs/visual-composition.md#release-folder) adds desktop and CLI export from one master. No new shortcuts or AudioCommand variants.

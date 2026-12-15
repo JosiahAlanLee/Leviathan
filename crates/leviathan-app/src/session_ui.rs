@@ -115,9 +115,8 @@ impl ProjectUi {
             .map(|name| name.to_string_lossy())
             .unwrap_or_else(|| "Untitled".into());
         ui.label(egui::RichText::new(name).color(crate::ui_style::TEXT_MUTED));
-        let available = self.dialog.is_none() && !export.dialog_open() && !heavy.dialog_open();
-        export.toolbar(ui, available);
-        heavy.toolbar(ui, available);
+        export.status(ui);
+        heavy.status(ui);
         if !self.status.is_empty() {
             if self.failed {
                 ui.colored_label(ui.visuals().error_fg_color, &self.status);

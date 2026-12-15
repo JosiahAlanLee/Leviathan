@@ -461,8 +461,12 @@ fn render_observed(
         if retrigger {
             rack.retrigger_gates();
         }
+        let resolved_morph = || project.instruments.shader_bus.mapping.blend(
+            leviathan_dsp::control::resolve_morph_value(base_morph, &cv.controls),
+            return_frame.address.map(|(_, word)| word),
+        );
         let morph_arg: MorphInput<'_> = morph_active.then(|| {
-            let eff_m = leviathan_dsp::control::resolve_morph_value(base_morph, &cv.controls);
+            let eff_m = resolved_morph();
             (&*morph_bank as &dyn MorphLookup, eff_m)
         });
         let ((left, right), wet) = if let Some(delays) = &mut stem_delays {
@@ -533,7 +537,7 @@ fn render_observed(
         }
         #[cfg(not(target_os="android"))]
         if let Some(output) = movie.as_mut() {
-            let m = leviathan_dsp::control::resolve_morph_value(base_morph, &cv.controls);
+            let m = resolved_morph();
             output.sample(frame, cv, master, &morph_bank, m, return_frame.address.map(|(_, word)| word))?;
         }
         write(master, &stems, wet, aux, &buses, return_frame)?;
@@ -1865,6 +1869,17 @@ mod tests {
             out
         };
 
+        let mut replay = build(false);
+        replay.instruments.shader_bus.route.lane = Some(0);
+        replay.instruments.shader_bus.mapping.morph = 100;
+        replay.instruments.shader_bus.take = Some(crate::shader_bus::Take {
+            target: crate::shader_bus::Target::Pattern(0), lane: 0, words: vec![255],
+        });
+        let mut at_b = build(false);
+        at_b.instruments.performance_morph.live_morph = 1.0;
+        let replayed = render_samples(&replay);
+        assert_eq!(replayed, render_samples(&at_b));
+        assert_ne!(replayed, render_samples(&base));
         let dry = render_samples(&base);
         let wet = render_samples(&ramped);
         assert_eq!(dry.len(), wet.len());

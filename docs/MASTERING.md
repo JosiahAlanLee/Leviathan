@@ -27,7 +27,7 @@ The render streams in bounded memory and uses temporary files in the output dire
 
 ## Desktop mastering workspace
 
-On Linux, macOS and Windows, click **Mastering…** in the main toolbar. The workspace has two modes:
+On Linux, macOS and Windows, choose **Output → Mastering…**. The workspace has two modes:
 
 - **Project master:** enable/disable the project's optional mastering block and edit every stage (trim, eight EQ bands, compressor, saturation, clipper, stereo width/mono bass, true-peak limiter and target loudness). **Save Project** persists the same top-level `mastering` object used by CLI exports. Live playback, probes and stem exports (including the bundled `master.wav`) remain **pre-mastering**; ordinary stereo WAV export applies the project chain.
 - **Stereo WAV master:** choose an existing stereo input WAV, output WAV and stats JSON path, then edit the same parameters and render offline on a worker thread. Choose dithered PCM16, dithered PCM24 or float32 and optionally create a loudness-matched `OUT.matched.wav` comparison. The report includes input/output integrated LUFS, loudness range, true peak, clipping, PLR, processing activity, limiter ceiling verification and comparison measurements.

@@ -1,3 +1,5 @@
+pub mod image_control;
+use image_control::{Mapping, Measures};
 use std::sync::atomic::{AtomicBool, AtomicU16, AtomicUsize, Ordering};
 use std::sync::Arc;
 
@@ -22,6 +24,7 @@ pub struct Route {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Keying {
+    pub mapping: Mapping,
     pub threshold: u8,
     pub hysteresis: [u8; 8],
     pub centre: [u16; 2],
@@ -30,6 +33,7 @@ pub struct Keying {
 impl Default for Keying {
     fn default() -> Self {
         Self {
+            mapping: Mapping::default(),
             threshold: 112,
             hysteresis: [5; 8],
             centre: [32768, 32768],
@@ -78,6 +82,8 @@ impl ReturnControls {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Patch {
+    #[serde(skip_serializing_if = "Mapping::empty")]
+    pub mapping: Mapping,
     pub route: Route,
     pub rotation: u16,
     pub threshold: u8,
@@ -89,6 +95,7 @@ pub struct Patch {
 impl Default for Patch {
     fn default() -> Self {
         Self {
+            mapping: Mapping::default(),
             route: Route::default(),
             rotation: 0,
             threshold: 112,
@@ -105,7 +112,7 @@ impl Patch {
     }
 
     pub fn is_valid(&self, pattern_count: usize) -> bool {
-        self.rotation < 360
+        self.mapping.valid() && self.rotation < 360
             && self
                 .route
                 .lane
@@ -118,6 +125,7 @@ impl Patch {
 
     pub fn keying(&self) -> Keying {
         Keying {
+            mapping: self.mapping,
             threshold: self.threshold,
             hysteresis: self.hysteresis,
             centre: self.centre,
@@ -258,6 +266,7 @@ pub struct Reply {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct LumaReply {
+    pub measures: Measures,
     pub request: Request,
     pub wedges: [f32; 8],
     pub rotation: u16,
@@ -283,6 +292,7 @@ impl LumaReply {
             }
         }
         Self {
+            measures: Measures::default(),
             request,
             wedges,
             rotation,
@@ -317,6 +327,7 @@ pub struct Clock {
     pulse: Option<u64>,
     status: Status,
     pending: Option<LumaReply>,
+    last_centre: Option<[f32; 2]>,
     clear_at_edge: bool,
     reset_pending: bool,
     recorder: Option<Arc<Recorder>>,
@@ -332,6 +343,7 @@ impl Default for Clock {
             pulse: None,
             status: Status::default(),
             pending: None,
+            last_centre: None,
             clear_at_edge: false,
             reset_pending: false,
             recorder: None,
@@ -355,10 +367,15 @@ impl Clock {
     }
 
     pub fn set_keying(&mut self, k: Keying) {
+        if self.keying.mapping.source != k.mapping.source {
+            self.last_centre = None;
+            self.keyer.reset();
+        }
         self.keying = k;
     }
 
     fn invalidate(&mut self) {
+        self.last_centre = None;
         self.epoch = self.epoch.wrapping_add(1);
         self.pending = None;
         self.status.request = None;
@@ -421,9 +438,10 @@ impl Clock {
             for k in 0..8 {
                 self.keyer.set_hysteresis(k, f32::from(self.keying.hysteresis[k]) / 255.0);
             }
-            let word = self.keyer.update(leviathan_dsp::LumaProbe {
-                wedges: reply.wedges,
-            });
+            let word = reply.measures.word(self.keying.mapping, &mut self.last_centre)
+                .unwrap_or_else(|| self.keyer.update(leviathan_dsp::LumaProbe {
+                    wedges: reply.wedges,
+                }));
             self.status.latched = Some(Reply {
                 request: reply.request,
                 word,
@@ -649,6 +667,7 @@ impl Probe {
         ];
         let wedges = wedge_means(grid, centre_norm, self.rotation, width, height);
         LumaReply {
+            measures: Measures::read(grid, centre_norm),
             request: self.request,
             wedges,
             rotation: self.rotation,
@@ -1071,6 +1090,7 @@ mod tests {
         let lookup = ByteRoute::default();
 
         let keying = Keying {
+            mapping: Mapping::default(),
             threshold: 112, // 0.439
             hysteresis: [5; 8],
             centre: [32768, 32768],
@@ -1088,6 +1108,7 @@ mod tests {
                 let wedges = if pulse % 2 == 0 { [0.45, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0] }
                             else { [0.43, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0] };
                 let reply = LumaReply {
+                    measures: Measures::default(),
                     request: req,
                     wedges,
                     rotation: 0,
@@ -1117,6 +1138,7 @@ mod tests {
         let lookup = ByteRoute::default();
 
         let keying = Keying {
+            mapping: Mapping::default(),
             threshold: 112, // 0.439
             hysteresis: [0; 8],
             centre: [32768, 32768],
@@ -1135,6 +1157,7 @@ mod tests {
                 let wedges = if pulse % 2 == 0 { [0.45, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0] }
                             else { [0.43, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0] };
                 let reply = LumaReply {
+                    measures: Measures::default(),
                     request: req,
                     wedges,
                     rotation: 0,
@@ -1162,6 +1185,7 @@ mod tests {
         let lookup = ByteRoute::default();
 
         let keying = Keying {
+            mapping: Mapping::default(),
             threshold: 112, // 0.439
             hysteresis: [5; 8],
             centre: [32768, 32768],
@@ -1180,7 +1204,7 @@ mod tests {
         let cv0 = edge(0, 0);
         let request = step_clock(&mut clock, &cv0, lookup, controls);
         if let Some(req) = request {
-            let reply = LumaReply { request: req, wedges, rotation: 0 };
+            let reply = LumaReply { measures: Measures::default(), request: req, wedges, rotation: 0 };
             clock.reply(reply);
         }
 
@@ -1201,7 +1225,7 @@ mod tests {
         let cv2 = edge(2, 0);
         let request2 = step_clock(&mut clock2, &cv2, lookup, controls2);
         if let Some(req) = request2 {
-            let reply = LumaReply { request: req, wedges, rotation: 0 };
+            let reply = LumaReply { measures: Measures::default(), request: req, wedges, rotation: 0 };
             clock2.reply(reply);
         }
 
@@ -1248,7 +1272,7 @@ mod tests {
         if let Some(req) = request3 {
             let mut wedges = [0.0; 8];
             wedges[7] = 0.43;
-            let reply = LumaReply { request: req, wedges, rotation: 0 };
+            let reply = LumaReply { measures: Measures::default(), request: req, wedges, rotation: 0 };
             clock.reply(reply);
         }
 
@@ -1289,7 +1313,7 @@ mod tests {
         let request2 = step_clock(&mut clock, &cv2, lookup, controls);
         if let Some(req) = request2 {
             let wedges = [0.43, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
-            let reply = LumaReply { request: req, wedges, rotation: 0 };
+            let reply = LumaReply { measures: Measures::default(), request: req, wedges, rotation: 0 };
             clock.reply(reply);
         }
 
@@ -1318,7 +1342,7 @@ mod tests {
         let request4 = step_clock(&mut clock2, &cv6, lookup, controls);
         if let Some(req) = request4 {
             let wedges = [0.43, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
-            let reply = LumaReply { request: req, wedges, rotation: 0 };
+            let reply = LumaReply { measures: Measures::default(), request: req, wedges, rotation: 0 };
             clock2.reply(reply);
         }
 
@@ -1360,7 +1384,7 @@ mod tests {
         let request2 = step_clock(&mut clock, &cv2, lookup, controls);
         if let Some(req) = request2 {
             let wedges = [0.43, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
-            let reply = LumaReply { request: req, wedges, rotation: 0 };
+            let reply = LumaReply { measures: Measures::default(), request: req, wedges, rotation: 0 };
             clock.reply(reply);
         }
 
@@ -1404,7 +1428,7 @@ mod tests {
         let request3 = step_clock(&mut clock, &cv3, lookup, controls);
         if let Some(req) = request3 {
             let wedges = [0.43, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
-            let reply = LumaReply { request: req, wedges, rotation: 0 };
+            let reply = LumaReply { measures: Measures::default(), request: req, wedges, rotation: 0 };
             clock.reply(reply);
         }
 
@@ -1495,6 +1519,7 @@ mod tests {
         let lookup = ByteRoute::default();
 
         let keying = Keying {
+            mapping: Mapping::default(),
             threshold: 112,
             hysteresis: [5; 8],
             centre: [32768, 32768],
@@ -1521,6 +1546,7 @@ mod tests {
                     _ => [0.0; 8],
                 };
                 let reply = LumaReply {
+                    measures: Measures::default(),
                     request: req,
                     wedges,
                     rotation: 0,
@@ -1612,6 +1638,7 @@ mod tests {
         let lookup = ByteRoute::default();
 
         let keying = Keying {
+            mapping: Mapping::default(),
             threshold: 112, // 0.439
             hysteresis: [5; 8],
             centre: [32768, 32768],
@@ -1640,7 +1667,7 @@ mod tests {
             // With offset 0.6, effective threshold is 1.0
             // Wedges at 0.99 are below threshold 1.0
             let wedges = [0.99; 8];
-            let reply = LumaReply { request: req, wedges, rotation: 0 };
+            let reply = LumaReply { measures: Measures::default(), request: req, wedges, rotation: 0 };
             clock.reply(reply);
         }
 
@@ -1661,7 +1688,7 @@ mod tests {
 
         if let Some(req) = clock2.status().request {
             let wedges = [0.99; 8];
-            let reply = LumaReply { request: req, wedges, rotation: 0 };
+            let reply = LumaReply { measures: Measures::default(), request: req, wedges, rotation: 0 };
             clock2.reply(reply);
         }
 

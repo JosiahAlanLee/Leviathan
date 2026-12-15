@@ -11,6 +11,8 @@ pub enum Deck {
     Samples,
     Scene,
     Song,
+    Performance,
+    Output,
 }
 
 impl Deck {
@@ -30,10 +32,7 @@ impl Deck {
         }
         for (deck, key, _) in Self::SHORTCUTS {
             if ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, key)) {
-                *self = deck;
-                crate::editing_history::set_scope(ctx, if deck == Self::Song {
-                    crate::editing_history::Scope::Song
-                } else { crate::editing_history::Scope::Pattern });
+                self.select(ctx, deck);
             }
         }
     }
@@ -45,10 +44,7 @@ impl Deck {
                 .on_hover_text(format!("F{}", index + 1))
                 .clicked()
             {
-                *self = deck;
-                crate::editing_history::set_scope(ui.ctx(), if deck == Self::Song {
-                    crate::editing_history::Scope::Song
-                } else { crate::editing_history::Scope::Pattern });
+                self.select(ui.ctx(), deck);
             }
         }
     }
@@ -107,7 +103,9 @@ pub fn transport_status(
     ui.monospace(format!("Beat {beat:.2}"));
     if let Some(entry) = song.chain_entry {
         ui.monospace(format!("Chain {:02} · pass {}", entry + 1, song.chain_pass));
-        if song.auto_fill { ui.strong("Auto FILL"); }
+        if song.auto_fill {
+            ui.strong("Auto FILL");
+        }
     }
     if let Some(target) = song.queued {
         let label = match target {
@@ -145,5 +143,150 @@ pub fn bytebus_status(ui: &mut egui::Ui, cv: &CvFrame, routed_byte: Option<u8>) 
     if let Some(routed) = routed_byte {
         ui.monospace(format!("Held {routed:02X}"))
             .on_hover_text("Word held by the clocked register after lookup");
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Workspace {
+    Tracker,
+    Studio,
+    Mixer,
+    Visuals,
+    Song,
+    Performance,
+    Output,
+}
+
+impl Deck {
+    // Derive the highlight from the actual editor. Keys, the feedback
+    // thumbnail and the detached patch window can all change it directly.
+    fn workspace(self, lane_patch: bool) -> Workspace {
+        match self {
+            Self::Grid => Workspace::Tracker,
+            Self::Voice if !lane_patch => Workspace::Tracker,
+            Self::Voice | Self::Routing | Self::Samples => Workspace::Studio,
+            Self::Mixer => Workspace::Mixer,
+            Self::Scene => Workspace::Visuals,
+            Self::Song => Workspace::Song,
+            Self::Performance => Workspace::Performance,
+            Self::Output => Workspace::Output,
+        }
+    }
+
+    fn select(&mut self, ctx: &egui::Context, deck: Self) {
+        *self = deck;
+        crate::editing_history::set_scope(
+            ctx,
+            if deck == Self::Song {
+                crate::editing_history::Scope::Song
+            } else {
+                crate::editing_history::Scope::Pattern
+            },
+        );
+    }
+
+    pub fn desktop_tabs(&mut self, ui: &mut egui::Ui, lane_patch: &mut bool) {
+        use Workspace::*;
+        let current = self.workspace(*lane_patch);
+        for (space, name, deck, tip) in [
+            (
+                Tracker,
+                "Tracker",
+                Self::Voice,
+                "Enter notes and edit individual steps · F1 grid · F2 voice",
+            ),
+            (
+                Studio,
+                "Studio",
+                Self::Voice,
+                "Choose a lane instrument, route signals or load samples",
+            ),
+            (
+                Mixer,
+                "Mixer",
+                Self::Mixer,
+                "Levels, pan, sends and effects · F3",
+            ),
+            (
+                Visuals,
+                "Visuals",
+                Self::Scene,
+                "Scene, shaders, video patching and projection · F6",
+            ),
+            (
+                Song,
+                "Song",
+                Self::Song,
+                "Arrange patterns, repeats and visual cues · F7",
+            ),
+            (
+                Performance,
+                "Performance",
+                Self::Performance,
+                "Morph snapshots, connect ByteBus and project live",
+            ),
+            (
+                Output,
+                "Output",
+                Self::Output,
+                "Master and export audio, video or a Heavy score",
+            ),
+        ] {
+            let active = current == space;
+            let title = if active {
+                egui::RichText::new(name)
+                    .strong()
+                    .color(crate::ui_style::ACCENT_CYAN)
+            } else {
+                egui::RichText::new(name)
+            };
+            if ui
+                .selectable_label(active, title)
+                .on_hover_text(tip)
+                .clicked()
+                && !active
+            {
+                if deck == Self::Voice {
+                    *lane_patch = space == Studio;
+                }
+                self.select(ui.ctx(), deck);
+            }
+        }
+        ui.separator();
+        match self.workspace(*lane_patch) {
+            Tracker => {
+                for (deck, label) in [(Self::Grid, "Grid"), (Self::Voice, "Step editor")] {
+                    if ui.selectable_label(*self == deck, label).clicked() {
+                        *lane_patch = false;
+                        self.select(ui.ctx(), deck);
+                    }
+                }
+            }
+            Studio => {
+                for (deck, label, hint) in [
+                    (
+                        Self::Voice,
+                        "Lane sound",
+                        "Edit the instrument for the whole lane",
+                    ),
+                    (Self::Routing, "Routing", "Signal routing and ByteBus · F4"),
+                    (
+                        Self::Samples,
+                        "Samples",
+                        "Load, record and edit samples · F5",
+                    ),
+                ] {
+                    if ui
+                        .selectable_label(*self == deck, label)
+                        .on_hover_text(hint)
+                        .clicked()
+                    {
+                        *lane_patch = true;
+                        self.select(ui.ctx(), deck);
+                    }
+                }
+            }
+            _ => {}
+        }
     }
 }

@@ -469,7 +469,7 @@ source substitutes an existing REWORK or Séance algorithm.
 
 ### Capture and playback
 
-1. Open **Droid memory…** in the workspace toolbar or lane inspector.
+1. Open **Droid memory…** from **Studio → Samples** or the lane inspector.
 2. Select a bank, choose its **Capture input**, and choose **Record**. Play
    the source; the bank tabs display the available duration.
 3. Choose **Hold / freeze** to keep that audio. Recording and overdubbing
