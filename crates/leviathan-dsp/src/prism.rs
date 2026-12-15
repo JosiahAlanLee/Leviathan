@@ -7,6 +7,7 @@ use crate::{
 
 const UNITS: [usize; 7] = [120, 135, 144, 160, 180, 200, 216];
 const MODES: usize = 8;
+const REGISTERS: [f32; 3] = [0.5, 1., 2.];
 const ROOT: f32 = 146.83238;
 
 // White keys D E F G A B C. Accidentals use the preceding string.
@@ -26,20 +27,23 @@ struct Mode {
 #[derive(Clone, Debug, Default)]
 struct StringState {
     modes: [Mode; MODES],
+    // One-based age. Zero means all modes have decayed to silence.
     age: u32,
-    step: f32,
-    remaining: u32,
 }
 #[derive(Clone, Debug, Default)]
 pub(super) struct Voice {
     strings: [StringState; 7],
-    last: usize,
+    rate: f32,
+    registers: [u8; 7],
+    last: u8,
 }
 
 impl Voice {
     fn pluck(&mut self, index: usize, v: f32, rate: f32, p: &[f32; 8]) {
         let pick = 0.065 + 0.87 * p[0];
-        let root = ROOT * [0.5, 1., 2.][crate::voice::choice(p[5], 3)];
+        let register = crate::voice::choice(p[5], 3);
+        let root = ROOT * REGISTERS[register];
+        self.rate = rate;
         let life = 0.14 + 3.2 * p[1] * p[1];
         let mut impulse = [0.; MODES];
         for (k, x) in impulse.iter_mut().enumerate() {
@@ -47,7 +51,7 @@ impl Voice {
             let displacement = sin_cos_turns(n * pick * 0.5).0 / (4. * pick * (1. - pick) * n * n);
             *x = v * displacement;
         }
-        self.last = index;
+        self.last = index as u8;
         for (j, s) in self.strings.iter_mut().enumerate() {
             let hz = root * UNITS[j] as f32 / 120.;
             let mut touched = false;
@@ -77,12 +81,9 @@ impl Voice {
                 m.x = (m.x + kick).clamp(-1.5, 1.5);
                 touched = true;
             }
-            if touched {
-                if j == index || s.remaining == 0 {
-                    s.age = 0;
-                    s.step = hz / (rate * 80.);
-                }
-                s.remaining = s.remaining.max((life * 12. * rate) as u32);
+            if touched && (j == index || s.age == 0) {
+                s.age = 1;
+                self.registers[j] = register as u8;
             }
         }
     }
@@ -102,10 +103,10 @@ impl Voice {
         }
         let mut sum = 0.;
         for (j, s) in self.strings.iter_mut().enumerate() {
-            if s.remaining == 0 {
+            if s.age == 0 {
                 continue;
             }
-            let damper = if !gate && j == self.last {
+            let damper = if !gate && j == usize::from(self.last) {
                 1. - p[6] * 90. / rate
             } else {
                 1.
@@ -126,9 +127,8 @@ impl Voice {
                 m.y = y;
                 sum += y * w;
             }
-            s.age += 1;
-            s.remaining -= 1;
-            if !alive || s.remaining == 0 {
+            s.age = s.age.saturating_add(1);
+            if !alive {
                 *s = Default::default()
             }
         }
@@ -139,17 +139,18 @@ impl Voice {
     // is slowed, so a renderer never has to sample an audio-rate oscillator.
     fn snapshot(&self) -> [[f32; 4]; 7] {
         let mut out = [[0.; 4]; 7];
-        for (s, row) in self.strings.iter().zip(&mut out) {
-            if s.remaining == 0 {
+        for (j, (s, row)) in self.strings.iter().zip(&mut out).enumerate() {
+            if s.age == 0 {
                 continue;
             }
+            let hz = ROOT * REGISTERS[self.registers[j] as usize] * UNITS[j] as f32 / 120.;
+            let phase = (s.age - 1) as f32 * (hz / (self.rate * 80.));
             let mut power = 0.;
             for (k, m) in s.modes.iter().enumerate() {
                 let e = m.x * m.x + m.y * m.y;
                 power += e;
                 if k < 3 {
-                    row[k + 1] =
-                        sqrt_f32(e) * sin_cos_turns(s.age as f32 * s.step * (k + 1) as f32).1;
+                    row[k + 1] = sqrt_f32(e) * sin_cos_turns(phase * (k + 1) as f32).1;
                 }
             }
             row[0] = (sqrt_f32(power) * 1.35).min(1.);
