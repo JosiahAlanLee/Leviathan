@@ -61,9 +61,13 @@ enum Target {
     Size,
     Light,
     Power,
+    TextureMix,
+    Tiles,
+    Spin,
+    History,
 }
 impl Target {
-    const ALL: [Self; 10] = [
+    const ALL: [Self; 14] = [
         Self::Off,
         Self::Twist,
         Self::Bend,
@@ -74,6 +78,10 @@ impl Target {
         Self::Size,
         Self::Light,
         Self::Power,
+        Self::TextureMix,
+        Self::Tiles,
+        Self::Spin,
+        Self::History,
     ];
 }
 

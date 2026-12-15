@@ -4,6 +4,10 @@ Read [AGENTS.md](AGENTS.md) before picking up a ticket for `#![no_std]`, lock-fr
 
 The [UI specification](docs/UI_SPEC.md) records the desktop workflow pass and the decisions to validate for future grid, sample, and performance controls.
 
+## Armature Wave 5 — Live shader materials
+
+Implemented in `fbebc5b523a0`. [Bus textures](docs/mesh.md#live-shader-materials) add three mapping modes, color feedback and live material modulation to animated surfaces. No new shortcuts or `AudioCommand` variants.
+
 ## Armature Wave 4 — Articulated meshes
 
 Implemented in `b06658ccaca3`. [Rigid clips](docs/mesh.md#articulated-meshes) follow the visual clock, held poses or a visual lane, including live morphs. No new shortcuts or `AudioCommand` variants.
