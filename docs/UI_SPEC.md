@@ -22,9 +22,24 @@ The desktop has three rows above the score. The first handles the project, playb
 
 **Patchbay** opens the modular editor in a split or a second window. **Controls** opens pattern automation. Both remain accessible across workspaces. The active workspace follows the editor, including when you switch between Step Lock and Lane Patch or use a function key. Re-selecting the active workspace keeps its current tool. Android retains its existing deck tabs.
 
+### Hear a lane and patch it
+
+1. Click a note column, then open **Studio → Lane sound**. The lane number identifies the destination. Click the instrument name and type a name, badge or description. Try `drum`, `wav bank` or `TX81Z`. Selecting a different instrument loads its default macros across the lane. Searching alone leaves it unchanged.
+2. Pause and click **Hear C-4** for a short preview without writing a note. This plays the lane sound without the current step's locks. An audio output is required. The screenshot below uses the offline clock.
+3. If the pattern sounds different, inspect **Tracker → Step editor → Step Lock**. The engine picker accepts the same searches. Select **Inherit lane** to remove the step's engine override. Parameter locks remain independent.
+4. In **Lane sound**, click **Open modular patchbay**. With an empty patchbay, **Start with delay on lane N** connects that lane through a delay and back to its own return. The mix starts at 30% wet. Play a pattern, adjust Mix and compare with bypass. **Undo patch** removes the starter in one edit. Moving the cursor keeps the existing cables in place.
+
+![Lane sound with a VarSampler bank shortcut and a step override](media/studio-lane.png)
+
+### Play a WAV directly
+
+Choose **VarSampler** in **Lane sound**. **Open bank** selects the lane's current bank in **Samples → Capture and Banks**. A WAV dropped here replaces the selected bank for every lane that uses it. To keep the existing sound, select a different bank before dropping. Use **Use B… on lane …** to point the lane at that bank, then **Hear C-4** to check it. The assignment changes only WaveBank. A step can still override the bank.
+
+If the input is a captured take, choose **Routing → Instrument** to play banks. **Waveform** is the separate trim and slice editor for **OtisKit**. Choose **Open kit slots** on an OtisKit lane to inspect its samples.
+
 ### Walkthrough for a first session
 
-1. Choose **Studio → Samples → Waveform** and drop a WAV on the target. Use **Lane sound** to check the instrument on the lane you intend to play.
+1. Select a lane and follow **Play a WAV directly** above. Check the result with **Hear C-4**.
 2. Return to **Tracker**, click a note cell, type a note and press Space. Compare a change in **Step Lock** with a change in **Lane Patch**.
 3. In **Visuals**, open **Visual patch**. Use **Controls** to automate a visual parameter. Check the resulting picture in **Performance**.
 4. Add three entries in **Song**, assign different scene slots and cue the chain. Check the transitions during playback.

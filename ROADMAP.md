@@ -8,7 +8,9 @@ The [UI specification](docs/UI_SPEC.md) records the desktop workflow pass and th
 
 Implemented in f8232f04. [Desktop workspaces](docs/UI_SPEC.md#desktop-workspaces) groups the existing editors by task and adds Performance and Output beside the score. No new shortcuts or AudioCommand variants.
 
-Next, test sample import through the first audible note, patching and the transition from pattern playback to a song render with first-time users. Check the detached view on a second monitor.
+Implemented in 7ab13171. [Studio first sound](docs/UI_SPEC.md#hear-a-lane-and-patch-it) adds searchable instruments, C-4 audition, direct bank assignment and an undoable delay starter on an empty graph. Reuses PreviewStep and SetLanePatch. No new keyboard shortcuts or AudioCommand variants.
+
+Next, check the transition from pattern playback to a song render with first-time users. Verify the detached editor on a second monitor and audition through hardware.
 
 ## Image controls
 
