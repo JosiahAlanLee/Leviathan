@@ -17,7 +17,7 @@ The desktop has three rows above the score. The first handles the project, playb
 | Mixer | Adjust channels, sends, effects and buses while the pattern plays. |
 | Visuals | Edit the scene, open **Visual patch** to connect generators and effects, or send the picture to a projector. |
 | Song | Add patterns to the chain, set repeats and assign visual scenes. Cue the chain before playing it. |
-| Performance | Capture snapshots in **Morph**, crossfade A/B, connect ByteBus devices and check the projected picture. MIDI and clock settings stay in the transport bar. |
+| Performance | [Rehearse a performance](PERFORMANCE.md) with pattern pads, lane mutes and solos, Fill, snapshot morphs, ByteBus and projection. Choose a dedicated controller in **MIDI → Performance input**. |
 | Output | Open **Mastering…**, **Export…** for audio and video, or **Export Heavy…** for a game score. You can switch workspaces while the render runs and monitor progress at the top. |
 
 **Patchbay** opens the modular editor in a split or a second window. **Controls** opens pattern automation. Both remain accessible across workspaces. The active workspace follows the editor, including when you switch between Step Lock and Lane Patch or use a function key. Re-selecting the active workspace keeps its current tool. Android retains its existing deck tabs.
