@@ -50,6 +50,23 @@ impl ExportUi {
     }
 
     pub fn toolbar(&mut self, ui: &mut egui::Ui, available: bool) {
+        if self.job.is_some() {
+            ui.label("Rendering…");
+            return;
+        }
+        if ui
+            .add_enabled(available, egui::Button::new(if cfg!(target_os="android") {"Export WAV…"} else {"Export…"}))
+            .clicked()
+        {
+            if self.path.is_empty() {
+                self.path = default_path(self.settings).to_string();
+            }
+            self.dialog = true;
+            self.focus_path = true;
+        }
+    }
+
+    pub fn status(&self, ui: &mut egui::Ui) {
         if let Some(job) = &self.job {
             let progress = job.progress();
             let label = if progress < 1.0 {
@@ -62,15 +79,6 @@ impl ExportUi {
                     .desired_width(152.0)
                     .text(label),
             );
-        } else if ui
-            .add_enabled(available, egui::Button::new(if cfg!(target_os="android") {"Export WAV…"} else {"Export…"}))
-            .clicked()
-        {
-            if self.path.is_empty() {
-                self.path = default_path(self.settings).to_string();
-            }
-            self.dialog = true;
-            self.focus_path = true;
         }
         match &self.result {
             Some(Ok(path)) => {

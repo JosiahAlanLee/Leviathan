@@ -1104,6 +1104,75 @@ impl LeviathanApp {
         Some(row)
     }
 
+    fn draw_morph_strip(&mut self, ui: &mut egui::Ui, eff_morph: f32) {
+        let morph_bar_actions = self.morph_ui.draw_toolbar_strip(
+            ui,
+            &mut self.instruments.performance_morph,
+            eff_morph,
+        );
+        if morph_bar_actions.value_changed {
+            self.effective_morph = self.instruments.performance_morph.live_morph;
+            self.send_audio(AudioCommand::SetMorphValue(
+                self.instruments.performance_morph.live_morph,
+            ));
+        }
+        if morph_bar_actions.pair_changed {
+            self.send_audio(AudioCommand::SetMorphPair {
+                a: self.instruments.performance_morph.active_a,
+                b: self.instruments.performance_morph.active_b,
+            });
+        }
+    }
+
+    fn draw_performance(&mut self, ui: &mut egui::Ui, eff_morph: f32, preview: Option<egui::TextureId>) {
+        ui.heading("Snapshot morph");
+        ui.label("Use Morph to capture two snapshots, then drag between A and B.");
+        self.draw_morph_strip(ui, eff_morph);
+        ui.label(format!("Effective mix   {:.0}% B", eff_morph * 100.0));
+        ui.separator();
+        ui.heading("Hardware");
+        ui.horizontal_wrapped(|ui| {
+            self.bytebus_lan.button(ui);
+            self.bytebus_studio.button(ui);
+        });
+        ui.label("Use MIDI in the transport bar for recording and clock settings.");
+        ui.separator();
+        ui.heading("Live picture");
+        if let Some(id) = preview {
+            #[cfg(not(target_os = "android"))]
+            ui.toggle_value(&mut self.viewport.projector, "Projector")
+                .on_hover_text("Move to a second display and double-click for fullscreen.");
+            let width = ui.available_width().min(480.0);
+            ui.image((id, egui::vec2(width, width * 9.0 / 16.0)));
+        } else {
+            ui.label("Projection needs the GPU preview.");
+        }
+    }
+
+    #[cfg(not(target_os = "android"))]
+    fn draw_output(&mut self, ui: &mut egui::Ui) {
+        let ready = !self.project_ui.dialog_open() && !self.export_ui.dialog_open()
+            && !self.heavy_ui.dialog_open() && !self.mastering_ui.open;
+        ui.heading("Mastering");
+        ui.label("Set the project master or process a stereo WAV.");
+        if ui.add_enabled(ready, egui::Button::new("Mastering…")).clicked() {
+            self.mastering_ui.open = true;
+        }
+        ui.separator();
+        ui.heading("Audio and video");
+        let entries = self.chain.as_slice().len();
+        ui.label(format!("Pattern {:02X}  ·  {entries} song entries", self.selected_pattern));
+        if entries == 0 {
+            ui.label("Add patterns in Song to export a chain.");
+        }
+        ui.label("Choose WAV, stems, a movie or a release folder in Export.");
+        self.export_ui.toolbar(ui, ready);
+        ui.separator();
+        ui.heading("Game audio");
+        ui.label("Create a Heavy score for UZDoom.");
+        self.heavy_ui.toolbar(ui, ready);
+    }
+
     fn draw_voice_deck(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
             ui.selectable_value(&mut self.edit_lane_patch, false, "Step Lock");
@@ -2562,14 +2631,9 @@ impl eframe::App for LeviathanApp {
                             if !files.status.is_empty() { ui.small(&files.status); }
                         }
                         self.export_ui.toolbar(ui, ready);
+                        self.export_ui.status(ui);
                         None
                     };
-                    #[cfg(not(target_os = "android"))]
-                    if ui.button("Mastering…")
-                        .on_hover_text("Edit project mastering or master a stereo WAV with the offline engine")
-                        .clicked() {
-                        self.mastering_ui.open = true;
-                    }
                     ui.separator();
                     #[cfg(target_os = "android")]
                     if self._audio_stream.is_none() && ui.button("Enable audio").clicked() {
@@ -2661,6 +2725,9 @@ impl eframe::App for LeviathanApp {
                         self.send_audio(AudioCommand::SetMidiClockFollow(follow));
                     }
                     self.midi.request_repaint(ctx);
+                    if !cfg!(target_os = "android") && ui.available_size_before_wrap().x < 134.0 {
+                        ui.end_row();
+                    }
                     self.midi_output.draw_indicator(ui);
                     let (alabel, acolor) = if audio_ready {
                         ("Audio ready", ui_style::ACCENT_EMERALD)
@@ -2680,13 +2747,19 @@ impl eframe::App for LeviathanApp {
                     }).response.on_hover_text(&self.audio_status);
                     ui.separator();
                     ui.menu_button(self.sound_link.menu_label(), |ui| self.sound_link.draw_controls(ui));
-                    self.bytebus_lan.draw(ui);
-                    self.bytebus_studio.draw(ui);
+                    if cfg!(target_os = "android") || (self.bytebus_lan.connected() && self.deck != Deck::Performance) {
+                        self.bytebus_lan.button(ui);
+                    }
+                    if cfg!(target_os = "android") {
+                        self.bytebus_studio.button(ui);
+                    }
                     (file, ())
                 }).inner
             })
             .inner;
         let _ = audio_status_open_unused;
+        self.bytebus_lan.show_window(ctx);
+        self.bytebus_studio.show_window(ctx);
 
         let modal_open = self.project_ui.dialog_open()
             || self.export_ui.dialog_open()
@@ -2873,7 +2946,11 @@ impl eframe::App for LeviathanApp {
             .show(ctx, |ui| {
                 ui.horizontal_wrapped(|ui| {
                     self.menu_bar_ids[1] = Some(ui.id());
-                    self.deck.draw_tabs(ui);
+                    if cfg!(target_os = "android") {
+                        self.deck.draw_tabs(ui);
+                    } else {
+                        self.deck.desktop_tabs(ui, &mut self.edit_lane_patch);
+                    }
                     if let Some(status) = self.viewport.timeline_status() {
                         ui.colored_label(ui_style::ACCENT_AMBER, status);
                     }
@@ -2881,29 +2958,22 @@ impl eframe::App for LeviathanApp {
                     if self.patch_studio_ui.draw_toolbar_controls(ui) {
                         self.deck = Deck::Grid;
                     }
-                    ui.toggle_value(&mut self.viewport.studio.open, "Visual patch");
-                    self.droid_memory_ui.button(ui, None);
-                    ui.separator();
-                    let morph_bar_actions = self.morph_ui.draw_toolbar_strip(
-                        ui,
-                        &mut self.instruments.performance_morph,
-                        eff_morph,
-                    );
-                    if morph_bar_actions.value_changed {
-                        self.effective_morph = self.instruments.performance_morph.live_morph;
-                        self.send_audio(AudioCommand::SetMorphValue(
-                            self.instruments.performance_morph.live_morph,
-                        ));
-                    }
-                    if morph_bar_actions.pair_changed {
-                        self.send_audio(AudioCommand::SetMorphPair {
-                            a: self.instruments.performance_morph.active_a,
-                            b: self.instruments.performance_morph.active_b,
-                        });
+                    if cfg!(target_os = "android") {
+                        ui.toggle_value(&mut self.viewport.studio.open, "Visual patch");
+                        self.droid_memory_ui.button(ui, None);
+                        self.draw_morph_strip(ui, eff_morph);
+                    } else if self.deck == Deck::Scene {
+                        ui.toggle_value(&mut self.viewport.studio.open, "Visual patch");
+                    } else if self.deck == Deck::Samples {
+                        self.droid_memory_ui.button(ui, None);
                     }
                     self.control_lanes_ui
                         .draw_toolbar_button(ui, &self.patterns[selected]);
-                    ui.separator();
+                    if cfg!(target_os = "android") {
+                        ui.separator();
+                    } else {
+                        ui.end_row();
+                    }
                     let arrangement = session_ui::draw_pattern_bar_inline(
                         ui,
                         &self.patterns,
@@ -2911,18 +2981,15 @@ impl eframe::App for LeviathanApp {
                         self.playing,
                     );
                     ui.separator();
-                    ui.scope(|ui| {
-                        ui.horizontal(|ui| {
-                            workflow_ui::transport_status(
-                                ui,
-                                selected,
-                                self.latest_song,
-                                self.playing,
-                                self.transport_position,
-                            );
-                        });
-                    });
-                    ui.separator();
+                    workflow_ui::transport_status(
+                        ui, selected, self.latest_song, self.playing, self.transport_position,
+                    );
+                    // Keep the word, eight bits and optional held register together.
+                    if ui.available_size_before_wrap().x < 260.0 {
+                        ui.end_row();
+                    } else {
+                        ui.separator();
+                    }
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 3.0;
                         workflow_ui::bytebus_status(ui, &self.latest_cv, self.routed_byte)
@@ -3202,6 +3269,11 @@ impl eframe::App for LeviathanApp {
                     .id_salt((self.deck, self.deck == Deck::Voice && self.edit_lane_patch))
                     .show(ui, |ui| match self.deck {
                         Deck::Grid => {}
+                        Deck::Performance => self.draw_performance(ui, eff_morph, preview),
+                        Deck::Output => {
+                            #[cfg(not(target_os = "android"))]
+                            self.draw_output(ui);
+                        }
                         Deck::Voice => self.draw_voice_deck(ui),
                         Deck::Mixer => self.draw_mixer_deck(ui),
                         Deck::Routing => self.draw_routing_deck(ui),
@@ -4159,6 +4231,57 @@ mod tests {
         })
     }
 
+
+    #[test]
+    fn desktop_workspaces_follow_editor_and_preserve_the_score() {
+        let ctx = egui::Context::default();
+        let mut app = offline_app(&ctx);
+        app.patterns[0] = Pattern::default();
+        app.cursor.select(0, 0, SubColumn::Note, false);
+        frame(&ctx, &mut app, vec![]);
+        frame(&ctx, &mut app, tap(Key::Q, Modifiers::NONE));
+        let notes = app.patterns[0].lanes;
+        assert!(notes[0][0].active);
+        let cursor = (app.cursor.lane, app.cursor.row);
+        for (label, deck) in [
+            ("Studio", Deck::Voice), ("Samples", Deck::Samples), ("Routing", Deck::Routing),
+            ("Lane sound", Deck::Voice), ("Mixer", Deck::Mixer), ("Visuals", Deck::Scene),
+            ("Song", Deck::Song), ("Performance", Deck::Performance), ("Tracker", Deck::Voice),
+            ("Grid", Deck::Grid), ("Step editor", Deck::Voice), ("Output", Deck::Output),
+        ] {
+            click_text(&ctx, &mut app, label);
+            assert_eq!(app.deck, deck, "{label}");
+            if deck == Deck::Voice {
+                assert_eq!(app.edit_lane_patch, matches!(label, "Studio" | "Lane sound"));
+            }
+            assert_eq!(editing_history::scope(&ctx) == editing_history::Scope::Song, deck == Deck::Song);
+            assert_eq!(app.patterns[0].lanes, notes);
+            assert_eq!((app.cursor.lane, app.cursor.row), cursor);
+        }
+        click_text(&ctx, &mut app, "Export…");
+        assert!(app.export_ui.dialog_open());
+    }
+
+    #[test]
+    fn desktop_workspace_tabs_fit_and_leave_transport_visible() {
+        for width in [800.0, 1024.0, 1280.0, 1600.0] {
+            let ctx = egui::Context::default();
+            let mut app = offline_app(&ctx);
+            let size = egui::vec2(width, 720.0);
+            frame_at(&ctx, &mut app, size, vec![]);
+            let output = frame_at(&ctx, &mut app, size, vec![]);
+            for label in ["Tracker", "Studio", "Mixer", "Visuals", "Song", "Performance", "Output", "Play", "Pat 00", "CLK"] {
+                assert!(output.shapes.iter().any(|s| match &s.shape {
+                    egui::Shape::Text(t) if t.galley.text() == label => {
+                        let rect = t.visual_bounding_rect();
+                        rect.right() <= width && rect.top() >= 0.0 && s.clip_rect.contains_rect(rect)
+                    }
+                    _ => false,
+                }), "{label} clipped at {width}");
+            }
+        }
+    }
+
     fn offline_app(ctx: &egui::Context) -> LeviathanApp {
         let cc = eframe::CreationContext::_new_kittest(ctx.clone());
         LeviathanApp::with_audio(&cc, |_, _, _, _, _| Err("Offline test clock".to_string()))
@@ -4629,7 +4752,8 @@ mod tests {
             assert_eq!(editing_history::scope(&ctx), editing_history::Scope::Song);
             click_text(&ctx, &mut app, "Controls");
             click_text(&ctx, &mut app, "Unassigned");
-            click_text(&ctx, &mut app, "Performance");
+            // The control target popup sits above a workspace with the same name.
+            click_label(&ctx, &mut app, "Performance", true);
             let assigned = app.patterns[0].controls;
             assert!(assigned.lanes[0].enabled);
             assert_eq!(editing_history::scope(&ctx), editing_history::Scope::Pattern);
@@ -4996,16 +5120,21 @@ mod tests {
     }
 
     fn click_text(ctx: &egui::Context, app: &mut LeviathanApp, label: &str) {
+        click_label(ctx, app, label, false);
+    }
+
+    fn click_label(ctx: &egui::Context, app: &mut LeviathanApp, label: &str, frontmost: bool) {
         let output = frame(ctx, app, Vec::new());
-        let position = output
+        let mut matches = output
             .shapes
             .iter()
-            .find_map(|shape| match &shape.shape {
+            .filter_map(|shape| match &shape.shape {
                 egui::Shape::Text(text) if text.galley.text() == label => {
                     Some(text.visual_bounding_rect().center())
                 }
                 _ => None,
-            })
+            });
+        let position = if frontmost { matches.next_back() } else { matches.next() }
             .unwrap_or_else(|| panic!("Visible control {label:?}"));
         let pointer = |pressed| Event::PointerButton {
             pos: position,

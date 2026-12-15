@@ -53,19 +53,11 @@ impl HeavyExportUi {
 
     #[cfg_attr(target_os = "android", allow(dead_code))]
     pub fn toolbar(&mut self, ui: &mut egui::Ui, available: bool) {
-        if let Some(job) = &self.job {
-            let progress = job.progress();
-            let label = if progress < 1.0 {
-                format!("Heavy {:.0}%", progress * 100.0)
-            } else {
-                "Finalizing Heavy export".to_string()
-            };
-            ui.add(
-                egui::ProgressBar::new(progress)
-                    .desired_width(152.0)
-                    .text(label),
-            );
-        } else if ui
+        if self.job.is_some() {
+            ui.label("Rendering…");
+            return;
+        }
+        if ui
             .add_enabled(available, egui::Button::new("Export Heavy…"))
             .on_hover_text("Export a UZDoom-ready Heavy score suite (nr_score.pd, lane patches, and optional hvcc C/C++).")
             .clicked()
@@ -79,6 +71,22 @@ impl HeavyExportUi {
             }
             self.dialog = true;
             self.focus_path = true;
+        }
+    }
+
+    pub fn status(&self, ui: &mut egui::Ui) {
+        if let Some(job) = &self.job {
+            let progress = job.progress();
+            let label = if progress < 1.0 {
+                format!("Heavy {:.0}%", progress * 100.0)
+            } else {
+                "Finalizing Heavy export".to_string()
+            };
+            ui.add(
+                egui::ProgressBar::new(progress)
+                    .desired_width(152.0)
+                    .text(label),
+            );
         }
         match &self.result {
             Some(Ok(report)) => {

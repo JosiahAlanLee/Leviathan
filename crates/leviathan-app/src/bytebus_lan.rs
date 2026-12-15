@@ -134,11 +134,18 @@ impl Lan {
         }
         None
     }
-    pub fn draw(&mut self,ui:&mut egui::Ui){
+    pub fn connected(&self) -> bool {
+        self.link.is_some()
+    }
+
+    pub fn button(&mut self,ui:&mut egui::Ui){
         if ui.selectable_label(self.link.is_some(),"ByteBus LAN").clicked(){self.open=!self.open;}
+    }
+
+    pub fn show_window(&mut self, ctx: &egui::Context) {
         if !self.open{return}
         let mut open=self.open;
-        egui::Window::new("ByteBus LAN v1").open(&mut open).show(ui.ctx(),|ui|{
+        egui::Window::new("ByteBus LAN v1").open(&mut open).show(ctx,|ui|{
             ui.label("Trusted private LAN; held words, not remote clock.");
             ui.add_enabled_ui(self.link.is_none(),|ui|{
                 ui.label("Local bind IPv4:port");ui.text_edit_singleline(&mut self.bind);
