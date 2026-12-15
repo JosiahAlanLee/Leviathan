@@ -298,6 +298,19 @@ pub enum PatchModule {
         filter_kohm: f32,
         cap_scale: f32,
     },
+    BbYarrow {
+        seed: u32,
+        mode: u8,
+        coins: bool,
+    },
+    BbKamea {
+        order: u8,
+        scan: f32,
+        columns: bool,
+        offset: f32,
+        morph: f32,
+        gain: f32,
+    },
     BbNamagiri {
         params: NamagiriParams,
         source: ClockSource,
@@ -619,6 +632,17 @@ impl PatchModule {
                     && range(filter_kohm, 0.0, 100.0)
                     && range(cap_scale, 0.1, 10.0)
             }
+            BbYarrow { mode, .. } => mode <= 2,
+            BbKamea {
+                order,
+                scan,
+                offset,
+                morph,
+                gain,
+                ..
+            } => {
+                (3..=9).contains(&order) && unit(scan) && unit(offset) && unit(morph) && unit(gain)
+            }
             BbNamagiri {
                 params: p, rate_hz, ..
             } => {
@@ -723,6 +747,8 @@ impl PatchModule {
             Self::BbParallelSum { .. } => "PSUM",
             Self::BbWheel { .. } => "WHEEL",
             Self::BbRoulette { .. } => "ROUL",
+            Self::BbYarrow { .. } => "YARR",
+            Self::BbKamea { .. } => "KAMA",
             Self::BbNamagiri { .. } => "NAMA",
             Self::K2000Vast { .. } => "K2000",
             Self::Es5505Chip { .. } => "ES5505",
@@ -785,6 +811,8 @@ impl PatchModule {
             Self::BbParallelSum { .. } => "Parallel Sum (8-Tap FIR)",
             Self::BbWheel { .. } => "Wheel (24-Stage Pseudo)",
             Self::BbRoulette { .. } => "Roulette (PLL Coast VCO)",
+            Self::BbYarrow { .. } => "Yarrow (six lines)",
+            Self::BbKamea { .. } => "Kamea (magic square)",
             Self::BbNamagiri { .. } => "Namagiri (Ramanujan CF)",
             Self::K2000Vast { .. } => "K2000 31-Alg V.A.S.T.",
             Self::Es5505Chip { .. } => "ES5505 Register Chip",
@@ -841,6 +869,8 @@ impl PatchModule {
                 | Self::BbParallelSum { .. }
                 | Self::BbWheel { .. }
                 | Self::BbRoulette { .. }
+                | Self::BbYarrow { .. }
+                | Self::BbKamea { .. }
                 | Self::BbNamagiri { .. }
                 | Self::DualAvOsc { .. }
                 | Self::MurzinAns { .. }
@@ -944,6 +974,15 @@ impl PatchModule {
                 ("Div Clk", SignalKind::Gate),
                 ("Range CV", SignalKind::Cv),
                 ("Reset", SignalKind::Gate),
+            ],
+            Self::BbYarrow { .. } => &[("Cast", SignalKind::Gate), ("Reset", SignalKind::Gate)],
+            Self::BbKamea { .. } => &[
+                ("Present", SignalKind::ByteBus),
+                ("Future", SignalKind::ByteBus),
+                ("V/Oct", SignalKind::Cv),
+                ("Delta", SignalKind::Cv),
+                ("Scan", SignalKind::Cv),
+                ("Level", SignalKind::Cv),
             ],
             Self::BbNamagiri { .. } => &[
                 ("Clock", SignalKind::Gate),
@@ -1195,6 +1234,21 @@ impl PatchModule {
                 ("Hi Bus", SignalKind::ByteBus),
                 ("Result", SignalKind::ByteBus),
                 ("VCO Out", SignalKind::Audio),
+            ],
+            Self::BbYarrow { .. } => &[
+                ("Present", SignalKind::ByteBus),
+                ("Future", SignalKind::ByteBus),
+                ("Change", SignalKind::ByteBus),
+                ("Moving", SignalKind::Gate),
+            ],
+            Self::BbKamea { .. } => &[
+                ("Mix", SignalKind::Audio),
+                ("A", SignalKind::Audio),
+                ("B", SignalKind::Audio),
+                ("C", SignalKind::Audio),
+                ("D", SignalKind::Audio),
+                ("Diag", SignalKind::Audio),
+                ("Anti", SignalKind::Audio),
             ],
             Self::BbNamagiri { .. } => &[
                 ("V/Oct", SignalKind::Cv),
@@ -1930,6 +1984,74 @@ impl PatchGraph {
             dest: PatchDest::LaneAudioReturn(4),
         };
         g.cable_count = 6;
+        g.compile();
+        g
+    }
+
+    /// The transport drives Namagiri. Every wrap casts a fresh pair.
+    pub fn preset_yarrow_kamea() -> Self {
+        let mut g = Self::default();
+        g.nodes[0] = PatchNodeDef {
+            id: 1,
+            pos: [190., 100.],
+            bypassed: false,
+            run_mode: leviathan_core::control::RunMode::Composition,
+            module: PatchModule::BbNamagiri {
+                params: NamagiriParams {
+                    radius: 0.92,
+                    angle_turns: 0.37,
+                    depth: 16,
+                    root_midi: 34,
+                    span_semi: 20,
+                    ..NamagiriParams::default()
+                },
+                source: ClockSource::ClockJack,
+                rate_hz: 8.,
+            },
+        };
+        g.nodes[1] = PatchNodeDef {
+            id: 2,
+            pos: [530., 100.],
+            ..g.nodes[0]
+        };
+        g.nodes[1].module = PatchModule::BbYarrow {
+            seed: 42,
+            mode: 0,
+            coins: false,
+        };
+        g.nodes[2] = PatchNodeDef {
+            id: 3,
+            pos: [880., 100.],
+            module: PatchModule::BbKamea {
+                order: 4,
+                scan: 0.,
+                columns: false,
+                offset: 0.,
+                morph: 0.,
+                gain: 0.5,
+            },
+            ..g.nodes[1]
+        };
+        g.node_count = 3;
+        let link = |node_id, port| PatchSource::NodeOut { node_id, port };
+        let input = |node_id, port| PatchDest::NodeIn { node_id, port };
+        for (i, (source, dest)) in [
+            (PatchSource::TransportClock, input(1, 0)),
+            (PatchSource::TransportReset, input(1, 1)),
+            (link(1, 8), input(2, 0)),
+            (PatchSource::TransportReset, input(2, 1)),
+            (link(2, 0), input(3, 0)),
+            (link(2, 1), input(3, 1)),
+            (link(1, 0), input(3, 2)),
+            (link(1, 6), input(3, 3)),
+            (link(3, 0), PatchDest::MasterAuxReturn),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            g.cables[i] = PatchCable { source, dest };
+        }
+        g.cable_count = 9;
         g.compile();
         g
     }
@@ -2789,6 +2911,7 @@ mod tests {
     fn starter_graphs_validate() {
         for mut g in [
             PatchGraph::preset_seance_spectral_feedback(),
+            PatchGraph::preset_yarrow_kamea(),
             PatchGraph::preset_namagiri_k2000_phrase(),
             PatchGraph::preset_genesis_1996_crt(),
             PatchGraph::preset_nlc_cmos_polyrhythm(),
