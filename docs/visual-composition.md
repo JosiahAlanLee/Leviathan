@@ -291,3 +291,68 @@ Saddle geometry, Density 19, Rate 4%, Spread 140% and Threshold 0%.
 Sequence a slow Field M ramp from 0 to 2 V. Switch the geometry to Random
 and vary Seed to replace the regular saddle with a distinct frequency
 offset for each cell. Leave Echo bypassed for crisp binary edges.
+
+## Two-input processing
+
+Under **Scene → Multipass feedback**, choose **Process** on a bus. This runs
+a coordinate transform, image modulation, colour adjustment and composite
+in a single draw. Each section can be Off. Chain Process buses to use
+several transforms or change the order. Click **Apply and clear history**
+after editing. Save the project to keep the applied patch.
+
+![Leviathan processing examples using Fbm and Rings](media/visual-processing.png)
+
+### Build the combined example
+
+| Bus | Pass | Main input | Aux input |
+| --- | --- | --- | --- |
+| A | Fbm | — | — |
+| B | Rings | — | — |
+| C | Process | A, delay 0 | B, delay 0 |
+| D | Echo | C, delay 0 | — |
+
+Select C for **Display and scan**. Use the default source settings. On C
+choose Twist at 25%, Displace at 25%, Dither with 4 levels and Screen
+at 50% mix. Leave both lane selectors on Constant. The last tile above
+shows this combination at tick zero, rendered at 256×144 with neutral
+visual uniforms. The other tiles show individual operations on A,
+with B as the auxiliary image where needed.
+
+For live control, change **Drive** to Field N and sequence a ramp from
+−5 V to +5 V. The twist and displacement now reverse direction together.
+Set **Mix lane** to Zoom and ramp it from 0 to 1 to bring in the rings.
+Zoom will also magnify the source fields. Select D to add trails with the
+Feedback lane. To hear the processed output, use the existing optical return.
+
+### Signal order
+
+1. **Transform** changes the primary sampling coordinates. Rotate uses
+   half a turn at 100%. Scale spans ¼× to 4×. Scroll uses viewport
+   fractions. Count sets repeats, mirror tiles, kaleidoscope sectors,
+   ripple or wobble frequency, or pixel block width. Wobble follows beat.
+2. **Modulate** reads the auxiliary image at the original screen position.
+   Displace uses red and green, centred on 0.5. Other modes use luminance.
+   Hue modulates the primary colour after sampling. The main input uses
+   mirrored edges and linear filtering. Count is shared with Transform.
+3. **Colour** processes that sample. Tone controls signed effects. Threshold
+   and LumaKey map −100% to black and +100% to white. LumaKey changes
+   alpha, so use Over to see the other layer behind it. Levels controls
+   Posterize, Dither, Contours and SineFold.
+4. **Composite** combines the processed primary with the same auxiliary
+   image. Over puts the primary in front. Under puts the auxiliary in
+   front. Both use straight alpha. Mask scales RGB by auxiliary luminance.
+   AlphaMask multiplies the two alpha channels. Mix interpolates from the
+   processed primary to the result. For Wipe and LumaWipe it sets progress.
+
+Drive multiplies Amount, Depth and Tone. Mix lane multiplies Mix and clamps
+the result to 0–100%. Constant supplies 1. Roll and Field M/N are bipolar,
+Byte maps 0–255 to 0–1, and other lanes use their existing normalized values.
+Use separate buses for independent control of two parameters. An effect
+with only Count or Levels ignores Drive.
+
+The auxiliary selector appears when modulation or compositing is active.
+The two inputs can tap different ticks of the same bus. A zero-delay tap
+must read an earlier bus. Both delays contribute to the longest active
+history, so choosing a long delay may require reducing resolution. Turning
+off both auxiliary operations releases that delay requirement. Existing
+projects default to no processing.

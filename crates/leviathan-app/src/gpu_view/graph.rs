@@ -1,4 +1,5 @@
 use super::*;
+mod process;
 mod source;
 use leviathan_gpu::render_graph::{Plan, BUSES, MAX_DELAY};
 use serde::{Deserialize, Serialize};
@@ -11,6 +12,7 @@ enum Effect {
     Aquifer,
     Copy,
     Echo,
+    Process,
     Source(source::Kind),
 }
 
@@ -29,6 +31,8 @@ pub(crate) struct Settings {
     passes: [Pass; BUSES],
     #[serde(default, skip_serializing_if = "source::defaults")]
     generators: [source::Params; BUSES],
+    #[serde(default, skip_serializing_if = "process::defaults")]
+    processors: [process::Params; BUSES],
     output: usize,
 }
 
@@ -40,6 +44,7 @@ impl Default for Settings {
             height: GPU_HEIGHT,
             half_float: true,
             generators: Default::default(),
+            processors: Default::default(),
             passes: [
                 Pass {
                     effect: Scene,
@@ -79,7 +84,14 @@ impl Settings {
                 return Err("Invalid stored route for procedural source".into());
             }
         }
-        Plan::new(
+        let mut secondary = [None; BUSES];
+        for (i, settings) in self.processors.iter().enumerate() {
+            settings.validate(i)?;
+            if self.passes[i].effect == Effect::Process {
+                secondary[i] = settings.route();
+            }
+        }
+        Plan::with_secondary(
             self.width,
             self.height,
             self.half_float,
@@ -88,6 +100,7 @@ impl Settings {
                 Effect::Source(_) => (0, 1),
                 _ => (p.source, p.delay),
             }),
+            secondary,
             self.output,
         )
     }
@@ -134,7 +147,7 @@ impl FeedbackViewport {
                         .selected_text(p.effect.label())
                         .show_ui(ui, |ui| {
                             use Effect::*;
-                            for e in [Scene, Mobius, Chladni, Aquifer, Copy, Echo] {
+                            for e in [Scene, Mobius, Chladni, Aquifer, Copy, Echo, Process] {
                                 ui.selectable_value(&mut p.effect, e, e.label());
                             }
                             ui.separator();
@@ -162,6 +175,9 @@ impl FeedbackViewport {
                             .prefix("Delay "),
                     );
                 });
+                if p.effect == Effect::Process {
+                    ui.push_id(("process", i), |ui| cfg.processors[i].edit(ui, i));
+                }
                 if let Effect::Source(kind) = p.effect {
                     ui.push_id(("generator", i), |ui| cfg.generators[i].edit(ui, kind));
                 }
@@ -293,9 +309,13 @@ impl Graph {
             binding: 3,
             ..input
         };
+        let secondary = wgpu::BindGroupLayoutEntry {
+            binding: 4,
+            ..input
+        };
         let bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("feedback bus layout"),
-            entries: &[uniform, input, sampling, history],
+            entries: &[uniform, input, sampling, history, secondary],
         });
         let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("feedback graph"),
@@ -314,6 +334,7 @@ impl Graph {
                 Effect::Chladni => compile(CHLADNI_FEEDBACK_SHADER_WGSL)?,
                 Effect::Aquifer => compile(AQUIFER_SWARM_SHADER_WGSL)?,
                 Effect::Copy => compile(TRANSFER)?,
+                Effect::Process => compile(&cfg.processors[i].shader())?,
                 Effect::Echo => compile(&TRANSFER.replace(
                     "return value;",
                     "return mix(value,textureLoad(history,pixel,0),clamp(controls.w,0.0,1.0));",
@@ -350,7 +371,9 @@ impl Graph {
                 })
                 .collect()
         });
-        let bind = |source: &wgpu::TextureView, previous: &wgpu::TextureView| {
+        let bind = |source: &wgpu::TextureView,
+                    previous: &wgpu::TextureView,
+                    auxiliary: &wgpu::TextureView| {
             device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("visual bus inputs"),
                 layout: &bgl,
@@ -371,6 +394,10 @@ impl Graph {
                         binding: 3,
                         resource: wgpu::BindingResource::TextureView(previous),
                     },
+                    wgpu::BindGroupEntry {
+                        binding: 4,
+                        resource: wgpu::BindingResource::TextureView(auxiliary),
+                    },
                 ],
             })
         };
@@ -378,11 +405,16 @@ impl Graph {
             (0..plan.slots())
                 .map(|w| {
                     let (source, slot, previous) = plan.reads(bus, w);
-                    bind(&views[source][slot], &views[bus][previous])
+                    let (aux, tap) = plan.second_read(bus, w);
+                    bind(
+                        &views[source][slot],
+                        &views[bus][previous],
+                        &views[aux][tap],
+                    )
                 })
                 .collect()
         });
-        let outputs = views[cfg.output].iter().map(|v| bind(v, v)).collect();
+        let outputs = views[cfg.output].iter().map(|v| bind(v, v, v)).collect();
         Ok(Self {
             cfg,
             layout,
