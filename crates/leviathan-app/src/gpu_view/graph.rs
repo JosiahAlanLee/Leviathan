@@ -2,6 +2,7 @@ use super::*;
 mod field;
 mod process;
 mod source;
+pub(crate) mod studio;
 mod texture;
 use leviathan_gpu::render_graph::{Plan, BUSES, MAX_DELAY};
 use serde::{Deserialize, Serialize};
@@ -41,6 +42,8 @@ pub(crate) struct Settings {
     textures: [texture::Params; BUSES],
     #[serde(default, skip_serializing_if = "field::defaults")]
     fields: [field::Params; BUSES],
+    #[serde(default, skip_serializing_if = "studio::Transition::is_default")]
+    transition: studio::Transition,
     output: usize,
 }
 
@@ -77,6 +80,7 @@ impl Default for Settings {
                     delay: 2,
                 },
             ],
+            transition: Default::default(),
             output: 3,
         }
     }
@@ -93,6 +97,7 @@ fn uses_input(effect: Effect, settings: texture::Params, field: field::Params) -
 
 impl Settings {
     pub(crate) fn plan(self) -> Result<Plan, String> {
+        self.transition.validate()?;
         for params in self.textures {
             params.validate()?;
         }
@@ -143,13 +148,13 @@ const LABELS: [&str; 4] = ["A", "B", "C", "D"];
 
 impl FeedbackViewport {
     pub(crate) fn graph_controls(&mut self, ui: &mut egui::Ui, saved: &mut Option<Settings>) {
-        ui.collapsing("Multipass feedback", |ui| self.edit_graph(ui, saved));
+        ui.collapsing("Multipass feedback", |ui| self.edit_graph(ui, saved, false));
         if let Some(error) = &self.graph_error {
             ui.colored_label(egui::Color32::LIGHT_RED, error);
         }
     }
 
-    fn edit_graph(&mut self, ui: &mut egui::Ui, saved: &mut Option<Settings>) {
+    fn edit_graph(&mut self, ui: &mut egui::Ui, saved: &mut Option<Settings>, studio: bool) {
         if matches!(self.backend, Backend::Software { .. }) {
             ui.label("Multipass requires wgpu. Saved routing is retained.");
             return;
@@ -172,7 +177,13 @@ impl FeedbackViewport {
             ui.small(
                 "Delay in ticks. Zero reads an earlier bus this tick. Scene uses the active WGSL.",
             );
+            if studio {
+                self.studio.diagram(ui, cfg);
+            }
             for (i, p) in cfg.passes.iter_mut().enumerate() {
+                if studio && self.studio.selected != i {
+                    continue;
+                }
                 ui.horizontal_wrapped(|ui| {
                     ui.strong(LABELS[i]);
                     egui::ComboBox::from_id_salt(("effect", i))
@@ -237,6 +248,7 @@ impl FeedbackViewport {
                     ui.selectable_value(&mut cfg.output, i, *label);
                 }
             });
+            cfg.transition.edit(ui, cfg.output);
             match cfg.plan() {
                 Ok(p) => {
                     ui.small(format!(
@@ -374,7 +386,8 @@ impl Graph {
         });
         let compile = |src: &str| GpuPingPong::compile_pipeline(rs, &layout, format, src);
         let scene = compile(shader)?;
-        let present = GpuPingPong::compile_pipeline(rs, &layout, gpu.tex_format, TRANSFER)?;
+        let present =
+            GpuPingPong::compile_pipeline(rs, &layout, gpu.tex_format, &cfg.transition.shader())?;
         let mut stages = std::array::from_fn(|_| None);
         for (i, p) in cfg.passes.iter().enumerate() {
             stages[i] = Some(match p.effect {
@@ -479,7 +492,11 @@ impl Graph {
                 })
                 .collect()
         });
-        let outputs = views[cfg.output].iter().map(|v| bind(v, v, v)).collect();
+        let outputs = views[cfg.output]
+            .iter()
+            .enumerate()
+            .map(|(w, v)| bind(v, v, &views[cfg.transition.target(cfg.output)][w]))
+            .collect();
         Ok(Self {
             cfg,
             layout,

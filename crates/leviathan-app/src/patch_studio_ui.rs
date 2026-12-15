@@ -2515,6 +2515,7 @@ pub struct StudioFrameActions {
     pub play_from_cursor: bool,
     pub reset_transport: bool,
     pub open_scene_deck: bool,
+    pub open_visual_studio: bool,
     pub shader_route_update: Option<crate::shader_bus::Route>,
     pub toggle_chladni_shader: bool,
     pub toggle_aquifer_shader: bool,
@@ -4761,7 +4762,8 @@ impl PatchStudioUi {
             egui::StrokeKind::Inside,
         );
         let oled_resp = ui.interact(oled, egui::Id::new("patch_gpu_oled"), egui::Sense::click());
-        if oled_resp.on_hover_text("Live GPU feedback field · click to open Scene (F6)").clicked() {
+        if oled_resp.secondary_clicked() { actions.open_visual_studio = true; }
+        if oled_resp.on_hover_text("Click for Scene (F6) · right-click for Visual Patch Studio").clicked() {
             actions.open_scene_deck = true;
         }
 

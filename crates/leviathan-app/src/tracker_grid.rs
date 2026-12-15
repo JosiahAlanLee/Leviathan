@@ -65,9 +65,7 @@ impl LeviathanApp {
             bender_params: self.bender_params,
             optical: self.instruments.optical_reader,
             shader_return_centre: self.instruments.shader_bus.keying().centre_norm(),
-            visual_z: visual_base.z_norm,
-            visual_roll: visual_base.roll_rad,
-            visual_feedback: visual_base.feedback_norm,
+            visual: visual_base,
         }, self.instruments.performance_morph.live_morph);
         if self.control_editor.selection.is_some_and(|selection|
             matches!(self.patterns[selected].controls.lanes[selection.lane].target,

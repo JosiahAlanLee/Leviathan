@@ -507,3 +507,11 @@ their respective colour channels. Speed 100% advances one time unit per
 The solids trace up to 80 steps per ray and estimate normals at the
 surface. Check performance at the intended output resolution before a
 live set, especially with several 3D buses running together.
+
+## Visual Patch Studio
+
+Open Visual patch or right-click the GPU display in Patch Studio. Select a bus in the wiring diagram to edit its source, processor and routing. Apply the draft to install the graph. Revert discards unapplied routing changes. Tracker edits take effect separately and participate in tracker undo.
+
+For a timed reveal, prepare distinct images on A and B. Select A as output, Wipe to B and choose the same visual scalar in Progress and the row editor. Use Set at its minimum on the first row and Ramp to its maximum over four beats on a later row. Return releases the lock. Clear removes that cell. Use Morph A/B for snapshot control. All ten visual scalar targets are available. Choose a scalar that the two scenes can share, since its value also reaches their shaders.
+
+Fade mixes both pictures, Wipe moves left to right, Iris opens from the centre, Luma reveals the darker parts of the destination first and Cut switches halfway. Both buses continue running. The blend is applied to the final output before optical sampling, leaving each bus's feedback history intact. Older projects default to Off.

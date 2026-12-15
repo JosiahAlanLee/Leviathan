@@ -103,6 +103,8 @@ impl TargetGroup {
                 (1, "Zoom (z_norm)"),
                 (2, "Roll (×π rad)"),
                 (3, "Feedback"),
+                (4, "Red pulse"), (5, "Grid X"), (6, "Grid Y"), (7, "Blue accent"),
+                (8, "Field M"), (9, "Field N"), (10, "Byte pattern"),
             ],
         }
     }
@@ -133,11 +135,7 @@ pub struct LiveMorphSnapshot<'a> {
     pub bender_params: BenderParams,
     pub optical: OpticalReaderSettings,
     pub shader_return_centre: [f32; 2],
-    pub visual_z: f32,
-    /// Radians as published by VisualUniforms; convert to native parameter
-    /// units (multiples of PI) only when capturing the roll target.
-    pub visual_roll: f32,
-    pub visual_feedback: f32,
+    pub visual: leviathan_gpu::VisualUniforms,
 }
 
 impl LiveMorphSnapshot<'_> {
@@ -221,9 +219,12 @@ impl LiveMorphSnapshot<'_> {
                 _ => 0.5,
             },
             ControlTarget::Visual { parameter } => match parameter {
-                1 => self.visual_z,
-                2 => self.visual_roll / std::f32::consts::PI,
-                3 => self.visual_feedback,
+                1 => self.visual.z_norm,
+                2 => self.visual.roll_rad / std::f32::consts::PI,
+                3 => self.visual.feedback_norm,
+                4..=7 => self.visual.gate_energy[usize::from(parameter-4)],
+                8..=9 => self.visual.pitch_norm[usize::from(parameter-8)].clamp(-5.0,5.0),
+                10 => self.visual.byte_mask as f32,
                 _ => 0.0,
             },
             _ => target_bounds(target).2,
@@ -545,7 +546,7 @@ impl MorphUiState {
                     }
                     if ui
                         .small_button("Visual / Optical")
-                        .on_hover_text("Capture current Visual (Z/Roll/Feedback) and Optical A/V parameters")
+                        .on_hover_text("Capture all ten visual controls and Optical A/V parameters")
                         .clicked()
                     {
                         capture_visual_optical_into(&mut settings.snapshots[sel].entries, live);
@@ -820,7 +821,7 @@ pub fn capture_master_into(entries: &mut Vec<MorphEntry>, live: &LiveMorphSnapsh
 }
 
 pub fn capture_visual_optical_into(entries: &mut Vec<MorphEntry>, live: &LiveMorphSnapshot<'_>) {
-    for param in [1u16, 2, 3] {
+    for param in 1u16..=10 {
         let target = ControlTarget::Visual { parameter: param };
         upsert_entry(entries, target, live.current_value(target));
     }
@@ -863,7 +864,7 @@ mod tests {
             lane_inserts: &inserts, mixer_eq: Default::default(), mixer_drive: Default::default(),
             master_send: 0.0, space_level: 1.0, bender_params: Default::default(),
             optical: Default::default(), shader_return_centre: [0.5, 0.5],
-            visual_z: 0.0, visual_roll: 0.0, visual_feedback: 0.0,
+            visual: Default::default(),
         };
         let mut entries = Vec::new();
         capture_lane_into(&mut entries, 0, &live);
@@ -902,9 +903,7 @@ mod tests {
                 bender_params: BenderParams::default(),
                 optical: OpticalReaderSettings::default(),
                 shader_return_centre: [0.5, 0.5],
-                visual_z: original.z_norm,
-                visual_roll: original.roll_rad,
-                visual_feedback: original.feedback_norm,
+                visual: original,
             };
             let mut settings = PerformanceMorphSettings::default();
             capture_visual_optical_into(&mut settings.snapshots[1].entries, &live);
@@ -938,9 +937,7 @@ mod tests {
             bender_params: BenderParams::default(),
             optical: OpticalReaderSettings::default(),
             shader_return_centre: [0.5, 0.5],
-            visual_z: 0.3,
-            visual_roll: 0.2,
-            visual_feedback: 0.7,
+            visual: leviathan_gpu::VisualUniforms { z_norm: 0.3, roll_rad: 0.2, feedback_norm: 0.7, ..Default::default() },
         };
         let mut settings = PerformanceMorphSettings::default();
         capture_lane_into(&mut settings.snapshots[0].entries, 0, &live);

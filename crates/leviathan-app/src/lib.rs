@@ -2853,6 +2853,7 @@ impl eframe::App for LeviathanApp {
                     if self.patch_studio_ui.draw_toolbar_controls(ui) {
                         self.deck = Deck::Grid;
                     }
+                    ui.toggle_value(&mut self.viewport.studio.open, "Visual patch");
                     self.droid_memory_ui.button(ui, None);
                     ui.separator();
                     let morph_bar_actions = self.morph_ui.draw_toolbar_strip(
@@ -3041,6 +3042,7 @@ impl eframe::App for LeviathanApp {
                 &self.latest_patch_tel,
                 &mut self.bytebus_studio,
             );
+            if patch_actions.open_visual_studio { self.viewport.studio.open=true; }
             if patch_actions.open_scene_deck {
                 self.deck = Deck::Scene;
             }
@@ -3102,9 +3104,7 @@ impl eframe::App for LeviathanApp {
                 bender_params: self.bender_params,
                 optical: self.instruments.optical_reader,
                 shader_return_centre: self.instruments.shader_bus.keying().centre_norm(),
-                visual_z: live_uniforms.z_norm,
-                visual_roll: live_uniforms.roll_rad,
-                visual_feedback: live_uniforms.feedback_norm,
+                visual: live_uniforms,
             };
             let morph_actions = self.morph_ui.draw_editor_window(
                 ctx,
@@ -3138,6 +3138,11 @@ impl eframe::App for LeviathanApp {
 
         {
             let sel_pat = self.selected_pattern;
+            if !modal_open && self.viewport.studio_window(ctx, preview, &mut self.instruments.visual_graph,
+                &mut self.patterns[sel_pat], &mut self.histories[sel_pat], self.cursor.row, &mut self.morph_ui) {
+                editing_history::set_scope(ctx,editing_history::Scope::Pattern);
+                self.push_full_pattern(sel_pat);
+            }
             if self.control_lanes_ui.draw_window(
                 ctx,
                 sel_pat,
