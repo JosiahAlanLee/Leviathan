@@ -8,7 +8,9 @@ The [UI specification](docs/UI_SPEC.md) records the desktop workflow pass and th
 
 Implemented in e4dd81a0. [Performance](docs/PERFORMANCE.md) shares transport, launch, lane mix, Fill and morph actions between desktop controls and a dedicated generic MIDI input. Observer launches retain their guarded queue policy. Includes a hardware-free burst rehearsal. No new keyboard shortcuts or AudioCommand variants.
 
-Implemented in c16412ff. The original Launchpad profile adds eight pattern banks and optional LED feedback from performance state. No new keyboard shortcuts or AudioCommand variants. Physical hardware verification is pending. Editable performance recording remains separate.
+Implemented in c16412ff. The original Launchpad profile adds eight pattern banks and optional LED feedback from performance state. No new keyboard shortcuts or AudioCommand variants. Physical hardware verification is pending.
+
+Implemented in 12fe56cf. [Capture order](docs/PERFORMANCE.md#turn-a-rehearsal-into-a-song) turns performed pattern starts into editable Song entries, with repeat counts, boundary mutes, Fill and chain overrides. Generic MIDI note 90 and original Launchpad bottom pad 7 toggle capture. No new keyboard shortcuts or AudioCommand variants.
 
 ## Desktop workspaces · phase 1
 
