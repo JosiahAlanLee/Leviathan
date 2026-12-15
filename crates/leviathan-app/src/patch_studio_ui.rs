@@ -140,7 +140,7 @@ pub struct StoredNode {
 }
 
 /// The ByteBusLab modules as the Patch Studio palette adds them.
-fn bytebus_palette() -> [(&'static str, PatchModule); 15] {
+fn bytebus_palette() -> [(&'static str, PatchModule); 17] {
     [
         (
             "Clocked Register",
@@ -281,6 +281,25 @@ fn bytebus_palette() -> [(&'static str, PatchModule); 15] {
                 f_max_hz: 2000.0,
                 filter_kohm: 50.0,
                 cap_scale: 1.0,
+            },
+        ),
+        (
+            "Yarrow",
+            PatchModule::BbYarrow {
+                seed: 42,
+                mode: 0,
+                coins: false,
+            },
+        ),
+        (
+            "Kamea",
+            PatchModule::BbKamea {
+                order: 4,
+                scan: 0.,
+                columns: false,
+                offset: 0.,
+                morph: 0.,
+                gain: 0.5,
             },
         ),
         (
@@ -442,6 +461,7 @@ fn palette_covers(module: &StoredModule) {
         StoredModule::BbParallelSum { .. } => {}
         StoredModule::BbWheel { .. } => {}
         StoredModule::BbRoulette { .. } => {}
+        StoredModule::BbYarrow { .. } | StoredModule::BbKamea { .. } => {}
         StoredModule::BbNamagiri { .. } => {}
         StoredModule::K2000Vast { .. } => {}
         StoredModule::Es5505Chip { .. } => {}
@@ -1007,6 +1027,19 @@ pub enum StoredModule {
         filter_kohm: f32,
         cap_scale: f32,
     },
+    BbYarrow {
+        seed: u32,
+        mode: u8,
+        coins: bool,
+    },
+    BbKamea {
+        order: u8,
+        scan: f32,
+        columns: bool,
+        offset: f32,
+        morph: f32,
+        gain: f32,
+    },
     BbNamagiri {
         radius: f32,
         angle_turns: f32,
@@ -1427,6 +1460,22 @@ impl From<PatchModule> for StoredModule {
                 f_max_hz,
                 filter_kohm,
                 cap_scale,
+            },
+            PatchModule::BbYarrow { seed, mode, coins } => Self::BbYarrow { seed, mode, coins },
+            PatchModule::BbKamea {
+                order,
+                scan,
+                columns,
+                offset,
+                morph,
+                gain,
+            } => Self::BbKamea {
+                order,
+                scan,
+                columns,
+                offset,
+                morph,
+                gain,
             },
             PatchModule::BbNamagiri {
                 params,
@@ -1930,6 +1979,22 @@ impl From<StoredModule> for PatchModule {
                 f_max_hz,
                 filter_kohm,
                 cap_scale,
+            },
+            StoredModule::BbYarrow { seed, mode, coins } => Self::BbYarrow { seed, mode, coins },
+            StoredModule::BbKamea {
+                order,
+                scan,
+                columns,
+                offset,
+                morph,
+                gain,
+            } => Self::BbKamea {
+                order,
+                scan,
+                columns,
+                offset,
+                morph,
+                gain,
             },
             StoredModule::BbNamagiri {
                 radius,
@@ -3175,7 +3240,7 @@ impl PatchStudioUi {
                 }
             });
 
-            ui.menu_button("+ ByteBusLab (15)", |ui| {
+            ui.menu_button("+ ByteBusLab (17)", |ui| {
                 let items = bytebus_palette();
                 for (label, m) in items {
                     if ui.button(label).clicked() {
@@ -3443,6 +3508,15 @@ impl PatchStudioUi {
                     .clicked()
                 {
                     if !self.load_preset(PatchGraph::preset_seance_spectral_feedback(), 1) { ui.close_menu(); return; }
+                    self.canvas_action = CanvasAction::Fit;
+                    actions.graph_changed = true;
+                    ui.close_menu();
+                }
+                if ui.button("Namagiri → Yarrow → Kamea").clicked() {
+                    if !self.load_preset(PatchGraph::preset_yarrow_kamea(), 1) {
+                        ui.close_menu();
+                        return;
+                    }
                     self.canvas_action = CanvasAction::Fit;
                     actions.graph_changed = true;
                     ui.close_menu();
@@ -5335,6 +5409,36 @@ impl PatchStudioUi {
                         - usize::from(was_freeze);
                 }
             }
+            PatchModule::BbYarrow { seed, mode, coins } => {
+                changed |= ui.add(egui::DragValue::new(seed).prefix("Seed ")).changed();
+                changed |= ui.checkbox(coins, "Three coins (off = yarrow)").changed();
+                for (i, label) in ["Oracle", "Mutation", "Passage"].iter().enumerate() {
+                    changed |= ui.selectable_value(mode, i as u8, *label).changed();
+                }
+            }
+            PatchModule::BbKamea {
+                order,
+                scan,
+                columns,
+                offset,
+                morph,
+                gain,
+            } => {
+                changed |= ui
+                    .add(egui::Slider::new(order, 3..=9).text("Order"))
+                    .changed();
+                changed |= ui.checkbox(columns, "Columns").changed();
+                for (v, label) in [
+                    (scan, "Scan"),
+                    (offset, "Partial shift"),
+                    (morph, "Morph (unpatched)"),
+                    (gain, "Gain"),
+                ] {
+                    changed |=
+                        Self::parameter_slider(ui, egui::Slider::new(v, 0.0..=1.0).text(label))
+                            .changed();
+                }
+            }
             PatchModule::BbNamagiri {
                 params,
                 source,
@@ -6492,6 +6596,29 @@ mod tests {
         assert_eq!(studio.snapshot().nodes, before.nodes);
         assert_eq!(studio.snapshot().cables, before.cables);
         assert!(studio.snapshot().is_valid());
+    }
+
+    #[test]
+    fn oracle_controls_round_trip() {
+        for module in [
+            PatchModule::BbYarrow {
+                seed: 2026,
+                mode: 2,
+                coins: true,
+            },
+            PatchModule::BbKamea {
+                order: 9,
+                scan: 0.2,
+                columns: true,
+                offset: 0.15,
+                morph: 0.8,
+                gain: 0.4,
+            },
+        ] {
+            let json = serde_json::to_string(&StoredModule::from(module)).unwrap();
+            let stored: StoredModule = serde_json::from_str(&json).unwrap();
+            assert_eq!(PatchModule::from(stored), module);
+        }
     }
 
     #[test]

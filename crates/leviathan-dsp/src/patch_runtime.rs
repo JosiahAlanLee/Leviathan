@@ -110,7 +110,7 @@ pub trait PatchHost {
 
 #[derive(Clone, Copy, Debug, Default)]
 struct PortValues {
-    audio: [[f32; 2]; 4],
+    audio: [[f32; 2]; 7],
     cv: [f32; 10],
     gate: [bool; 10],
     bus: [Option<BusSignal>; 10],
@@ -314,6 +314,8 @@ struct NodeRuntime {
     psum: ParallelSumNode,
     wheel: WheelNode,
     roul: RouletteNode,
+    yarrow: crate::oracle::Yarrow,
+    kamea: crate::oracle::Kamea,
     nama: NamagiriNode,
     pvx: pvx::Voice,
     pvx_prev_gate: bool,
@@ -359,6 +361,8 @@ impl Default for NodeRuntime {
             psum: ParallelSumNode::default(),
             wheel: WheelNode::default(),
             roul: RouletteNode::default(),
+            yarrow: Default::default(),
+            kamea: Default::default(),
             nama: NamagiriNode::default(),
             pvx: pvx::Voice::default(),
             pvx_prev_gate: false,
@@ -2081,6 +2085,42 @@ impl PatchState {
                     let v = ro.vco_volts * 0.12_f32;
                     out.audio[3] = [v, v];
                 }
+                PatchModule::BbYarrow { seed, mode, coins } => {
+                    let y = &mut rt.yarrow;
+                    y.step(seed, mode, coins, cv0.unwrap_or(0.), cv1.unwrap_or(0.));
+                    for (i, w) in [y.present, y.future, y.change()].into_iter().enumerate() {
+                        out.bus[i] = Some(crate::bytebus_lab::BusSignal::clocked(w, y.tick));
+                    }
+                    out.gate[3] = y.tick && y.change() != 0;
+                }
+                PatchModule::BbKamea {
+                    order,
+                    scan,
+                    columns,
+                    offset,
+                    morph,
+                    gain,
+                } => {
+                    let present = bus0.map_or(1, |b| b.word);
+                    let banks = rt.kamea.step(
+                        crate::oracle::Tone {
+                            order,
+                            columns,
+                            offset,
+                            present,
+                            future: bus1.map_or(present, |b| b.word),
+                            scan: scan + cv4.unwrap_or(0.) * 0.1,
+                            pitch: cv2.unwrap_or(0.),
+                            morph: cv3.map_or(morph, |v| 1. - v * 0.2),
+                        },
+                        sr,
+                    );
+                    let level = gain * (cv5.unwrap_or(10.) * 0.1).clamp(0., 1.);
+                    for (i, v) in banks.into_iter().enumerate() {
+                        out.audio[i + 1] = [v * level; 2];
+                    }
+                    out.audio[0] = [banks.iter().sum::<f32>() * level / 3.; 2];
+                }
                 PatchModule::BbNamagiri {
                     mut params,
                     source,
@@ -3504,6 +3544,7 @@ mod runtime_tests {
             let presets = [
                 PatchGraph::preset_seance_spectral_feedback(),
                 PatchGraph::preset_namagiri_k2000_phrase(),
+                PatchGraph::preset_yarrow_kamea(),
                 PatchGraph::preset_genesis_1996_crt(),
                 PatchGraph::preset_beater_bessel_sympathetic_rig(),
                 PatchGraph::preset_chladni_av_optical_loop(),
