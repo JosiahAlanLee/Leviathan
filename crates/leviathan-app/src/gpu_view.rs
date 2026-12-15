@@ -947,18 +947,23 @@ impl Drop for GpuPingPong {
 }
 
 fn clear_feedback<'a>(rs: &egui_wgpu::RenderState, views: impl IntoIterator<Item = &'a wgpu::TextureView>) {
+    clear_targets(rs, views.into_iter().map(|view| (view, wgpu::Color::BLACK)));
+}
+
+fn clear_targets<'a>(rs: &egui_wgpu::RenderState,
+    views: impl IntoIterator<Item = (&'a wgpu::TextureView, wgpu::Color)>) {
     let mut encoder = rs
         .device
         .create_command_encoder(&wgpu::CommandEncoderDescriptor {
             label: Some("leviathan_feedback_clear"),
         });
-    for view in views {
+    for (view, colour) in views {
         let _pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                 view,
                 resolve_target: None,
                 ops: wgpu::Operations {
-                    load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                    load: wgpu::LoadOp::Clear(colour),
                     store: wgpu::StoreOp::Store,
                 },
             })],

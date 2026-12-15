@@ -356,3 +356,78 @@ must read an earlier bus. Both delays contribute to the longest active
 history, so choosing a long delay may require reducing resolution. Turning
 off both auxiliary operations releases that delay requirement. Existing
 projects default to no processing.
+
+## Texture and simulation
+
+Open **Scene → Multipass feedback**, enable four buses and open a bus's
+effect menu. The **Texture and simulation** section has 18 stages. Apply
+edits before starting a take. Applying clears the histories on all buses.
+The project keeps one set of texture settings per bus and rebuilds the
+simulation from its seed on reset.
+
+![Simulation fields and neighbourhood effects rendered in Leviathan](media/visual-textures.png)
+
+These captures use the RGBA16F graph at 256×144. Gray–Scott has advanced
+240 steps after seeding. Life and Brian’s Brain show their second generation.
+The remaining examples process the first frame of Fbm.
+
+### Grow a field from a tracker pattern
+
+| Bus | Effect | Setup |
+| --- | --- | --- |
+| A | PixelOsc | Cell 6 px, Saddle, Density 19, Threshold 85%, Rate 4% |
+| B | Gray–Scott | Read A at delay 0, Inject 12%, Inject lane RedPulse |
+| C | Process | Read B at delay 0, colour Duotone |
+| D | Tape | Read C at delay 0, Radius 2, Mix 30% |
+
+Use RGBA16F and display B first. Leave **Seed from input** off. Program
+short pulses on the visual Red pulse lane with long gaps. The bright cells
+on A introduce reagent during each pulse. B keeps evolving in the gaps.
+Select D and apply for the processed version. For an optical return, select
+the bus you want to scan under **Display and scan**.
+
+### Simulation timing and state
+
+Each simulation reads the previous tick of its own bus. Its routed image
+is a separate seed or injection signal. Enabling **Seed from input** takes
+one luminance mask on the first tick after reset. Choose a source on an
+earlier bus with delay 0 so that the mask has data on that tick. Positive
+delays initially read cleared history. With input seeding off, **Seed**
+controls the starting pattern. With Inject also at zero, no input is needed.
+
+- **Gray–Scott** uses a nine-point diffusion stencil on a wrapping field.
+  Feed and Kill are displayed multiplied by 10,000. The defaults 360 and
+  620 mean 0.036 and 0.062. Red stores 1 − A, green stores B, and blue
+  adds contrast. Inject blends masked pixels toward the starting reagent
+  concentrations. RGBA8 quantizes each step and can change the pattern.
+- **Life** uses Conway's eight-neighbour rule. **Brian’s Brain** fires a
+  resting cell with exactly two firing neighbours and has one refractory
+  generation. Both wrap at the edges. Inject is a per-tick probability of
+  exciting eligible pixels above Threshold. The random draw uses position,
+  Seed and the visual frame index. Replaying a take with probabilistic
+  injection requires the same frame indices and inputs.
+- A reset seeds the first frame, even at a nonzero song position. Each
+  subsequent simulation tick advances one step. Composition gives 60
+  ticks per second. Free mode advances on rendered steps.
+
+### Filters and video
+
+**Mix lane** scales the filter mix. **Inject lane** scales simulation
+injection. Both clamp the selected visual control to 0–1. Constant applies
+the full knob setting. Radius is a pixel offset for taps or distortion.
+Filters clamp samples at image edges. The 3×3 kernels retain nine taps as
+Radius increases, so stack blur passes for a smoother wide blur.
+
+| Stages | Behaviour |
+| --- | --- |
+| Blur, Sharpen, Sobel edges, Emboss | Weighted Gaussian blur, unsharp filtering and two gradient treatments |
+| Dilate, Erode | Per-channel neighbourhood maximum or minimum |
+| Normal map, Refraction | Encode luminance gradients or use them to displace the input |
+| Bloom, RGB split | Blur bright samples above Threshold or offset red and blue |
+| Pixel sort | Sort contiguous runs at or above Threshold by luminance inside 2–16 pixel spans. Choose horizontal or vertical and ascending or descending. Dark pixels separate runs. The last partial span stays in bounds. |
+| Chroma bleed, Ringing | Delay YIQ chroma or add a short luma echo |
+| Tape | Combine chroma bleed, ringing, line jitter, rolling tracking error, head switching, noise and dropouts |
+| CRT | Curve the image and apply a phosphor mask, scanlines and edge falloff |
+
+Pixel sorting is local to each span. Larger spans increase per-pixel work.
+Check the intended performance resolution before using it live.
