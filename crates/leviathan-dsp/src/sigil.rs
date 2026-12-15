@@ -67,6 +67,7 @@ mod tests {
     }
     #[test]
     fn phase_crosses_phrases_and_reset_wins() {
+
         let mut r = Reader::default();
         for i in 0..48 {
             r.step(1, false, 0., 0., 0., 0);
@@ -82,5 +83,112 @@ mod tests {
         r.step(1, false, 0., 0., 0., 0);
         r.step(1, false, 0., 10., 0., 0);
         assert_eq!(r.cell, 157);
+    }
+    #[test]
+    fn point_letters_stay_in_range_for_all_paths_and_phases() {
+        for path in 0..=255u8 {
+            for phase in [0u8, 1, 2, 3, 11, 12, 255] {
+                for reverse in [false, true] {
+                    let (cell, letter) = point(path, reverse, phase);
+                    assert!(letter < 26, "letter {} out of range", letter);
+                    assert!(cell <= 160, "cell {} out of range", cell);
+                }
+            }
+        }
+    }
+    #[test]
+    fn point_short_path_phase_zero_is_exarp() {
+        // Odd path => short (3-cell) name; phase 0 returns the EXARP cell.
+        let (cell, letter) = point(1, false, 0);
+        assert_eq!(cell, 157);
+        assert_eq!(letter, b'X' - b'A');
+        let (cell_r, letter_r) = point(1, true, 2);
+        assert_eq!(cell_r, 157);
+        assert_eq!(letter_r, b'X' - b'A');
+        // Long path (even) never yields the EXARP cell at phase 0.
+        let (cell_long, _) = point(0, false, 0);
+        assert!(cell_long < 156);
+    }
+    #[test]
+    fn point_is_deterministic_and_phase_wraps() {
+        for path in [0u8, 1, 7, 100, 255] {
+            for reverse in [false, true] {
+                let a = point(path, reverse, 5);
+                let b = point(path, reverse, 5);
+                assert_eq!(a, b);
+                // Phase wraps modulo the name length (3 or 4).
+                let len = if path & 1 != 0 { 3 } else { 4 };
+                assert_eq!(point(path, reverse, (5 + len) as u8), a);
+            }
+        }
+    }
+    #[test]
+    fn reader_reset_clears_phase_cell_letter_sum() {
+        let mut r = Reader::default();
+        r.step(2, false, 0., 10., 0., 7);
+        assert_eq!(r.phase, 1);
+        assert!(r.sum == 7u8.wrapping_add(r.letter));
+        r.step(2, false, 0., 10., 10., 0);
+        assert_eq!(r.phase, 0);
+        assert_eq!(r.cell, 0);
+        assert_eq!(r.letter, 0);
+        assert_eq!(r.sum, 0);
+    }
+    #[test]
+    fn reader_sum_wraps_and_advances_every_clock() {
+        let mut r = Reader::default();
+        r.step(0, false, 0., 10., 0., 250);
+        let letter0 = r.letter;
+        assert_eq!(r.sum, 250u8.wrapping_add(letter0));
+        r.step(0, false, 0., 0., 0., 0); // drop the clock
+        r.step(0, false, 0., 10., 0., 250); // rising edge again
+        assert_eq!(r.phase, 2);
+        assert_eq!(r.sum, 250u8.wrapping_add(r.letter));
+        assert_ne!(r.letter, letter0);
+    }
+    #[test]
+    fn reader_phase_wraps_at_twelve() {
+        let mut r = Reader::default();
+        for _ in 0..13 {
+            r.step(0, false, 0., 10., 0., 0); // rising clock edge
+            r.step(0, false, 0., 0., 0., 0);   // clock low
+        }
+        assert_eq!(r.phase, 13 % 12);
+    }
+    #[test]
+    fn reader_reset_while_held_still_zeroes_and_does_not_advance() {
+        let mut r = Reader::default();
+        r.step(0, false, 0., 10., 0., 0);
+        assert_eq!(r.phase, 1);
+        r.step(0, false, 0., 0., 0., 0); // clock low
+        r.step(0, false, 0., 10., 10., 0); // clock rising edge with reset held -> Reset wins
+        assert_eq!(r.phase, 0);
+        assert_eq!(r.cell, 0);
+        assert_eq!(r.sum, 0);
+    }
+    #[test]
+    fn reader_step_with_non_finite_values_does_not_panic() {
+        let mut r = Reader::default();
+        r.step(3, false, f32::NAN, f32::INFINITY, 0., 0);
+        r.step(3, true, f32::NAN, f32::INFINITY, f32::NAN, 0);
+        r.step(3, false, f32::INFINITY, f32::NAN, 0., 0);
+        // Non-finite clock/reset must not advance the phase.
+        assert_eq!(r.phase, 0);
+        r.step(3, false, 0., 10., 0., 0);
+        assert_eq!(r.phase, 1);
+    }
+    #[test]
+    fn reader_deterministic_across_identical_runs() {
+        let run = || {
+            let mut r = Reader::default();
+            let mut log = [(0u8, 0u8, 0u8); 20];
+            for (i, slot) in log.iter_mut().enumerate() {
+                let v = (i as f32 - 10.) / 12.;
+                r.step(5, i % 2 == 0, v, if i % 3 == 0 { 10. } else { 0. }, 0., i as u8);
+                *slot = (r.cell, r.letter, r.sum);
+            }
+            log
+        };
+        assert_eq!(run(), run());
     }
 }
