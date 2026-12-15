@@ -314,6 +314,7 @@ struct NodeRuntime {
     psum: ParallelSumNode,
     wheel: WheelNode,
     roul: RouletteNode,
+    dream: crate::dream::Dream,
     yarrow: crate::oracle::Yarrow,
     kamea: crate::oracle::Kamea,
     nama: NamagiriNode,
@@ -361,6 +362,7 @@ impl Default for NodeRuntime {
             psum: ParallelSumNode::default(),
             wheel: WheelNode::default(),
             roul: RouletteNode::default(),
+            dream: Default::default(),
             yarrow: Default::default(),
             kamea: Default::default(),
             nama: NamagiriNode::default(),
@@ -2085,6 +2087,10 @@ impl PatchState {
                     let v = ro.vco_volts * 0.12_f32;
                     out.audio[3] = [v, v];
                 }
+                PatchModule::BbDream { auto } => {
+                    out.cv[0] = rt.dream.step(cv0.unwrap_or(0.), [cv1, cv2, cv3, cv4].map(|v| v.unwrap_or(0.)), auto);
+                    out.gate[1] = rt.dream.playing;
+                }
                 PatchModule::BbYarrow { seed, mode, coins } => {
                     let y = &mut rt.yarrow;
                     y.step(seed, mode, coins, cv0.unwrap_or(0.), cv1.unwrap_or(0.));
@@ -3544,6 +3550,7 @@ mod runtime_tests {
             let presets = [
                 PatchGraph::preset_seance_spectral_feedback(),
                 PatchGraph::preset_namagiri_k2000_phrase(),
+                PatchGraph::preset_dream(),
                 PatchGraph::preset_yarrow_kamea(),
                 PatchGraph::preset_genesis_1996_crt(),
                 PatchGraph::preset_beater_bessel_sympathetic_rig(),
