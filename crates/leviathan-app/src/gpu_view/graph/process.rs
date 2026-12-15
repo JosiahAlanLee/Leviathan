@@ -5,13 +5,13 @@ use super::*;
 macro_rules! choices {
     ($name:ident { $($variant:ident => $expr:literal),+ $(,)? }) => {
         #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-        enum $name { $($variant),+ }
+        pub(super) enum $name { $($variant),+ }
         impl $name {
             const ALL: &'static [Self] = &[$(Self::$variant),+];
-            fn expr(self) -> &'static str {
+            pub(super) fn expr(self) -> &'static str {
                 match self { $(Self::$variant => $expr),+ }
             }
-            fn edit(&mut self, ui: &mut egui::Ui, label: &str) {
+            pub(super) fn edit(&mut self, ui: &mut egui::Ui, label: &str) {
                 ui.label(label);
                 egui::ComboBox::from_id_salt(label).width(106.0)
                     .selected_text(format!("{self:?}"))

@@ -1,6 +1,7 @@
 use super::*;
 mod process;
 mod source;
+mod texture;
 use leviathan_gpu::render_graph::{Plan, BUSES, MAX_DELAY};
 use serde::{Deserialize, Serialize};
 
@@ -14,6 +15,7 @@ enum Effect {
     Echo,
     Process,
     Source(source::Kind),
+    Texture(texture::Kind),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -33,6 +35,8 @@ pub(crate) struct Settings {
     generators: [source::Params; BUSES],
     #[serde(default, skip_serializing_if = "process::defaults")]
     processors: [process::Params; BUSES],
+    #[serde(default, skip_serializing_if = "texture::defaults")]
+    textures: [texture::Params; BUSES],
     output: usize,
 }
 
@@ -43,6 +47,7 @@ impl Default for Settings {
             width: GPU_WIDTH,
             height: GPU_HEIGHT,
             half_float: true,
+            textures: Default::default(),
             generators: Default::default(),
             processors: Default::default(),
             passes: [
@@ -72,13 +77,24 @@ impl Default for Settings {
     }
 }
 
+fn uses_input(effect: Effect, settings: texture::Params) -> bool {
+    match effect {
+        Effect::Source(_) => false,
+        Effect::Texture(kind) => settings.uses_input(kind),
+        _ => true,
+    }
+}
+
 impl Settings {
     pub(crate) fn plan(self) -> Result<Plan, String> {
+        for params in self.textures {
+            params.validate()?;
+        }
         for params in self.generators {
             params.validate()?;
         }
         for (i, p) in self.passes.iter().enumerate() {
-            if matches!(p.effect, Effect::Source(_))
+            if !uses_input(p.effect, self.textures[i])
                 && (p.source >= BUSES || p.delay > MAX_DELAY || (p.delay == 0 && p.source >= i))
             {
                 return Err("Invalid stored route for procedural source".into());
@@ -95,10 +111,13 @@ impl Settings {
             self.width,
             self.height,
             self.half_float,
-            self.passes.map(|p| match p.effect {
-                // A generator does not read its route. Keep a safe dummy binding.
-                Effect::Source(_) => (0, 1),
-                _ => (p.source, p.delay),
+            std::array::from_fn(|i| {
+                let p = self.passes[i];
+                if uses_input(p.effect, self.textures[i]) {
+                    (p.source, p.delay)
+                } else {
+                    (0, 1)
+                }
             }),
             secondary,
             self.output,
@@ -151,6 +170,11 @@ impl FeedbackViewport {
                                 ui.selectable_value(&mut p.effect, e, e.label());
                             }
                             ui.separator();
+                            ui.strong("Texture and simulation");
+                            for kind in texture::ALL {
+                                ui.selectable_value(&mut p.effect, Texture(kind), kind.label());
+                            }
+                            ui.separator();
                             ui.strong("Sources");
                             for kind in source::ALL {
                                 ui.selectable_value(
@@ -160,7 +184,7 @@ impl FeedbackViewport {
                                 );
                             }
                         });
-                    if matches!(p.effect, Effect::Source(_)) {
+                    if !uses_input(p.effect, cfg.textures[i]) {
                         return;
                     }
                     ui.label("from");
@@ -175,6 +199,9 @@ impl FeedbackViewport {
                             .prefix("Delay "),
                     );
                 });
+                if let Effect::Texture(kind) = p.effect {
+                    ui.push_id(("texture", i), |ui| cfg.textures[i].edit(ui, kind));
+                }
                 if p.effect == Effect::Process {
                     ui.push_id(("process", i), |ui| cfg.processors[i].edit(ui, i));
                 }
@@ -329,6 +356,7 @@ impl Graph {
         for (i, p) in cfg.passes.iter().enumerate() {
             stages[i] = Some(match p.effect {
                 Effect::Scene => continue,
+                Effect::Texture(kind) => compile(&cfg.textures[i].shader(kind))?,
                 Effect::Source(kind) => compile(&cfg.generators[i].shader(kind))?,
                 Effect::Mobius => compile(FEEDBACK_SHADER_WGSL)?,
                 Effect::Chladni => compile(CHLADNI_FEEDBACK_SHADER_WGSL)?,
@@ -435,7 +463,21 @@ impl Graph {
     }
 
     pub(super) fn clear(&mut self, rs: &egui_wgpu::RenderState) {
-        clear_feedback(rs, self.views.iter().flatten());
+        // A cleared simulation has alpha zero. Its first step seeds even
+        // when a score reset occurs at a nonzero transport tick.
+        clear_targets(
+            rs,
+            self.views.iter().enumerate().flat_map(|(i, ring)| {
+                let seed =
+                    matches!(self.cfg.passes[i].effect,Effect::Texture(kind) if kind.simulation());
+                let colour = if seed {
+                    wgpu::Color::TRANSPARENT
+                } else {
+                    wgpu::Color::BLACK
+                };
+                ring.iter().map(move |view| (view, colour))
+            }),
+        );
         self.write = 0;
     }
 

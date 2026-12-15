@@ -1211,3 +1211,12 @@ mod tests {
 
 /// Shared WGSL helpers for native two-input visual processing.
 pub const PROCESS_WGSL: &str = include_str!("process.wgsl");
+
+/// WGSL stages for neighbourhood filters and feedback simulations.
+pub mod texture {
+    pub const COMMON: &str = include_str!("texture/common.wgsl");
+    pub const SIMULATION: &str = include_str!("texture/simulation.wgsl");
+    pub const FILTER: &str = include_str!("texture/filter.wgsl");
+    pub const SORT: &str = include_str!("texture/sort.wgsl");
+    pub const TAPE: &str = include_str!("texture/tape.wgsl");
+}
