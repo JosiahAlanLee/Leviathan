@@ -1491,11 +1491,10 @@ impl RtAudioWorker {
             self.smooth_morph,
             &render_cv.controls,
         );
-        self.last_effective_morph = eff_morph;
-        let morph_arg: MorphInput<'_> = self.compiled_morph.has_active_targets()
-            .then_some((&*self.compiled_morph, eff_morph));
+        // Probe controls use the score before the new return is latched.
         let return_controls = {
-            let bank = morph_arg.map(|(bank, _)| bank);
+            let bank = self.compiled_morph.has_active_targets()
+                .then_some(&*self.compiled_morph as &dyn MorphLookup);
             if bank.as_ref().is_some_and(|b| b.affects(leviathan_core::control::ControlTarget::Optical { parameter: 0 }))
                 || !render_cv.controls.is_empty() {
                 let values = leviathan_dsp::control::resolve_return_controls(
@@ -1513,6 +1512,10 @@ impl RtAudioWorker {
             self.shader
                 .step(&cv, self.player.evaluator.config.ppqn, self.shader_lookup, return_controls);
         let shader_return = self.shader.output_frame(shader_edge);
+        let eff_morph = self.shader_keying.mapping.blend(eff_morph, shader_return.address.map(|(_, word)| word));
+        self.last_effective_morph = eff_morph;
+        let morph_arg: MorphInput<'_> = self.compiled_morph.has_active_targets()
+            .then_some((&*self.compiled_morph, eff_morph));
         let clips = self.clips.as_ref().map(|bank| self.clip_player.step(bank, &cv, false));
         let mut samples = self.takes.samples();
         samples.clip_lanes = clips.as_ref();
