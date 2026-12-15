@@ -29,11 +29,14 @@ pub(crate) enum Source {
     Observer(SongStatus),
 }
 
-/// A read-only snapshot for performance controls and future LED adapters.
+/// A read-only snapshot for performance controls and LED adapters.
 /// A queued launch never becomes current just because a pad was pressed.
 #[derive(Clone, Copy)]
 pub(crate) struct Feedback {
     pub song: SongStatus,
+    pub patterns: usize,
+    pub has_chain: bool,
+    pub morph: f32,
     pub playing: bool,
     pub fill: bool,
     pub muted: u8,
@@ -47,6 +50,9 @@ impl LeviathanApp {
         let morph = &self.instruments.performance_morph;
         Feedback {
             song: self.latest_song,
+            patterns: self.patterns.len(),
+            has_chain: !self.chain.as_slice().is_empty(),
+            morph: self.effective_morph,
             playing: self.playing,
             fill: self.fill_active,
             muted: self.lane_mix.mute_mask,
