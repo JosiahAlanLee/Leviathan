@@ -80,6 +80,7 @@ mod probe_tests;
 mod rack_ui;
 mod rework_ui;
 mod sampler_ui;
+mod scenes;
 mod session_ui;
 mod shader_bus;
 mod smf;
@@ -2817,6 +2818,7 @@ impl eframe::App for LeviathanApp {
         if self.instruments.visual_mode == leviathan_core::control::RunMode::Free || self.offline_player.is_some() {
             self.viewport.set_optical_scan(self.effective_optical.scan_config());
         }
+        self.viewport.scenes = self.instruments.scenes.curves();
         let preview = if cfg!(target_os = "android") && option_env!("LEVIATHAN_ANDROID_BACKEND") == Some("glow") {
             None
         } else {
@@ -3204,6 +3206,8 @@ impl eframe::App for LeviathanApp {
                                 self.chain_editable(),
                                 &self.chain_history,
                                 &self.chain_status,
+                                &mut self.instruments.scenes,
+                                self.bpm, self.latest_cv.scene_phase,
                             );
                         }
                     });

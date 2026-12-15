@@ -410,6 +410,8 @@ pub struct CvFrame {
     pub score_pattern: usize,
     /// Musical start of this occurrence of the pattern.
     pub score_pattern_start: f64,
+    pub scene: u8,
+    pub scene_phase: f32,
     pub chain_mute_mask: u8,
     pub velocity_v: [f32; NUM_LANES],
     pub locks: [SoundLock; NUM_LANES],
@@ -783,6 +785,8 @@ impl TrackerEvaluator {
             note_off_mask,
             score_pattern: self.active_pattern,
             score_pattern_start: pattern_start_beat + cycle as f64 * timing.duration_beats(),
+            scene: 0,
+            scene_phase: 0.0,
             chain_mute_mask: overrides.mute_mask,
             velocity_v: self.held_vel_v,
             locks: self.held_locks,

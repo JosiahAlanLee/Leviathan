@@ -935,7 +935,7 @@ mod tests {
     fn repeated_chain_duration_and_project_round_trip() {
         let mut p = project();
         let entry = leviathan_core::ChainOverrides {
-            repeats: 4, fill_every: 2, fill_last: true, transpose: -3, mute_mask: 4,
+            repeats: 4, fill_every: 2, fill_last: true, transpose: -3, mute_mask: 4, scene: 3,
         };
         p.chain.set_entry_overrides(0, entry);
         let bytes = crate::project::encode(p).unwrap();
@@ -949,7 +949,7 @@ mod tests {
         }).unwrap();
         // Four 1/32-beat passes and one 1/16-beat pass, twice at 120 BPM.
         assert_eq!(plan.music_frames, 9000);
-        for (key, value) in [("repeats", 0), ("repeats", 17), ("fill_every", 5)] {
+        for (key, value) in [("repeats", 0), ("repeats", 17), ("fill_every", 5), ("scene", 17)] {
             let old = doc["chain"][0][key].take();
             doc["chain"][0][key] = value.into();
             assert!(crate::project::decode(&serde_json::to_vec(&doc).unwrap()).is_err());

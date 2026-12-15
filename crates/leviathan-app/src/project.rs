@@ -71,6 +71,7 @@ pub struct Project {
 
 #[derive(Clone, Default)]
 pub struct InstrumentSettings {
+    pub scenes: crate::scenes::Bank,
     pub visual_mode: RunMode,
     pub visual_graph: Option<crate::gpu_view::graph::Settings>,
     pub clip_lanes: Option<Arc<ClipLibrary>>,
@@ -607,6 +608,7 @@ impl Project {
         if !instruments.performance_morph.is_valid() {
             return Err("Invalid performance morph settings".into());
         }
+        instruments.scenes.validate()?;
         if let Some(graph) = instruments.visual_graph { graph.plan()?; }
         if !instruments.shader_bus.is_valid(self.patterns.len()) {
             return Err("Invalid ByteBus shader route or take".into());
@@ -764,6 +766,8 @@ impl ChainEntryFile {
 #[derive(Default, Serialize, Deserialize)]
 #[serde(default)]
 struct InstrumentFile {
+    #[serde(skip_serializing_if = "crate::scenes::Bank::empty")]
+    scenes: crate::scenes::Bank,
     #[serde(skip_serializing_if = "visual_mode_free")]
     visual_mode: RunMode,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -832,7 +836,7 @@ struct InstrumentFile {
 
 impl InstrumentFile {
     fn is_default(&self) -> bool {
-        self.visual_mode == RunMode::Free
+        self.scenes.empty() && self.visual_mode == RunMode::Free
             && self.visual_graph.is_none()
             && self.clip_lanes.is_none()
             && self.routing == RackRouting::default()
@@ -1410,6 +1414,7 @@ impl ProjectFile {
             custom_shader: self.custom_shader,
             voice_calibration: self.voice_calibration,
             instruments: InstrumentSettings {
+                scenes: self.instruments.scenes,
                 visual_mode: self.instruments.visual_mode,
                 visual_graph: self.instruments.visual_graph,
                 clip_lanes: self.instruments.clip_lanes.map(|file| {
@@ -1655,6 +1660,7 @@ fn encode_at(project: Project, path: Option<&Path>) -> Result<Vec<u8>, String> {
         voice_calibration: project.voice_calibration,
         mastering: project.instruments.mastering,
         instruments: Box::new(InstrumentFile {
+            scenes: project.instruments.scenes,
             visual_mode: project.instruments.visual_mode,
             visual_graph: project.instruments.visual_graph,
             clip_lanes: project.instruments.clip_lanes.as_deref()

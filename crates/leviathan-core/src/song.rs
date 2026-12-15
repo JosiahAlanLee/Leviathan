@@ -7,6 +7,9 @@ pub const MAX_PASSES: u8 = 16;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Deserialize, serde::Serialize), serde(default))]
 pub struct ChainOverrides {
+    /// One-based visual scene slot. Zero keeps the pattern's visual controls.
+    #[cfg_attr(feature = "serde", serde(skip_serializing_if = "no_interval"))]
+    pub scene: u8,
     pub mute_mask: u8,
     pub transpose: i8,
     /// Total plays including the first one.
@@ -27,13 +30,13 @@ fn not_last(value: &bool) -> bool { !*value }
 
 impl Default for ChainOverrides {
     fn default() -> Self {
-        Self { mute_mask: 0, transpose: 0, repeats: 1, fill_every: 0, fill_last: false }
+        Self { scene: 0, mute_mask: 0, transpose: 0, repeats: 1, fill_every: 0, fill_last: false }
     }
 }
 
 impl ChainOverrides {
     pub fn is_valid(self) -> bool {
-        (-48..=48).contains(&self.transpose)
+        self.scene <= 16 && (-48..=48).contains(&self.transpose)
             && (1..=MAX_PASSES).contains(&self.repeats)
             && self.fill_every <= self.repeats
     }
@@ -312,7 +315,7 @@ impl SongPlayer {
             self.evaluator.last_note_on = [None; crate::NUM_LANES];
         }
         let overrides = self.chain_entry.and_then(|index| self.chain.entry_overrides(index)).unwrap_or_default();
-        let cv = self.evaluator.evaluate_sample(
+        let mut cv = self.evaluator.evaluate_sample(
             patterns,
             pattern,
             timing,
@@ -322,6 +325,12 @@ impl SongPlayer {
             overrides,
             self.chain_pass,
         );
+        if self.chain_entry.is_some() {
+            cv.scene = overrides.scene;
+            let local = (beat - self.pattern_start_beat) / timing.duration_beats();
+            cv.scene_phase = ((f64::from(self.chain_pass.saturating_sub(1)) + local)
+                / f64::from(overrides.repeats)).clamp(0.0, 1.0) as f32;
+        }
         (cv, retrigger)
     }
 }

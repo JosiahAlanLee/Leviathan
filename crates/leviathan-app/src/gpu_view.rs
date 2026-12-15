@@ -988,6 +988,7 @@ enum Backend {
 pub struct FeedbackViewport {
     #[cfg(not(target_os="android"))]
     pub(crate) projector: bool,
+    pub(crate) scenes: crate::scenes::Curves,
     pub(crate) studio: graph::studio::Studio,
     graph_draft: (bool, graph::Settings),
     graph_dirty: bool,
@@ -1029,6 +1030,7 @@ impl FeedbackViewport {
             backend,
             #[cfg(not(target_os="android"))]
             projector: false,
+            scenes: Default::default(),
             studio: Default::default(),
             graph_draft: Default::default(),
             graph_dirty: false,
@@ -1668,7 +1670,7 @@ impl FeedbackViewport {
 
         match &mut self.backend {
             Backend::Hardware(gpu) => {
-                let uniforms = morph.uniforms_from_cv(cv, frame, gpu.width, gpu.height, word);
+                let uniforms = self.scenes.apply(cv, morph.uniforms_from_cv(cv, frame, gpu.width, gpu.height, word));
                 let probe = probe.filter(|_| {
                     gpu.readback
                         .as_ref()
@@ -1689,9 +1691,9 @@ impl FeedbackViewport {
             } => {
                 let surf_w = surface.width;
                 let surf_h = surface.height;
-                let uniforms = morph.uniforms_from_cv(cv, frame, surf_w as u32, surf_h as u32, word);
+                let uniforms = self.scenes.apply(cv, morph.uniforms_from_cv(cv, frame, surf_w as u32, surf_h as u32, word));
                 let word = (word.is_some() || leviathan_gpu::visual_control::has_byte_overlay(&cv.controls)
-                    || morph.affects(10)).then_some(uniforms.byte_mask as u8);
+                    || morph.affects(10) || self.scenes.has_byte(cv)).then_some(uniforms.byte_mask as u8);
                 let rgba = surface.step_with_bus(&uniforms, word);
                 if let Some(probe) = probe {
                     let grid = crate::shader_bus::luma_grid_from_rgba(&rgba, surf_w, surf_h);
