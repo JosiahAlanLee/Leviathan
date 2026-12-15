@@ -245,3 +245,49 @@ The CPU fallback retains saved settings and runs its existing simulation.
 
 To check the GPU path on a machine with an adapter, run
 `cargo test -p leviathan-app --lib gpu_view:: -- --ignored --test-threads=1`.
+
+## Procedural sources
+
+In **Scene → Multipass feedback**, enable four buses. Open the effect menu
+for A and scroll to **Sources**. Choose a source, select A under **Display
+and scan**, then click **Apply and clear history**. To add trails, set B to
+Echo, read A with zero delay, select B for display and raise Feedback.
+
+![Twelve procedural sources at tick zero, rendered from the graph](media/visual-sources.png)
+
+These are 256×144 captures of the initial source settings before downstream
+passes, with the visual controls at zero. Each source generates its own
+image. Its previous input and delay remain available when switching back
+to a processor. The inactive route costs no extra history slots.
+
+| Menu choice | Image | Controls specific to the image |
+| --- | --- | --- |
+| Oscillator | Three phase-offset sine waves | Density sets cycles per viewport height |
+| Grid, Rings | Moving lattice or concentric waves | Density sets spacing |
+| Noise, Fbm | Smooth value noise or five rotated octaves | Density and Seed |
+| Voronoi | Moving sites with illuminated cell boundaries | Density and Seed |
+| Circle, Box, Polygon | Outlined signed-distance fields | Polygon has 3–32 sides |
+| Metaballs | Eight moving discs joined by a smooth minimum | Seed sets their starting positions |
+| Harmonograph | Two damped pendulums on each axis | Ratio changes the faster pair |
+| PixelOsc | Two-tone oscillators on an integer pixel grid | Geometry, Density, Cell, Spread, Threshold and a seed for Random |
+
+**Per-bus settings** are saved on Apply. Scale changes magnification. Rate
+sets signed clock speed, with 100% advancing one time unit per 60 simulation
+ticks. Negative values reverse motion. Zero freezes the source clock while
+tracker modulation remains active. Phase sets the starting time offset in
+degrees of one clock cycle. Each bus keeps one set of generator settings
+across source selections.
+
+**Live modulation** uses the existing visual lanes. Zoom doubles the scale
+at its maximum. Roll rotates the field. Field M shifts phase by one tenth
+of a cycle per volt. Red pulse, Grid X and Blue accent lift the red, green
+and blue channels respectively. Rotation and scaling on PixelOsc affect
+the sampled field while the pixel grid stays aligned to the viewport.
+Source time follows the visual frame index, so a fresh Composition epoch
+repeats the initial pattern with the same settings and inputs.
+
+**A two-tone study** — Try PixelOsc on A at 640×360 with Cell 6 px,
+Saddle geometry, Density 19, Rate 4%, Spread 140% and Threshold 0%.
+Sequence a slow Field M ramp from 0 to 2 V. Switch the geometry to Random
+and vary Seed to replace the regular saddle with a distinct frequency
+offset for each cell. Leave Echo bypassed for crisp binary edges.
