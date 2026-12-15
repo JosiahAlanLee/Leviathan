@@ -147,14 +147,14 @@ impl Settings {
 const LABELS: [&str; 4] = ["A", "B", "C", "D"];
 
 impl FeedbackViewport {
-    pub(crate) fn graph_controls(&mut self, ui: &mut egui::Ui, saved: &mut Option<Settings>) {
+    pub(crate) fn graph_controls(&mut self, ui: &mut egui::Ui, saved: &mut Option<Box<Settings>>) {
         ui.collapsing("Multipass feedback", |ui| self.edit_graph(ui, saved, false));
         if let Some(error) = &self.graph_error {
             ui.colored_label(egui::Color32::LIGHT_RED, error);
         }
     }
 
-    fn edit_graph(&mut self, ui: &mut egui::Ui, saved: &mut Option<Settings>, studio: bool) {
+    fn edit_graph(&mut self, ui: &mut egui::Ui, saved: &mut Option<Box<Settings>>, studio: bool) {
         if matches!(self.backend, Backend::Software { .. }) {
             ui.label("Multipass requires wgpu. Saved routing is retained.");
             return;
@@ -263,7 +263,7 @@ impl FeedbackViewport {
             }
         }
         if ui.button("Apply and clear history").clicked() {
-            *saved = draft.0.then_some(*cfg);
+            *saved = draft.0.then(|| Box::new(*cfg));
             self.graph_dirty = true;
         }
     }
@@ -274,7 +274,7 @@ impl FeedbackViewport {
     }
 
     // Swap before preparing the preview so egui never draws a retired texture ID.
-    pub(crate) fn sync_graph(&mut self, saved: &mut Option<Settings>) {
+    pub(crate) fn sync_graph(&mut self, saved: &mut Option<Box<Settings>>) {
         if !std::mem::take(&mut self.graph_dirty) {
             return;
         }
@@ -282,7 +282,7 @@ impl FeedbackViewport {
         let Backend::Hardware(gpu) = &mut self.backend else {
             return;
         };
-        let (w, h) = saved.map_or((GPU_WIDTH, GPU_HEIGHT), |cfg| (cfg.width, cfg.height));
+        let (w, h) = saved.as_deref().map_or((GPU_WIDTH, GPU_HEIGHT), |cfg| (cfg.width, cfg.height));
         if saved.is_none() && gpu.graph.is_none() {
             self.clear_feedback();
             return;
@@ -295,7 +295,7 @@ impl FeedbackViewport {
             .active_shader
             .as_ref()
             .map_or(FEEDBACK_SHADER_WGSL, |s| s.wgsl.as_str());
-        let result = if let Some(cfg) = *saved {
+        let result = if let Some(cfg) = saved.as_deref().copied() {
             Graph::new(&next, cfg, shader).map(|graph| next.graph = Some(graph))
         } else {
             next.replace_shader(shader)
@@ -307,7 +307,7 @@ impl FeedbackViewport {
             .or_else(|| allocation.or(validation).map(|e| e.to_string()))
         {
             self.graph_error = Some(error);
-            *saved = gpu.graph.as_ref().map(|g| g.cfg);
+            *saved = gpu.graph.as_ref().map(|g| Box::new(g.cfg));
             return;
         }
         self.status_label = format!(
