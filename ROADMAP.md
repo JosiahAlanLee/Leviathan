@@ -6,6 +6,8 @@ The [UI specification](docs/UI_SPEC.md) records the desktop workflow pass and th
 
 ## ByteBus USB hardware bridge
 
+- [6749112](https://github.com/JosiahAlanLee/Leviathan/commit/67491120f9715d997b00d6769dc4e5a017a2905d) adds [Observer inputs and end-of-burst launches](docs/BYTEBUS_OBSERVER.md). New AudioCommand::ObserverLaunch, no new shortcuts.
+
 - [b2ed283](https://github.com/JosiahAlanLee/Leviathan/commit/b2ed2831652cf9c2f2a3b40de4c5b9d608f18034) adds the [USB protocol draft and offline simulator](docs/BYTEBUS_USB.md) for one or two four-bit devices. No new shortcuts or audio commands.
 
 ## Chain repeats and conditional fills

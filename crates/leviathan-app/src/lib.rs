@@ -912,6 +912,13 @@ impl LeviathanApp {
                 None => {}
             }
         }
+        let allow = self.playing && self.applied_play_request == self.play_request
+            && !modal_open && ctx.memory(|m| m.top_modal_layer().is_none());
+        if let Some(target) = self.midi.observer.poll(
+            ctx, allow, self.latest_song, self.patterns.len(), !self.chain.as_slice().is_empty(),
+        ) {
+            self.send_audio(AudioCommand::ObserverLaunch { from: self.latest_song, target });
+        }
     }
 
     fn push_full_pattern(&mut self, index: usize) {
@@ -2282,6 +2289,7 @@ impl LeviathanApp {
             .restore(project.samples, project.sample_regions, self.instruments.extended_sampler.clone(), self.instruments.sampler_window);
         self.viewport.restore_custom_shader(project.custom_shader);
         self.playing = false;
+        self.midi.observer.disarm();
         self.midi.record_armed = false;
         self.midi.events.discard_pending();
         self.fill_active = false;
@@ -2600,7 +2608,12 @@ impl eframe::App for LeviathanApp {
                     ui.separator();
                     let follow = self.midi.follow_clock;
                     let audio_ready = self._audio_stream.is_some();
-                    let midi_label = if self.midi.record_armed { "MIDI · REC" } else { "MIDI" };
+                    let midi_label = match (self.midi.record_armed, self.midi.observer.armed()) {
+                        (true, true) => "MIDI · REC · EOB",
+                        (true, false) => "MIDI · REC",
+                        (false, true) => "MIDI · EOB",
+                        _ => "MIDI",
+                    };
                     ui.menu_button(
                         if self.midi.record_armed {
                             egui::RichText::new(midi_label).color(ui_style::ACCENT_RED).strong()

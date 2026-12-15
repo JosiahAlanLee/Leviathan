@@ -7,6 +7,8 @@ use leviathan_core::SongPlayer;
 use midir::{Ignore, MidiInput, MidiInputConnection};
 use rtrb::{Consumer, Producer, PushError, RingBuffer};
 
+mod observer;
+
 pub const MIDI_QUEUE_CAPACITY: usize = 512;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -294,6 +296,7 @@ struct ActivePort {
 }
 
 pub struct MidiControls {
+    pub(crate) observer: observer::Observer,
     ports: Vec<Port>,
     active: Option<ActivePort>,
     idle: Option<MidiSenders>,
@@ -314,6 +317,7 @@ impl MidiControls {
         let (ui, ui_events) = MidiReceiver::channel(&port_epoch);
         (
             Self {
+                observer: observer::Observer::default(),
                 ports: Vec::new(),
                 active: None,
                 idle: Some(MidiSenders { audio, ui }),
@@ -342,6 +346,7 @@ impl MidiControls {
                 .collect()
         });
         self.ports = ports.unwrap_or_default();
+        self.observer.refresh(&self.ports);
         self.error = None;
         if self
             .active
@@ -437,6 +442,7 @@ impl MidiControls {
         if ui.button("Refresh MIDI").clicked() {
             self.refresh();
         }
+        self.observer.draw(ui, &self.ports);
         ui.toggle_value(&mut self.record_armed, "MIDI REC")
             .on_hover_text("Write MIDI notes and velocities at the tracker cursor");
         ui.checkbox(&mut self.follow_clock, "Follow MIDI clock")

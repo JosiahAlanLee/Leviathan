@@ -113,6 +113,8 @@ pub enum AudioCommand {
     Reset,
 
     Launch(LaunchTarget),
+    // The UI can be a telemetry block behind a manual launch, stop or chain change.
+    ObserverLaunch { from: SongStatus, target: LaunchTarget },
     SetChain(PatternChain),
     SetCell {
         pattern: usize,
@@ -165,6 +167,11 @@ impl AudioCommand {
             Self::SetNoteGates(gates) => player.evaluator.set_retrigger_held_notes(gates.enabled),
             Self::Reset => player.reset_transport(pattern_count),
             Self::Launch(target) => player.launch(*target, pattern_count),
+            Self::ObserverLaunch { from, target }
+                if player.evaluator.playing && from.queued.is_none() && player.status() == *from =>
+            {
+                player.launch(*target, pattern_count);
+            }
             Self::SetChain(chain) => player.set_chain(*chain),
             Self::SetPattern { index, .. } => player.invalidate_pattern_timing(*index),
             Self::ReplaceProject(project) => {
@@ -794,6 +801,12 @@ impl RtAudioWorker {
             let Ok(command) = self.cmd_rx.pop() else {
                 break;
             };
+            // Drop stale external cues before they can interrupt a shader take.
+            if let AudioCommand::ObserverLaunch { from, .. } = &command {
+                if !self.player.evaluator.playing || from.queued.is_some() || self.player.status() != *from {
+                    continue;
+                }
+            }
             command.apply_transport(&mut self.player, &self.patterns[..self.pattern_count]);
             match command {
                 AudioCommand::InstallVisualStream(producer) => self.visual_stream = Some(producer),
@@ -936,6 +949,7 @@ impl RtAudioWorker {
                 AudioCommand::RecordShaderTake(take) => self.shader.record(take),
                 AudioCommand::FinishShaderTake
                 | AudioCommand::Launch(_)
+                | AudioCommand::ObserverLaunch { .. }
                 | AudioCommand::SetChain(_) => {
                     self.shader.finish_recording();
                 }
