@@ -4,6 +4,10 @@ Read [AGENTS.md](AGENTS.md) before picking up a ticket for `#![no_std]`, lock-fr
 
 The [UI specification](docs/UI_SPEC.md) records the desktop workflow pass and the decisions to validate for future grid, sample, and performance controls.
 
+## Namagiri Dream
+
+[Dream](docs/DREAM.md) adds clocked phrase memory, a Patch Studio preset and a stereo example. No new shortcuts or AudioCommand variants.
+
 ## Moving Lines
 
 - [24c36ba](https://github.com/JosiahAlanLee/Leviathan/commit/24c36bad590c1225aa985f66a09ed1d781a64cbe) adds [Yarrow and Kamea](docs/MOVING_LINES.md), a Namagiri preset and a reproducible stereo example. No new shortcuts or AudioCommand variants.

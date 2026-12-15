@@ -298,6 +298,7 @@ pub enum PatchModule {
         filter_kohm: f32,
         cap_scale: f32,
     },
+    BbDream { auto: bool },
     BbYarrow {
         seed: u32,
         mode: u8,
@@ -632,6 +633,7 @@ impl PatchModule {
                     && range(filter_kohm, 0.0, 100.0)
                     && range(cap_scale, 0.1, 10.0)
             }
+            BbDream { .. } => true,
             BbYarrow { mode, .. } => mode <= 2,
             BbKamea {
                 order,
@@ -747,6 +749,7 @@ impl PatchModule {
             Self::BbParallelSum { .. } => "PSUM",
             Self::BbWheel { .. } => "WHEEL",
             Self::BbRoulette { .. } => "ROUL",
+            Self::BbDream { .. } => "DREM",
             Self::BbYarrow { .. } => "YARR",
             Self::BbKamea { .. } => "KAMA",
             Self::BbNamagiri { .. } => "NAMA",
@@ -811,6 +814,7 @@ impl PatchModule {
             Self::BbParallelSum { .. } => "Parallel Sum (8-Tap FIR)",
             Self::BbWheel { .. } => "Wheel (24-Stage Pseudo)",
             Self::BbRoulette { .. } => "Roulette (PLL Coast VCO)",
+            Self::BbDream { .. } => "Namagiri Dream",
             Self::BbYarrow { .. } => "Yarrow (six lines)",
             Self::BbKamea { .. } => "Kamea (magic square)",
             Self::BbNamagiri { .. } => "Namagiri (Ramanujan CF)",
@@ -869,6 +873,7 @@ impl PatchModule {
                 | Self::BbParallelSum { .. }
                 | Self::BbWheel { .. }
                 | Self::BbRoulette { .. }
+                | Self::BbDream { .. }
                 | Self::BbYarrow { .. }
                 | Self::BbKamea { .. }
                 | Self::BbNamagiri { .. }
@@ -974,6 +979,11 @@ impl PatchModule {
                 ("Div Clk", SignalKind::Gate),
                 ("Range CV", SignalKind::Cv),
                 ("Reset", SignalKind::Gate),
+            ],
+            Self::BbDream { .. } => &[
+                ("V/Oct", SignalKind::Cv), ("Clock", SignalKind::Gate),
+                ("Sleep", SignalKind::Gate), ("Recall", SignalKind::Gate),
+                ("Forget", SignalKind::Gate),
             ],
             Self::BbYarrow { .. } => &[("Cast", SignalKind::Gate), ("Reset", SignalKind::Gate)],
             Self::BbKamea { .. } => &[
@@ -1234,6 +1244,9 @@ impl PatchModule {
                 ("Hi Bus", SignalKind::ByteBus),
                 ("Result", SignalKind::ByteBus),
                 ("VCO Out", SignalKind::Audio),
+            ],
+            Self::BbDream { .. } => &[
+                ("Dream", SignalKind::Cv), ("Playing", SignalKind::Gate),
             ],
             Self::BbYarrow { .. } => &[
                 ("Present", SignalKind::ByteBus),
@@ -2052,6 +2065,23 @@ impl PatchGraph {
             g.cables[i] = PatchCable { source, dest };
         }
         g.cable_count = 9;
+        g.compile();
+        g
+    }
+
+    pub fn preset_dream() -> Self {
+        let mut g = Self::preset_yarrow_kamea();
+        g.nodes[3] = PatchNodeDef {
+            id: 4, pos: [530., 530.], module: PatchModule::BbDream { auto: true },
+            ..g.nodes[0]
+        };
+        g.node_count = 4;
+        let input = |node_id, port| PatchDest::NodeIn { node_id, port };
+        g.cables[6].source = PatchSource::NodeOut { node_id: 4, port: 0 };
+        g.cables[9] = PatchCable { source: PatchSource::NodeOut { node_id: 1, port: 0 }, dest: input(4, 0) };
+        g.cables[10] = PatchCable { source: PatchSource::TransportClock, dest: input(4, 1) };
+        g.cables[11] = PatchCable { source: PatchSource::TransportReset, dest: input(4, 4) };
+        g.cable_count = 12;
         g.compile();
         g
     }
@@ -2911,6 +2941,7 @@ mod tests {
     fn starter_graphs_validate() {
         for mut g in [
             PatchGraph::preset_seance_spectral_feedback(),
+            PatchGraph::preset_dream(),
             PatchGraph::preset_yarrow_kamea(),
             PatchGraph::preset_namagiri_k2000_phrase(),
             PatchGraph::preset_genesis_1996_crt(),
