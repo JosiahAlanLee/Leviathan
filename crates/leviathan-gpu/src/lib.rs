@@ -1220,3 +1220,13 @@ pub mod texture {
     pub const SORT: &str = include_str!("texture/sort.wgsl");
     pub const TAPE: &str = include_str!("texture/tape.wgsl");
 }
+
+/// GPU field generators and stateful simulations.
+pub mod fields {
+    pub const HEADER: &str = include_str!("fields/header.wgsl");
+    pub const MATH: &str = include_str!("fields/math.wgsl");
+    pub const MARBLE: &str = include_str!("fields/marble.wgsl");
+    pub const SOLIDS: &str = include_str!("fields/solids.wgsl");
+    pub const AGENTS: &str = include_str!("fields/agents.wgsl");
+    pub const TRAILS: &str = include_str!("fields/trails.wgsl");
+}
