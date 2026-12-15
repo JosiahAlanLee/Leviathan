@@ -171,7 +171,7 @@ impl MasterBus {
         init_fields!(slot, Self {
             buses: Default::default(),
             delay => |slot| StereoDelay::init(slot, sample_rate),
-            bender: SpoonBenderBus::new(sample_rate),
+            bender => |slot| SpoonBenderBus::init(slot, sample_rate),
             bender_params: BenderParams::default(),
             echo: echo::Echo::new(sample_rate),
             echo_params: echo::Params::default(),

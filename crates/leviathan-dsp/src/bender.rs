@@ -155,7 +155,7 @@ const _: () =
     assert!((TANK_SAMPLES + 2 * DIFFUSER_SAMPLES) * core::mem::size_of::<f32>() <= 64 * 1024);
 
 impl Tank {
-    fn new(rate: f32) -> Self {
+    fn init(slot: &mut core::mem::MaybeUninit<Self>, rate: f32) -> &mut Self {
         // Keep the geometry proportional through 96 kHz, then scale it down
         // to fit the fixed pool on devices with higher sample rates.
         let rate = rate.min(MAX_TANK_RATE);
@@ -166,13 +166,13 @@ impl Tank {
             lengths[0] + lengths[1],
             lengths[0] + lengths[1] + lengths[2],
         ];
-        Self {
-            memory: [0.0; TANK_SAMPLES],
-            offsets,
-            lengths,
+        init_fields!(slot, Self {
+            memory => |slot| crate::init::copy(slot, &[0.0; TANK_SAMPLES]),
+            offsets: offsets,
+            lengths: lengths,
             cursors: [0; 4],
             lows: [0.0; 4],
-        }
+        })
     }
 
     fn clear(&mut self) {
@@ -255,6 +255,14 @@ pub struct SpoonBenderBus {
 
 impl SpoonBenderBus {
     pub fn new(sample_rate: f32) -> Self {
+        let mut bus = core::mem::MaybeUninit::uninit();
+        Self::init(&mut bus, sample_rate);
+        // SAFETY: init has written every field of the bus.
+        unsafe { bus.assume_init() }
+    }
+
+    /// Build the tank in the rack's storage to avoid nested delay buffers on the worker stack.
+    pub(super) fn init(slot: &mut core::mem::MaybeUninit<Self>, sample_rate: f32) -> &mut Self {
         let rate = if sample_rate.is_finite() {
             sample_rate.max(8_000.0)
         } else {
@@ -263,14 +271,14 @@ impl SpoonBenderBus {
         let target = BenderParams::default();
         let feedback = loop_gain(target.feedback, target.decay);
         let damping = loop_damping(target.decay, rate);
-        Self {
-            rate,
+        init_fields!(slot, Self {
+            rate: rate,
             shifter: FrequencyShifter::default(),
             diffusers: [Diffuser::new(rate, 0.0013), Diffuser::new(rate, 0.0017)],
-            tank: Tank::new(rate),
+            tank => |slot| Tank::init(slot, rate),
             shift: target.shift_hz(),
-            feedback,
-            damping,
+            feedback: feedback,
+            damping: damping,
             freeze: 0.0,
             shift_target: target.shift_hz(),
             feedback_target: feedback,
@@ -279,7 +287,7 @@ impl SpoonBenderBus {
             control_step: 1.0 / (1.0 + 0.012 * rate),
             freeze_step: 1.0 / (0.025 * rate),
             quiet_frames: u32::MAX,
-        }
+        })
     }
 
     pub(super) fn sample_rate(&self) -> f32 {
@@ -384,6 +392,22 @@ fn loop_damping(decay: f32, rate: f32) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn initializes_tank_in_caller_storage_on_a_small_stack() {
+        std::thread::Builder::new()
+            .stack_size(96 * 1024)
+            .spawn(|| {
+                let mut slot = Box::<SpoonBenderBus>::new_uninit();
+                let bus = SpoonBenderBus::init(&mut slot, MAX_TANK_RATE);
+                assert_eq!(bus.tank.lengths.iter().sum::<usize>(), TANK_SAMPLES);
+                assert!(bus.tank.memory.iter().all(|&sample| sample == 0.0));
+                assert_eq!(bus.process([0.0; 2]), [0.0; 2]);
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+    }
 
     #[test]
     fn stereo_dome_shifts_both_directions_with_image_rejection() {
