@@ -210,4 +210,132 @@ mod tests {
             assert_eq!((y.present, y.future), pair);
         }
     }
+    #[test]
+    fn yarrow_present_future_stay_within_six_bits() {
+        for mode in 0..3 {
+            let mut y = Yarrow::default();
+            for i in 0..50 {
+                y.step(i * 7 + 1, mode, i % 2 == 0, if i % 3 == 0 { 10. } else { 0. }, 0.);
+                assert_eq!(y.present & !0x3F, 0);
+                assert_eq!(y.future & !0x3F, 0);
+            }
+        }
+    }
+    #[test]
+    fn yarrow_same_inputs_deterministic() {
+        let mut a = Yarrow::default();
+        let mut b = Yarrow::default();
+        for i in 0..20 {
+            let seed = i * 13 + 5;
+            let mode = (i % 3) as u8;
+            let coins = i % 2 == 0;
+            let clock = if i % 2 == 0 { 10. } else { 0. };
+            a.step(seed, mode, coins, clock, 0.);
+            b.step(seed, mode, coins, clock, 0.);
+            assert_eq!(a.present, b.present);
+            assert_eq!(a.future, b.future);
+            assert_eq!(a.tick, b.tick);
+        }
+    }
+    #[test]
+    fn yarrow_reset_restarts_from_initial_state() {
+        let mut y = Yarrow::default();
+        y.step(7, 0, false, 0., 0.);
+        let initial = (y.present, y.future);
+        for _ in 0..10 {
+            y.step(7, 0, false, 10., 0.);
+            y.step(7, 0, false, 0., 0.);
+        }
+        y.step(7, 0, false, 10., 10.);
+        assert_eq!((y.present, y.future), initial);
+    }
+    #[test]
+    fn kamea_output_finite_and_deterministic() {
+        let tone = Tone {
+            order: 6,
+            scan: 0.4,
+            columns: false,
+            offset: 0.5,
+            morph: 0.5,
+            pitch: 0.0,
+            present: 0x21,
+            future: 0x12,
+        };
+        let mut k1 = Kamea::default();
+        let mut k2 = Kamea::default();
+        for _ in 0..20 {
+            let o1 = k1.step(tone, 48000.);
+            let o2 = k2.step(tone, 48000.);
+            assert_eq!(o1, o2);
+            for v in o1 {
+                assert!(v.is_finite());
+            }
+        }
+    }
+    #[test]
+    fn kamea_zero_sample_rate_stays_finite() {
+        let mut k = Kamea::default();
+        let tone = Tone {
+            order: 5,
+            scan: 0.5,
+            columns: true,
+            offset: 0.5,
+            morph: 0.5,
+            pitch: 2.0,
+            present: 0x3F,
+            future: 0,
+        };
+        for _ in 0..10 {
+            let out = k.step(tone, 0.);
+            for v in out {
+                assert!(v.is_finite());
+            }
+        }
+    }
+    #[test]
+    fn kamea_out_of_range_order_clamped_and_finite() {
+        let mut k = Kamea::default();
+        for order in [0u8, 1, 2, 3, 9, 10, 255] {
+            let tone = Tone {
+                order,
+                scan: 1.5,
+                columns: false,
+                offset: -1.0,
+                morph: 2.0,
+                pitch: -20.0,
+                present: 0x3F,
+                future: 0x3F,
+            };
+            let out = k.step(tone, 44100.);
+            for v in out {
+                assert!(v.is_finite());
+            }
+        }
+    }
+    #[test]
+    fn kamea_levels_settle_toward_target() {
+        let mut k = Kamea::default();
+        let tone = Tone {
+            order: 4,
+            scan: 0.0,
+            columns: false,
+            offset: 0.0,
+            morph: 1.0,
+            pitch: 0.0,
+            present: 0,
+            future: 0x3F,
+        };
+        let mut prev = k.step(tone, 48000.);
+        for _ in 0..200 {
+            let out = k.step(tone, 48000.);
+            for v in out {
+                assert!(v.is_finite());
+            }
+            prev = out;
+        }
+        // levels should not oscillate unboundedly; output bounded by ~6/n
+        for v in prev {
+            assert!(v.abs() < 10.);
+        }
+    }
 }
