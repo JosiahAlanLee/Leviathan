@@ -16,6 +16,8 @@ Implemented in d1d82561. [Performance gestures](docs/PERFORMANCE.md#rehearse-a-g
 
 Worker stack follow-up in cb3d1d40 and a8b30e95. Initialize the BEND tank and release voices in caller storage while keeping the 384 KiB worker test. No new shortcuts or audio commands.
 
+Project stack follow-up in 06c17cfc. Copy patterns directly into bank slots during audio preparation and project snapshots. The 384 KiB project round-trip test remains unchanged. No new shortcuts or audio commands.
+
 ## Desktop workspaces · phase 1
 
 Implemented in f8232f04. [Desktop workspaces](docs/UI_SPEC.md#desktop-workspaces) groups the existing editors by task and adds Performance and Output beside the score. No new shortcuts or AudioCommand variants.
