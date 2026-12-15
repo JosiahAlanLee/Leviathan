@@ -72,6 +72,7 @@ pub struct Project {
 #[derive(Clone, Default)]
 pub struct InstrumentSettings {
     pub visual_mode: RunMode,
+    pub visual_graph: Option<crate::gpu_view::graph::Settings>,
     pub clip_lanes: Option<Arc<ClipLibrary>>,
     pub routing: RackRouting,
     pub take: Option<Arc<Take>>,
@@ -606,6 +607,7 @@ impl Project {
         if !instruments.performance_morph.is_valid() {
             return Err("Invalid performance morph settings".into());
         }
+        if let Some(graph) = instruments.visual_graph { graph.plan()?; }
         if !instruments.shader_bus.is_valid(self.patterns.len()) {
             return Err("Invalid ByteBus shader route or take".into());
         }
@@ -765,6 +767,8 @@ struct InstrumentFile {
     #[serde(skip_serializing_if = "visual_mode_free")]
     visual_mode: RunMode,
     #[serde(skip_serializing_if = "Option::is_none")]
+    visual_graph: Option<crate::gpu_view::graph::Settings>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     clip_lanes: Option<ClipLanesFile>,
     routing: RackRouting,
     take: Option<CaptureFile>,
@@ -829,6 +833,7 @@ struct InstrumentFile {
 impl InstrumentFile {
     fn is_default(&self) -> bool {
         self.visual_mode == RunMode::Free
+            && self.visual_graph.is_none()
             && self.clip_lanes.is_none()
             && self.routing == RackRouting::default()
             && self.take.is_none()
@@ -1406,6 +1411,7 @@ impl ProjectFile {
             voice_calibration: self.voice_calibration,
             instruments: InstrumentSettings {
                 visual_mode: self.instruments.visual_mode,
+                visual_graph: self.instruments.visual_graph,
                 clip_lanes: self.instruments.clip_lanes.map(|file| {
                     let path = path.ok_or("Clip lanes require a project file path to find their WAVs")?;
                     ClipLibrary::load(file, path).map(Arc::new)
@@ -1650,6 +1656,7 @@ fn encode_at(project: Project, path: Option<&Path>) -> Result<Vec<u8>, String> {
         mastering: project.instruments.mastering,
         instruments: Box::new(InstrumentFile {
             visual_mode: project.instruments.visual_mode,
+            visual_graph: project.instruments.visual_graph,
             clip_lanes: project.instruments.clip_lanes.as_deref()
                 .map(|clips| clips.file_for(path)).transpose()?,
             routing: project.instruments.routing,
@@ -1865,6 +1872,20 @@ mod tests {
             assert!(load(&path).is_ok(), "previous save must still open after {label}");
         }
         fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn visual_graph_round_trip_and_validation() {
+        let mut project = control_project();
+        let legacy = encode(control_project()).unwrap();
+        assert!(!String::from_utf8(legacy.clone()).unwrap().contains("visual_graph"));
+        assert!(decode(&legacy).unwrap().instruments.visual_graph.is_none());
+        project.instruments.visual_graph = Some(Default::default());
+        let bytes = encode(project).unwrap();
+        assert_eq!(decode(&bytes).unwrap().instruments.visual_graph, Some(Default::default()));
+        let mut bad: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        bad["instruments"]["visual_graph"]["passes"][0]["delay"] = 0.into();
+        assert!(decode(&serde_json::to_vec(&bad).unwrap()).is_err());
     }
 
     #[test]

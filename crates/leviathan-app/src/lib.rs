@@ -1842,6 +1842,7 @@ impl LeviathanApp {
             "Z {:.2} V · Roll {:+.2} V · Feedback {:.2} V",
             self.latest_cv.z_v, self.latest_cv.roll_v, self.latest_cv.feedback_v
         ));
+        self.viewport.graph_controls(ui, &mut self.instruments.visual_graph);
         self.viewport.draw_shader_controls(ui, hovering_wgsl);
         ui.separator();
         let (pattern, row) = (self.selected_pattern, self.cursor.row);
@@ -2287,6 +2288,7 @@ impl LeviathanApp {
         self.chain_status.clear();
         self.sampler_ui
             .restore(project.samples, project.sample_regions, self.instruments.extended_sampler.clone(), self.instruments.sampler_window);
+        self.viewport.restore_graph(self.instruments.visual_graph);
         self.viewport.restore_custom_shader(project.custom_shader);
         self.playing = false;
         self.midi.observer.disarm();
@@ -2746,6 +2748,7 @@ impl eframe::App for LeviathanApp {
         } else {
             self.sampler_ui.poll_drag_and_drop(ctx)
         };
+        self.viewport.sync_graph(&mut self.instruments.visual_graph);
         let hovering_wgsl = self.viewport.poll_shader_drop(ctx);
         self.viewport.poll_hot_reload(now);
         self.advance_offline_transport(now);

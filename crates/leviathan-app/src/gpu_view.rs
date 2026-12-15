@@ -479,7 +479,60 @@ impl OpticalReadback {
     }
 }
 
+pub(crate) mod graph;
+
+fn feedback_entries() -> [wgpu::BindGroupLayoutEntry; 3] {
+    [
+        wgpu::BindGroupLayoutEntry {
+            binding: 0,
+            visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+            ty: wgpu::BindingType::Buffer {
+                ty: wgpu::BufferBindingType::Uniform,
+                has_dynamic_offset: false,
+                min_binding_size: None,
+            },
+            count: None,
+        },
+        wgpu::BindGroupLayoutEntry {
+            binding: 1,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: wgpu::BindingType::Texture {
+                sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                view_dimension: wgpu::TextureViewDimension::D2,
+                multisampled: false,
+            },
+            count: None,
+        },
+        wgpu::BindGroupLayoutEntry {
+            binding: 2,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+            count: None,
+        },
+    ]
+}
+
+fn draw(encoder: &mut wgpu::CommandEncoder, view: &wgpu::TextureView,
+    pipeline: &wgpu::RenderPipeline, input: &wgpu::BindGroup, audio: &wgpu::BindGroup) {
+    let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+        label: Some("leviathan_feedback_pass"),
+        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+            view, resolve_target: None,
+            ops: wgpu::Operations {
+                load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                store: wgpu::StoreOp::Store,
+            },
+        })],
+        ..Default::default()
+    });
+    pass.set_pipeline(pipeline);
+    pass.set_bind_group(0, input, &[]);
+    pass.set_bind_group(1, audio, &[]);
+    pass.draw(0..3, 0..1);
+}
+
 struct GpuPingPong {
+    graph: Option<graph::Graph>,
     render_state: egui_wgpu::RenderState,
     pipeline_layout: wgpu::PipelineLayout,
     tex_format: wgpu::TextureFormat,
@@ -602,34 +655,7 @@ impl GpuPingPong {
             rs.device
                 .create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
                     label: Some("leviathan_feedback_bgl"),
-                    entries: &[
-                        wgpu::BindGroupLayoutEntry {
-                            binding: 0,
-                            visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
-                            ty: wgpu::BindingType::Buffer {
-                                ty: wgpu::BufferBindingType::Uniform,
-                                has_dynamic_offset: false,
-                                min_binding_size: None,
-                            },
-                            count: None,
-                        },
-                        wgpu::BindGroupLayoutEntry {
-                            binding: 1,
-                            visibility: wgpu::ShaderStages::FRAGMENT,
-                            ty: wgpu::BindingType::Texture {
-                                sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                                view_dimension: wgpu::TextureViewDimension::D2,
-                                multisampled: false,
-                            },
-                            count: None,
-                        },
-                        wgpu::BindGroupLayoutEntry {
-                            binding: 2,
-                            visibility: wgpu::ShaderStages::FRAGMENT,
-                            ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
-                            count: None,
-                        },
-                    ],
+                    entries: &feedback_entries(),
                 });
 
         let bg_a = rs.device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -781,6 +807,7 @@ impl GpuPingPong {
 
         Self {
             render_state: rs.clone(),
+            graph: None,
             pipeline_layout,
             tex_format,
             pipeline,
@@ -803,6 +830,9 @@ impl GpuPingPong {
     }
 
     fn replace_shader(&mut self, wgsl_source: &str) -> Result<(), String> {
+        if let Some(graph) = &mut self.graph {
+            return graph.replace(&self.render_state, wgsl_source);
+        }
         let next = Self::compile_pipeline(
             &self.render_state,
             &self.pipeline_layout,
@@ -855,25 +885,11 @@ impl GpuPingPong {
                 .create_command_encoder(&wgpu::CommandEncoderDescriptor {
                     label: Some("leviathan_feedback_step"),
                 });
-        {
-            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("leviathan_feedback_pass"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &self.views[dst],
-                    resolve_target: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
-                        store: wgpu::StoreOp::Store,
-                    },
-                })],
-                ..Default::default()
-            });
-            pass.set_pipeline(&self.pipeline);
-            // bind_groups[i] samples views[1 - i], so the group that reads the
-        // front texture (views[src]) while we render into views[dst] is [dst].
-        pass.set_bind_group(0, &self.bind_groups[dst], &[]);
-            pass.set_bind_group(1, &self.audio_bind_group, &[]);
-            pass.draw(0..3, 0..1);
+        if let Some(graph) = &mut self.graph {
+            graph.encode(&mut encoder, &self.audio_bind_group, &self.views[dst]);
+        } else {
+            // Each legacy group reads the opposite view.
+            draw(&mut encoder, &self.views[dst], &self.pipeline, &self.bind_groups[dst], &self.audio_bind_group);
         }
         let probe_copied = probe.is_some()
             && self
@@ -930,7 +946,7 @@ impl Drop for GpuPingPong {
     }
 }
 
-fn clear_feedback(rs: &egui_wgpu::RenderState, views: [&wgpu::TextureView; 2]) {
+fn clear_feedback<'a>(rs: &egui_wgpu::RenderState, views: impl IntoIterator<Item = &'a wgpu::TextureView>) {
     let mut encoder = rs
         .device
         .create_command_encoder(&wgpu::CommandEncoderDescriptor {
@@ -961,6 +977,9 @@ enum Backend {
 }
 
 pub struct FeedbackViewport {
+    graph_draft: (bool, graph::Settings),
+    graph_dirty: bool,
+    graph_error: Option<String>,
     backend: Backend,
     frame_index: u32,
     preview: Option<(f64, egui::TextureId)>,
@@ -996,6 +1015,9 @@ impl FeedbackViewport {
     fn from_backend(backend: Backend, status_label: String) -> Self {
         Self {
             backend,
+            graph_draft: Default::default(),
+            graph_dirty: false,
+            graph_error: None,
             frame_index: 0,
             preview: None,
             pending_gates: [0.0; NUM_LANES],
@@ -1715,6 +1737,9 @@ impl FeedbackViewport {
     pub fn clear_feedback(&mut self) {
         match &mut self.backend {
             Backend::Hardware(gpu) => {
+                if let Some(graph) = &mut gpu.graph {
+                    graph.clear(&gpu.render_state);
+                }
                 clear_feedback(&gpu.render_state, [&gpu.views[0], &gpu.views[1]])
             }
             Backend::Software { surface, .. } => surface.clear(),
@@ -2237,7 +2262,7 @@ mod tests {
         );
     }
 
-    fn headless_render_state() -> egui_wgpu::RenderState {
+    pub(super) fn headless_render_state() -> egui_wgpu::RenderState {
         fn wait<F: Future>(future: F) -> F::Output {
             let mut future = std::pin::pin!(future);
             let waker = Waker::from(Arc::new(NoopWake));
