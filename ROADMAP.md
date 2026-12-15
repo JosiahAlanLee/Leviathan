@@ -14,6 +14,8 @@ Implemented in 12fe56cf. [Capture order](docs/PERFORMANCE.md#turn-a-rehearsal-in
 
 Implemented in d1d82561. [Performance gestures](docs/PERFORMANCE.md#rehearse-a-gesture) records morph targets, snapshot pairs, audible lanes and Fill within each pass. Song playback and chain exports share the same timing. Adds AudioCommand::SetGestures for immutable tracks. No new shortcuts.
 
+Worker stack follow-up in cb3d1d40 and a8b30e95. Initialize the BEND tank and release voices in caller storage while keeping the 384 KiB worker test. No new shortcuts or audio commands.
+
 ## Desktop workspaces · phase 1
 
 Implemented in f8232f04. [Desktop workspaces](docs/UI_SPEC.md#desktop-workspaces) groups the existing editors by task and adds Performance and Output beside the score. No new shortcuts or AudioCommand variants.
