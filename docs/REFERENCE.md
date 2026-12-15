@@ -229,6 +229,7 @@ Run these from the checkout after a release build. Use
 
 | Command | Result |
 | --- | --- |
+| `leviathan-app --render-release project.leviathan.json output --chain --stems` | [Release folder](visual-composition.md#release-folder) with 24-bit WAV, FLAC, MP4 and optional pre-master stems. |
 | `leviathan-app --render-av project.leviathan.json show.mp4 --chain` | [Render 60 fps video and stereo audio](visual-composition.md#desktop-movies-and-projectors). Supports `--chain`, `--loops`, `--tail`, `--end-fade` and `--rate`. |
 | `leviathan-app --render-wav project.leviathan.json mix.wav --chain` | Renders the song chain into a WAV. Omit `--chain` for the selected pattern. |
 | `leviathan-app --validate project.leviathan.json` | Reports invalid values, warnings and load-time padding. |

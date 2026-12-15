@@ -524,7 +524,7 @@ Choose **Export… → MP4**. Set the pattern or chain, loop count, sample rate,
 ```
 
 - Install FFmpeg with libx264 and AAC on PATH. A headless wgpu adapter is required. The CLI opens neither a window nor an audio device.
-- Choose a new MP4 path on a filesystem supporting hard links. Allow space beside it for temporary stereo float audio, compressed picture and the muxed file. Export publishes only the completed file. Use WAV mode separately for stems or ByteBus CV.
+- Choose a new MP4 path on a filesystem supporting hard links. Allow space beside it for temporary 24-bit WAV audio, compressed picture and the muxed file. Export publishes only the completed file. Use WAV mode separately for stems or ByteBus CV.
 - A fresh graph starts at tick zero, even for projects saved in Free mode. The stereo master feeds the scope and optional audio analysis. The same sample loop drives the score, visual locks, morph and feedback resets. The 60 Hz clock runs through the tail. End fade affects audio and its analysis. Picture runs at the graph resolution (640×360 without a graph), padded to even dimensions for H.264. The final frame can extend past audio by less than one frame.
 - Repeated renders use the same sample times. GPU arithmetic, drivers and encoder builds can change pixels or encoded bytes across machines. Record live shader returns before exporting. Live optical feedback requires a capture and blocks offline export.
 
@@ -545,3 +545,15 @@ For a gradual reveal, set a Wipe between two different buses in Scene, using Gri
 - Pattern leaves all visual inputs alone. Each named slot replaces only the chosen controls after tracker locks and morph. Percentages map across each target's range. For example, 50% roll is zero rotation. The second curve wins on duplicate targets.
 - Slots are shared across entries and saved with the project. Chain undo covers slot assignment, moves and repeats. Name and curve edits change the shared definition directly and are outside chain undo.
 - These are envelopes for the active graph or shader. They do not swap graphs or reset simulation state. Live playback and offline chain export use the same musical position.
+
+## Release folder
+
+Choose **Export → Release folder** on desktop, or use the command below. Choose a new or empty folder. The existing FFmpeg and wgpu requirements for movies apply, including hard link support. FFmpeg also needs FLAC encoding.
+
+```sh
+leviathan-app --render-release song.leviathan.json show --chain --tail 3 --end-fade 2 --stems
+```
+
+The worker renders the performance once. Both MP4 and Release folder use the saved project mastering spec when available. The shader reacts to the pre-master mix so lookahead and loudness analysis do not shift visual timing. The 24-bit stereo master.wav feeds both master.flac and the AAC soundtrack of master.mp4. Only the finished release folder is published.
+
+Optional stems and the manifest are included with `--stems`. The stems remain pre-mastering even when the release master is processed. Ordinary WAV stem bundles keep their previous behavior. For a project without a mastering spec, the export uses the mixer output and applies no extra loudness target.
