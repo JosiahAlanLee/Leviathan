@@ -12,6 +12,8 @@ Implemented in c16412ff. The original Launchpad profile adds eight pattern banks
 
 Implemented in 12fe56cf. [Capture order](docs/PERFORMANCE.md#turn-a-rehearsal-into-a-song) turns performed pattern starts into editable Song entries, with repeat counts, boundary mutes, Fill and chain overrides. Generic MIDI note 90 and original Launchpad bottom pad 7 toggle capture. No new keyboard shortcuts or AudioCommand variants.
 
+Implemented in d1d82561. [Performance gestures](docs/PERFORMANCE.md#rehearse-a-gesture) records morph targets, snapshot pairs, audible lanes and Fill within each pass. Song playback and chain exports share the same timing. Adds AudioCommand::SetGestures for immutable tracks. No new shortcuts.
+
 ## Desktop workspaces · phase 1
 
 Implemented in f8232f04. [Desktop workspaces](docs/UI_SPEC.md#desktop-workspaces) groups the existing editors by task and adds Performance and Output beside the score. No new shortcuts or AudioCommand variants.

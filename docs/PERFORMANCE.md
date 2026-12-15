@@ -16,7 +16,7 @@ Pattern numbers are hexadecimal. A cyan pad marks the current pattern. Amber mar
 
 ## Turn a rehearsal into a song
 
-1. Open [first-session.leviathan.json](../examples/first-session.leviathan.json). In **Performance**, cue **P00** while paused, click **Capture order**, then press **Play**.
+1. Open [first-session.leviathan.json](../examples/first-session.leviathan.json). In **Performance**, cue **P00** while paused, click **Capture performance**, then press **Play**.
 2. Let 00 loop a few times. Queue **P01** or use **Test end of burst**. Watch the take grow when the pattern starts. If you change your mind before the boundary, only the pattern that actually starts goes into the take.
 3. **Pause** ends capture. **Stop take** ends capture while playback continues. The red Take button in the top bar also stops capture from another workspace.
 4. While paused, choose **Append to song** to keep existing entries, **Replace song** to start over from this take, or **Use as song** for an empty chain. Leviathan opens Song and cues the first entry. Song Undo restores the previous chain in one step. **Discard…** asks before deleting an unused take.
@@ -24,9 +24,18 @@ Pattern numbers are hexadecimal. A cyan pad marks the current pattern. Amber mar
 
 ![Four passes condensed into two editable entries in Performance](media/performance-take.png)
 
-Each start counts as one whole pattern, even if you pause partway through it. Starting capture mid-loop waits for the next start. Cue the first pad before Play to capture from the beginning. Identical consecutive passes combine into repeats, up to 16 per entry. The take preserves the lane mutes (including lanes silenced by solo), Fill, chain transpose and scene at each start. **M** lists muted lanes and **F** marks Fill. Mid-pattern gestures, morph movements and audio are outside this capture. Editing the source patterns changes their playback in the song.
+Each start counts as one whole pattern, even if you pause partway through it. Starting capture mid-loop waits for the next start. Identical consecutive passes combine into repeats, up to 16 per entry. When you move a control during a repeat, that pass gets its own entry. Editing the original pattern still changes the notes in every pass.
 
-A take stays in memory until you add it to Song, discard it, load another project or quit. Saving alone does not keep a pending take. A second capture cannot overwrite it. If a start goes missing or the next entry would exceed the 64-entry limit, capture stops with a warning and keeps the reliable portion. Append is disabled if the combined song would exceed 64 entries.
+### Rehearse a gesture
+
+1. Cue the same pattern for two passes. Choose two snapshots with audibly different settings in **Morph**. Click **Capture performance**, then **Play**.
+2. Leave the first pass alone. During the second, sweep the A/B slider, solo a lane for a few beats and release it. Try switching snapshot slots or toggling Fill before a conditional note. The take strip counts changes. **M** lists static mutes and **F** marks a whole pass with Fill.
+3. Pause. If a live switch is still on, **Clear live mutes, solos and Fill** releases those switches without changing the take. They also affect song playback. Add the take to Song, then play from the beginning. The second pass should reproduce the sweep and solo. Try a slower tempo.
+4. Song entries labelled **Motion** carry recorded controls. Move or duplicate the entry to keep the gestures with it. **Remove performance gestures** frees that entry for live control. Song Undo restores the gestures. Export the **Chain** to include them in WAV, stems or movie renders.
+
+Capture follows changes that reach the audio engine. It stores the morph target, A/B slot numbers, effective lane mutes (including solos) and Fill against position within the pattern. The engine uses its usual morph smoothing. Recorded morph and slot selections take priority over the live slider and pair during a Motion entry. Existing score automation and shader modulation still apply. Changes to snapshot contents affect playback. The recording does not include audio, slider movements between engine updates, tempo changes or arbitrary patch edits.
+
+A take stays in memory until you add it to Song, discard it, load another project or quit. Saving alone does not keep a pending take. A second capture cannot overwrite it. The song can hold 64 entries and 65,536 gesture points including initial states. A missed event or a full take stops capture with a warning. The reliable portion remains available. If appending would exceed a limit, the existing song stays intact.
 
 ## Generic MIDI pad input
 
@@ -46,7 +55,7 @@ This fixed map accepts all MIDI channels. Use momentary pads that send one posit
 | Note 87 | Toggle Fill |
 | Note 88 | Cue or queue the song |
 | Note 89 | Clear all mutes and solos |
-| Note 90 | Start or stop order capture |
+| Note 90 | Start or stop performance capture |
 
 Selecting an absent pattern or an empty chain has no effect. Selecting an A or B slot changes the pair without changing the crossfade position. Automation can change the effective mix.
 
@@ -67,7 +76,7 @@ Open [first-session.leviathan.json](../examples/first-session.leviathan.json) be
 | Row 4 | Toggle solo for lanes 1–8 | Solo amber |
 | Rows 5–6 | Select snapshots A and B | Selected A bright green, B bright amber |
 | Row 7 | Morph in eight steps from A to B | Nearest effective mix position green |
-| Row 8 | Play, pause, reset, Fill, song, clear mutes and solos, capture order, unused | Active transport bright, Fill includes automatic fills, song flashes when queued, clear red when needed, capture red while armed |
+| Row 8 | Play, pause, reset, Fill, song, clear mutes and solos, capture performance, unused | Active transport bright, Fill includes automatic fills, song flashes when queued, clear red when needed, capture red while armed |
 
 Bank changes only change the view. The top round buttons are unused. Inputs use channel 1 in the original [Novation X-Y layout](https://fael-downloads-prod.focusrite.com/customer/prod/downloads/launchpad-programmers-reference.pdf). Connecting LED output resets the device to that layout. Disconnecting it clears the lights. For input alone, start in X-Y mode. If the lights lose sync, toggle **MK1 LED output** off and select it again. Avoid sharing the Launchpad with another application that changes layouts or writes LEDs.
 
