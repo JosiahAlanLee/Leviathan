@@ -157,4 +157,94 @@ mod tests {
         assert_eq!(tick(&mut d, 12, true), 12);
         assert!(!d.playing);
     }
+
+    #[test]
+    fn fresh_dream_returns_zero() {
+        let mut d = Dream::default();
+        assert_eq!(d.step(0., [10., 0., 0., 0.], false), 0.);
+        assert!(!d.playing);
+        assert!(!d.sleeping);
+    }
+
+    #[test]
+    fn nan_and_inf_pitch_fall_back_to_zero() {
+        let mut d = Dream::default();
+        let v = d.step(f32::NAN, [10., 0., 0., 0.], false);
+        assert_eq!(v, 0.);
+        assert!(!d.playing);
+        let mut d = Dream::default();
+        assert_eq!(d.step(f32::INFINITY, [10., 0., 0., 0.], false), 0.);
+        let mut d = Dream::default();
+        assert_eq!(d.step(f32::NEG_INFINITY, [10., 0., 0., 0.], false), 0.);
+    }
+
+    #[test]
+    fn pitch_clamped_to_plus_minus_five_volts() {
+        let mut d = Dream::default();
+        let v = d.step(100., [10., 0., 0., 0.], false);
+        assert_eq!(v, 5.);
+        let mut d = Dream::default();
+        let v = d.step(-100., [10., 0., 0., 0.], false);
+        assert_eq!(v, -5.);
+    }
+
+    #[test]
+    fn determinism_same_inputs_same_outputs() {
+        let run = || {
+            let mut d = Dream::default();
+            let mut out = [0.; 8];
+            let vs = [1.5_f32, -2.0, 0.0, 3.25, -4.5, 2.5, -1.0, 0.5];
+            for (i, &v) in vs.iter().enumerate() {
+                out[i] = d.step(v, [10., 0., 0., 0.], false);
+            }
+            out
+        };
+        assert_eq!(run(), run());
+    }
+
+    #[test]
+    fn forget_gate_resets_state() {
+        let mut d = Dream::default();
+        tick(&mut d, 5, false);
+        tick(&mut d, 7, false);
+        assert!(d.len >= 2);
+        // forget edge (gate 3) clears the phrase and playing/sleeping flags.
+        let v = d.step(0., [0., 0., 0., 10.], false);
+        assert_eq!(v, 0.);
+        assert_eq!(d.len, 0);
+        assert_eq!(d.ready, 0);
+        assert!(!d.playing);
+        assert!(!d.sleeping);
+    }
+
+    #[test]
+    fn sleep_gate_pauses_capture_and_recall_resumes() {
+        let mut d = Dream::default();
+        tick(&mut d, 4, false);
+        tick(&mut d, 6, false);
+        assert!(d.len >= 2);
+        // Sleep edge with a non-empty phrase.
+        d.step(0., [0., 10., 0., 0.], false);
+        assert!(d.sleeping);
+        assert!(!d.playing);
+        // A clock tick while sleeping does not add notes.
+        let len_before = d.len;
+        d.step(0., [10., 0., 0., 0.], false);
+        assert_eq!(d.len, len_before);
+        // Recall edge resumes playing.
+        d.step(0., [0., 0., 10., 0.], false);
+        assert!(!d.sleeping);
+        assert!(d.playing);
+        assert_eq!(d.pos, 0);
+    }
+
+    #[test]
+    fn non_finite_and_extreme_inputs_stay_finite() {
+        for v in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, 1e30, -1e30] {
+            let mut d = Dream::default();
+            let out = d.step(v, [10., 0., 0., 0.], false);
+            assert!(out.is_finite());
+            assert!(out.abs() <= 5.);
+        }
+    }
 }
