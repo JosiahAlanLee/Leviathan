@@ -1,0 +1,454 @@
+use super::*;
+use leviathan_gpu::render_graph::{Plan, BUSES, MAX_DELAY};
+use serde::{Deserialize, Serialize};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+enum Effect {
+    Scene,
+    Mobius,
+    Chladni,
+    Aquifer,
+    Copy,
+    Echo,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+struct Pass {
+    effect: Effect,
+    source: usize,
+    delay: u8,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct Settings {
+    width: u32,
+    height: u32,
+    half_float: bool,
+    passes: [Pass; BUSES],
+    output: usize,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        use Effect::*;
+        Self {
+            width: GPU_WIDTH,
+            height: GPU_HEIGHT,
+            half_float: true,
+            passes: [
+                Pass {
+                    effect: Scene,
+                    source: 0,
+                    delay: 1,
+                },
+                Pass {
+                    effect: Echo,
+                    source: 0,
+                    delay: 0,
+                },
+                Pass {
+                    effect: Chladni,
+                    source: 1,
+                    delay: 0,
+                },
+                Pass {
+                    effect: Echo,
+                    source: 2,
+                    delay: 2,
+                },
+            ],
+            output: 3,
+        }
+    }
+}
+
+impl Settings {
+    pub(crate) fn plan(self) -> Result<Plan, String> {
+        Plan::new(
+            self.width,
+            self.height,
+            self.half_float,
+            self.passes.map(|p| (p.source, p.delay)),
+            self.output,
+        )
+    }
+}
+
+const LABELS: [&str; 4] = ["A", "B", "C", "D"];
+
+impl FeedbackViewport {
+    pub(crate) fn graph_controls(&mut self, ui: &mut egui::Ui, saved: &mut Option<Settings>) {
+        ui.collapsing("Multipass feedback", |ui| self.edit_graph(ui, saved));
+        if let Some(error) = &self.graph_error {
+            ui.colored_label(egui::Color32::LIGHT_RED, error);
+        }
+    }
+
+    fn edit_graph(&mut self, ui: &mut egui::Ui, saved: &mut Option<Settings>) {
+        if matches!(self.backend, Backend::Software { .. }) {
+            ui.label("Multipass requires wgpu. Saved routing is retained.");
+            return;
+        }
+        let draft = &mut self.graph_draft;
+        ui.checkbox(&mut draft.0, "Enable four buses");
+        let cfg = &mut draft.1;
+        if draft.0 {
+            ui.horizontal_wrapped(|ui| {
+                for (w, h) in [(640, 360), (960, 540), (1280, 720), (1920, 1080)] {
+                    if ui
+                        .selectable_label((cfg.width, cfg.height) == (w, h), format!("{w}×{h}"))
+                        .clicked()
+                    {
+                        (cfg.width, cfg.height) = (w, h);
+                    }
+                }
+                ui.checkbox(&mut cfg.half_float, "RGBA16F");
+            });
+            ui.small(
+                "Delay in ticks. Zero reads an earlier bus this tick. Scene uses the active WGSL.",
+            );
+            for (i, p) in cfg.passes.iter_mut().enumerate() {
+                ui.horizontal_wrapped(|ui| {
+                    ui.strong(LABELS[i]);
+                    egui::ComboBox::from_id_salt(("effect", i))
+                        .width(82.0)
+                        .selected_text(format!("{:?}", p.effect))
+                        .show_ui(ui, |ui| {
+                            use Effect::*;
+                            for e in [Scene, Mobius, Chladni, Aquifer, Copy, Echo] {
+                                ui.selectable_value(&mut p.effect, e, format!("{e:?}"));
+                            }
+                        });
+                    ui.label("from");
+                    for (j, label) in LABELS.iter().enumerate() {
+                        ui.selectable_value(&mut p.source, j, *label);
+                    }
+                    let min = u8::from(p.source >= i);
+                    p.delay = p.delay.max(min);
+                    ui.add(
+                        egui::DragValue::new(&mut p.delay)
+                            .range(min..=MAX_DELAY)
+                            .prefix("Delay "),
+                    );
+                });
+            }
+            ui.horizontal(|ui| {
+                ui.label("Display and scan");
+                for (i, label) in LABELS.iter().enumerate() {
+                    ui.selectable_value(&mut cfg.output, i, *label);
+                }
+            });
+            match cfg.plan() {
+                Ok(p) => {
+                    ui.small(format!(
+                        "Render targets {:.1} MiB",
+                        p.target_bytes as f64 / 1048576.0
+                    ));
+                }
+                Err(e) => {
+                    ui.colored_label(egui::Color32::LIGHT_RED, e);
+                    return;
+                }
+            }
+        }
+        if ui.button("Apply and clear history").clicked() {
+            *saved = draft.0.then_some(*cfg);
+            self.graph_dirty = true;
+        }
+    }
+
+    pub(crate) fn restore_graph(&mut self, settings: Option<Settings>) {
+        self.graph_draft = (settings.is_some(), settings.unwrap_or_default());
+        self.graph_dirty = true;
+    }
+
+    // Swap before preparing the preview so egui never draws a retired texture ID.
+    pub(crate) fn sync_graph(&mut self, saved: &mut Option<Settings>) {
+        if !std::mem::take(&mut self.graph_dirty) {
+            return;
+        }
+        self.graph_error = None;
+        let Backend::Hardware(gpu) = &mut self.backend else {
+            return;
+        };
+        let (w, h) = saved.map_or((GPU_WIDTH, GPU_HEIGHT), |cfg| (cfg.width, cfg.height));
+        if saved.is_none() && gpu.graph.is_none() {
+            self.clear_feedback();
+            return;
+        }
+        let device = &gpu.render_state.device;
+        device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
+        device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let mut next = GpuPingPong::new(&gpu.render_state, w, h);
+        let shader = self
+            .active_shader
+            .as_ref()
+            .map_or(FEEDBACK_SHADER_WGSL, |s| s.wgsl.as_str());
+        let result = if let Some(cfg) = *saved {
+            Graph::new(&next, cfg, shader).map(|graph| next.graph = Some(graph))
+        } else {
+            next.replace_shader(shader)
+        };
+        let validation = block_on_wgpu_error(device, device.pop_error_scope());
+        let allocation = block_on_wgpu_error(device, device.pop_error_scope());
+        if let Some(error) = result
+            .err()
+            .or_else(|| allocation.or(validation).map(|e| e.to_string()))
+        {
+            self.graph_error = Some(error);
+            *saved = gpu.graph.as_ref().map(|g| g.cfg);
+            return;
+        }
+        self.status_label = format!(
+            "wgpu {} {w}×{h}",
+            if saved.is_some() {
+                "multipass"
+            } else {
+                "ping-pong"
+            }
+        );
+        **gpu = next;
+        self.clear_feedback();
+    }
+}
+
+// Exact texel copies keep the presentation conversion independent of UV conventions.
+const TRANSFER: &str = r#"
+@group(0) @binding(0) var<uniform> controls: vec4<f32>;
+@group(0) @binding(1) var routed: texture_2d<f32>;
+@group(0) @binding(3) var history: texture_2d<f32>;
+@vertex fn vs_main(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
+    let p = vec2<f32>(f32((i<<1u)&2u), f32(i&2u));
+    return vec4<f32>(p*2.0-1.0,0.0,1.0);
+}
+@fragment fn fs_main(@builtin(position) p: vec4<f32>) -> @location(0) vec4<f32> {
+    let pixel = vec2<i32>(p.xy);
+    let value = textureLoad(routed,pixel,0);
+    return value;
+}
+"#;
+
+pub(super) struct Graph {
+    cfg: Settings,
+    layout: wgpu::PipelineLayout,
+    format: wgpu::TextureFormat,
+    scene: wgpu::RenderPipeline,
+    stages: [Option<wgpu::RenderPipeline>; BUSES],
+    present: wgpu::RenderPipeline,
+    views: [Vec<wgpu::TextureView>; BUSES],
+    inputs: [Vec<wgpu::BindGroup>; BUSES],
+    outputs: Vec<wgpu::BindGroup>,
+    write: usize,
+}
+
+impl Graph {
+    pub(super) fn new(gpu: &GpuPingPong, cfg: Settings, shader: &str) -> Result<Self, String> {
+        let plan = cfg.plan()?;
+        if (gpu.width, gpu.height) != (cfg.width, cfg.height) {
+            return Err("Graph and presentation dimensions differ".into());
+        }
+        let rs = &gpu.render_state;
+        let device = &rs.device;
+        let format = if cfg.half_float {
+            wgpu::TextureFormat::Rgba16Float
+        } else {
+            gpu.tex_format
+        };
+        let [uniform, input, sampling] = feedback_entries();
+        let history = wgpu::BindGroupLayoutEntry {
+            binding: 3,
+            ..input
+        };
+        let bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("feedback bus layout"),
+            entries: &[uniform, input, sampling, history],
+        });
+        let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("feedback graph"),
+            bind_group_layouts: &[&bgl, &gpu.pipeline.get_bind_group_layout(1)],
+            push_constant_ranges: &[],
+        });
+        let compile = |src: &str| GpuPingPong::compile_pipeline(rs, &layout, format, src);
+        let scene = compile(shader)?;
+        let present = GpuPingPong::compile_pipeline(rs, &layout, gpu.tex_format, TRANSFER)?;
+        let mut stages = std::array::from_fn(|_| None);
+        for (i, p) in cfg.passes.iter().enumerate() {
+            stages[i] = Some(match p.effect {
+                Effect::Scene => continue,
+                Effect::Mobius => compile(FEEDBACK_SHADER_WGSL)?,
+                Effect::Chladni => compile(CHLADNI_FEEDBACK_SHADER_WGSL)?,
+                Effect::Aquifer => compile(AQUIFER_SWARM_SHADER_WGSL)?,
+                Effect::Copy => compile(TRANSFER)?,
+                Effect::Echo => compile(&TRANSFER.replace(
+                    "return value;",
+                    "return mix(value,textureLoad(history,pixel,0),clamp(controls.w,0.0,1.0));",
+                ))?,
+            });
+        }
+        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            address_mode_u: wgpu::AddressMode::MirrorRepeat,
+            address_mode_v: wgpu::AddressMode::MirrorRepeat,
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            ..Default::default()
+        });
+        let views: [Vec<_>; BUSES] = std::array::from_fn(|_| {
+            (0..plan.slots())
+                .map(|_| {
+                    device
+                        .create_texture(&wgpu::TextureDescriptor {
+                            label: Some("visual bus history"),
+                            size: wgpu::Extent3d {
+                                width: cfg.width,
+                                height: cfg.height,
+                                depth_or_array_layers: 1,
+                            },
+                            mip_level_count: 1,
+                            sample_count: 1,
+                            dimension: wgpu::TextureDimension::D2,
+                            format,
+                            usage: wgpu::TextureUsages::TEXTURE_BINDING
+                                | wgpu::TextureUsages::RENDER_ATTACHMENT,
+                            view_formats: &[],
+                        })
+                        .create_view(&Default::default())
+                })
+                .collect()
+        });
+        let bind = |source: &wgpu::TextureView, previous: &wgpu::TextureView| {
+            device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("visual bus inputs"),
+                layout: &bgl,
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: gpu.uniform_buf.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: wgpu::BindingResource::TextureView(source),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 2,
+                        resource: wgpu::BindingResource::Sampler(&sampler),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 3,
+                        resource: wgpu::BindingResource::TextureView(previous),
+                    },
+                ],
+            })
+        };
+        let inputs = std::array::from_fn(|bus| {
+            (0..plan.slots())
+                .map(|w| {
+                    let (source, slot, previous) = plan.reads(bus, w);
+                    bind(&views[source][slot], &views[bus][previous])
+                })
+                .collect()
+        });
+        let outputs = views[cfg.output].iter().map(|v| bind(v, v)).collect();
+        Ok(Self {
+            cfg,
+            layout,
+            format,
+            scene,
+            stages,
+            present,
+            views,
+            inputs,
+            outputs,
+            write: 0,
+        })
+    }
+
+    pub(super) fn replace(&mut self, rs: &egui_wgpu::RenderState, src: &str) -> Result<(), String> {
+        self.scene = GpuPingPong::compile_pipeline(rs, &self.layout, self.format, src)?;
+        Ok(())
+    }
+
+    pub(super) fn clear(&mut self, rs: &egui_wgpu::RenderState) {
+        clear_feedback(rs, self.views.iter().flatten());
+        self.write = 0;
+    }
+
+    pub(super) fn encode(
+        &mut self,
+        encoder: &mut wgpu::CommandEncoder,
+        audio: &wgpu::BindGroup,
+        dst: &wgpu::TextureView,
+    ) {
+        let w = self.write;
+        for i in 0..BUSES {
+            draw(
+                encoder,
+                &self.views[i][w],
+                self.stages[i].as_ref().unwrap_or(&self.scene),
+                &self.inputs[i][w],
+                audio,
+            );
+        }
+        draw(encoder, dst, &self.present, &self.outputs[w], audio);
+        self.write = (w + 1) % self.outputs.len();
+    }
+}
+
+#[test]
+#[ignore = "requires a wgpu adapter"]
+fn graph_reads_current_then_delayed_frames_and_resets() {
+    let rs = super::tests::headless_render_state();
+    let mut gpu = GpuPingPong::new(&rs, 64, 36);
+    let mut cfg = Settings {
+        width: 64,
+        height: 36,
+        ..Default::default()
+    };
+    gpu.graph = Some(Graph::new(&gpu, cfg, FEEDBACK_SHADER_WGSL).unwrap());
+    gpu.replace_shader(AQUIFER_SWARM_SHADER_WGSL).unwrap();
+    gpu.step_composition(
+        &Default::default(),
+        &Default::default(),
+        &Default::default(),
+        None,
+        None,
+    );
+    // A writes white, B reads A immediately, C taps B two ticks back,
+    // D mixes C with its own previous output.
+    cfg.passes[1].effect = Effect::Copy;
+    cfg.passes[2] = Pass {
+        effect: Effect::Copy,
+        source: 1,
+        delay: 2,
+    };
+    cfg.passes[3].delay = 0;
+    let white = TRANSFER.replace("return value;", "return vec4<f32>(1.0);");
+    for fp in [false, true] {
+        cfg.half_float = fp;
+        gpu.graph = Some(Graph::new(&gpu, cfg, &white).unwrap());
+        for _ in 0..2 {
+            gpu.graph.as_mut().unwrap().clear(&rs);
+            for expected in [0, 0, 128, 191, 223] {
+                gpu.step(
+                    &VisualUniforms {
+                        feedback_norm: 0.5,
+                        ..Default::default()
+                    },
+                    &Default::default(),
+                    &Default::default(),
+                    None,
+                    Some(Default::default()),
+                );
+                let _ = rs.device.poll(wgpu::Maintain::Wait);
+                let read = gpu.optical_readback.as_mut().unwrap();
+                let (_, rx) = read.pending.take().unwrap();
+                rx.recv().unwrap().unwrap();
+                let pixel = read.buffer.slice(..).get_mapped_range()[0];
+                read.buffer.unmap();
+                assert!(
+                    (i32::from(pixel) - expected).abs() <= 1,
+                    "got {pixel}, expected {expected}"
+                );
+            }
+        }
+    }
+}

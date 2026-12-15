@@ -4,6 +4,10 @@ Read [AGENTS.md](AGENTS.md) before picking up a ticket for `#![no_std]`, lock-fr
 
 The [UI specification](docs/UI_SPEC.md) records the desktop workflow pass and the decisions to validate for future grid, sample, and performance controls.
 
+## Visual Wave 1
+
+Implemented in f7ba33f9. [Multipass feedback](docs/visual-composition.md#multipass-feedback-wgpu) adds four routed GPU buses, selectable resolution, RGBA16F and tick delays. No new shortcuts or AudioCommand variants.
+
 ## Yaman / Petwo
 
 Implemented in 06ecc31d. [Offline renderer](docs/YAMAN_PETWO.md) for the undoubled Air duets at 133.3 BPM with MIDI and stroke export. No new shortcuts or AudioCommand variants.

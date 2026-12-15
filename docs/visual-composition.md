@@ -198,3 +198,50 @@ input sequence and implementation. They are not evidence of bit-identical GPU
 pixels across devices, drivers, shader compilers, platforms, or builds. The live
 GPU feedback route, external inputs, mid-performance edits, and seek-without-replay
 limitations above still apply.
+
+## Multipass feedback (wgpu)
+
+Open **Scene (F6) → Multipass feedback**, select **Enable four buses** and
+choose **Apply and clear history**. Keep the initial routing to try a delayed
+Chladni field. Raise Feedback gradually to extend the trails. You can hear the changes if
+the optical reader is active. Applying changes rebuilds the targets and
+starts their history at black. Do this before a performance.
+
+| Bus | Initial pass | Input | Delay in visual ticks |
+| --- | --- | --- | --- |
+| A | Scene | A | 1 |
+| B | Echo | A | 0 |
+| C | Chladni | B | 0 |
+| D | Echo | C | 2 |
+
+Every tick renders A through D in order. Zero delay reads a bus already
+rendered in this tick. Any bus can read any other bus or itself with a
+delay from 1 to 16 ticks, subject to the memory limit. At 60 Hz in
+Composition, 6 ticks is 100 ms. Free mode counts actual simulation steps.
+Reset clears all four histories. The project stores the applied settings
+in the optional instruments.visual_graph field. History pixels are transient.
+
+**Scene** uses the current Scene shader, including custom WGSL and hot
+reload. All Scene passes share that shader. The existing group 0 binding 1
+receives the routed image. Choose the same bus with delay 1 for ordinary
+feedback. **Mobius**, **Chladni** and **Aquifer** select fixed built-ins.
+**Copy** passes texels through. **Echo** mixes the input with the bus's own
+previous output using the existing Feedback control as the history weight.
+For example, to let a tracker ramp change the decay, set D to Echo and
+sequence the visual Feedback lane. Routing itself is edited in Scene.
+
+**Display and scan** selects one bus for the preview, optical reader and
+shader probe. Internal targets can use RGBA16F to retain values between
+passes or RGBA8 to reduce memory. The final conversion to RGBA8 clamps
+values outside the display range. Choose 640×360, 960×540, 1280×720 or
+1920×1080. Each bus reserves one more slot than the longest delay.
+The 256 MiB estimate covers these targets and two display textures.
+Driver overhead, readback buffers and briefly overlapping old and new
+allocations during Apply are additional.
+
+Disable the graph and apply to return to the original single-pass 640×360
+renderer. Projects without graph settings use that path automatically.
+The CPU fallback retains saved settings and runs its existing simulation.
+
+To check the GPU path on a machine with an adapter, run
+`cargo test -p leviathan-app --lib gpu_view:: -- --ignored --test-threads=1`.
