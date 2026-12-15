@@ -6,7 +6,7 @@ The [UI specification](docs/UI_SPEC.md) records the desktop workflow pass and th
 
 ## Namagiri Dream
 
-[Dream](docs/DREAM.md) adds clocked phrase memory, a Patch Studio preset and a stereo example. No new shortcuts or AudioCommand variants.
+Implemented in a28f7f0b. [Dream](docs/DREAM.md) adds clocked phrase memory, a Patch Studio preset and a stereo example. No new shortcuts or AudioCommand variants.
 
 ## Moving Lines
 
