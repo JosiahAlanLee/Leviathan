@@ -33,7 +33,28 @@ This fixed map accepts all MIDI channels. Use momentary pads that send one posit
 | Note 88 | Cue or queue the song |
 | Note 89 | Clear all mutes and solos |
 
-Selecting an absent pattern or an empty chain has no effect. Selecting an A or B slot changes the pair without changing the crossfade position. Automation can change the effective mix. This input uses a generic map. Original Launchpad pad addressing and LED feedback still need a device profile.
+Selecting an absent pattern or an empty chain has no effect. Selecting an A or B slot changes the pair without changing the crossfade position. Automation can change the effective mix.
+
+## Original Launchpad (MK1)
+
+Open [first-session.leviathan.json](../examples/first-session.leviathan.json) before connecting ports. Leave Observer off for this rehearsal.
+
+1. In **MIDI**, click **Refresh MIDI**, set **Pad profile** to **Launchpad MK1**, then choose the Launchpad under **Performance input**. Leave the normal note input free for your keyboard. **MK1** in the toolbar indicates the controller input is open.
+2. For lights, click **Refresh outputs** and select the Launchpad under **MK1 LED output**. Only select the Launchpad here. LED messages can play notes on a synth. Leviathan reserves the selected port and leaves the musical output and clock settings alone.
+3. Press the top left pad to cue 00. Press the bottom left pad to play. Press the second pad on the top row to queue 01. Watch 01 flash amber while 00 stays green. At the pattern boundary, 01 turns green. Try **Test end of burst** in Performance to queue the return from the screen.
+4. Pause with the second pad on the bottom row. To disconnect, choose **Off** under **Performance input**. Changing profiles also closes both ports. Loading a project restores the generic profile with ports off.
+
+| Controls (top to bottom) | Left to right | Lights |
+| --- | --- | --- |
+| Right edge | Select one of eight banks of 16 patterns, 00–0F through 70–7F | Selected bank amber, other populated banks dim green |
+| Rows 1–2 | First eight patterns in the bank, then next eight | Current green, queued flashing amber, available dim green, absent dark |
+| Row 3 | Toggle mute for lanes 1–8 | Muted red |
+| Row 4 | Toggle solo for lanes 1–8 | Solo amber |
+| Rows 5–6 | Select snapshots A and B | Selected A bright green, B bright amber |
+| Row 7 | Morph in eight steps from A to B | Nearest effective mix position green |
+| Row 8 | Play, pause, reset, Fill, song, clear mutes and solos, two unused | Active transport bright, Fill includes automatic fills, song flashes when queued, clear red when needed |
+
+Bank changes only change the view. The top round buttons are unused. Inputs use channel 1 in the original [Novation X-Y layout](https://fael-downloads-prod.focusrite.com/customer/prod/downloads/launchpad-programmers-reference.pdf). Connecting LED output resets the device to that layout. Disconnecting it clears the lights. For input alone, start in X-Y mode. If the lights lose sync, toggle **MK1 LED output** off and select it again. Avoid sharing the Launchpad with another application that changes layouts or writes LEDs.
 
 ## Timing and recovery
 
