@@ -4,6 +4,22 @@ Read [AGENTS.md](AGENTS.md) before picking up a ticket for `#![no_std]`, lock-fr
 
 The [UI specification](docs/UI_SPEC.md) records the desktop workflow pass and the decisions to validate for future grid, sample, and performance controls.
 
+## Yaman / Petwo
+
+Implemented in 06ecc31d. [Offline renderer](docs/YAMAN_PETWO.md) for the undoubled Air duets at 133.3 BPM with MIDI and stroke export. No new shortcuts or AudioCommand variants.
+
+## Sigil Reader
+
+Implemented in e820a28c. [Sigil Reader](docs/SIGIL.md) adds eight Air name paths, a Patch Studio preset and a paired Dream example. No new shortcuts or AudioCommand variants.
+
+## Enochian Watchtower
+
+Implemented in eda73262. [Watchtower](docs/WATCHTOWER.md) adds four ByteBus tables, a Dream feedback loop, a Patch Studio preset and a controlled render. No new shortcuts or AudioCommand variants.
+
+## Namagiri Dream
+
+Implemented in a28f7f0b. [Dream](docs/DREAM.md) adds clocked phrase memory, a Patch Studio preset and a stereo example. No new shortcuts or AudioCommand variants.
+
 ## Moving Lines
 
 - [24c36ba](https://github.com/JosiahAlanLee/Leviathan/commit/24c36bad590c1225aa985f66a09ed1d781a64cbe) adds [Yarrow and Kamea](docs/MOVING_LINES.md), a Namagiri preset and a reproducible stereo example. No new shortcuts or AudioCommand variants.
