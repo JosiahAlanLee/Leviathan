@@ -1,5 +1,6 @@
-//! Indexed geometry is baked once by tools/bake_armature.rs. Only graph
+//! Geometry comes from baked buffers or a validated recipe. Only graph
 //! installation uploads geometry. Live and movie frames share this pass.
+mod recipe;
 use super::*;
 use wgpu::util::DeviceExt;
 
@@ -8,6 +9,7 @@ enum Model {
     Wing,
     Rose,
     Lamp,
+    Recipe,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -18,10 +20,12 @@ enum Finish {
     Normals,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub(super) struct Params {
     model: Model,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    recipe: Option<recipe::Recipe>,
     finish: Finish,
     yaw: i16,
     tilt: i16,
@@ -35,6 +39,7 @@ impl Default for Params {
     fn default() -> Self {
         Self {
             model: Model::Wing,
+            recipe: None,
             finish: Finish::Original,
             yaw: -18,
             tilt: 8,
@@ -47,11 +52,14 @@ impl Default for Params {
 }
 
 pub(super) fn defaults(v: &[Params; BUSES]) -> bool {
-    *v == [Params::default(); BUSES]
+    v.iter().all(|p| p == &Params::default())
 }
 
 impl Params {
-    fn buffers(self) -> (&'static [u8], &'static [u8]) {
+    fn buffers(&self) -> (&[u8], &[u8]) {
+        if self.model == Model::Recipe {
+            return self.recipe.as_ref().expect("validated recipe").buffers();
+        }
         match self.model {
             Model::Lamp => (
                 include_bytes!("mesh/lamp.vertices"),
@@ -63,11 +71,14 @@ impl Params {
             ),
         }
     }
-    pub(super) fn storage(self, w: u32, h: u32) -> u64 {
+    pub(super) fn storage(&self, w: u32, h: u32) -> u64 {
         let (v, i) = self.buffers();
         (v.len() + i.len()) as u64 + u64::from(w) * u64::from(h) * 4
     }
-    pub(super) fn validate(self) -> Result<(), String> {
+    pub(super) fn validate(&self) -> Result<(), String> {
+        if self.model == Model::Recipe && self.recipe.is_none() {
+            return Err("Load a recipe first".into());
+        }
         if !(-180..=180).contains(&self.yaw)
             || !(-90..=90).contains(&self.tilt)
             || !(-180..=180).contains(&self.orbit)
@@ -85,7 +96,11 @@ impl Params {
             ui.selectable_value(&mut self.model, Model::Wing, "Leaded wing");
             ui.selectable_value(&mut self.model, Model::Rose, "Rose window");
             ui.selectable_value(&mut self.model, Model::Lamp, "Cage lamp");
+            ui.selectable_value(&mut self.model, Model::Recipe, "Recipe");
         });
+        if self.model == Model::Recipe {
+            recipe::edit(ui, &mut self.recipe);
+        }
         ui.horizontal_wrapped(|ui| {
             ui.label("Surface");
             for finish in [
@@ -139,7 +154,7 @@ impl Params {
         });
         ui.small("Set Orbit to 0 for a still camera. Zoom and Roll follow the visual lanes.");
     }
-    fn shader(self) -> String {
+    fn shader(&self) -> String {
         let finish = match self.finish {
             Finish::Original => 0,
             Finish::Bronze => 1,
@@ -179,7 +194,7 @@ impl Stage {
         format: wgpu::TextureFormat,
         width: u32,
         height: u32,
-        params: Params,
+        params: &Params,
     ) -> Result<Self, String> {
         let device = &rs.device;
         let (v, i) = params.buffers();
@@ -320,11 +335,11 @@ mod tests {
     #[test]
     fn baked_triangles_are_complete_and_in_bounds() {
         for model in [Model::Wing, Model::Lamp] {
-            let (v, i) = Params {
+            let params = Params {
                 model,
                 ..Default::default()
-            }
-            .buffers();
+            };
+            let (v, i) = params.buffers();
             assert!(!v.is_empty() && v.len() % 32 == 0);
             assert!(!i.is_empty() && i.len() % 12 == 0);
             assert!(v
@@ -336,7 +351,7 @@ mod tests {
         }
     }
     fn configure(gpu: &mut GpuPingPong, cfg: Settings) {
-        let mut graph = Graph::new(gpu, cfg, FEEDBACK_SHADER_WGSL)
+        let mut graph = Graph::new(gpu, cfg.clone(), FEEDBACK_SHADER_WGSL)
             .unwrap_or_else(|err| panic!("{:?} {err}", cfg.passes[1]));
         graph.clear(&gpu.render_state);
         gpu.graph = Some(graph);
@@ -387,6 +402,7 @@ mod tests {
             cfg.half_float = fp;
             for (model, finish) in [
                 (Model::Wing, Finish::Original),
+                (Model::Recipe, Finish::Original),
                 (Model::Rose, Finish::Bronze),
                 (Model::Lamp, Finish::Porcelain),
                 (Model::Lamp, Finish::Normals),
@@ -394,9 +410,13 @@ mod tests {
                 cfg.meshes[0] = Params {
                     model,
                     finish,
+                    recipe: (model == Model::Recipe).then(|| {
+                        recipe::Recipe::parse(include_str!("mesh/recipe/lever_switch.json").into())
+                            .unwrap()
+                    }),
                     ..Default::default()
                 };
-                configure(&mut gpu, cfg);
+                configure(&mut gpu, cfg.clone());
                 let first = frame(&mut gpu, 0);
                 assert!(first.chunks_exact(4).any(|p| p != &first[..4]));
                 assert!(first != frame(&mut gpu, 60));
@@ -405,7 +425,7 @@ mod tests {
             }
         }
         cfg.meshes[0].orbit = 0;
-        configure(&mut gpu, cfg);
+        configure(&mut gpu, cfg.clone());
         assert!(frame(&mut gpu, 0) == frame(&mut gpu, 60));
     }
 }

@@ -343,7 +343,7 @@ impl FeedbackViewport {
                     ui.vertical(|ui| {
                         ui.label("Live output · routing edits take effect on Apply");
                         if ui.button("Revert draft").clicked() {
-                            self.graph_draft = (saved.is_some(), saved.as_deref().copied().unwrap_or_default());
+                            self.graph_draft = (saved.is_some(), saved.as_deref().cloned().unwrap_or_default());
                         }
                         if ui.button("Use transition lane").clicked() {
                             self.studio.parameter = self.graph_draft.1.transition.parameter;
@@ -425,7 +425,7 @@ mod tests {
             Style::Cut,
         ] {
             cfg.transition.style = style;
-            let mut g = Graph::new(&gpu, cfg, &white).unwrap();
+            let mut g = Graph::new(&gpu, cfg.clone(), &white).unwrap();
             g.clear(&rs);
             gpu.graph = Some(g);
             for t in [0.0, 0.5, 1.0] {

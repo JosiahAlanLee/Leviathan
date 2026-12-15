@@ -4,6 +4,10 @@ Read [AGENTS.md](AGENTS.md) before picking up a ticket for `#![no_std]`, lock-fr
 
 The [UI specification](docs/UI_SPEC.md) records the desktop workflow pass and the decisions to validate for future grid, sample, and performance controls.
 
+## Armature Wave 2 — Static recipe import and generation
+
+Implemented in `901106eff5b7`. [Mesh recipes](docs/mesh.md#armature-recipes) support lathe, sweep, loft, translated copies and coil generation. No new shortcuts or `AudioCommand` variants.
+
 ## Armature Wave 1 — Mesh sources
 
 Implemented in `c8f6d7b1948a`. [Mesh sources](docs/mesh.md) add depth-tested indexed geometry to the four visual buses and desktop movie export. No new shortcuts or `AudioCommand` variants.

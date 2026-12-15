@@ -2501,7 +2501,7 @@ impl LeviathanApp {
         self.chain_status.clear();
         self.sampler_ui
             .restore(project.samples, project.sample_regions, self.instruments.extended_sampler.clone(), self.instruments.sampler_window);
-        self.viewport.restore_graph(self.instruments.visual_graph.as_deref().copied());
+        self.viewport.restore_graph(self.instruments.visual_graph.as_deref().cloned());
         self.viewport.restore_custom_shader(project.custom_shader);
         self.playing = false;
         self.midi.observer.disarm();

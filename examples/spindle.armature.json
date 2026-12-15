@@ -1,0 +1,31 @@
+{
+  "schema": "armature.recipe.v0.1",
+  "name": "Spindle",
+  "materials": [
+    {"name":"brass", "base_color":[0.93,0.51,0.19,1], "metallic":0.74, "roughness":0.32},
+    {"name":"enamel", "base_color":[0.09,0.55,0.61,1], "metallic":0.25, "roughness":0.28}
+  ],
+  "parts": [
+    {
+      "name": "axle", "material": "brass",
+      "shapes": [
+        {"lathe": {
+          "origin":[0,0,-3], "axis":[0,0,1], "segments":16,
+          "stations":[[0,0.08],[0.5,0.42],[0.6,0.24],[1.5,0.3],[2.85,1.8],[3.15,1.8],[4.5,0.3],[5.4,0.24],[5.5,0.42],[6,0.08]]
+        }}
+      ]
+    },
+    {
+      "name": "fins", "material": "enamel",
+      "shapes": [
+        {
+          "lathe": {
+            "origin":[0,0,0], "axis":[0,0,1], "segments":24,
+            "stations":[[-0.16,0.34],[-0.04,1.24],[0.04,1.24],[0.16,0.34]]
+          },
+          "copies":{"translate":[[0,0,-1.85],[0,0,-1.25],[0,0,1.25],[0,0,1.85]]}
+        }
+      ]
+    }
+  ]
+}
