@@ -219,6 +219,18 @@ pub struct ExportJob {
 
 impl ExportJob {
     pub fn start(project: Project, fill: bool, request: ExportRequest) -> io::Result<Self> {
+        Self::launch(project, fill, request, false)
+    }
+
+    #[cfg(not(target_os="android"))]
+    pub fn movie(project: Project, fill: bool, request: ExportRequest) -> io::Result<Self> {
+        if request.settings.uses_folder() || !request.destination.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("mp4")) {
+            return Err(invalid("A/V export needs a new .mp4 file without stems or CV"));
+        }
+        Self::launch(project, fill, request, true)
+    }
+
+    fn launch(project: Project, fill: bool, request: ExportRequest, movie: bool) -> io::Result<Self> {
         if project.instruments.optical_reader.enabled {
             return Err(invalid(LIVE_OPTICAL_EXPORT_MESSAGE));
         }
@@ -226,8 +238,15 @@ impl ExportJob {
         let written = Arc::new(AtomicU32::new(0));
         let progress = Arc::clone(&written);
         let worker = thread::Builder::new()
-            .name("leviathan-wav-export".into())
+            .name(if movie { "leviathan-av-export" } else { "leviathan-wav-export" }.into())
             .spawn(move || {
+                #[cfg(not(target_os="android"))]
+                if movie {
+                    let mut output = crate::gpu_view::movie::Movie::new(&project, plan.settings.sample_rate, &request.destination)?;
+                    render_observed(&project, fill, plan, &progress, None, Some(&mut output), |_, _, _, _, _, _| Ok(()))?;
+                    output.finish(&request.destination, plan.frames)?;
+                    return Ok(request.destination);
+                }
                 write_outputs(&project, fill, plan, &request.destination, &progress)?;
                 Ok(request.destination)
             })?;
@@ -261,7 +280,7 @@ fn render(
     progress: &AtomicU32,
     mut write: impl FnMut([f32; 2], &[[f32; 2]; NUM_LANES], [f32; 2], ReturnFrame) -> io::Result<()>,
 ) -> io::Result<()> {
-    render_observed(project, fill, plan, progress, None, |master, stems, wet, _, _, cv| write(master, stems, wet, cv))
+    render_observed(project, fill, plan, progress, None, #[cfg(not(target_os="android"))] None, |master, stems, wet, _, _, cv| write(master, stems, wet, cv))
 }
 
 #[cfg(not(target_os = "android"))]
@@ -278,7 +297,7 @@ pub(crate) fn render_with_probes(
             if let Some(destination) = wav {
                 write_outputs_observed(&project, false, plan, &destination, &progress, Some(probes))
             } else {
-                render_observed(&project, false, plan, &progress, Some(probes), |_, _, _, _, _, _| Ok(()))
+                render_observed(&project, false, plan, &progress, Some(probes), None, |_, _, _, _, _, _| Ok(()))
             }
         })?
         .join().map_err(|_| io::Error::other("Probe render worker stopped unexpectedly"))?
@@ -295,6 +314,7 @@ fn render_observed(
     plan: RenderPlan,
     progress: &AtomicU32,
     probes: Option<ProbeRequest>,
+    #[cfg(not(target_os="android"))] mut movie: Option<&mut crate::gpu_view::movie::Movie>,
     mut write: impl FnMut([f32; 2], &[[f32; 2]; NUM_LANES], [f32; 2], [f32; 2], &BusFrames, ReturnFrame) -> io::Result<()>,
 ) -> io::Result<()> {
     let mut player = SongPlayer::new(EngineConfig {
@@ -502,6 +522,11 @@ fn render_observed(
                 pattern_started: retrigger, in_tail: frame >= plan.music_frames,
             }, taps, nodes)?;
         }
+        #[cfg(not(target_os="android"))]
+        if let Some(output) = movie.as_mut() {
+            let m = leviathan_dsp::control::resolve_morph_value(base_morph, &cv.controls);
+            output.sample(frame, cv, master, &morph_bank, m, return_frame.address.map(|(_, word)| word))?;
+        }
         write(master, &stems, wet, aux, &buses, return_frame)?;
         if frame & 1023 == 1023 {
             progress.store(frame + 1, Ordering::Relaxed);
@@ -578,7 +603,7 @@ fn write_outputs_observed(
     } else {
         None
     };
-    render_observed(project, fill, plan, progress, probes, |master, stems, wet, aux, frames, return_frame| {
+    render_observed(project, fill, plan, progress, probes, #[cfg(not(target_os="android"))] None, |master, stems, wet, aux, frames, return_frame| {
         for (index, writer) in &mut bus_writers {
             writer.write_frame(frames[*index])?;
         }
@@ -754,12 +779,12 @@ fn require_new_folder(path: &Path) -> io::Result<()> {
 }
 
 // Staging beside the destination keeps the final rename on the same filesystem.
-struct StagingDirectory {
-    path: PathBuf,
+pub(crate) struct StagingDirectory {
+    pub(crate) path: PathBuf,
 }
 
 impl StagingDirectory {
-    fn new(destination: &Path) -> io::Result<Self> {
+    pub(crate) fn new(destination: &Path) -> io::Result<Self> {
         static NEXT_ID: AtomicU64 = AtomicU64::new(0);
         let parent = destination.parent().unwrap_or_else(|| Path::new("."));
         loop {
@@ -838,6 +863,63 @@ mod tests {
             voice_calibration: false,
             instruments: Default::default(),
         }
+    }
+
+    #[cfg(not(target_os = "android"))]
+    #[test]
+    fn movie_rejects_folder_modes_live_return_and_existing_files() {
+        let temp = StagingDirectory::new(&std::env::temp_dir().join("av-reject")).unwrap();
+        let destination = temp.path.join("keep.mp4");
+        fs::write(&destination, b"original").unwrap();
+        let request = || ExportRequest { settings: Default::default(), destination: destination.clone() };
+        let mut folder = request();
+        folder.settings.stems = true;
+        assert!(ExportJob::movie(project(), false, folder).is_err());
+        let mut live = project();
+        live.instruments.optical_reader.enabled = true;
+        assert!(ExportJob::movie(live, false, request()).is_err());
+        let result = ExportJob::movie(project(), false, request()).unwrap().finish();
+        assert_eq!(result.unwrap_err().kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(fs::read(destination).unwrap(), b"original");
+        assert_eq!(fs::read_dir(&temp.path).unwrap().count(), 1);
+    }
+
+    #[cfg(not(target_os = "android"))]
+    #[test]
+    #[ignore = "needs a wgpu adapter and FFmpeg with libx264 and AAC"]
+    fn movie_replays_chain_graph_and_release_tail() {
+        let temp = StagingDirectory::new(&std::env::temp_dir().join("av-chain")).unwrap();
+        let settings = ExportSettings {
+            source: ExportSource::Chain, loops: 2, tail_seconds: 0.1, sample_rate: 44100,
+            end_fade_seconds: 0.05, ..Default::default()
+        };
+        let fixture = || {
+            let mut p = project();
+            p.instruments.audio_reactive = true;
+            p.instruments.visual_graph = Some(Default::default());
+            p
+        };
+        let frames = RenderPlan::new(&fixture(), settings).unwrap().frames;
+        let mut hashes = Vec::new();
+        for name in ["first.mp4", "second.mp4"] {
+            let destination = temp.path.join(name);
+            let job = ExportJob::movie(fixture(), false, ExportRequest { settings, destination }).unwrap();
+            let output = job.finish().unwrap();
+            let decode = |stream: &str| {
+                let result = std::process::Command::new("ffmpeg").args(["-v","error","-i"])
+                    .arg(&output).args(["-map",stream,"-f","framemd5","-"]).output().unwrap();
+                assert!(result.status.success());
+                String::from_utf8(result.stdout).unwrap()
+            };
+            let video = decode("0:v");
+            let audio = decode("0:a");
+            let count = |s: &str| s.lines().filter(|l| !l.starts_with('#')).count();
+            assert_eq!(count(&video) as u64, (u64::from(frames)*60).div_ceil(44100));
+            assert!(count(&audio) > 0);
+            hashes.push((video,audio));
+        }
+        assert_eq!(hashes[0],hashes[1]);
+        assert_eq!(fs::read_dir(&temp.path).unwrap().count(), 2);
     }
 
     #[test]

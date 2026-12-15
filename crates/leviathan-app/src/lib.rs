@@ -2824,6 +2824,8 @@ impl eframe::App for LeviathanApp {
                 self.viewport.render_frame(ctx, now, &visual_cv, &self.latest_scope, probe)
             })
         };
+        #[cfg(not(target_os="android"))]
+        if let Some(id) = preview { self.viewport.present_projector(ctx, id); }
         if let Some(reply) = self.viewport.take_probe_result() {
             self.send_audio(AudioCommand::ShaderReply(reply));
         }
@@ -2854,6 +2856,9 @@ impl eframe::App for LeviathanApp {
                         self.deck = Deck::Grid;
                     }
                     ui.toggle_value(&mut self.viewport.studio.open, "Visual patch");
+                    #[cfg(not(target_os="android"))]
+                    ui.toggle_value(&mut self.viewport.projector, "Projector")
+                        .on_hover_text("Drag to another display. Double-click for fullscreen, Esc to close.");
                     self.droid_memory_ui.button(ui, None);
                     ui.separator();
                     let morph_bar_actions = self.morph_ui.draw_toolbar_strip(
@@ -3498,6 +3503,7 @@ Usage:
   leviathan-app --catalog [--compact | --pretty] [--section <machines|params|controls|fx|morph|optical|enums|limits|quirks|patch>]
   leviathan-app --validate <project.leviathan.json> [--json]
   leviathan-app --inspect <project.leviathan.json> [--pretty | --summary]
+  leviathan-app --render-av <project.leviathan.json> <new.mp4> [--chain] [--loops <n>] [--tail <sec>] [--end-fade <sec>] [--rate <hz>]
   leviathan-app --render-wav <project.leviathan.json> <out.wav|out_dir> [--chain] [--loops <n>] [--tail <sec>] [--end-fade <sec>] [--rate <hz>] [--float32|--pcm24|--pcm16] [--stems] [--stats-json <path>] [--probe OUT.json] [--probe-window bar|beat|pattern|seconds:N]
   leviathan-app --master IN.wav --master-spec SPEC.json --render-wav OUT.wav [--rate <hz>] [--float32|--pcm24|--pcm16] [--stats-json PATH] [--match-loudness]
   leviathan-app --probe OUT.json <project.leviathan.json> [--chain] [--loops <n>] [--tail <sec>] [--rate <hz>] [--probe-window bar|beat|pattern|seconds:N]
@@ -3683,7 +3689,11 @@ pub fn try_run_cli<I: IntoIterator<Item = String>>(args: I) -> Result<bool, Stri
         mastering::run_cli(&args)?;
         return Ok(true);
     }
-    if matches!(args[0].as_str(), "--render-wav" | "--probe") {
+    if matches!(args[0].as_str(), "--render-wav" | "--render-av" | "--probe") {
+        let movie = args[0] == "--render-av";
+        if movie && args.iter().skip(1).any(|s| matches!(s.as_str(), "--stems" | "--probe" | "--probe-window" | "--stats-json") || cli_parity::parse_render_wav_encoding(s).is_some()) {
+            return Err("--render-av supports --chain, --loops, --tail, --end-fade and --rate".into());
+        }
         let probe_only = args[0] == "--probe";
         let leading_stems = !probe_only && args.get(2).is_some_and(|arg| arg == "--stems");
         let last_position = if leading_stems { 3 } else { 2 };
@@ -3692,9 +3702,11 @@ pub fn try_run_cli<I: IntoIterator<Item = String>>(args: I) -> Result<bool, Stri
             let project = cli_argument(&args, 2).ok_or("--probe requires a project file")?;
             (project, None, Some(std::path::PathBuf::from(output)))
         } else {
-            let project = cli_argument(&args, 1).ok_or("--render-wav requires a project file")?;
+            let project = cli_argument(&args, 1).ok_or_else(|| format!("{} requires a project file",args[0]))?;
             let destination = cli_argument(&args, last_position).ok_or(if leading_stems {
                 "--stems needs an output folder"
+            } else if movie {
+                "--render-av requires an output path"
             } else {
                 "--render-wav requires an output path"
             })?;
@@ -3764,7 +3776,9 @@ pub fn try_run_cli<I: IntoIterator<Item = String>>(args: I) -> Result<bool, Stri
             return Err("--probe-window requires --probe".into());
         }
         if let Some(out) = &wav {
-            if settings.stems {
+            if movie {
+                cli_file("--render-av", "an MP4 output file", out)?;
+            } else if settings.stems {
                 cli_folder("--stems", out)?;
             } else {
                 cli_file("--render-wav", "a WAV output file", out)?;
@@ -3782,6 +3796,14 @@ pub fn try_run_cli<I: IntoIterator<Item = String>>(args: I) -> Result<bool, Stri
             for (_, warning) in clips.tempo_warnings(proj.bpm) {
                 eprintln!("Warning: {warning}");
             }
+        }
+        if movie {
+            let destination = wav.expect("render-av output");
+            let job = export::ExportJob::movie(proj, false, export::ExportRequest {settings, destination})
+                .map_err(|e| format!("A/V export setup failed: {e}"))?;
+            let written = job.finish().map_err(|e| format!("A/V export failed: {e}"))?;
+            println!("Wrote movie: {}",written.display());
+            return Ok(true);
         }
         if let Some(path) = probe_path {
             fn absolute_output(path: &std::path::Path) -> std::path::PathBuf {
