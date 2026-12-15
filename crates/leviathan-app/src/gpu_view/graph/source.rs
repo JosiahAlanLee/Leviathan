@@ -217,6 +217,7 @@ impl Effect {
     pub(super) fn label(self) -> String {
         match self {
             Effect::Texture(kind) => kind.label().to_owned(),
+            Effect::Field(kind) => kind.label().to_owned(),
             Effect::Source(kind) => format!("{kind:?}"),
             other => format!("{other:?}"),
         }

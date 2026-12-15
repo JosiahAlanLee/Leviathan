@@ -431,3 +431,79 @@ Radius increases, so stack blur passes for a smoother wide blur.
 
 Pixel sorting is local to each span. Larger spans increase per-pixel work.
 Check the intended performance resolution before using it live.
+
+## Fields and 3D
+
+In **Scene → Multipass feedback**, select a bus and open **Fields and 3D**.
+The ten choices below use that bus's saved field settings. Apply starts a
+new history. Project files store the settings and seed. The running
+particles and pigment are transient.
+
+![Fields rendered on the Leviathan graph](media/visual-fields.png)
+
+The sheet uses 320×180 RGBA16F with neutral tracker controls. Physarum
+uses 4,096 agents. The two simulations show tick 125 and the other tiles
+show tick 37. The last four images are ray-marched scenes.
+
+### Steer a colony with a tracker lane
+
+| Bus | Effect | Settings |
+| --- | --- | --- |
+| A | Quasicrystal | Order 7, Speed 25% |
+| B | Physarum | Attraction 75%, Input lane GridY, read A at delay 0 |
+| C | Marbling | Pigment 65%, Input lane RedPulse, read B at delay 0 |
+| D | Process | Read C at delay 0, Screen with B as auxiliary at delay 0, Mix 35% |
+
+Start at 640×360, RGBA16F. Display D. On the visual Grid Y lane alternate
+between 0 and 1 over several bars. At zero the colony follows its own
+trails. At one the brighter parts of A also attract agents. Pulse Red
+pulse on the beats where the trail image should colour the ink. The
+displayed bus also feeds optical scans and shader probes.
+
+**Physarum** advances one population per bus, from 1,024 to 131,072
+agents in steps of 1,024. Each agent compares a forward sensor and two
+side sensors against the previous trail and optional input. Sensor sets
+the distance in pixels, Spread the angle on each side and Turn the
+steering increment. Positions wrap across the viewport. Speed 100%
+moves one pixel per tick. The compute pass counts visits in an integer
+buffer. The render pass diffuses and decays the old trail before adding
+the deposits. Green stores trail strength. Zero speed stops translation
+while agents continue to sense and deposit.
+
+The display includes 16 bytes per agent and 4 bytes per pixel for each
+colony in the 256 MiB graph budget. Physarum requires wgpu compute and
+fragment storage buffers. The other field choices use fragment shaders.
+If no image input is needed, keep Attraction or Pigment at zero to avoid
+reserving history for that route. Reset clears the trail and initializes
+the agents on the next tick. A fixed seed and repeated inputs enable
+replay on the same adapter. Long runs can diverge across GPUs.
+
+**Marbling** starts with bands of pigment, then warps the previous image
+with a vortex and a comb. Order sets comb density. Roll changes comb
+orientation. Drop every sets the interval in simulation ticks. Each drop
+pushes existing pigment outward. Speed changes the flow independently of
+the drop clock. Pigment blends the routed image into the initial bands,
+the new drops and a small continuous feed. The drop schedule follows the
+visual frame index, so restarting from the same tick matters.
+
+### Mathematical fields and solids
+
+Zoom, Roll and Field M control magnification, rotation and time offset
+on these eight generators. Red pulse, Grid X and Blue accent increase
+their respective colour channels. Speed 100% advances one time unit per
+60 simulation steps.
+
+| Choice | Construction |
+| --- | --- |
+| Quasicrystal | Seeded phases on a star of plane waves. Order sets the wave count. |
+| Hyperbolic disc | A moving Poincaré disc tiling built from circular and radial reflections. Order sets the polygon order from 7 to 16. |
+| Newton basins | Iteration for the cube roots of a rotating complex value. Colour follows the root and convergence time. |
+| Interference | Radial waves from a moving ring of emitters. Order sets their count. |
+| Linked rings | Two interlocked toruses with a changing relative angle |
+| Gyroid | A periodic surface clipped to a sphere |
+| Menger sponge | Three levels of box subtraction |
+| Metaballs 3D | Six moving spheres joined by a smooth minimum |
+
+The solids trace up to 80 steps per ray and estimate normals at the
+surface. Check performance at the intended output resolution before a
+live set, especially with several 3D buses running together.

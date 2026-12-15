@@ -1,4 +1,5 @@
 use super::*;
+mod field;
 mod process;
 mod source;
 mod texture;
@@ -16,6 +17,7 @@ enum Effect {
     Process,
     Source(source::Kind),
     Texture(texture::Kind),
+    Field(field::Kind),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -37,6 +39,8 @@ pub(crate) struct Settings {
     processors: [process::Params; BUSES],
     #[serde(default, skip_serializing_if = "texture::defaults")]
     textures: [texture::Params; BUSES],
+    #[serde(default, skip_serializing_if = "field::defaults")]
+    fields: [field::Params; BUSES],
     output: usize,
 }
 
@@ -47,6 +51,7 @@ impl Default for Settings {
             width: GPU_WIDTH,
             height: GPU_HEIGHT,
             half_float: true,
+            fields: Default::default(),
             textures: Default::default(),
             generators: Default::default(),
             processors: Default::default(),
@@ -77,9 +82,10 @@ impl Default for Settings {
     }
 }
 
-fn uses_input(effect: Effect, settings: texture::Params) -> bool {
+fn uses_input(effect: Effect, settings: texture::Params, field: field::Params) -> bool {
     match effect {
         Effect::Source(_) => false,
+        Effect::Field(k) => field.uses_input(k),
         Effect::Texture(kind) => settings.uses_input(kind),
         _ => true,
     }
@@ -94,7 +100,7 @@ impl Settings {
             params.validate()?;
         }
         for (i, p) in self.passes.iter().enumerate() {
-            if !uses_input(p.effect, self.textures[i])
+            if !uses_input(p.effect, self.textures[i], self.fields[i])
                 && (p.source >= BUSES || p.delay > MAX_DELAY || (p.delay == 0 && p.source >= i))
             {
                 return Err("Invalid stored route for procedural source".into());
@@ -107,13 +113,13 @@ impl Settings {
                 secondary[i] = settings.route();
             }
         }
-        Plan::with_secondary(
+        let plan = Plan::with_secondary(
             self.width,
             self.height,
             self.half_float,
             std::array::from_fn(|i| {
                 let p = self.passes[i];
-                if uses_input(p.effect, self.textures[i]) {
+                if uses_input(p.effect, self.textures[i], self.fields[i]) {
                     (p.source, p.delay)
                 } else {
                     (0, 1)
@@ -121,7 +127,15 @@ impl Settings {
             }),
             secondary,
             self.output,
-        )
+        )?;
+        let mut storage = 0;
+        for (i, params) in self.fields.iter().enumerate() {
+            params.validate()?;
+            if self.passes[i].effect == Effect::Field(field::Kind::Physarum) {
+                storage += params.storage(self.width, self.height);
+            }
+        }
+        plan.reserve(storage)
     }
 }
 
@@ -170,6 +184,11 @@ impl FeedbackViewport {
                                 ui.selectable_value(&mut p.effect, e, e.label());
                             }
                             ui.separator();
+                            ui.strong("Fields and 3D");
+                            for k in field::ALL {
+                                ui.selectable_value(&mut p.effect, Field(k), k.label());
+                            }
+                            ui.separator();
                             ui.strong("Texture and simulation");
                             for kind in texture::ALL {
                                 ui.selectable_value(&mut p.effect, Texture(kind), kind.label());
@@ -184,7 +203,7 @@ impl FeedbackViewport {
                                 );
                             }
                         });
-                    if !uses_input(p.effect, cfg.textures[i]) {
+                    if !uses_input(p.effect, cfg.textures[i], cfg.fields[i]) {
                         return;
                     }
                     ui.label("from");
@@ -199,6 +218,9 @@ impl FeedbackViewport {
                             .prefix("Delay "),
                     );
                 });
+                if let Effect::Field(kind) = p.effect {
+                    ui.push_id(("field", i), |ui| cfg.fields[i].edit(ui, kind));
+                }
                 if let Effect::Texture(kind) = p.effect {
                     ui.push_id(("texture", i), |ui| cfg.textures[i].edit(ui, kind));
                 }
@@ -218,7 +240,7 @@ impl FeedbackViewport {
             match cfg.plan() {
                 Ok(p) => {
                     ui.small(format!(
-                        "Render targets {:.1} MiB",
+                        "Targets and state {:.1} MiB",
                         p.target_bytes as f64 / 1048576.0
                     ));
                 }
@@ -311,6 +333,7 @@ pub(super) struct Graph {
     format: wgpu::TextureFormat,
     scene: wgpu::RenderPipeline,
     stages: [Option<wgpu::RenderPipeline>; BUSES],
+    colonies: [Option<Box<field::Colony>>; BUSES],
     present: wgpu::RenderPipeline,
     views: [Vec<wgpu::TextureView>; BUSES],
     inputs: [Vec<wgpu::BindGroup>; BUSES],
@@ -355,7 +378,8 @@ impl Graph {
         let mut stages = std::array::from_fn(|_| None);
         for (i, p) in cfg.passes.iter().enumerate() {
             stages[i] = Some(match p.effect {
-                Effect::Scene => continue,
+                Effect::Scene | Effect::Field(field::Kind::Physarum) => continue,
+                Effect::Field(kind) => compile(&cfg.fields[i].shader(kind))?,
                 Effect::Texture(kind) => compile(&cfg.textures[i].shader(kind))?,
                 Effect::Source(kind) => compile(&cfg.generators[i].shader(kind))?,
                 Effect::Mobius => compile(FEEDBACK_SHADER_WGSL)?,
@@ -399,6 +423,19 @@ impl Graph {
                 })
                 .collect()
         });
+        let mut colonies = std::array::from_fn(|_| None);
+        for (i, pass) in cfg.passes.iter().enumerate() {
+            if pass.effect == Effect::Field(field::Kind::Physarum) {
+                colonies[i] = Some(Box::new(field::Colony::new(
+                    gpu,
+                    format,
+                    &plan,
+                    &views,
+                    i,
+                    cfg.fields[i],
+                )?));
+            }
+        }
         let bind = |source: &wgpu::TextureView,
                     previous: &wgpu::TextureView,
                     auxiliary: &wgpu::TextureView| {
@@ -449,6 +486,7 @@ impl Graph {
             format,
             scene,
             stages,
+            colonies,
             present,
             views,
             inputs,
@@ -463,13 +501,16 @@ impl Graph {
     }
 
     pub(super) fn clear(&mut self, rs: &egui_wgpu::RenderState) {
+        for colony in self.colonies.iter_mut().flatten() {
+            colony.clear();
+        }
         // A cleared simulation has alpha zero. Its first step seeds even
         // when a score reset occurs at a nonzero transport tick.
         clear_targets(
             rs,
             self.views.iter().enumerate().flat_map(|(i, ring)| {
                 let seed =
-                    matches!(self.cfg.passes[i].effect,Effect::Texture(kind) if kind.simulation());
+                    matches!(self.cfg.passes[i].effect,Effect::Texture(kind) if kind.simulation()) || self.cfg.passes[i].effect==Effect::Field(field::Kind::Marble);
                 let colour = if seed {
                     wgpu::Color::TRANSPARENT
                 } else {
@@ -489,6 +530,10 @@ impl Graph {
     ) {
         let w = self.write;
         for i in 0..BUSES {
+            if let Some(colony) = &mut self.colonies[i] {
+                colony.encode(encoder, w, &self.views[i][w], audio);
+                continue;
+            }
             draw(
                 encoder,
                 &self.views[i][w],

@@ -59,6 +59,15 @@ impl Plan {
         })
     }
 
+    /// Count persistent simulation storage alongside the graph textures.
+    pub fn reserve(mut self, bytes: u64) -> Result<Self, String> {
+        if bytes > LIMIT - self.target_bytes {
+            return Err("Visual history and simulation storage exceed 256 MiB. Reduce resolution, delay or agent count.".into());
+        }
+        self.target_bytes += bytes;
+        Ok(self)
+    }
+
     pub fn slots(&self) -> usize {
         self.slots
     }

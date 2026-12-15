@@ -4,6 +4,10 @@ Read [AGENTS.md](AGENTS.md) before picking up a ticket for `#![no_std]`, lock-fr
 
 The [UI specification](docs/UI_SPEC.md) records the desktop workflow pass and the decisions to validate for future grid, sample, and performance controls.
 
+## Visual Wave 5
+
+Implemented in c5ea8a53. [Fields and 3D](docs/visual-composition.md#fields-and-3d) adds GPU Physarum, marbling, four mathematical fields and four ray-marched solids. No new shortcuts or AudioCommand variants.
+
 ## Visual Wave 4
 
 Implemented in dca907a0. [Texture and simulation](docs/visual-composition.md#texture-and-simulation) adds three simulations, neighbourhood filters, pixel sorting and analogue video effects. No new shortcuts or AudioCommand variants.
