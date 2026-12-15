@@ -1208,3 +1208,6 @@ mod tests {
             .expect("@group(1) @binding(1) AudioUniforms-only shader must validate");
     }
 }
+
+/// Shared WGSL helpers for native two-input visual processing.
+pub const PROCESS_WGSL: &str = include_str!("process.wgsl");

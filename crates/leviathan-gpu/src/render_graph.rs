@@ -7,6 +7,7 @@ const LIMIT: u64 = 256 * 1024 * 1024;
 #[derive(Debug)]
 pub struct Plan {
     inputs: [(usize, u8); BUSES],
+    secondary: [Option<(usize, u8)>; BUSES],
     slots: usize,
     pub target_bytes: u64,
 }
@@ -19,15 +20,28 @@ impl Plan {
         inputs: [(usize, u8); BUSES],
         output: usize,
     ) -> Result<Self, String> {
+        Self::with_secondary(width, height, half_float, inputs, [None; BUSES], output)
+    }
+
+    pub fn with_secondary(
+        width: u32,
+        height: u32,
+        half_float: bool,
+        inputs: [(usize, u8); BUSES],
+        secondary: [Option<(usize, u8)>; BUSES],
+        output: usize,
+    ) -> Result<Self, String> {
         if output >= BUSES || width == 0 || height == 0 || width > 1920 || height > 1080 {
             return Err("Invalid graph output or resolution".into());
         }
         let mut depth = 1;
-        for (bus, &(source, delay)) in inputs.iter().enumerate() {
-            if source >= BUSES || delay > MAX_DELAY || (delay == 0 && source >= bus) {
-                return Err(format!("Invalid input or delay for visual bus {}", bus + 1));
+        for (bus, primary) in inputs.iter().enumerate() {
+            for &(source, delay) in std::iter::once(primary).chain(secondary[bus].iter()) {
+                if source >= BUSES || delay > MAX_DELAY || (delay == 0 && source >= bus) {
+                    return Err(format!("Invalid input or delay for visual bus {}", bus + 1));
+                }
+                depth = depth.max(delay);
             }
-            depth = depth.max(delay);
         }
         let slots = usize::from(depth) + 1;
         let bpp = if half_float { 8 } else { 4 };
@@ -39,6 +53,7 @@ impl Plan {
         }
         Ok(Self {
             inputs,
+            secondary,
             slots,
             target_bytes,
         })
@@ -46,6 +61,15 @@ impl Plan {
 
     pub fn slots(&self) -> usize {
         self.slots
+    }
+
+    /// Absent auxiliary edges alias the primary binding, without reserving history.
+    pub fn second_read(&self, bus: usize, write: usize) -> (usize, usize) {
+        let (source, delay) = self.secondary[bus].unwrap_or(self.inputs[bus]);
+        (
+            source,
+            (write + self.slots - usize::from(delay)) % self.slots,
+        )
     }
 
     /// (input bus, input slot, previous slot of the destination bus).
@@ -74,6 +98,24 @@ mod tests {
                 assert_ne!(prev, w);
             }
         }
+    }
+
+    #[test]
+    fn auxiliary_input_obeys_bus_order_and_history_budget() {
+        let plan = |w, h, edge| {
+            Plan::with_secondary(w, h, true, [(0, 1); 4], [None, Some(edge), None, None], 1)
+        };
+        for edge in [(1, 0), (2, 0), (4, 1), (0, 17)] {
+            assert!(plan(640, 360, edge).is_err());
+        }
+        assert!(plan(1920, 1080, (3, 16)).is_err());
+        let p = plan(640, 360, (3, 6)).unwrap();
+        assert_eq!(p.slots(), 7);
+        for w in 0..7 {
+            assert_eq!(p.second_read(1, w), (3, (w + 1) % 7));
+            assert_eq!(p.second_read(2, w), (0, (w + 6) % 7));
+        }
+        assert_eq!(plan(640, 360, (0, 0)).unwrap().second_read(1, 1), (0, 1));
     }
 
     #[test]
