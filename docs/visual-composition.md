@@ -517,7 +517,7 @@ Fade mixes both pictures, Wipe moves left to right, Iris opens from the centre, 
 
 ## Desktop movies and projectors
 
-Choose **Export WAV/MP4… → MP4**. Set the pattern or chain, loop count, sample rate, release tail and end fade. Apply any pending graph edits before exporting. The worker uses a snapshot of the session. For headless rendering, save the project first and run the following from the checkout.
+Choose **Export… → MP4**. Set the pattern or chain, loop count, sample rate, release tail and end fade. Apply any pending graph edits before exporting. The worker uses a snapshot of the session. For headless rendering, save the project first and run the following from the checkout.
 
 ```sh
 ./target/release/leviathan-app --render-av examples/first-session.leviathan.json show.mp4 --chain --loops 2 --rate 48000 --tail 2 --end-fade 1
@@ -528,7 +528,7 @@ Choose **Export WAV/MP4… → MP4**. Set the pattern or chain, loop count, samp
 - A fresh graph starts at tick zero, even for projects saved in Free mode. The stereo master feeds the scope and optional audio analysis. The same sample loop drives the score, visual locks, morph and feedback resets. The 60 Hz clock runs through the tail. End fade affects audio and its analysis. Picture runs at the graph resolution (640×360 without a graph), padded to even dimensions for H.264. The final frame can extend past audio by less than one frame.
 - Repeated renders use the same sample times. GPU arithmetic, drivers and encoder builds can change pixels or encoded bytes across machines. Record live shader returns before exporting. Live optical feedback requires a capture and blocks offline export.
 
-For performance, toggle **Projector** on the workspace toolbar, move the window to the desired display and double-click for fullscreen. Double-click again to leave fullscreen or use Escape in that window to close it. The window centres the image with black bars as needed. It displays the same texture as the preview without controls or an extra simulation step. Closing it leaves the main transport running.
+For performance, toggle **Projector** in the Scene deck, move the window to the desired display and double-click for fullscreen. Double-click again to leave fullscreen or use Escape in that window to close it. The window centres the image with black bars as needed. It displays the same texture as the preview without controls or an extra simulation step. Closing it leaves the main transport running.
 
 To check repeatability with the dependencies installed, run the integration test below. It compares decoded video and audio checksums from two chain renders with a tail.
 

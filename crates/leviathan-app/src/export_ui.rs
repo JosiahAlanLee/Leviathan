@@ -60,7 +60,7 @@ impl ExportUi {
                     .text(label),
             );
         } else if ui
-            .add_enabled(available, egui::Button::new(if cfg!(target_os="android") {"Export WAV…"} else {"Export WAV/MP4…"}))
+            .add_enabled(available, egui::Button::new(if cfg!(target_os="android") {"Export WAV…"} else {"Export…"}))
             .clicked()
         {
             if self.path.is_empty() {

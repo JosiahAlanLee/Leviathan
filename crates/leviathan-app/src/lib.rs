@@ -1843,6 +1843,9 @@ impl LeviathanApp {
             self.latest_cv.z_v, self.latest_cv.roll_v, self.latest_cv.feedback_v
         ));
         self.viewport.graph_controls(ui, &mut self.instruments.visual_graph);
+        #[cfg(not(target_os="android"))]
+        ui.toggle_value(&mut self.viewport.projector, "Projector")
+            .on_hover_text("Drag to another display. Double-click for fullscreen, Esc to close.");
         self.viewport.draw_shader_controls(ui, hovering_wgsl);
         ui.separator();
         let (pattern, row) = (self.selected_pattern, self.cursor.row);
@@ -2856,9 +2859,6 @@ impl eframe::App for LeviathanApp {
                         self.deck = Deck::Grid;
                     }
                     ui.toggle_value(&mut self.viewport.studio.open, "Visual patch");
-                    #[cfg(not(target_os="android"))]
-                    ui.toggle_value(&mut self.viewport.projector, "Projector")
-                        .on_hover_text("Drag to another display. Double-click for fullscreen, Esc to close.");
                     self.droid_memory_ui.button(ui, None);
                     ui.separator();
                     let morph_bar_actions = self.morph_ui.draw_toolbar_strip(

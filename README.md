@@ -62,7 +62,7 @@ Leviathan is at version **0.1.0**. You build it from source.
     </td>
     <td align="center" valign="top">
       <img src="docs/media/landing/wav-export.png" width="380" alt="WAV export dialog set to render the song chain at 48 kHz">
-      <br><b>Export WAV/MP4</b> · render a pattern or the whole chain
+      <br><b>Export</b> · render a pattern or the whole chain
     </td>
   </tr>
   <tr>
