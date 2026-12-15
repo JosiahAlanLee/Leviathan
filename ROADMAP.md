@@ -4,6 +4,10 @@ Read [AGENTS.md](AGENTS.md) before picking up a ticket for `#![no_std]`, lock-fr
 
 The [UI specification](docs/UI_SPEC.md) records the desktop workflow pass and the decisions to validate for future grid, sample, and performance controls.
 
+## Visual Wave 3
+
+Implemented in a7164e7d. [Two-input processing](docs/visual-composition.md#two-input-processing) adds a second timed image input, coordinate transforms, modulation, colour and compositing. No new shortcuts or AudioCommand variants.
+
 ## Visual Wave 2
 
 Implemented in bbc13203. [Procedural sources](docs/visual-composition.md#procedural-sources) adds twelve generators with per-bus controls and tracker modulation. No new shortcuts or AudioCommand variants.
