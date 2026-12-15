@@ -23,6 +23,37 @@ Open [Rose Window](../examples/rose-window.leviathan.json) and start playback wi
 
 Use [Composition mode](visual-composition.md) for transport-synchronized motion. The desktop preview and movie exporter use the same wgpu pass. The software fallback retains the saved graph but cannot render it. All surfaces are opaque.
 
+## Mesh modulation
+
+Open [Coil Motion](../examples/coil-motion.leviathan.json) and play the chain. The same 16 rows repeat four times while the camera orbits. Grid Y winds and unwinds the strands, Byte pattern bends them in steps, Field N changes the taper and low frequencies compress the coil. Try disabling audio reactivity to isolate the three authored movements.
+
+![Three frames from the first pattern of Coil Motion](media/coil-motion.png)
+
+### Play one movement
+
+1. Open **Visual Patch Studio**, select bus A and expand **Mesh modulation**. Each Mesh bus has four routes. Each row shows a destination, its input and a signed depth.
+2. For a new patch, set the first destination to **Twist**, choose **Grid Y** and set depth to 75%. Click **Apply and clear history** once. In Coil Motion the routing is already applied.
+3. Click **Use lane** next to the route. This selects Grid Y in the studio row editor. On an empty pattern set row 00 to 0 with **Set**. On row 04 enter 1, choose two beats and click **Ramp**. On row 0C use **Return** to release control to the underlying signal.
+4. For live playing, click **Morph A/B** in the row editor and assign Grid Y to the two snapshots with different values. Use the performance morph fader to move between them. Changing the input value needs no graph rebuild.
+
+A visual lane is shared across the patch. A Byte pattern lock also overrides the incoming word for other consumers of that visual parameter. To try live ByteBus control in Coil Motion, release the Byte pattern locks or disable that control lane for the pattern. Zoom and Roll always retain their normal camera effects.
+
+### Depth and range
+
+| Destination | Effect of positive full-scale input at +100% depth |
+| --- | --- |
+| Twist | Rotate horizontal sections up to half a turn at either end, in opposite directions |
+| Bend | Move the ends sideways by 0.65 model units, leaving the middle fixed |
+| Taper | Widen the top by up to 75% and narrow the bottom by the same amount |
+| Stretch | Increase height by 65% |
+| Yaw, Tilt | Add 180° or 90° respectively |
+| Size | Increase magnification by 75% |
+| Light, Power | Rotate the key light by 180° or double brightness. Normals ignores both. |
+
+Roll and Field M/N are bipolar. Their full ranges are ±π and ±5 V respectively. Feedback reaches full scale at 0.98 and Byte pattern at 255. Other visual inputs run from 0 to 1. Audio level, Low, Mid, High and Onset read the master analysis when audio reactivity is on. Audio inputs have no row editor.
+
+Depth scales each input from −100% to +100%. Contributions to the same destination add and clamp to ±1. Deformations use the original model height before camera rotation. Extreme settings can push the model out of frame or fold surfaces through one another. Reduce Size or depth if that happens. The shader moves existing vertices. Changes to the number of strands, sections or triangles still require a fresh build and Apply.
+
 ## Armature recipes
 
 Open Rose Window and choose **Recipe** on bus A. A new recipe starts with a three-strand coil. Adjust Turns, Strands and Radius, click **Build coil**, then **Apply and clear history**. The radius control uses hundredths of a model unit. Try Tilt 32°, Orbit 32°/s and Power 150%. The coil controls generate a fresh recipe each time. They keep their own temporary values when you change models.

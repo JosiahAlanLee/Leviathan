@@ -1,5 +1,6 @@
 //! Geometry comes from baked buffers or a validated recipe. Only graph
 //! installation uploads geometry. Live and movie frames share this pass.
+mod modulation;
 mod recipe;
 use super::*;
 use wgpu::util::DeviceExt;
@@ -33,6 +34,8 @@ pub(super) struct Params {
     scale: u16,
     light: i16,
     intensity: u16,
+    #[serde(skip_serializing_if = "modulation::defaults")]
+    routes: modulation::Routes,
 }
 
 impl Default for Params {
@@ -47,6 +50,7 @@ impl Default for Params {
             scale: 100,
             light: -40,
             intensity: 110,
+            routes: Default::default(),
         }
     }
 }
@@ -76,6 +80,7 @@ impl Params {
         (v.len() + i.len()) as u64 + u64::from(w) * u64::from(h) * 4
     }
     pub(super) fn validate(&self) -> Result<(), String> {
+        modulation::validate(&self.routes)?;
         if self.model == Model::Recipe && self.recipe.is_none() {
             return Err("Load a recipe first".into());
         }
@@ -90,7 +95,7 @@ impl Params {
         }
         Ok(())
     }
-    pub(super) fn edit(&mut self, ui: &mut egui::Ui) {
+    pub(super) fn edit(&mut self, ui: &mut egui::Ui, lock: Option<&mut u16>) {
         ui.horizontal_wrapped(|ui| {
             ui.label("Model");
             ui.selectable_value(&mut self.model, Model::Wing, "Leaded wing");
@@ -152,7 +157,8 @@ impl Params {
                     .suffix("%"),
             );
         });
-        ui.small("Set Orbit to 0 for a still camera. Zoom and Roll follow the visual lanes.");
+        ui.small("Orbit 0 stops automatic rotation. Zoom and Roll still follow their lanes.");
+        modulation::edit(ui, &mut self.routes, lock);
     }
     fn shader(&self) -> String {
         let finish = match self.finish {
@@ -164,7 +170,7 @@ impl Params {
         format!(
             "const rose = {}; const finish = {}u;
             const yaw = {}.0; const tilt = {}.0; const orbit = {}.0;
-            const size_pct = {}.0; const light = {}.0; const power = {}.0;\n{}",
+            const size_pct = {}.0; const light = {}.0; const power = {}.0;\n{}\n{}",
             self.model == Model::Rose,
             finish,
             self.yaw,
@@ -173,6 +179,7 @@ impl Params {
             self.scale,
             self.light,
             self.intensity,
+            modulation::shader(&self.routes),
             include_str!("mesh/scene.wgsl")
         )
     }
@@ -357,18 +364,18 @@ mod tests {
         gpu.graph = Some(graph);
     }
     fn frame(gpu: &mut GpuPingPong, tick: u32) -> Vec<u8> {
-        driven_frame(gpu, tick, 0.0)
+        let u = VisualUniforms {
+            width: gpu.width as f32,
+            height: gpu.height as f32,
+            frame_index: tick,
+            ..Default::default()
+        };
+        render(gpu, &u, &AudioUniforms::default())
     }
-    fn driven_frame(gpu: &mut GpuPingPong, tick: u32, feedback: f32) -> Vec<u8> {
+    fn render(gpu: &mut GpuPingPong, u: &VisualUniforms, audio: &AudioUniforms) -> Vec<u8> {
         gpu.step(
-            &VisualUniforms {
-                width: gpu.width as f32,
-                height: gpu.height as f32,
-                frame_index: tick,
-                feedback_norm: feedback,
-                ..Default::default()
-            },
-            &Default::default(),
+            u,
+            audio,
             &Default::default(),
             None,
             Some(Default::default()),
@@ -427,5 +434,124 @@ mod tests {
         cfg.meshes[0].orbit = 0;
         configure(&mut gpu, cfg.clone());
         assert!(frame(&mut gpu, 0) == frame(&mut gpu, 60));
+    }
+
+    fn routed() -> Settings {
+        let mut cfg = Settings {
+            width: 320,
+            height: 180,
+            output: 0,
+            ..Default::default()
+        };
+        cfg.passes[0].effect = Effect::Mesh;
+        cfg.meshes[0] = serde_json::from_value(serde_json::json!({
+            "model":"Rose","orbit":0,"routes":[
+                {"target":"Twist","source":{"Lane":6},"depth":85},
+                {"target":"Bend","source":{"Lane":10},"depth":-85},
+                {"target":"Stretch","source":"Low","depth":-50},
+                {"target":"Light","source":{"Lane":8},"depth":100}
+            ]
+        }))
+        .unwrap();
+        cfg
+    }
+
+    #[test]
+    fn routes_validate_round_trip_and_leave_buffer_budget_unchanged() {
+        let cfg = routed();
+        let encoded = serde_json::to_value(&cfg).unwrap();
+        assert_eq!(
+            serde_json::from_value::<Settings>(encoded.clone()).unwrap(),
+            cfg
+        );
+        let mut plain = cfg.clone();
+        plain.meshes[0].routes = Default::default();
+        assert!(!serde_json::to_string(&plain).unwrap().contains("routes"));
+        assert_eq!(
+            cfg.plan().unwrap().target_bytes,
+            plain.plan().unwrap().target_bytes
+        );
+        for (key, value) in [
+            ("depth", serde_json::json!(101)),
+            ("depth", serde_json::json!(-101)),
+            ("source", serde_json::json!({"Lane":0})),
+            ("source", serde_json::json!({"Lane":11})),
+        ] {
+            let mut bad = encoded.clone();
+            bad["meshes"][0]["routes"][0][key] = value;
+            assert!(serde_json::from_value::<Settings>(bad)
+                .unwrap()
+                .plan()
+                .is_err());
+        }
+    }
+
+    #[test]
+    #[ignore = "requires a wgpu adapter"]
+    fn mesh_responds_to_score_held_byte_morph_and_audio_without_reinstall() {
+        use leviathan_core::{
+            control::{ControlTarget, ControlValue},
+            morph::{MorphBank, MorphEntry},
+            CvFrame,
+        };
+        use leviathan_gpu::visual_control::VisualMorphState;
+        let rs = crate::gpu_view::tests::headless_render_state();
+        let mut gpu = GpuPingPong::new(&rs, 320, 180);
+        let mut cfg = routed();
+        let target = ControlTarget::Visual { parameter: 6 };
+        let mut cv = CvFrame::default();
+        cv.controls.values[0] = ControlValue {
+            target,
+            base_mix: 0.,
+            offset: 0.75,
+            ..Default::default()
+        };
+        let mut bank = MorphBank {
+            active_a: 0,
+            active_b: 1,
+            ..Default::default()
+        };
+        bank.snapshots[1].entries[0] = MorphEntry {
+            target,
+            value: 0.75,
+            depth: 1.,
+        };
+        let base = CvFrame::default();
+        let neutral = VisualMorphState::default();
+        let morph = VisualMorphState::capture(&bank, 1.);
+        let silence = AudioUniforms::default();
+        for fp in [false, true] {
+            cfg.half_float = fp;
+            configure(&mut gpu, cfg.clone());
+            let u = neutral.uniforms_from_cv(&base, 0, 320, 180, None);
+            let rest = render(&mut gpu, &u, &silence);
+            let lock = render(
+                &mut gpu,
+                &neutral.uniforms_from_cv(&cv, 0, 320, 180, None),
+                &silence,
+            );
+            assert!(lock != rest);
+            assert!(
+                lock == render(
+                    &mut gpu,
+                    &morph.uniforms_from_cv(&base, 0, 320, 180, None),
+                    &silence
+                )
+            );
+            assert!(
+                rest != render(
+                    &mut gpu,
+                    &neutral.uniforms_from_cv(&base, 0, 320, 180, Some(255)),
+                    &silence
+                )
+            );
+            let low = |enabled| AudioUniforms::from_analysis(0., 1., 0., 0., 0., enabled);
+            assert!(rest == render(&mut gpu, &u, &low(false)));
+            assert!(rest != render(&mut gpu, &u, &low(true)));
+            let mut pitch = u;
+            pitch.pitch_norm[0] = -4.;
+            assert!(rest != render(&mut gpu, &pitch, &silence));
+            assert!(rest == render(&mut gpu, &u, &silence));
+        }
     }
 }

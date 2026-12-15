@@ -29,12 +29,18 @@ fn rotate(p: vec2<f32>, a: f32) -> vec2<f32> {
         let angle = f32(instance) * radians(45.0);
         p = vec3<f32>(rotate(petal, angle), p.z * 0.6 + 0.05 * cos(angle * 4.0));
     }
-    let turn = radians(yaw + orbit * f32(u.tick % 21600u) / 60.0);
+    // Model-space controls use the original height, before the camera moves.
+    // One full twist spans y = -1..1. Keep the narrow end of a taper positive.
+    let h = clamp(p.y, -1.0, 1.0);
+    let section = rotate(p.xz, 3.14159265 * h * drive_Twist()) * (1.0 + 0.75 * h * drive_Taper());
+    p = vec3<f32>(section.x + 0.65 * h * h * drive_Bend(),
+                  p.y * (1.0 + 0.65 * drive_Stretch()), section.y);
+    let turn = radians(yaw + 180.0 * drive_Yaw() + orbit * f32(u.tick % 21600u) / 60.0);
     let xz = rotate(p.xz, turn);
-    p = vec3<f32>(xz.x, rotate(vec2<f32>(p.y, xz.y), radians(tilt)));
+    p = vec3<f32>(xz.x, rotate(vec2<f32>(p.y, xz.y), radians(tilt + 90.0 * drive_Tilt())));
     p = vec3<f32>(rotate(p.xy, u.roll), p.z);
     let distance_z = 3.4 - p.z;
-    let focal = 2.92 * (size_pct / 100.0) * (0.92 + u.zoom * 0.38);
+    let focal = 2.92 * (1.0 + 0.75 * drive_Size()) * (size_pct / 100.0) * (0.92 + u.zoom * 0.38);
     let xy = p.xy * focal * vec2<f32>(u.height / u.width, 1.0);
     // Perspective depth, near = 1 and far = 6. Camera looks down -Z.
     return Surface(vec4<f32>(xy, 1.2 * (distance_z - 1.0), distance_z), p, rgb, material);
@@ -44,7 +50,8 @@ fn rotate(p: vec2<f32>, a: f32) -> vec2<f32> {
     let view = normalize(vec3<f32>(0.0, 0.0, 3.4) - s.pos);
     let n = normalize(cross(dpdy(s.pos), dpdx(s.pos)));
     if finish == 3u { return vec4<f32>(0.5 + 0.5 * n, 1.0); }
-    let key = normalize(vec3<f32>(sin(radians(light)), 0.65, cos(radians(light))));
+    let azimuth = radians(light + 180.0 * drive_Light());
+    let key = normalize(vec3<f32>(sin(azimuth), 0.65, cos(azimuth)));
     let half_dir = normalize(key + view);
     let accent = audio.reactive * (audio.level + 0.65 * audio.onset);
     var base = s.color;
@@ -66,6 +73,6 @@ fn rotate(p: vec2<f32>, a: f32) -> vec2<f32> {
     let warm = vec3<f32>(1.0, 0.89, 0.74);
     let illumination = (0.24 + 0.12*n.y) * sky + warm * diffuse * (1.1 - metal * 0.6);
     let reflected = spec * mix(vec3<f32>(0.45), base, metal) * 2.0 + sky * edge * (0.42 + metal);
-    let lit = (base * illumination + reflected) * (power / 100.0) * (1.0 + accent);
+    let lit = (base * illumination + reflected) * (power / 100.0) * (1.0 + drive_Power()) * (1.0 + accent);
     return vec4<f32>(lit, 1.0);
 }

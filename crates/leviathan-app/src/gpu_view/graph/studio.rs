@@ -120,7 +120,7 @@ fn picker(ui: &mut egui::Ui, id: &mut u16) {
 pub(crate) struct Studio {
     pub open: bool,
     pub(super) selected: usize,
-    parameter: u16,
+    pub(super) parameter: u16,
     value: f32,
     beats: f32,
     status: String,

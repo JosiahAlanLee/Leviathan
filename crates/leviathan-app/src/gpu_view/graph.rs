@@ -242,7 +242,8 @@ impl FeedbackViewport {
                     );
                 });
                 if p.effect == Effect::Mesh {
-                    ui.push_id(("mesh", i), |ui| cfg.meshes[i].edit(ui));
+                    let lock = studio.then_some(&mut self.studio.parameter);
+                    ui.push_id(("mesh", i), |ui| cfg.meshes[i].edit(ui, lock));
                 }
                 if let Effect::Field(kind) = p.effect {
                     ui.push_id(("field", i), |ui| cfg.fields[i].edit(ui, kind));
