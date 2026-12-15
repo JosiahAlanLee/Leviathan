@@ -7,7 +7,7 @@ Open [Rose Window](../examples/rose-window.leviathan.json) and start playback wi
 ## Build a scene
 
 1. Open **Scene → Multipass feedback** and enable four buses.
-2. On A, choose **Fields and 3D → Mesh**. Choose Leaded wing, Rose window, Cage lamp or [Recipe](#armature-recipes). Mesh generates its own image and ignores input routing.
+2. On A, choose **Fields and 3D → Mesh**. Choose Leaded wing, Rose window, Cage lamp or [Recipe](#armature-recipes). Enable a [bus texture](#live-shader-materials) to map another bus onto the model.
 3. Select A under **Display and scan**, then **Apply and clear history**. Save the project to keep your settings.
 4. To process the image, set a later bus to read A at delay zero and display that bus. Only color passes between buses. Each Mesh bus clears its own depth buffer every tick.
 
@@ -22,6 +22,44 @@ Open [Rose Window](../examples/rose-window.leviathan.json) and start playback wi
 | Normals | View-space surface directions as RGB, independent of lighting |
 
 Use [Composition mode](visual-composition.md) for transport-synchronized motion. The desktop preview and movie exporter use the same wgpu pass. The software fallback retains the saved graph but cannot render it. All surfaces are opaque.
+
+## Live shader materials
+
+Open [Nacre](../examples/nacre.leviathan.json) and play the chain. The fan carries a moving pattern of colored bands. To see the texture by itself, change **Display and scan** to A and apply. Choose B for the textured fan or C to add trails.
+
+![Three cropped frames from the first pattern of Nacre](media/nacre.png)
+
+The example uses two feedback paths. The Scene shader on A samples the previous image of the fan from B. The brightness of that image moves the bands, so the wings affect their own coloring. B reads the current image from A and also retains a fraction of its own previous color. Grid Y controls the joints, Byte pattern rotates the texture and audio analysis changes the tile scale and mix.
+
+### Put any visual bus on a mesh
+
+1. In **Visual Patch Studio** put Rings on A and Mesh on B. Pick a model. Start with **Original** for the surface.
+2. On B select **Bus texture → Paint**, then **Texture from → A** with delay 0. Choose **Object** mapping, set Mix to 90% and display B. Click **Apply and clear history**.
+3. Swap Rings for a generator, simulation, processed image or **Scene** with your own WGSL. To feed the result back through a Scene shader, have A read B with delay 1 and use the routed texture in the shader. Delay 0 can only read an earlier bus. A self-route or a later bus needs at least one tick of delay.
+4. Try changing the mapping while the mesh moves. Apply after routing or parameter edits. For live movement use the modulation section below.
+
+| Bus texture | Effect |
+| --- | --- |
+| Off | Uses the original finish. Saved projects default to this setting. |
+| Paint | Blends the image into the base color before lighting and highlights. |
+| Glow | Adds image brightness to the lit mesh. |
+| Unlit | Crossfades from the lit mesh to the image. At 100% the image replaces lighting. |
+
+**Object** projects from three axes of the original mesh and blends by face orientation. The coordinates stay on the part through rig motion and deformation. Each rose petal repeats the wing mapping. **Screen** projects the image across the viewport, visible through the silhouette. **Reflection** samples the image using view direction and the posed surface normal, producing moving highlights. Normals bypasses all bus textures.
+
+**History** blends the previous tick of this mesh bus into the shaded result at the same screen position. It starts black after a clear and only appears inside the current silhouette. Use a downstream Echo for trails outside the shape. A 100% Unlit self-route with empty history stays black until something supplies color. Start with Paint, a lower Mix or an independent source.
+
+### Material modulation
+
+Use the same four mesh routes as geometry. Select **Use lane** in the studio to write row locks or assign a morph. Material controls operate while a bus texture is enabled.
+
+| Target | Response at full positive depth and input |
+| --- | --- |
+| TextureMix | Adds 100 percentage points, clamped to 0–100%. |
+| Tiles | Multiplies scale by four. Negative full scale divides by four. Total scale stays within 10–800% and edges mirror. |
+| Spin | Adds half a turn around the center of the image. |
+| History | Adds 100 percentage points, clamped to 0–98%. |
+
 
 ## Articulated meshes
 
