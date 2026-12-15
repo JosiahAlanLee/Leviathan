@@ -98,7 +98,7 @@ struct Scene {
     lanes: [Curve; 2],
 }
 #[derive(Clone, Default, Serialize, Deserialize)]
-pub(crate) struct Bank([Scene; 16]);
+pub(crate) struct Bank(Box<[Scene; 16]>);
 #[derive(Default)]
 pub(crate) struct Curves([[Curve; 2]; 16]);
 impl Curves {

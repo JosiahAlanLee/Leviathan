@@ -91,7 +91,7 @@ mod desktop {
                     .map_err(io::Error::other)?;
             }
             viewport.scenes = project.instruments.scenes.curves();
-            let mut graph = project.instruments.visual_graph;
+            let mut graph = project.instruments.visual_graph.clone();
             viewport.graph_dirty = true;
             viewport.sync_graph(&mut graph);
             if let Some(e) = viewport.graph_error.take() {
