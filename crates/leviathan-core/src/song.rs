@@ -10,6 +10,9 @@ pub struct ChainOverrides {
     /// One-based visual scene slot. Zero keeps the pattern's visual controls.
     #[cfg_attr(feature = "serde", serde(skip_serializing_if = "no_interval"))]
     pub scene: u8,
+    /// One-based host performance track. Zero leaves live controls alone.
+    #[cfg_attr(feature = "serde", serde(skip_serializing_if = "no_gestures"))]
+    pub gestures: u32,
     pub mute_mask: u8,
     pub transpose: i8,
     /// Total plays including the first one.
@@ -22,6 +25,8 @@ pub struct ChainOverrides {
 }
 
 #[cfg(feature = "serde")]
+fn no_gestures(id: &u32) -> bool { *id == 0 }
+#[cfg(feature = "serde")]
 fn one_pass(n: &u8) -> bool { *n == 1 }
 #[cfg(feature = "serde")]
 fn no_interval(n: &u8) -> bool { *n == 0 }
@@ -30,7 +35,7 @@ fn not_last(value: &bool) -> bool { !*value }
 
 impl Default for ChainOverrides {
     fn default() -> Self {
-        Self { scene: 0, mute_mask: 0, transpose: 0, repeats: 1, fill_every: 0, fill_last: false }
+        Self { gestures: 0, scene: 0, mute_mask: 0, transpose: 0, repeats: 1, fill_every: 0, fill_last: false }
     }
 }
 
@@ -280,6 +285,11 @@ impl SongPlayer {
 
     /// Returns the CV frame and whether the instrument rack should retrigger held gates.
     pub fn step_sample(&mut self, patterns: &[Pattern]) -> (CvFrame, bool) {
+        self.step_sample_with(patterns, |settings, _| settings)
+    }
+
+    /// Resolve time-varying overrides after choosing the pass and before evaluating notes.
+    pub fn step_sample_with(&mut self, patterns: &[Pattern], resolve: impl FnOnce(ChainOverrides, f64) -> ChainOverrides) -> (CvFrame, bool) {
         let Some(mut pattern) = patterns.get(self.evaluator.active_pattern) else {
             return (CvFrame::default(), false);
         };
@@ -315,6 +325,7 @@ impl SongPlayer {
             self.evaluator.last_note_on = [None; crate::NUM_LANES];
         }
         let overrides = self.chain_entry.and_then(|index| self.chain.entry_overrides(index)).unwrap_or_default();
+        let overrides = resolve(overrides, (beat - self.pattern_start_beat) / timing.duration_beats());
         let mut cv = self.evaluator.evaluate_sample(
             patterns,
             pattern,

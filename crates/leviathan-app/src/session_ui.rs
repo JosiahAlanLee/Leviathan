@@ -490,6 +490,7 @@ pub fn draw_song(
                         if !caption.is_empty() { caption.push_str(" · "); }
                         caption.push_str(&format!("{:+} st · {} muted", before.transpose, before.mute_mask.count_ones()));
                     }
+                    if before.gestures != 0 { caption.push_str(" Motion"); }
                     if before == ChainOverrides::default() { caption = "Entry…".into(); }
                     ui.add_enabled_ui(editable, |ui| {
                         menu_ids[entry] = Some(ui.id());
@@ -507,6 +508,10 @@ pub fn draw_song(
                                 }
                             }
                             ui.separator();
+                            if overrides.gestures != 0 && ui.button("Remove performance gestures").clicked() {
+                                overrides.gestures = 0;
+                                ui.close_menu();
+                            }
                             ui.add(egui::DragValue::new(&mut overrides.repeats)
                                 .range(1..=leviathan_core::MAX_PASSES).prefix("Passes ").update_while_editing(false))
                                 .on_hover_text("Total plays of this pattern, including the first.");

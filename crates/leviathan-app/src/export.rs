@@ -376,7 +376,7 @@ fn render_observed(
     rack.set_delay_mode(project.delay_mode);
     rack.reset_master(project.master_send);
     let tails = (project.instruments.release_spillover != 0)
-        .then(Box::<std::cell::RefCell<leviathan_dsp::ReleaseTails>>::default);
+        .then(|| std::cell::RefCell::new(crate::init_box(leviathan_dsp::ReleaseTails::init)));
     let splice_host = project.instruments.splice.any_enabled().then(|| crate::splice_ui::SpliceHost::new(plan.settings.sample_rate as f32));
     let graph = project.instruments.patch_studio.to_graph();
     let mut probes = probes.map(|request| OfflineProbes::new(request, &graph, plan.settings.sample_rate)).transpose()?;
@@ -412,7 +412,7 @@ fn render_observed(
         kit: Some(&project.instruments.kit),
         extended_sampler: project.instruments.active_extended_sampler().map(|sampler| sampler as _),
         sampler_window: project.instruments.sampler_window,
-        release_tails: tails.as_deref(),
+        release_tails: tails.as_ref().map(|pool| pool as &dyn leviathan_dsp::TailStorage),
         current: project
             .instruments
             .take
@@ -439,9 +439,13 @@ fn render_observed(
         delays.try_into().ok().unwrap()
     });
     use leviathan_core::morph_compiled::{CompiledMorph, MorphInput, MorphLookup};
-    let morph_bank = Box::new(CompiledMorph::new(&project.instruments.performance_morph.to_bank()));
-    let morph_active = morph_bank.has_active_targets();
+    let mut snapshots = Box::new(project.instruments.performance_morph.to_bank());
+    let live_pair = [snapshots.active_a, snapshots.active_b];
+    let mut morph_bank = Box::new(CompiledMorph::new(&snapshots));
     let base_morph = project.instruments.performance_morph.live_morph.clamp(0.0, 1.0);
+    let mut smooth = base_morph;
+    let mut playing_motion = false;
+    let rate = crate::gestures::rate(plan.settings.sample_rate as f32);
     let mut pattern_start = 0.0;
     let mut pattern_duration = 0.0;
     let mut node_frames: NodeFrames = [(0, [0.0; 2]); leviathan_dsp::patchbay::MAX_PATCH_NODES];
@@ -449,7 +453,16 @@ fn render_observed(
         if frame == plan.music_frames {
             player.evaluator.playing = false;
         }
-        let (cv, retrigger) = player.step_sample(&project.patterns);
+        let (cv, retrigger, _, motion) = crate::gestures::step(
+            &mut player, &project.patterns, &project.instruments.gestures,
+        );
+        let state = crate::gestures::State::resolve(motion, base_morph, live_pair, project.lane_mix.audible_mask(), false);
+        rack.set_lane_audible_mask(!state.muted);
+        crate::gestures::pair(&mut snapshots, &mut morph_bank, state.pair);
+        let morph_active = morph_bank.has_active_targets();
+        if retrigger && motion.is_some() && !playing_motion { smooth = state.morph; }
+        playing_motion = motion.is_some();
+        crate::gestures::slew(&mut smooth, state.morph, rate);
         let return_frame = shader.step(&cv, ppqn);
         let clip_frame = clips.as_ref().map(|clips| clip_player.step(clips, &cv, true));
         let samples = CaptureSamples {
@@ -462,7 +475,7 @@ fn render_observed(
             rack.retrigger_gates();
         }
         let resolved_morph = || project.instruments.shader_bus.mapping.blend(
-            leviathan_dsp::control::resolve_morph_value(base_morph, &cv.controls),
+            leviathan_dsp::control::resolve_morph_value(smooth, &cv.controls),
             return_frame.address.map(|(_, word)| word),
         );
         let morph_arg: MorphInput<'_> = morph_active.then(|| {
@@ -1005,7 +1018,7 @@ mod tests {
     fn repeated_chain_duration_and_project_round_trip() {
         let mut p = project();
         let entry = leviathan_core::ChainOverrides {
-            repeats: 4, fill_every: 2, fill_last: true, transpose: -3, mute_mask: 4, scene: 3,
+            repeats: 4, fill_every: 2, fill_last: true, transpose: -3, mute_mask: 4, scene: 3, gestures: 0,
         };
         p.chain.set_entry_overrides(0, entry);
         let bytes = crate::project::encode(p).unwrap();
@@ -1890,4 +1903,17 @@ mod tests {
             .sum();
         assert!(diff > 5.0, "expected audible morph ramp divergence in WAV export, got {diff}");
     }
+}
+
+#[cfg(test)]
+pub(crate) fn gesture_test_render(project: &Project) -> Vec<[f32; 2]> {
+    let plan = RenderPlan::new(project, ExportSettings {
+        source: ExportSource::Chain, sample_rate: 48000, tail_seconds: 0., ..Default::default()
+    }).unwrap();
+    let mut samples = Vec::new();
+    render(project, false, plan, &AtomicU32::new(0), |master, _, _, _| {
+        samples.push(master);
+        Ok(())
+    }).unwrap();
+    samples
 }

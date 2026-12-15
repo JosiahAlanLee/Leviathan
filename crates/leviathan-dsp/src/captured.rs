@@ -29,7 +29,7 @@ pub struct CaptureSamples<'a> {
     pub kit: Option<&'a dyn crate::otis_kit::Memory>,
     pub extended_sampler: Option<&'a dyn crate::sampler::ExtendedMemory>,
     pub sampler_window: crate::sampler::SamplerWindow,
-    pub release_tails: Option<&'a core::cell::RefCell<crate::ReleaseTails>>,
+    pub release_tails: Option<&'a dyn crate::TailStorage>,
     /// Optional host-owned state/history for the explicit lane pitch inserts.
     pub splice_storage: Option<&'a dyn crate::splice_insert::LaneSpliceStorage>,
     /// Optional host-owned modular patchbay state (zero bytes inside SynthRack).
