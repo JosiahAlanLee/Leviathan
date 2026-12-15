@@ -141,7 +141,14 @@ impl MidiOutputControls {
         }
     }
 
-    pub fn draw(&mut self, ui: &mut egui::Ui, audio_ready: bool, playing: bool, follow_clock: bool, transport_settled: bool) {
+    pub(crate) fn led_candidates(&self) -> impl Iterator<Item = &crate::midi_output::Port> {
+        self.status.ports.iter().filter(|port| {
+            !self.status.busy && self.pending_port.is_none()
+                && self.status.connected.as_ref() != Some(&port.id)
+        })
+    }
+
+    pub fn draw(&mut self, ui: &mut egui::Ui, audio_ready: bool, playing: bool, follow_clock: bool, transport_settled: bool, led_port: Option<&str>) {
         self.poll(ui.ctx(), audio_ready, follow_clock);
         ui.strong("Output");
         ui.horizontal(|ui| {
@@ -153,7 +160,9 @@ impl MidiOutputControls {
                     .show_ui(ui, |ui| {
                         ui.selectable_value(&mut selected, None, "Off");
                         for port in &self.status.ports {
-                            ui.selectable_value(&mut selected, Some(port.id.clone()), &port.name);
+                            ui.add_enabled_ui(led_port != Some(port.id.as_str()), |ui| {
+                                ui.selectable_value(&mut selected, Some(port.id.clone()), &port.name);
+                            });
                         }
                     });
             });
@@ -297,7 +306,7 @@ mod tests {
             ..Default::default()
         }, |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
-                controls.draw(ui, audio_ready, playing, follow_clock, true);
+                controls.draw(ui, audio_ready, playing, follow_clock, true, None);
             });
         })
     }

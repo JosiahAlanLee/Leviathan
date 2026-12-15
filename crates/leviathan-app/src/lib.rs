@@ -2817,10 +2817,10 @@ impl eframe::App for LeviathanApp {
                         |ui| {
                             ui.set_max_width(420.0);
                             ui.strong("Input");
-                            self.midi.draw(ui);
+                            self.midi.draw(ui, &self.midi_output);
                             ui.separator();
                             let transport_settled = self.midi_output_transport_settled();
-                            self.midi_output.draw(ui, audio_ready, self.playing, self.midi.follow_clock, transport_settled);
+                            self.midi_output.draw(ui, audio_ready, self.playing, self.midi.follow_clock, transport_settled, self.midi.led_port());
                         },
                     );
                     if self.midi.follow_clock != follow {
@@ -3664,6 +3664,9 @@ impl eframe::App for LeviathanApp {
             }
         }
         self.sync_midi_target();
+        let mut lights = self.feedback();
+        lights.morph = eff_morph;
+        self.midi.update_pad_lights(lights, (now * 4.0) as u64 % 2 == 0);
         self.histories[self.selected_pattern].end_control_frame(ctx);
         if !ctx.input(|i| i.pointer.any_down()) {
             self.chain_history.finish();
