@@ -4,6 +4,10 @@ Read [AGENTS.md](AGENTS.md) before picking up a ticket for `#![no_std]`, lock-fr
 
 The [UI specification](docs/UI_SPEC.md) records the desktop workflow pass and the decisions to validate for future grid, sample, and performance controls.
 
+## Visual Wave 2
+
+Implemented in bbc13203. [Procedural sources](docs/visual-composition.md#procedural-sources) adds twelve generators with per-bus controls and tracker modulation. No new shortcuts or AudioCommand variants.
+
 ## Visual Wave 1
 
 Implemented in f7ba33f9. [Multipass feedback](docs/visual-composition.md#multipass-feedback-wgpu) adds four routed GPU buses, selectable resolution, RGBA16F and tick delays. No new shortcuts or AudioCommand variants.
