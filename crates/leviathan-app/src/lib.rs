@@ -18,6 +18,7 @@ mod jungle_ui;
 mod splice_ui;
 mod perc_ui;
 mod patch_studio_ui;
+mod performance;
 mod ans_ui;
 mod swarm_ui;
 mod patch_host;
@@ -107,6 +108,7 @@ use heavy_ui::HeavyExportUi;
 use gen_ui::{GenUi, MidiDestination, MidiFileAction};
 use gpu_view::FeedbackViewport;
 use lane_mix::LaneMix;
+use performance::{Action as PerformanceAction, Source as PerformanceSource};
 use leviathan_core::{
     CvFrame, EngineConfig, FillCondition, LaunchTarget, NoteCell, Pattern, PatternChain, SongPlayer, SongStatus,
     SoundLock, NUM_LANES, ROWS_PER_PATTERN,
@@ -781,10 +783,7 @@ impl LeviathanApp {
     }
 
     fn set_fill(&mut self, active: bool) {
-        if self.fill_active != active {
-            self.fill_active = active;
-            self.send_audio(AudioCommand::SetFill(active));
-        }
+        self.perform(PerformanceSource::Manual, PerformanceAction::Fill(active));
     }
 
     fn midi_output_transport_settled(&self) -> bool {
@@ -810,26 +809,15 @@ impl LeviathanApp {
     }
 
     fn toggle_playing(&mut self) {
-        self.set_playing(!self.playing);
+        self.perform(PerformanceSource::Manual, PerformanceAction::TogglePlay);
     }
 
     fn set_playing(&mut self, playing: bool) {
-        self.playing = playing;
-        self.play_request = self.play_request.wrapping_add(1);
-        self.send_audio(AudioCommand::SetPlaying {
-            playing,
-            request: self.play_request,
-        });
+        self.perform(PerformanceSource::Manual, PerformanceAction::Play(playing));
     }
 
     fn play_from_cursor(&mut self) {
-        self.playing = true;
-        self.play_request = self.play_request.wrapping_add(1);
-        self.send_audio(AudioCommand::PlayFromRow {
-            pattern: self.selected_pattern,
-            row: self.cursor.row,
-            request: self.play_request,
-        });
+        self.perform(PerformanceSource::Manual, PerformanceAction::FromCursor);
     }
 
     fn advance_offline_transport(&mut self, now: f64) {
@@ -914,12 +902,15 @@ impl LeviathanApp {
                 None => {}
             }
         }
-        let allow = self.playing && self.applied_play_request == self.play_request
-            && !modal_open && ctx.memory(|m| m.top_modal_layer().is_none());
+        let controller_allowed = !modal_open && ctx.memory(|m| m.top_modal_layer().is_none());
+        for action in self.midi.performance_batch(ctx, controller_allowed) {
+            self.perform(PerformanceSource::Controller, action);
+        }
+        let allow = controller_allowed && self.playing && self.applied_play_request == self.play_request;
         if let Some(target) = self.midi.observer.poll(
             ctx, allow, self.latest_song, self.patterns.len(), !self.chain.as_slice().is_empty(),
         ) {
-            self.send_audio(AudioCommand::ObserverLaunch { from: self.latest_song, target });
+            self.perform(PerformanceSource::Observer(self.latest_song), PerformanceAction::Launch(target));
         }
     }
 
@@ -1111,21 +1102,11 @@ impl LeviathanApp {
             &mut self.instruments.performance_morph,
             eff_morph,
         );
-        if morph_bar_actions.value_changed {
-            self.effective_morph = self.instruments.performance_morph.live_morph;
-            self.send_audio(AudioCommand::SetMorphValue(
-                self.instruments.performance_morph.live_morph,
-            ));
-        }
-        if morph_bar_actions.pair_changed {
-            self.send_audio(AudioCommand::SetMorphPair {
-                a: self.instruments.performance_morph.active_a,
-                b: self.instruments.performance_morph.active_b,
-            });
-        }
+        self.publish_morph(&morph_bar_actions);
     }
 
     fn draw_performance(&mut self, ui: &mut egui::Ui, eff_morph: f32, preview: Option<egui::TextureId>) {
+        self.performance_controls(ui);
         ui.heading("Snapshot morph");
         ui.label("Use Morph to capture two snapshots, then drag between A and B.");
         self.draw_morph_strip(ui, eff_morph);
@@ -1136,7 +1117,23 @@ impl LeviathanApp {
             self.bytebus_lan.button(ui);
             self.bytebus_studio.button(ui);
         });
-        ui.label("Use MIDI in the transport bar for recording and clock settings.");
+        ui.label("Choose Performance input in MIDI for a dedicated controller.");
+        let from = self.latest_song;
+        let target = self.midi.observer.rehearsal_target(
+            from, self.patterns.len(), !self.chain.as_slice().is_empty(),
+        );
+        let ready = self.playing && self.play_request == self.applied_play_request;
+        let test = ui.add_enabled(ready && target.is_some(), egui::Button::new("Test end of burst"));
+        if let Some(target) = target.filter(|_| test.clicked()) {
+            self.perform(PerformanceSource::Observer(from), PerformanceAction::Launch(target));
+        }
+        ui.small(match target {
+            _ if !ready => "Start playback to try the Observer cue without hardware.".to_owned(),
+            _ if from.queued.is_some() => "A launch is already queued. Wait for the pattern boundary.".to_owned(),
+            Some(LaunchTarget::Pattern(i)) => format!("Test queues pattern {i:02X} at the next boundary. Bits mode uses 0."),
+            Some(LaunchTarget::Chain) => "Test restarts the song at the next pattern boundary.".to_owned(),
+            None => "Add a song entry or choose Next pattern in MIDI → ByteBus Observer.".to_owned(),
+        });
         ui.separator();
         ui.heading("Live picture");
         if let Some(id) = preview {
@@ -2250,8 +2247,8 @@ impl LeviathanApp {
             LaunchTarget::Pattern(self.latest_song.pattern.min(self.patterns.len() - 1))
         };
         self.set_playing(false);
-        self.send_audio(AudioCommand::Launch(target));
-        self.send_audio(AudioCommand::Reset);
+        self.perform(PerformanceSource::Manual, PerformanceAction::Launch(target));
+        self.perform(PerformanceSource::Manual, PerformanceAction::Reset);
         self.latest_shader = shader_bus::Status::default();
         let recording = Arc::new(shader_bus::Recorder::new(target, lane));
         self.shader_recording = Some(Arc::clone(&recording));
@@ -2309,7 +2306,9 @@ impl LeviathanApp {
                 self.patterns[index].swing = swing;
                 self.push_full_pattern(index);
             }
-            ArrangementAction::Launch(target) => self.send_audio(AudioCommand::Launch(target)),
+            ArrangementAction::Launch(target) => {
+                self.perform(PerformanceSource::Manual, PerformanceAction::Launch(target));
+            }
             ArrangementAction::AppendToChain => {
                 self.apply_chain_edit(ctx, chain_edit::Edit::Insert { at: self.chain.as_slice().len(), pattern: index as u8 });
             }
@@ -2338,7 +2337,7 @@ impl LeviathanApp {
         let target = if self.chain.as_slice().is_empty() {
             LaunchTarget::Pattern(self.selected_pattern)
         } else { LaunchTarget::Chain };
-        self.send_audio(AudioCommand::Launch(target));
+        self.perform(PerformanceSource::Manual, PerformanceAction::Launch(target));
     }
 
     fn apply_chain_edit(&mut self, ctx: &egui::Context, edit: chain_edit::Edit) {
@@ -2485,6 +2484,7 @@ impl LeviathanApp {
         self.viewport.restore_custom_shader(project.custom_shader);
         self.playing = false;
         self.midi.observer.disarm();
+        self.midi.reset_performance_input();
         self.midi.record_armed = false;
         self.midi.events.discard_pending();
         self.fill_active = false;
@@ -2763,7 +2763,7 @@ impl eframe::App for LeviathanApp {
                         self.play_from_cursor();
                     }
                     if ui.button("Reset").clicked() {
-                        self.send_audio(AudioCommand::Reset);
+                        self.perform(PerformanceSource::Manual, PerformanceAction::Reset);
                     }
                     #[cfg(target_os = "android")]
                     {
@@ -2803,6 +2803,10 @@ impl eframe::App for LeviathanApp {
                         (true, false) => "MIDI · REC",
                         (false, true) => "MIDI · EOB",
                         _ => "MIDI",
+                    };
+                    let midi_label = match self.midi.performance_status() {
+                        Some(status) => format!("{midi_label} · {status}"),
+                        None => midi_label.to_string(),
                     };
                     ui.menu_button(
                         if self.midi.record_armed {
@@ -3280,7 +3284,7 @@ impl eframe::App for LeviathanApp {
                 self.play_from_cursor();
             }
             if patch_actions.reset_transport {
-                self.send_audio(AudioCommand::Reset);
+                self.perform(PerformanceSource::Manual, PerformanceAction::Reset);
             }
         }
 
@@ -3312,18 +3316,7 @@ impl eframe::App for LeviathanApp {
                     self.instruments.performance_morph.to_bank(),
                 )));
             }
-            if morph_actions.value_changed {
-                self.effective_morph = self.instruments.performance_morph.live_morph;
-                self.send_audio(AudioCommand::SetMorphValue(
-                    self.instruments.performance_morph.live_morph,
-                ));
-            }
-            if morph_actions.pair_changed {
-                self.send_audio(AudioCommand::SetMorphPair {
-                    a: self.instruments.performance_morph.active_a,
-                    b: self.instruments.performance_morph.active_b,
-                });
-            }
+            self.publish_morph(&morph_actions);
             if morph_actions.midi_cc_changed {
                 self.send_audio(AudioCommand::SetMorphMidiCc(
                     self.instruments.performance_morph.midi_cc,
@@ -4470,6 +4463,88 @@ mod tests {
                 }), "{label} clipped at {width}");
             }
         }
+    }
+
+    #[test]
+    fn performance_actions_preserve_edit_cursor_and_protect_queued_launches() {
+        use performance::{Action::*, Source::*};
+        let ctx = egui::Context::default();
+        let mut app = offline_app(&ctx);
+        app.patterns = vec![Pattern::default(); 3];
+        app.chain = Default::default();
+        app.selected_pattern = 2;
+        let cursor = (app.cursor.lane, app.cursor.row);
+        assert!(!app.perform(Manual, Launch(LaunchTarget::Chain)));
+        assert!(!app.perform(Controller, Launch(LaunchTarget::Pattern(3))));
+        assert!(app.perform(Controller, Launch(LaunchTarget::Pattern(1))));
+        let from = app.feedback().song;
+        assert_eq!(from.pattern, 1);
+        assert!(!app.perform(Observer(from), Launch(LaunchTarget::Pattern(0))));
+        assert!(app.perform(Controller, Play(true)));
+        assert!(!app.perform(Observer(from), ToggleFill));
+        assert!(app.perform(Manual, Launch(LaunchTarget::Pattern(2))));
+        assert!(!app.perform(Observer(from), Launch(LaunchTarget::Pattern(0))));
+        let state = app.feedback();
+        assert_eq!(state.song.pattern, 1);
+        assert_eq!(state.song.queued, Some(LaunchTarget::Pattern(2)));
+        assert_eq!(app.selected_pattern, 2);
+        assert_eq!((app.cursor.lane,app.cursor.row),cursor);
+        assert!(app.perform(Controller, ToggleFill));
+        assert!(app.offline_player.as_ref().unwrap().evaluator.fill_active);
+        assert!(app.perform(Manual, TogglePlay));
+        assert!(!app.playing);
+    }
+
+    #[test]
+    fn performance_actions_reject_invalid_addresses_and_send_morph_in_order() {
+        use performance::{Action::*, Source::*};
+        use crate::lane_mix::LaneMixAction;
+        let ctx = egui::Context::default();
+        let mut app = offline_app(&ctx);
+        let (tx, mut rx) = rtrb::RingBuffer::new(16);
+        app.audio = AudioControl::new(tx);
+        app.offline_player = None;
+        assert!(!app.perform(Controller, Mix(LaneMixAction::Mute(NUM_LANES))));
+        assert!(!app.perform(Controller, Pair(8,1)));
+        assert!(!app.perform(Controller, Morph(f32::NAN)));
+        assert!(rx.pop().is_err());
+        app.perform(Controller, SnapshotA(3));
+        app.perform(Controller, SnapshotB(7));
+        app.perform(Controller, Morph(2.0));
+        assert!(matches!(rx.pop(), Ok(AudioCommand::SetMorphPair {a:3,..})));
+        assert!(matches!(rx.pop(), Ok(AudioCommand::SetMorphPair {a:3,b:7})));
+        assert!(matches!(rx.pop(), Ok(AudioCommand::SetMorphValue(1.0))));
+        assert_eq!(app.instruments.performance_morph.live_morph,1.);
+    }
+
+    #[test]
+    fn performance_pads_and_hardware_free_burst_share_transport() {
+        let ctx = egui::Context::default();
+        let mut app = offline_app(&ctx);
+        app.deck = Deck::Performance;
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/first-session.leviathan.json");
+        app.install_project(project::load(&path).unwrap());
+        app.select_pattern(0);
+        frame(&ctx,&mut app,vec![]);
+        click_text(&ctx,&mut app,"P01");
+        assert_eq!(app.latest_song.pattern,1);
+        assert_eq!(app.selected_pattern,0);
+        click_text(&ctx,&mut app,"M3");
+        click_text(&ctx,&mut app,"S2");
+        assert_eq!((app.feedback().muted,app.feedback().solo),(4,2));
+        click_text(&ctx,&mut app,"Clear mutes and solos");
+        assert_eq!((app.feedback().muted,app.feedback().solo),(0,0));
+        click_text(&ctx,&mut app,"Play");
+        click_text(&ctx,&mut app,"Test end of burst");
+        assert_eq!(app.feedback().song.queued,Some(LaunchTarget::Pattern(0)));
+        assert!(!app.midi.observer.armed());
+        let player = app.offline_player.as_mut().unwrap();
+        for _ in 0..(OFFLINE_CLOCK_HZ as usize * 30) {
+            player.step_sample(&app.patterns);
+            if player.status().queued.is_none() { break; }
+        }
+        assert_eq!(player.status().pattern, 0);
+        assert_eq!(player.status().queued, None);
     }
 
     fn offline_app(ctx: &egui::Context) -> LeviathanApp {

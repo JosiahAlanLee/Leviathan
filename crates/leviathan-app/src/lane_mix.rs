@@ -156,7 +156,7 @@ impl Default for LaneMix {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LaneMixAction {
     Mute(usize),
     Solo(usize),
