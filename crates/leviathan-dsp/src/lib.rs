@@ -95,6 +95,7 @@ mod vast;
 mod vast_k26;
 pub mod seance;
 pub mod bytebus_lab;
+pub mod sigil;
 pub mod watchtower;
 pub mod dream;
 pub mod oracle;

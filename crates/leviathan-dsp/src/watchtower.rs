@@ -79,6 +79,11 @@ pub struct Watchtower {
     pub address: u8,
     pub start: bool,
 }
+pub(crate) enum Tick {
+    Held,
+    Reset,
+    Advance,
+}
 impl Watchtower {
     pub fn clock_high(&self) -> bool {
         self.high[0]
@@ -88,6 +93,16 @@ impl Watchtower {
         voice.step(v, [10., 0., 0., 0.], true)
     }
     pub fn step(&mut self, table: u8, offset: u8, v: f32, clock: f32, reset: f32) {
+        self.step_mapped(v, clock, reset, |word| lookup(table, offset, word));
+    }
+    /// Common clock and double buffer for Watchtower and the sigil reader.
+    pub(crate) fn step_mapped(
+        &mut self,
+        v: f32,
+        clock: f32,
+        reset: f32,
+        map: impl FnOnce(u8) -> u8,
+    ) -> Tick {
         let mut edge = [false; 2];
         for (i, g) in [clock, reset].into_iter().enumerate() {
             let was = self.high[i];
@@ -100,17 +115,17 @@ impl Watchtower {
                 high: self.high,
                 ..Default::default()
             };
-            return;
+            return Tick::Reset;
         }
         if !edge[0] {
-            return;
+            return Tick::Held;
         }
         self.start = self.pos == 0;
         // Alternate memories so the answer is read while the new source is written.
         let note = if self.filled {
             let answer = Self::tick(&mut self.voices[1 - self.write], 0.);
             let word = (answer * 12. + 60.5) as u8;
-            self.address = lookup(table, offset, word);
+            self.address = map(word);
             self.seed[(self.address & 15) as usize]
         } else {
             let x = if v.is_finite() {
@@ -130,6 +145,7 @@ impl Watchtower {
             self.write = 1 - self.write;
             self.voices[self.write] = Dream::default();
         }
+        Tick::Advance
     }
 }
 #[cfg(test)]

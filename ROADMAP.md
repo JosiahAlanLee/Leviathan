@@ -4,6 +4,10 @@ Read [AGENTS.md](AGENTS.md) before picking up a ticket for `#![no_std]`, lock-fr
 
 The [UI specification](docs/UI_SPEC.md) records the desktop workflow pass and the decisions to validate for future grid, sample, and performance controls.
 
+## Sigil Reader
+
+[Sigil Reader](docs/SIGIL.md) adds eight Air name paths, a Patch Studio preset and a paired Dream example. No new shortcuts or AudioCommand variants.
+
 ## Enochian Watchtower
 
 Implemented in eda73262. [Watchtower](docs/WATCHTOWER.md) adds four ByteBus tables, a Dream feedback loop, a Patch Studio preset and a controlled render. No new shortcuts or AudioCommand variants.
