@@ -480,6 +480,10 @@ impl OpticalReadback {
 }
 
 pub(crate) mod graph;
+#[cfg(any(test, not(target_os="android")))]
+pub(crate) mod movie;
+#[cfg(not(target_os="android"))]
+mod projector;
 
 fn feedback_entries() -> [wgpu::BindGroupLayoutEntry; 3] {
     [
@@ -982,6 +986,8 @@ enum Backend {
 }
 
 pub struct FeedbackViewport {
+    #[cfg(not(target_os="android"))]
+    pub(crate) projector: bool,
     pub(crate) studio: graph::studio::Studio,
     graph_draft: (bool, graph::Settings),
     graph_dirty: bool,
@@ -1021,6 +1027,8 @@ impl FeedbackViewport {
     fn from_backend(backend: Backend, status_label: String) -> Self {
         Self {
             backend,
+            #[cfg(not(target_os="android"))]
+            projector: false,
             studio: Default::default(),
             graph_draft: Default::default(),
             graph_dirty: false,
@@ -2270,34 +2278,7 @@ mod tests {
     }
 
     pub(super) fn headless_render_state() -> egui_wgpu::RenderState {
-        fn wait<F: Future>(future: F) -> F::Output {
-            let mut future = std::pin::pin!(future);
-            let waker = Waker::from(Arc::new(NoopWake));
-            let mut context = Context::from_waker(&waker);
-            for _ in 0..500 {
-                if let Poll::Ready(output) = future.as_mut().poll(&mut context) {
-                    return output;
-                }
-                std::thread::sleep(Duration::from_millis(10));
-            }
-            panic!("wgpu setup timed out");
-        }
-
-        let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor::from_env_or_default());
-        let adapter = wait(instance.request_adapter(&wgpu::RequestAdapterOptions::default()))
-            .expect("wgpu adapter");
-        let (device, queue) =
-            wait(adapter.request_device(&wgpu::DeviceDescriptor::default(), None)).unwrap();
-        let format = wgpu::TextureFormat::Rgba8Unorm;
-        let renderer = egui_wgpu::Renderer::new(&device, format, None, 1, false);
-        egui_wgpu::RenderState {
-            adapter,
-            available_adapters: Vec::new(),
-            device,
-            queue,
-            target_format: format,
-            renderer: Arc::new(egui::mutex::RwLock::new(renderer)),
-        }
+        super::movie::headless().unwrap()
     }
 
     #[test]

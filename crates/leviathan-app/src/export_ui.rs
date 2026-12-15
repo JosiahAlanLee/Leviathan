@@ -12,6 +12,9 @@ use crate::wav::WavEncoding;
 pub struct ExportUi {
     settings: ExportSettings,
     path: String,
+    movie: bool,
+    #[cfg(not(target_os="android"))]
+    alternate_path: String,
     dialog: bool,
     focus_path: bool,
     job: Option<ExportJob>,
@@ -49,7 +52,7 @@ impl ExportUi {
             let label = if progress < 1.0 {
                 format!("Exporting {:.0}%", progress * 100.0)
             } else {
-                "Finalizing WAV export".to_string()
+                "Finalizing export".to_string()
             };
             ui.add(
                 egui::ProgressBar::new(progress)
@@ -57,7 +60,7 @@ impl ExportUi {
                     .text(label),
             );
         } else if ui
-            .add_enabled(available, egui::Button::new("Export WAV…"))
+            .add_enabled(available, egui::Button::new(if cfg!(target_os="android") {"Export WAV…"} else {"Export…"}))
             .clicked()
         {
             if self.path.is_empty() {
@@ -106,7 +109,20 @@ impl ExportUi {
             self.settings.source = ExportSource::Pattern;
         }
         let modal = egui::Modal::new(egui::Id::new("wav_export")).show(ctx, |ui| {
-            ui.heading("Export WAV");
+            ui.heading("Export");
+            #[cfg(not(target_os="android"))]
+            ui.horizontal(|ui| {
+                let old = self.movie;
+                ui.selectable_value(&mut self.movie, false, "WAV");
+                ui.selectable_value(&mut self.movie, true, "MP4");
+                if old != self.movie {
+                    std::mem::swap(&mut self.path, &mut self.alternate_path);
+                    if self.path.is_empty() {
+                        self.path = if self.movie { "leviathan.mp4" } else { default_path(self.settings) }.into();
+                    }
+                }
+            });
+            if self.movie { ui.small("60 fps Composition • H.264 + stereo AAC • requires FFmpeg and wgpu"); }
             if optical_enabled {
                 ui.colored_label(ui.visuals().error_fg_color, crate::export::LIVE_OPTICAL_EXPORT_MESSAGE);
             }
@@ -130,26 +146,27 @@ impl ExportUi {
                     });
                     ui.end_row();
 
-                    ui.label("Format");
-                    ui.horizontal_wrapped(|ui| {
-                        ui.selectable_value(
-                            &mut self.settings.encoding,
-                            WavEncoding::Pcm16,
-                            "16-bit PCM",
-                        );
-                        ui.selectable_value(
-                            &mut self.settings.encoding,
-                            WavEncoding::Pcm24,
-                            "24-bit PCM",
-                        );
-                        ui.selectable_value(
-                            &mut self.settings.encoding,
-                            WavEncoding::Float32,
-                            "32-bit float",
-                        );
-                    });
-                    ui.end_row();
-
+                    if !self.movie {
+                        ui.label("Format");
+                        ui.horizontal_wrapped(|ui| {
+                            ui.selectable_value(
+                                &mut self.settings.encoding,
+                                WavEncoding::Pcm16,
+                                "16-bit PCM",
+                            );
+                            ui.selectable_value(
+                                &mut self.settings.encoding,
+                                WavEncoding::Pcm24,
+                                "24-bit PCM",
+                            );
+                            ui.selectable_value(
+                                &mut self.settings.encoding,
+                                WavEncoding::Float32,
+                                "32-bit float",
+                            );
+                        });
+                        ui.end_row();
+                    }
                     ui.label("Sample rate");
                     ui.horizontal(|ui| {
                         for (rate, label) in SAMPLE_RATES
@@ -189,24 +206,26 @@ impl ExportUi {
             ui.small("End fade uses the final seconds of the export, including its tail; it adds no time.");
             ui.small("A fade longer than the file starts at the beginning. Audio fades together; ByteBus CV stays unchanged.");
 
-            ui.checkbox(&mut self.settings.stems, "Include stems")
-                .on_hover_text("Exports lanes, FX and AUX. With Mix buses enabled, also exports Direct, Delay and groups selected in the mixer.");
-            let has_shader_take = shader.take_for(self.settings.source.target(selected)).is_some();
-            if !has_shader_take {
-                self.settings.shader_cv = false;
+            if !self.movie {
+                ui.checkbox(&mut self.settings.stems, "Include stems")
+                    .on_hover_text("Exports lanes, FX and AUX. With Mix buses enabled, also exports Direct, Delay and groups selected in the mixer.");
+                let has_shader_take = shader.take_for(self.settings.source.target(selected)).is_some();
+                if !has_shader_take {
+                    self.settings.shader_cv = false;
+                }
+                ui.add_enabled(
+                    has_shader_take,
+                    egui::Checkbox::new(&mut self.settings.shader_cv, "Include shader ByteBus CV"),
+                )
+                .on_hover_text("Writes eight data channels, clock and reset beside the master WAV.")
+                .on_disabled_hover_text("Keep a shader take for the selected pattern or chain first.");
             }
-            ui.add_enabled(
-                has_shader_take,
-                egui::Checkbox::new(&mut self.settings.shader_cv, "Include shader ByteBus CV"),
-            )
-            .on_hover_text("Writes eight data channels, clock and reset beside the master WAV.")
-            .on_disabled_hover_text("Keep a shader take for the selected pattern or chain first.");
             #[cfg(not(target_os = "android"))]
             let (valid, enter, export_label) = {
-                if self.path == previous_default {
+                if !self.movie && self.path == previous_default {
                     self.path = default_path(self.settings).to_string();
                 }
-                ui.label(if self.settings.uses_folder() { "New folder path" } else { "WAV file path" });
+                ui.label(if self.movie { "New MP4 file path" } else if self.settings.uses_folder() { "New folder path" } else { "WAV file path" });
                 let path = ui.add(egui::TextEdit::singleline(&mut self.path).desired_width(400.0));
                 if std::mem::take(&mut self.focus_path) {
                     path.request_focus();
@@ -236,17 +255,23 @@ impl ExportUi {
         if confirmed {
             self.dialog = false;
             let mut destination = PathBuf::from(self.path.trim());
-            if !self.settings.uses_folder()
+            let mut settings = self.settings;
+            if self.movie {
+                settings.stems = false;
+                settings.shader_cv = false;
+            }
+            let extension = if self.movie { "mp4" } else { "wav" };
+            if !settings.uses_folder()
                 && !destination
                     .extension()
-                    .is_some_and(|ext| ext.eq_ignore_ascii_case("wav"))
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case(extension))
             {
                 let mut name = destination.into_os_string();
-                name.push(".wav");
+                name.push(format!(".{extension}"));
                 destination = PathBuf::from(name);
             }
             return Some(ExportRequest {
-                settings: self.settings,
+                settings,
                 destination,
             });
         }
@@ -298,7 +323,11 @@ impl ExportUi {
         request: ExportRequest,
     ) {
         self.result = None;
-        match ExportJob::start(project, fill, request) {
+        #[cfg(not(target_os="android"))]
+        let launch = if self.movie { ExportJob::movie } else { ExportJob::start };
+        #[cfg(target_os="android")]
+        let launch = ExportJob::start;
+        match launch(project, fill, request) {
             Ok(job) => {
                 self.job = Some(job);
                 ctx.request_repaint_after(Duration::from_millis(50));

@@ -62,7 +62,7 @@ Leviathan is at version **0.1.0**. You build it from source.
     </td>
     <td align="center" valign="top">
       <img src="docs/media/landing/wav-export.png" width="380" alt="WAV export dialog set to render the song chain at 48 kHz">
-      <br><b>Export WAV</b> · render a pattern or the whole chain
+      <br><b>Export</b> · render a pattern or the whole chain
     </td>
   </tr>
   <tr>
@@ -163,7 +163,7 @@ starter project. In PowerShell, replace the executable with
 ./target/release/leviathan-app --probe levels.json examples/first-session.leviathan.json --chain
 ```
 
-See the [command-line reference](docs/REFERENCE.md#command-line) for the
+See [movie export and projector setup](docs/visual-composition.md#desktop-movies-and-projectors) and the [command-line reference](docs/REFERENCE.md#command-line) for the
 outputs and options.
 
 ## Under the hood

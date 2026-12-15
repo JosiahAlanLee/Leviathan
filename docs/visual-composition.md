@@ -26,7 +26,7 @@ Free uses the original render function. With identical CV, audio scope, time,
 and probe inputs and no authored visual controls, its uniform mapping, missed-slot
 policy, short-gate accumulation, and feedback step are unchanged.
 
-Composition requires a running audio device. The offline UI-only clock does not
+Live Composition requires a running audio device. The offline UI-only clock does not
 provide a replacement fixed-sample visual stream. Selecting Composition with no
 audio device displays a request to start audio.
 
@@ -175,9 +175,8 @@ closed audio/visual feedback loop can differ after a stall, even though each
 queued simulation tick is executed.
 
 Use the existing shader-return recording and export replay path when a repeatable
-audio export needs those returned bytes. This change does not add native live
-playback of a recorded return take or a video exporter. Capturing screen video
-still records presentation timing rather than every simulated intermediate frame.
+audio or movie export needs those returned bytes. Screen recording follows live
+presentation timing. Offline movie export renders every simulation tick.
 
 ## Verified scope
 
@@ -515,3 +514,24 @@ Open Visual patch or right-click the GPU display in Patch Studio. Select a bus i
 For a timed reveal, prepare distinct images on A and B. Select A as output, Wipe to B and choose the same visual scalar in Progress and the row editor. Use Set at its minimum on the first row and Ramp to its maximum over four beats on a later row. Return releases the lock. Clear removes that cell. Use Morph A/B for snapshot control. All ten visual scalar targets are available. Choose a scalar that the two scenes can share, since its value also reaches their shaders.
 
 Fade mixes both pictures, Wipe moves left to right, Iris opens from the centre, Luma reveals the darker parts of the destination first and Cut switches halfway. Both buses continue running. The blend is applied to the final output before optical sampling, leaving each bus's feedback history intact. Older projects default to Off.
+
+## Desktop movies and projectors
+
+Choose **Export… → MP4**. Set the pattern or chain, loop count, sample rate, release tail and end fade. Apply any pending graph edits before exporting. The worker uses a snapshot of the session. For headless rendering, save the project first and run the following from the checkout.
+
+```sh
+./target/release/leviathan-app --render-av examples/first-session.leviathan.json show.mp4 --chain --loops 2 --rate 48000 --tail 2 --end-fade 1
+```
+
+- Install FFmpeg with libx264 and AAC on PATH. A headless wgpu adapter is required. The CLI opens neither a window nor an audio device.
+- Choose a new MP4 path on a filesystem supporting hard links. Allow space beside it for temporary stereo float audio, compressed picture and the muxed file. Export publishes only the completed file. Use WAV mode separately for stems or ByteBus CV.
+- A fresh graph starts at tick zero, even for projects saved in Free mode. The stereo master feeds the scope and optional audio analysis. The same sample loop drives the score, visual locks, morph and feedback resets. The 60 Hz clock runs through the tail. End fade affects audio and its analysis. Picture runs at the graph resolution (640×360 without a graph), padded to even dimensions for H.264. The final frame can extend past audio by less than one frame.
+- Repeated renders use the same sample times. GPU arithmetic, drivers and encoder builds can change pixels or encoded bytes across machines. Record live shader returns before exporting. Live optical feedback requires a capture and blocks offline export.
+
+For performance, toggle **Projector** in the Scene deck, move the window to the desired display and double-click for fullscreen. Double-click again to leave fullscreen or use Escape in that window to close it. The window centres the image with black bars as needed. It displays the same texture as the preview without controls or an extra simulation step. Closing it leaves the main transport running.
+
+To check repeatability with the dependencies installed, run the integration test below. It compares decoded video and audio checksums from two chain renders with a tail.
+
+```sh
+cargo test -p leviathan-app --lib export::tests::movie_ -- --include-ignored --test-threads=1
+```
