@@ -9,6 +9,7 @@ use rtrb::{Consumer, Producer, PushError, RingBuffer};
 
 mod observer;
 mod performance_input;
+mod launchpad;
 
 pub const MIDI_QUEUE_CAPACITY: usize = 512;
 
@@ -367,11 +368,19 @@ impl MidiControls {
         batch
     }
 
+    pub(crate) fn update_pad_lights(&mut self, state: crate::performance::Feedback, blink: bool) {
+        self.performance.update_lights(state, blink);
+    }
+
+    pub(crate) fn led_port(&self) -> Option<&str> {
+        self.performance.led_port()
+    }
+
     pub(crate) fn performance_status(&self) -> Option<&'static str> {
         if self.performance.error.is_some() {
             Some("Controller error")
         } else {
-            self.performance.id().map(|_| "Pads")
+            self.performance.id().map(|_| if self.performance.mk1 { "MK1" } else { "Pads" })
         }
     }
 
@@ -441,7 +450,7 @@ impl MidiControls {
         }
     }
 
-    pub fn draw(&mut self, ui: &mut egui::Ui) {
+    pub fn draw(&mut self, ui: &mut egui::Ui, outputs: &crate::midi_output_ui::MidiOutputControls) {
         let selected = self.active.as_ref().map(|active| active.id.clone());
         let mut next = selected.clone();
         egui::ComboBox::from_id_salt("midi_input")
@@ -466,7 +475,7 @@ impl MidiControls {
         if ui.button("Refresh MIDI").clicked() {
             self.refresh();
         }
-        self.performance.draw(ui, &self.ports, self.active.as_ref().map(|port| port.id.as_str()));
+        self.performance.draw(ui, &self.ports, self.active.as_ref().map(|port| port.id.as_str()), outputs);
         self.observer.draw(ui, &self.ports);
         ui.toggle_value(&mut self.record_armed, "MIDI REC")
             .on_hover_text("Write MIDI notes and velocities at the tracker cursor");
