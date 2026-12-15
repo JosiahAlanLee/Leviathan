@@ -90,7 +90,8 @@ mod desktop {
                     .apply_custom_shader_source(cs.name.clone(), cs.wgsl.clone(), None)
                     .map_err(io::Error::other)?;
             }
-            let mut graph = project.instruments.visual_graph;
+            viewport.scenes = project.instruments.scenes.curves();
+            let mut graph = project.instruments.visual_graph.clone();
             viewport.graph_dirty = true;
             viewport.sync_graph(&mut graph);
             if let Some(e) = viewport.graph_error.take() {
@@ -210,6 +211,7 @@ mod desktop {
                 let uniforms =
                     s.morph
                         .uniforms_from_cv(&s.cv, s.tick as u32, gpu.width, gpu.height, word);
+                let uniforms = self.viewport.scenes.apply(&s.cv, uniforms);
                 // Reuse the full-frame staging copy. Consume it synchronously before reusing the buffer.
                 gpu.step(
                     &uniforms,

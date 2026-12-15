@@ -4,6 +4,10 @@ Read [AGENTS.md](AGENTS.md) before picking up a ticket for `#![no_std]`, lock-fr
 
 The [UI specification](docs/UI_SPEC.md) records the desktop workflow pass and the decisions to validate for future grid, sample, and performance controls.
 
+## Song scenes
+
+Implemented in e610afc1. [Song scenes](docs/visual-composition.md#song-scenes) adds reusable two-curve envelopes over repeated chain entries. No new shortcuts or AudioCommand variants.
+
 ## Visual Wave 7
 
 Implemented in 14fbf8f9. [Desktop movies and projectors](docs/visual-composition.md#desktop-movies-and-projectors) adds offline MP4 export and an independent output window. Double-click toggles projector fullscreen and Escape closes the focused projector. No new global shortcuts or AudioCommand variants.

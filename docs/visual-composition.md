@@ -535,3 +535,13 @@ To check repeatability with the dependencies installed, run the integration test
 ```sh
 cargo test -p leviathan-app --lib export::tests::movie_ -- --include-ignored --test-threads=1
 ```
+
+## Song scenes
+
+Pause transport and open Song. Add patterns to the chain. Select an entry in the visual strip and change Pattern to a slot S01–S16. Name it and set Plays. The timeline shows cue lengths, active curves and a playhead. Hover a tile for exact timing. Very short and very long tiles have bounded display widths.
+
+For a gradual reveal, set a Wipe between two different buses in Scene, using Grid Y as progress. Assign Grid Y to the first curve in S01 and choose Smooth, 0% to 100%. Add a second curve for Roll. Cue the chain. A four-play entry takes all four passes to complete the transition. To return, put reversed endpoints in S02 on the next entry.
+
+- Pattern leaves all visual inputs alone. Each named slot replaces only the chosen controls after tracker locks and morph. Percentages map across each target's range. For example, 50% roll is zero rotation. The second curve wins on duplicate targets.
+- Slots are shared across entries and saved with the project. Chain undo covers slot assignment, moves and repeats. Name and curve edits change the shared definition directly and are outside chain undo.
+- These are envelopes for the active graph or shader. They do not swap graphs or reset simulation state. Live playback and offline chain export use the same musical position.

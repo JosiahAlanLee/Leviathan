@@ -71,8 +71,9 @@ pub struct Project {
 
 #[derive(Clone, Default)]
 pub struct InstrumentSettings {
+    pub scenes: crate::scenes::Bank,
     pub visual_mode: RunMode,
-    pub visual_graph: Option<crate::gpu_view::graph::Settings>,
+    pub visual_graph: Option<Box<crate::gpu_view::graph::Settings>>,
     pub clip_lanes: Option<Arc<ClipLibrary>>,
     pub routing: RackRouting,
     pub take: Option<Arc<Take>>,
@@ -607,7 +608,8 @@ impl Project {
         if !instruments.performance_morph.is_valid() {
             return Err("Invalid performance morph settings".into());
         }
-        if let Some(graph) = instruments.visual_graph { graph.plan()?; }
+        instruments.scenes.validate()?;
+        if let Some(graph) = instruments.visual_graph.as_deref() { graph.plan()?; }
         if !instruments.shader_bus.is_valid(self.patterns.len()) {
             return Err("Invalid ByteBus shader route or take".into());
         }
@@ -764,10 +766,12 @@ impl ChainEntryFile {
 #[derive(Default, Serialize, Deserialize)]
 #[serde(default)]
 struct InstrumentFile {
+    #[serde(skip_serializing_if = "crate::scenes::Bank::empty")]
+    scenes: crate::scenes::Bank,
     #[serde(skip_serializing_if = "visual_mode_free")]
     visual_mode: RunMode,
     #[serde(skip_serializing_if = "Option::is_none")]
-    visual_graph: Option<crate::gpu_view::graph::Settings>,
+    visual_graph: Option<Box<crate::gpu_view::graph::Settings>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     clip_lanes: Option<ClipLanesFile>,
     routing: RackRouting,
@@ -821,7 +825,7 @@ struct InstrumentFile {
     #[serde(skip_serializing_if = "crate::drive_file::DriveFile::is_default")]
     mixer_drive: crate::drive_file::DriveFile,
     #[serde(skip_serializing_if = "PerformanceMorphSettings::is_default")]
-    performance_morph: PerformanceMorphSettings,
+    performance_morph: Box<PerformanceMorphSettings>,
     #[serde(skip_serializing_if = "is_false")]
     audio_reactive: bool,
     #[serde(skip_serializing_if = "is_zero_mask")]
@@ -832,7 +836,7 @@ struct InstrumentFile {
 
 impl InstrumentFile {
     fn is_default(&self) -> bool {
-        self.visual_mode == RunMode::Free
+        self.scenes.empty() && self.visual_mode == RunMode::Free
             && self.visual_graph.is_none()
             && self.clip_lanes.is_none()
             && self.routing == RackRouting::default()
@@ -1410,6 +1414,7 @@ impl ProjectFile {
             custom_shader: self.custom_shader,
             voice_calibration: self.voice_calibration,
             instruments: InstrumentSettings {
+                scenes: self.instruments.scenes,
                 visual_mode: self.instruments.visual_mode,
                 visual_graph: self.instruments.visual_graph,
                 clip_lanes: self.instruments.clip_lanes.map(|file| {
@@ -1443,7 +1448,7 @@ impl ProjectFile {
                 mastering: self.mastering,
                 mixer_eq: self.instruments.mixer_eq.as_ref().into(),
                 mixer_drive: (&self.instruments.mixer_drive).into(),
-                performance_morph: self.instruments.performance_morph,
+                performance_morph: *self.instruments.performance_morph,
                 audio_reactive: self.instruments.audio_reactive,
                 release_spillover: self.instruments.release_spillover,
                 heavy_calibration: self.instruments.heavy_calibration,
@@ -1655,6 +1660,7 @@ fn encode_at(project: Project, path: Option<&Path>) -> Result<Vec<u8>, String> {
         voice_calibration: project.voice_calibration,
         mastering: project.instruments.mastering,
         instruments: Box::new(InstrumentFile {
+            scenes: project.instruments.scenes,
             visual_mode: project.instruments.visual_mode,
             visual_graph: project.instruments.visual_graph,
             clip_lanes: project.instruments.clip_lanes.as_deref()
@@ -1693,7 +1699,7 @@ fn encode_at(project: Project, path: Option<&Path>) -> Result<Vec<u8>, String> {
             lane_inserts: project.instruments.lane_inserts.map(StoredLaneInsert),
             mixer_eq: Box::new(project.instruments.mixer_eq.into()),
             mixer_drive: project.instruments.mixer_drive.into(),
-            performance_morph: project.instruments.performance_morph,
+            performance_morph: Box::new(project.instruments.performance_morph),
             audio_reactive: project.instruments.audio_reactive,
             release_spillover: project.instruments.release_spillover,
             heavy_calibration: project.instruments.heavy_calibration,

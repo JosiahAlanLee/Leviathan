@@ -365,6 +365,9 @@ pub fn draw_song(
     editable: bool,
     history: &crate::editing_history::History<PatternChain>,
     edit_status: &str,
+    scenes: &mut crate::scenes::Bank,
+    bpm: f64,
+    phase: f32,
 ) -> Option<ArrangementAction> {
     use crate::chain_edit::Edit;
     use crate::editing_history::{self, Action, Scope};
@@ -436,6 +439,9 @@ pub fn draw_song(
     if entries.is_empty() {
         ui.label("Add a pattern to start the chain.");
         return action;
+    }
+    if let Some((entry, overrides)) = scenes.draw(ui, patterns, chain, status, editable, bpm, phase) {
+        action = Some(ArrangementAction::SetEntryOverrides(entry, overrides));
     }
     let mut total = 0.0;
     egui::Grid::new("song_entries")
