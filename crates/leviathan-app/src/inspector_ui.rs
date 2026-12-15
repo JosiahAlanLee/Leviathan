@@ -2,7 +2,7 @@ use eframe::egui;
 use leviathan_core::{
     AutomationRow, FillCondition, NoteCell, SoundLock, MAX_NUDGE, MAX_RETRIG, NUM_LANES,
 };
-use leviathan_dsp::{LanePatch, MachineKind, MACHINE_SPECS};
+use leviathan_dsp::{LanePatch, MachineKind};
 
 use crate::param_ui;
 
@@ -247,21 +247,13 @@ pub fn draw_step(
         },
         |ui| {
             let previous = edit_cell.lock.machine;
-            let machine_label = if previous < 0 {
-                "Inherit lane"
-            } else {
-                eff_machine.display_name()
-            };
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 ui.label(egui::RichText::new("Engine").color(crate::ui_style::TEXT_MUTED));
-                egui::ComboBox::from_id_salt("step_machine")
-                    .selected_text(machine_label)
-                    .show_ui(ui, |ui| {
-                        ui.selectable_value(&mut edit_cell.lock.machine, -1, "Inherit lane");
-                        for spec in &MACHINE_SPECS {
-                            ui.selectable_value(&mut edit_cell.lock.machine, i16::from(spec.id), spec.name);
-                        }
-                    });
+                let current = (previous >= 0).then_some(eff_machine);
+                let choice = crate::instrument_browser::choose(ui, current, true);
+                if choice != current {
+                    edit_cell.lock.machine = choice.map_or(-1, |kind| kind as i16);
+                }
             });
             cell_dirty |= previous != edit_cell.lock.machine;
 

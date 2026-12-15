@@ -2454,6 +2454,7 @@ pub struct AvPatchState {
 }
 
 pub struct PatchStudioUi {
+    pub tracker_lane: usize,
     pub graph: PatchGraph,
     /// Deliberately not part of undo: IDs must never be reassigned to another node.
     next_node_id: u32,
@@ -2482,6 +2483,7 @@ impl Default for PatchStudioUi {
     fn default() -> Self {
         Self {
             graph: PatchGraph::default(),
+            tracker_lane: 0,
             next_node_id: 1,
             layout: PatchLayoutMode::Off,
             selected_node: None,
@@ -2901,6 +2903,31 @@ impl PatchStudioUi {
 
     /// Replacing a patch must not silently redirect controls for an old node to
     /// the unrelated node that happens to occupy the same preset slot.
+    fn start_lane_delay(&mut self) -> bool {
+        if self.tracker_lane >= NUM_LANES || self.graph.node_count != 0 || self.graph.cable_count != 0 {
+            return false;
+        }
+        let lane = self.tracker_lane as u8;
+        let mut graph = self.graph;
+        graph.enabled = true;
+        graph.nodes[0] = PatchNodeDef {
+            id: 1, pos: [280., 150.], bypassed: false, run_mode: RunMode::Free,
+            module: PatchModule::Delay { params: DelayParams { mix: 0.3, ..Default::default() } },
+        };
+        graph.node_count = 1;
+        graph.cables[0] = PatchCable {
+            source: PatchSource::LaneAudio(lane), dest: PatchDest::NodeIn { node_id: 1, port: 0 },
+        };
+        graph.cables[1] = PatchCable {
+            source: PatchSource::NodeOut { node_id: 1, port: 0 }, dest: PatchDest::LaneAudioReturn(lane),
+        };
+        graph.cable_count = 2;
+        graph.lane_return_modes[self.tracker_lane] = LaneReturnMode::Replace;
+        if !self.load_preset(graph, 1) { return false; }
+        self.status_msg = format!("Lane {} → Delay → lane return. Adjust Mix below or bypass the module to compare.", lane + 1);
+        true
+    }
+
     fn load_preset(&mut self, mut graph: PatchGraph, selected: u16) -> bool {
         graph.voicings = self.graph.voicings;
         self.next_node_id = self.next_node_id.max(next_id_after_graph(&self.graph));
@@ -3218,6 +3245,12 @@ impl PatchStudioUi {
                 egui::menu::BarState::default().store(ui.ctx(), bar.id);
             }
             self.palette_menu_bar = Some(bar);
+            if self.graph.node_count == 0 && self.graph.cable_count == 0
+                && ui.button(format!("Start with delay on lane {}", self.tracker_lane + 1))
+                    .on_hover_text("Connect the selected lane through a 30% wet delay and activate its return.")
+                    .clicked() {
+                actions.graph_changed |= self.start_lane_delay();
+            }
             if ui.small_button("+ Probe").clicked() {
                 actions.graph_changed |= self.add_module(PatchModule::Probe { name: Default::default() });
             }
