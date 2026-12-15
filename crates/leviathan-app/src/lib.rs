@@ -2411,7 +2411,7 @@ impl LeviathanApp {
             bender_params: self.bender_params,
             lane_mix: self.lane_mix.clone(),
             lane_patches: self.lane_patches,
-            patterns: self.patterns.clone(),
+            patterns: project::copy_pattern_bank(&self.patterns),
             selected_pattern: self.selected_pattern,
             chain: self.chain,
             samples: self.sampler_ui.samples.clone(),

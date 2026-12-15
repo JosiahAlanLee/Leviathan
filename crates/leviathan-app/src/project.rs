@@ -670,6 +670,23 @@ pub(crate) fn push_blank_pattern(patterns: &mut Vec<Pattern>) {
     unsafe { patterns.set_len(len + 1) };
 }
 
+// Vec::clone can materialize several complete eight-lane scores on the
+// stack in debug builds. Write the arrays into the final bank slots instead.
+pub(crate) fn copy_pattern_bank(source: &[Pattern]) -> Vec<Pattern> {
+    let mut bank = Vec::with_capacity(source.len());
+    for Pattern { length, rate, swing, lanes, automation, controls } in source {
+        push_blank_pattern(&mut bank);
+        let dest = bank.last_mut().unwrap();
+        dest.length = *length;
+        dest.rate = *rate;
+        dest.swing = *swing;
+        dest.lanes.copy_from_slice(lanes);
+        dest.automation.copy_from_slice(automation);
+        dest.controls = *controls;
+    }
+    bank
+}
+
 // Each score occupies a slot in the project's heap allocation while Serde
 // reads its lane and control arrays. Passing Patterns through SeqAccess by
 // value leaves multiple full copies live in debug builds.

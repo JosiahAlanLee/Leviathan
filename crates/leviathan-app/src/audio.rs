@@ -258,7 +258,7 @@ impl AudioProject {
             mix_buses: project.lane_mix.mix_buses.settings(),
             lane_dynamics: project.lane_mix.lane_dynamics.map(|settings| settings.0),
             lane_patches: project.lane_patches,
-            patterns: project.patterns.clone(),
+            patterns: crate::project::copy_pattern_bank(&project.patterns),
             selected_pattern: project.selected_pattern,
             chain: project.chain,
             sample_bank,
