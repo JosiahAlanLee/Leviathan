@@ -6,7 +6,7 @@ The [UI specification](docs/UI_SPEC.md) records the desktop workflow pass and th
 
 ## Enochian Watchtower
 
-[Watchtower](docs/WATCHTOWER.md) adds four ByteBus tables, a Dream feedback loop, a Patch Studio preset and a controlled render. No new shortcuts or AudioCommand variants.
+Implemented in eda73262. [Watchtower](docs/WATCHTOWER.md) adds four ByteBus tables, a Dream feedback loop, a Patch Studio preset and a controlled render. No new shortcuts or AudioCommand variants.
 
 ## Namagiri Dream
 
