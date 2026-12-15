@@ -13,6 +13,7 @@ enum Model {
     Wing,
     Rose,
     Lamp,
+    Helix,
     Recipe,
 }
 
@@ -77,6 +78,23 @@ impl Params {
             return self.recipe.as_ref().expect("validated recipe").buffers();
         }
         match self.model {
+            // The vertex shader generates the eight corners from vertex_index.
+            Model::Helix => {
+                const TRIANGLES: [u8; 36] = [
+                    0,2,3, 0,3,1, 4,5,7, 4,7,6, 0,1,5, 0,5,4,
+                    2,6,7, 2,7,3, 0,4,6, 0,6,2, 1,3,7, 1,7,5,
+                ];
+                const INDICES: [u8; 144] = {
+                    let mut bytes = [0; 144];
+                    let mut i = 0;
+                    while i < 36 {
+                        bytes[4 * i] = TRIANGLES[i];
+                        i += 1;
+                    }
+                    bytes
+                };
+                (&[0; 8 * 32], &INDICES)
+            }
             Model::Lamp => (
                 include_bytes!("mesh/lamp.vertices"),
                 include_bytes!("mesh/lamp.indices"),
@@ -125,6 +143,7 @@ impl Params {
             ui.label("Model");
             ui.selectable_value(&mut self.model, Model::Wing, "Leaded wing");
             ui.selectable_value(&mut self.model, Model::Rose, "Rose window");
+            ui.selectable_value(&mut self.model, Model::Helix, "Double Helix");
             ui.selectable_value(&mut self.model, Model::Lamp, "Cage lamp");
             ui.selectable_value(&mut self.model, Model::Recipe, "Recipe");
         });
@@ -266,7 +285,9 @@ impl Stage {
             layout: Some(layout),
             vertex: wgpu::VertexState {
                 module: &module,
-                entry_point: Some(if player.is_some() {
+                entry_point: Some(if params.model == Model::Helix {
+                    "vs_helix"
+                } else if player.is_some() {
                     "vs_rig"
                 } else {
                     "vs_main"
@@ -327,7 +348,7 @@ impl Stage {
             indices,
             count: i.len() as u32 / 4,
             player,
-            instances: if params.model == Model::Rose { 8 } else { 1 },
+            instances: match params.model { Model::Rose => 8, Model::Helix => 512, _ => 1 },
         })
     }
     pub(super) fn encode(
@@ -468,6 +489,7 @@ mod tests {
                 (Model::Wing, Finish::Original),
                 (Model::Recipe, Finish::Original),
                 (Model::Rose, Finish::Bronze),
+                (Model::Helix, Finish::Original),
                 (Model::Lamp, Finish::Porcelain),
                 (Model::Lamp, Finish::Normals),
             ] {

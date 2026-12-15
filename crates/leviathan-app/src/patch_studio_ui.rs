@@ -140,7 +140,7 @@ pub struct StoredNode {
 }
 
 /// The ByteBusLab modules as the Patch Studio palette adds them.
-fn bytebus_palette() -> [(&'static str, PatchModule); 20] {
+fn bytebus_palette() -> [(&'static str, PatchModule); 21] {
     [
         (
             "Clocked Register",
@@ -292,6 +292,7 @@ fn bytebus_palette() -> [(&'static str, PatchModule); 20] {
         (
             "Namagiri Dream", PatchModule::BbDream { auto: true },
         ),
+        ("Double Helix", PatchModule::DoubleHelix { params: Default::default() }),
         (
             "Yarrow",
             PatchModule::BbYarrow {
@@ -470,7 +471,7 @@ fn palette_covers(module: &StoredModule) {
         StoredModule::BbParallelSum { .. } => {}
         StoredModule::BbWheel { .. } => {}
         StoredModule::BbRoulette { .. } => {}
-        StoredModule::BbSigil { .. } | StoredModule::BbWatchtower { .. } | StoredModule::BbDream { .. } | StoredModule::BbYarrow { .. } | StoredModule::BbKamea { .. } => {}
+        StoredModule::DoubleHelix { .. } | StoredModule::BbSigil { .. } | StoredModule::BbWatchtower { .. } | StoredModule::BbDream { .. } | StoredModule::BbYarrow { .. } | StoredModule::BbKamea { .. } => {}
         StoredModule::BbNamagiri { .. } => {}
         StoredModule::K2000Vast { .. } => {}
         StoredModule::Es5505Chip { .. } => {}
@@ -1039,6 +1040,10 @@ pub enum StoredModule {
     BbSigil { path: u8, reverse: bool },
     BbWatchtower { table: u8, offset: u8 },
     BbDream { auto: bool },
+    DoubleHelix {
+        turns: f32, rotation: f32, reach: f32, coupling: f32,
+        stride: u8, rate: u8, root: u8, gain: f32,
+    },
     BbYarrow {
         seed: u32,
         mode: u8,
@@ -1476,6 +1481,8 @@ impl From<PatchModule> for StoredModule {
             PatchModule::BbSigil { path, reverse } => Self::BbSigil { path, reverse },
             PatchModule::BbWatchtower { table, offset } => Self::BbWatchtower { table, offset },
             PatchModule::BbDream { auto } => Self::BbDream { auto },
+            PatchModule::DoubleHelix { params: leviathan_dsp::helix::Params { turns, rotation, reach, coupling, stride, rate, root, gain } } =>
+                Self::DoubleHelix { turns, rotation, reach, coupling, stride, rate, root, gain },
             PatchModule::BbYarrow { seed, mode, coins } => Self::BbYarrow { seed, mode, coins },
             PatchModule::BbKamea {
                 order,
@@ -1998,6 +2005,8 @@ impl From<StoredModule> for PatchModule {
             StoredModule::BbSigil { path, reverse } => Self::BbSigil { path, reverse },
             StoredModule::BbWatchtower { table, offset } => Self::BbWatchtower { table, offset },
             StoredModule::BbDream { auto } => Self::BbDream { auto },
+            StoredModule::DoubleHelix { turns, rotation, reach, coupling, stride, rate, root, gain } =>
+                Self::DoubleHelix { params: leviathan_dsp::helix::Params { turns, rotation, reach, coupling, stride, rate, root, gain } },
             StoredModule::BbYarrow { seed, mode, coins } => Self::BbYarrow { seed, mode, coins },
             StoredModule::BbKamea {
                 order,
@@ -3292,7 +3301,7 @@ impl PatchStudioUi {
                 }
             });
 
-            ui.menu_button("+ ByteBusLab (17)", |ui| {
+            ui.menu_button("+ ByteBusLab", |ui| {
                 let items = bytebus_palette();
                 for (label, m) in items {
                     if ui.button(label).clicked() {
@@ -3560,6 +3569,15 @@ impl PatchStudioUi {
                     .clicked()
                 {
                     if !self.load_preset(PatchGraph::preset_seance_spectral_feedback(), 1) { ui.close_menu(); return; }
+                    self.canvas_action = CanvasAction::Fit;
+                    actions.graph_changed = true;
+                    ui.close_menu();
+                }
+                if ui.button("Double Helix").clicked() {
+                    if !self.load_preset(PatchGraph::preset_double_helix(), 1) {
+                        ui.close_menu();
+                        return;
+                    }
                     self.canvas_action = CanvasAction::Fit;
                     actions.graph_changed = true;
                     ui.close_menu();
@@ -5506,6 +5524,17 @@ impl PatchStudioUi {
             }
             PatchModule::BbDream { auto } => {
                 changed |= ui.checkbox(auto, "Auto · listen 16 / dream 16").changed();
+            }
+            PatchModule::DoubleHelix { params } => {
+                ui.small("Clock overrides tempo. Patch Mix to Master Aux. For visuals select Mesh → Double Helix.");
+                changed |= ui.add(egui::Slider::new(&mut params.turns, 1.0..=12.0).text("Winding")).changed();
+                changed |= ui.add(egui::Slider::new(&mut params.rotation, 0.0..=1.0).text("Rotation")).changed();
+                changed |= ui.add(egui::Slider::new(&mut params.reach, 0.0..=1.0).text("Reach")).changed();
+                changed |= ui.add(egui::Slider::new(&mut params.coupling, 0.0..=1.0).text("Coupling")).changed();
+                changed |= ui.add(egui::Slider::new(&mut params.stride, 1..=32).text("Stride")).changed();
+                changed |= ui.add(egui::Slider::new(&mut params.rate, 1..=16).text("Ticks / beat")).changed();
+                changed |= ui.add(egui::Slider::new(&mut params.root, 24..=72).text("Root MIDI")).changed();
+                changed |= ui.add(egui::Slider::new(&mut params.gain, 0.0..=1.0).text("Mix gain")).changed();
             }
             PatchModule::BbYarrow { seed, mode, coins } => {
                 changed |= ui.add(egui::DragValue::new(seed).prefix("Seed ")).changed();

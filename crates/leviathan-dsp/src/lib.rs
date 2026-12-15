@@ -98,6 +98,7 @@ pub mod bytebus_lab;
 pub mod sigil;
 pub mod watchtower;
 pub mod dream;
+pub mod helix;
 pub mod oracle;
 pub mod patch_delay;
 pub mod patchbay;

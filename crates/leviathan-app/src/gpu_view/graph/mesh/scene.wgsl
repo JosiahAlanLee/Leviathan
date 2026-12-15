@@ -135,3 +135,39 @@ fn map_image(s: Surface, view: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
     }
     return vec4<f32>(clamp(colour, vec3<f32>(0.0), vec3<f32>(16.0)), 1.0);
 }
+
+struct HelixState {
+    geometry: vec4<f32>,
+    a: vec4<f32>,
+    b: vec4<f32>,
+    cursor: vec4<f32>,
+}
+@group(0) @binding(5) var<uniform> helix: HelixState;
+
+// Mirror helix::Strand::scan. All times come from the audio thread.
+@vertex fn vs_helix(@builtin(vertex_index) corner: u32, @builtin(instance_index) id: u32) -> Surface {
+    let second = id >= 256u;
+    let j = f32(id % 256u);
+    let t = j / 256.0;
+    let g = select(vec4<f32>(4.5, 0.0, 0.57, 0.8), helix.geometry, helix.geometry.x > 0.0);
+    let hit = select(helix.a, helix.b, second);
+    let delta = abs(j - hit.x);
+    let d = min(delta, 256.0 - delta);
+    let tau = 6.283185307;
+    let wave = hit.y * g.w * 0.10 * exp(-d / 22.0 - hit.z * 3.0) * sin(tau * (d / 48.0 - hit.z * 3.0));
+    let phase = t * g.x + g.y + select(0.0, 0.5, second) + wave;
+    let angle = tau * phase;
+    let width = 0.5 + 0.5 * sin(tau * (3.0 * phase + 5.0 * t));
+    let length = 0.5 + 0.5 * cos(tau * (2.0 * phase - 7.0 * t));
+    let side = 2.0 * vec3<f32>(f32(corner & 1u), f32((corner >> 1u) & 1u), f32(corner >> 2u)) - 1.0;
+    let pulse = hit.y * exp(-hit.z * 7.0 - d * 0.38);
+    let radial = vec2<f32>(sin(angle), cos(angle));
+    let yz = radial * (0.48 + 0.08 * pulse + side.y * (0.072 + 0.14 * length))
+           + vec2<f32>(radial.y, -radial.x) * side.z * (0.024 + 0.048 * width);
+    let p = vec3<f32>((j / 255.0 - 0.5) * 2.98 + side.x * 0.0044, yz);
+    let pigment = select(vec3<f32>(0.04, 0.76, 0.84), vec3<f32>(1.0, 0.27, 0.095), second);
+    let front = smoothstep(0.97 - 2.0 * g.z, 1.03 - 2.0 * g.z, radial.y);
+    let pickup = helix.cursor.w * exp(-abs(j - helix.cursor.x));
+    let rgb = pigment * (0.42 + 0.28 * width + 0.52 * front) + vec3<f32>(2.5 * pulse + 0.6 * pickup);
+    return project_mesh(p, p, rgb, vec2<f32>(0.38, 0.3), id);
+}

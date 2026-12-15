@@ -301,6 +301,7 @@ pub enum PatchModule {
     BbSigil { path: u8, reverse: bool },
     BbWatchtower { table: u8, offset: u8 },
     BbDream { auto: bool },
+    DoubleHelix { params: crate::helix::Params },
     BbYarrow {
         seed: u32,
         mode: u8,
@@ -638,6 +639,7 @@ impl PatchModule {
             BbSigil { path, .. } => path < 8,
             BbWatchtower { table, offset } => table < 4 && offset < 156,
             BbDream { .. } => true,
+            DoubleHelix { params } => params.is_valid(),
             BbYarrow { mode, .. } => mode <= 2,
             BbKamea {
                 order,
@@ -756,6 +758,7 @@ impl PatchModule {
             Self::BbSigil { .. } => "SGIL",
             Self::BbWatchtower { .. } => "WTCH",
             Self::BbDream { .. } => "DREM",
+            Self::DoubleHelix { .. } => "HLIX",
             Self::BbYarrow { .. } => "YARR",
             Self::BbKamea { .. } => "KAMA",
             Self::BbNamagiri { .. } => "NAMA",
@@ -823,6 +826,7 @@ impl PatchModule {
             Self::BbSigil { .. } => "Sigil Reader",
             Self::BbWatchtower { .. } => "Enochian Watchtower",
             Self::BbDream { .. } => "Namagiri Dream",
+            Self::DoubleHelix { .. } => "Double Helix",
             Self::BbYarrow { .. } => "Yarrow (six lines)",
             Self::BbKamea { .. } => "Kamea (magic square)",
             Self::BbNamagiri { .. } => "Namagiri (Ramanujan CF)",
@@ -884,6 +888,7 @@ impl PatchModule {
                 | Self::BbSigil { .. }
                 | Self::BbWatchtower { .. }
                 | Self::BbDream { .. }
+                | Self::DoubleHelix { .. }
                 | Self::BbYarrow { .. }
                 | Self::BbKamea { .. }
                 | Self::BbNamagiri { .. }
@@ -998,6 +1003,11 @@ impl PatchModule {
                 ("V/Oct", SignalKind::Cv), ("Clock", SignalKind::Gate),
                 ("Sleep", SignalKind::Gate), ("Recall", SignalKind::Gate),
                 ("Forget", SignalKind::Gate),
+            ],
+            Self::DoubleHelix { .. } => &[
+                ("Clock", SignalKind::Gate), ("Reset", SignalKind::Gate),
+                ("Winding", SignalKind::Cv), ("Rotation", SignalKind::Cv),
+                ("Reach", SignalKind::Cv), ("Transpose", SignalKind::Cv),
             ],
             Self::BbYarrow { .. } => &[("Cast", SignalKind::Gate), ("Reset", SignalKind::Gate)],
             Self::BbKamea { .. } => &[
@@ -1270,6 +1280,12 @@ impl PatchModule {
             ],
             Self::BbDream { .. } => &[
                 ("Dream", SignalKind::Cv), ("Playing", SignalKind::Gate),
+            ],
+            Self::DoubleHelix { .. } => &[
+                ("Mix", SignalKind::Audio),
+                ("Pitch A", SignalKind::Cv), ("Gate A", SignalKind::Gate), ("Width A", SignalKind::Cv),
+                ("Pitch B", SignalKind::Cv), ("Gate B", SignalKind::Gate), ("Width B", SignalKind::Cv),
+                ("Cursor", SignalKind::ByteBus), ("Tick", SignalKind::Gate),
             ],
             Self::BbYarrow { .. } => &[
                 ("Present", SignalKind::ByteBus),
@@ -2020,6 +2036,23 @@ impl PatchGraph {
             dest: PatchDest::LaneAudioReturn(4),
         };
         g.cable_count = 6;
+        g.compile();
+        g
+    }
+
+    pub fn preset_double_helix() -> Self {
+        let mut g = Self::default();
+        g.nodes[0] = PatchNodeDef {
+            id: 1, pos: [220., 110.], bypassed: false,
+            run_mode: leviathan_core::control::RunMode::Composition,
+            module: PatchModule::DoubleHelix { params: Default::default() },
+        };
+        g.node_count = 1;
+        g.cables[0] = PatchCable {
+            source: PatchSource::NodeOut { node_id: 1, port: 0 },
+            dest: PatchDest::MasterAuxReturn,
+        };
+        g.cable_count = 1;
         g.compile();
         g
     }

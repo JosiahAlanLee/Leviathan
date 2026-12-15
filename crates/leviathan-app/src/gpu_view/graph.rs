@@ -362,6 +362,7 @@ const TRANSFER: &str = r#"
 "#;
 
 pub(super) struct Graph {
+    pub(super) helix: wgpu::Buffer,
     cfg: Settings,
     layout: wgpu::PipelineLayout,
     format: wgpu::TextureFormat,
@@ -400,7 +401,8 @@ impl Graph {
         };
         let bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("feedback bus layout"),
-            entries: &[uniform, input, sampling, history, secondary],
+            entries: &[uniform, input, sampling, history, secondary,
+                wgpu::BindGroupLayoutEntry { binding: 5, ..uniform }],
         });
         let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("feedback graph"),
@@ -477,6 +479,12 @@ impl Graph {
                 )?));
             }
         }
+        let helix = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("Double Helix pickup"),
+            size: 64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
         let bind = |source: &wgpu::TextureView,
                     previous: &wgpu::TextureView,
                     auxiliary: &wgpu::TextureView| {
@@ -499,6 +507,10 @@ impl Graph {
                     wgpu::BindGroupEntry {
                         binding: 3,
                         resource: wgpu::BindingResource::TextureView(previous),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 5,
+                        resource: helix.as_entire_binding(),
                     },
                     wgpu::BindGroupEntry {
                         binding: 4,
@@ -526,6 +538,7 @@ impl Graph {
             .map(|(w, v)| bind(v, v, &views[cfg.transition.target(cfg.output)][w]))
             .collect();
         Ok(Self {
+            helix,
             cfg,
             layout,
             format,
