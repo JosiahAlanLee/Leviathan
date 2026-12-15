@@ -140,7 +140,7 @@ pub struct StoredNode {
 }
 
 /// The ByteBusLab modules as the Patch Studio palette adds them.
-fn bytebus_palette() -> [(&'static str, PatchModule); 17] {
+fn bytebus_palette() -> [(&'static str, PatchModule); 20] {
     [
         (
             "Clocked Register",
@@ -282,6 +282,15 @@ fn bytebus_palette() -> [(&'static str, PatchModule); 17] {
                 filter_kohm: 50.0,
                 cap_scale: 1.0,
             },
+        ),
+        (
+            "Sigil Reader", PatchModule::BbSigil { path: 0, reverse: false },
+        ),
+        (
+            "Enochian Watchtower", PatchModule::BbWatchtower { table: 0, offset: 0 },
+        ),
+        (
+            "Namagiri Dream", PatchModule::BbDream { auto: true },
         ),
         (
             "Yarrow",
@@ -461,7 +470,7 @@ fn palette_covers(module: &StoredModule) {
         StoredModule::BbParallelSum { .. } => {}
         StoredModule::BbWheel { .. } => {}
         StoredModule::BbRoulette { .. } => {}
-        StoredModule::BbYarrow { .. } | StoredModule::BbKamea { .. } => {}
+        StoredModule::BbSigil { .. } | StoredModule::BbWatchtower { .. } | StoredModule::BbDream { .. } | StoredModule::BbYarrow { .. } | StoredModule::BbKamea { .. } => {}
         StoredModule::BbNamagiri { .. } => {}
         StoredModule::K2000Vast { .. } => {}
         StoredModule::Es5505Chip { .. } => {}
@@ -1027,6 +1036,9 @@ pub enum StoredModule {
         filter_kohm: f32,
         cap_scale: f32,
     },
+    BbSigil { path: u8, reverse: bool },
+    BbWatchtower { table: u8, offset: u8 },
+    BbDream { auto: bool },
     BbYarrow {
         seed: u32,
         mode: u8,
@@ -1461,6 +1473,9 @@ impl From<PatchModule> for StoredModule {
                 filter_kohm,
                 cap_scale,
             },
+            PatchModule::BbSigil { path, reverse } => Self::BbSigil { path, reverse },
+            PatchModule::BbWatchtower { table, offset } => Self::BbWatchtower { table, offset },
+            PatchModule::BbDream { auto } => Self::BbDream { auto },
             PatchModule::BbYarrow { seed, mode, coins } => Self::BbYarrow { seed, mode, coins },
             PatchModule::BbKamea {
                 order,
@@ -1980,6 +1995,9 @@ impl From<StoredModule> for PatchModule {
                 filter_kohm,
                 cap_scale,
             },
+            StoredModule::BbSigil { path, reverse } => Self::BbSigil { path, reverse },
+            StoredModule::BbWatchtower { table, offset } => Self::BbWatchtower { table, offset },
+            StoredModule::BbDream { auto } => Self::BbDream { auto },
             StoredModule::BbYarrow { seed, mode, coins } => Self::BbYarrow { seed, mode, coins },
             StoredModule::BbKamea {
                 order,
@@ -3514,6 +3532,33 @@ impl PatchStudioUi {
                 }
                 if ui.button("Namagiri → Yarrow → Kamea").clicked() {
                     if !self.load_preset(PatchGraph::preset_yarrow_kamea(), 1) {
+                        ui.close_menu();
+                        return;
+                    }
+                    self.canvas_action = CanvasAction::Fit;
+                    actions.graph_changed = true;
+                    ui.close_menu();
+                }
+                if ui.button("Namagiri Dream → Kamea").clicked() {
+                    if !self.load_preset(PatchGraph::preset_dream(), 1) {
+                        ui.close_menu();
+                        return;
+                    }
+                    self.canvas_action = CanvasAction::Fit;
+                    actions.graph_changed = true;
+                    ui.close_menu();
+                }
+                if ui.button("Namagiri → Watchtower Dream → Kamea").clicked() {
+                    if !self.load_preset(PatchGraph::preset_watchtower(), 1) {
+                        ui.close_menu();
+                        return;
+                    }
+                    self.canvas_action = CanvasAction::Fit;
+                    actions.graph_changed = true;
+                    ui.close_menu();
+                }
+                if ui.button("Namagiri → Sigil Reader → Kamea").clicked() {
+                    if !self.load_preset(PatchGraph::preset_sigil(), 1) {
                         ui.close_menu();
                         return;
                     }
@@ -5409,6 +5454,24 @@ impl PatchStudioUi {
                         - usize::from(was_freeze);
                 }
             }
+            PatchModule::BbSigil { path, reverse } => {
+                for (i, pair) in leviathan_dsp::sigil::NAMES.chunks_exact(2).enumerate() {
+                    ui.horizontal(|ui| {
+                        changed |= ui.radio_value(path, (2*i) as u8, pair[0]).changed();
+                        changed |= ui.radio_value(path, (2*i+1) as u8, pair[1]).changed();
+                    });
+                }
+                changed |= ui.checkbox(reverse, "Reverse path").changed();
+            }
+            PatchModule::BbWatchtower { table, offset } => {
+                for (i, label) in ["Air", "Water", "Earth", "Fire"].into_iter().enumerate() {
+                    changed |= ui.radio_value(table, i as u8, label).changed();
+                }
+                changed |= ui.add(egui::Slider::new(offset, 0..=155).text("Cell offset")).changed();
+            }
+            PatchModule::BbDream { auto } => {
+                changed |= ui.checkbox(auto, "Auto · listen 16 / dream 16").changed();
+            }
             PatchModule::BbYarrow { seed, mode, coins } => {
                 changed |= ui.add(egui::DragValue::new(seed).prefix("Seed ")).changed();
                 changed |= ui.checkbox(coins, "Three coins (off = yarrow)").changed();
@@ -6601,6 +6664,9 @@ mod tests {
     #[test]
     fn oracle_controls_round_trip() {
         for module in [
+            PatchModule::BbSigil { path: 7, reverse: true },
+            PatchModule::BbWatchtower { table: 3, offset: 155 },
+            PatchModule::BbDream { auto: false },
             PatchModule::BbYarrow {
                 seed: 2026,
                 mode: 2,
