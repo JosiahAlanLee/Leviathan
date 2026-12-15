@@ -557,3 +557,14 @@ leviathan-app --render-release song.leviathan.json show --chain --tail 3 --end-f
 The worker renders the performance once. Both MP4 and Release folder use the saved project mastering spec when available. The shader reacts to the pre-master mix so lookahead and loudness analysis do not shift visual timing. The 24-bit stereo master.wav feeds both master.flac and the AAC soundtrack of master.mp4. Only the finished release folder is published.
 
 Optional stems and the manifest are included with `--stems`. The stems remain pre-mastering even when the release master is processed. Ordinary WAV stem bundles keep their previous behavior. For a project without a mastering spec, the export uses the mixer output and applies no extra loudness target.
+
+## Image controls
+
+Open [scene-return.leviathan.json](../examples/scene-return.leviathan.json), adapted from the first-session score. In Song, cue the chain and play. The opening wipe spans two plays. The next cue holds the second field and the last reverses the wipe. In Scene, watch the held byte. With audio running, picture brightness moves lane 5 between the Left and Right performance morph snapshots.
+
+1. Select a **Shader return lane** in Scene. OT2 reads the byte as a frame address. Any lane also makes the byte available on Patch Studio’s **SHADER RET** and to the morph control.
+2. Pick a **Return source**. Wedge bits preserves the original keyer. Other choices measure final image brightness on the existing 32×18 grid. Lit area counts cells at or above 25% brightness. Centroid X and Y measure brightness-weighted position from the left and top. Motion measures centroid displacement as a fraction of the grid diagonal between accepted readings. Dark frames centre the position and reset motion tracking. The four quadrant choices measure mean brightness inside the outlined region. Drag the centre pad to move the split.
+3. Set gain (1–16×) and optional inversion. These apply before recording. **To Morph A/B** mixes the normalized byte into the score’s morph amount. Zero leaves morph untouched, 100% gives the held byte full control. Assign musical targets in Morph A/B. Without a held word, the score controls morph.
+4. For offline playback choose **Record return from start**, run the chain, **Keep take**, then save. Export the same chain and lane with the same morph depth. Export replays the held words. A missing or mismatched take leaves morph at its score value.
+
+The input is rendered light, including any transition and feedback, so colour and exposure affect readings. The live path retains the existing next-pulse deadline and holds the previous value on a miss. This is not a count of simulation agents.

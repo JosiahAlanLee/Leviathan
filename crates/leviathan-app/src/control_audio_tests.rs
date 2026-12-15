@@ -374,6 +374,7 @@ fn return_threshold_offset_lane_changes_the_latched_word() {
         if let Some(req) = worker.shader.status().request.filter(|&r| Some(r) != responded) {
             responded = Some(req);
             audio.send(AudioCommand::ShaderReply(shader_bus::LumaReply {
+                measures: Default::default(),
                 request: req,
                 wedges: [0.9; 8],
                 rotation: 0,
@@ -402,6 +403,7 @@ fn return_threshold_offset_lane_changes_the_latched_word() {
         worker_no_lane.render_output(chunk.as_flattened_mut(), 2, false, |sample| sample, 0.0);
         if let Some(req) = worker_no_lane.shader.status().request {
             audio_no_lane.send(AudioCommand::ShaderReply(shader_bus::LumaReply {
+                measures: Default::default(),
                 request: req,
                 wedges: [0.9; 8],
                 rotation: 0,
@@ -693,4 +695,29 @@ fn parallel_eq_round_trips_and_matches_live_and_export() {
     let project = crate::project::decode(&bytes).unwrap();
     assert_eq!(project.lane_mix.mix_buses.strips[1], expected);
     check_strip_render(project, dry, "parallel-eq");
+}
+
+#[test]
+fn picture_brightness_drives_morph_on_the_next_pulse() {
+    let mut project = fixture();
+    let patch = &mut project.instruments.shader_bus;
+    patch.route.lane = Some(0);
+    patch.mapping.source = shader_bus::image_control::Source::Brightness;
+    patch.mapping.morph = 100;
+    let bytes = crate::project::encode(project).unwrap();
+    let project = crate::project::decode(&bytes).unwrap();
+    let (mut audio, mut worker) = worker_for(&project, false);
+    let mut block = [0.0; 512];
+    worker.render_output(&mut block, 2, false, |s|s, 0.0);
+    let request = worker.shader.status().request.unwrap();
+    let probe = shader_bus::Probe { request, rotation: 0 };
+    let grid = [0.75; shader_bus::LUMA_GRID_W * shader_bus::LUMA_GRID_H];
+    audio.send(AudioCommand::ShaderReply(probe.luma_reply_from_grid(&grid, 640, 360)));
+    assert!(worker.shader.frame().is_none());
+    for _ in 0..48 {
+        worker.render_output(&mut block, 2, false, |s|s, 0.0);
+        if worker.shader.frame().is_some() {break;}
+    }
+    assert_eq!(worker.shader.frame(), Some((0, 191)));
+    assert!((worker.last_effective_morph - 191.0/255.0).abs() < 1e-5);
 }

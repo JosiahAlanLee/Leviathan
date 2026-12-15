@@ -1763,8 +1763,21 @@ impl LeviathanApp {
                 |reply| reply.request.centre.map(|c| f32::from(c) / 65535.0),
             );
             let painter = ui.painter_at(field_rect);
-            luma_keyer_ui::paint_wedges(&painter, field_rect, centre, rotation, accepted.map(|reply| reply.word));
-            field.on_hover_text("Each numbered wedge is one bit of the last latched return. Lit wedges are set.");
+            use shader_bus::image_control::Source;
+            let source = self.instruments.shader_bus.mapping.source;
+            if source == Source::Wedges {
+                luma_keyer_ui::paint_wedges(&painter, field_rect, centre, rotation, accepted.map(|reply| reply.word));
+                field.on_hover_text("Each numbered wedge is one bit of the last latched return. Lit wedges are set.");
+            } else if let Some(region) = source.region() {
+                let pivot = field_rect.min + field_rect.size() * egui::vec2(centre[0], centre[1]);
+                let corner = egui::pos2(
+                    if region % 2 == 0 { field_rect.left() } else { field_rect.right() },
+                    if region < 2 { field_rect.top() } else { field_rect.bottom() },
+                );
+                painter.rect_stroke(egui::Rect::from_two_pos(pivot, corner), 0.,
+                    egui::Stroke::new(1.5_f32, ui_style::ACCENT_AMBER), egui::StrokeKind::Inside);
+                field.on_hover_text("Outlined area feeds the held brightness byte.");
+            }
         }
         if let Some(opt) = self.viewport.optical_scan_config() {
             let painter = ui.painter_at(field_rect);
@@ -1961,7 +1974,7 @@ impl LeviathanApp {
         let route_label = previous
             .lane
             .map_or("Off".into(), |lane| format!("Lane {}", lane + 1));
-        egui::ComboBox::from_label("Shader return to OT2")
+        egui::ComboBox::from_label("Shader return lane")
             .selected_text(route_label)
             .show_ui(ui, |ui| {
                 ui.selectable_value(&mut patch.route.lane, None, "Off");
@@ -1979,23 +1992,31 @@ impl LeviathanApp {
             self.lane_patches.get(usize::from(lane)).is_some_and(|voice| voice.machine != MachineKind::OtisTwin)
         });
         if patch_only {
-            ui.small("Return → patch only").on_hover_text(
+            ui.small("Return → SHADER RET / Morph").on_hover_text(
                 "This lane isn't an OT2, so nothing plays the return here. Patch Studio's SHADER RET jack still carries it.",
             );
         }
         if patch.route.lane.is_some() {
+            patch.mapping.draw(ui, self.latest_shader.latched.map(|r| r.word));
+            let wedges = patch.mapping.source == shader_bus::image_control::Source::Wedges;
             ui.horizontal_wrapped(|ui| {
-                ui.add(egui::DragValue::new(&mut patch.rotation).range(0..=359).prefix("Probes ").suffix("°"));
-                ui.add(egui::DragValue::new(&mut patch.threshold).prefix("Threshold "))
-                    .on_hover_text("A wedge sets its bit when its mean brightness reaches this level.");
+                if wedges {
+                    ui.add(egui::DragValue::new(&mut patch.rotation).range(0..=359).prefix("Probes ").suffix("°"));
+                    ui.add(egui::DragValue::new(&mut patch.threshold).prefix("Threshold "))
+                        .on_hover_text("A wedge sets its bit when its mean brightness reaches this level.");
+                }
                 ui.checkbox(&mut patch.route.feedback, "Return → Lookup")
                     .on_hover_text("Feed the held return through Lookup into the next shader step. The reset word seeds the loop.");
             });
             ui.horizontal(|ui| {
-                luma_keyer_ui::centre_pad(ui, &mut patch.centre);
-                ui.vertical(|ui| {
-                    luma_keyer_ui::hysteresis_controls(ui, &mut patch.hysteresis);
-                });
+                if wedges || patch.mapping.source.region().is_some() {
+                    luma_keyer_ui::centre_pad(ui, &mut patch.centre);
+                }
+                if wedges {
+                    ui.vertical(|ui| {
+                        luma_keyer_ui::hysteresis_controls(ui, &mut patch.hysteresis);
+                    });
+                }
             });
         }
         let route = patch.route;
