@@ -8,6 +8,9 @@ struct Audio {
     onset: f32, reactive: f32, pad: vec2<f32>,
 }
 @group(0) @binding(0) var<uniform> u: Visual;
+@group(0) @binding(1) var bus_image: texture_2d<f32>;
+@group(0) @binding(2) var bus_sampler: sampler;
+@group(0) @binding(3) var previous_mesh: texture_2d<f32>;
 @group(1) @binding(1) var<uniform> audio: Audio;
 
 struct Surface {
@@ -15,6 +18,7 @@ struct Surface {
     @location(0) pos: vec3<f32>,
     @location(1) color: vec3<f32>,
     @location(2) material: vec2<f32>,
+    @location(3) rest: vec3<f32>,
 }
 
 fn rotate(p: vec2<f32>, a: f32) -> vec2<f32> {
@@ -23,7 +27,7 @@ fn rotate(p: vec2<f32>, a: f32) -> vec2<f32> {
 
 @vertex fn vs_main(@location(0) vertex: vec3<f32>, @location(1) rgb: vec3<f32>,
                    @location(2) material: vec2<f32>, @builtin(instance_index) instance: u32) -> Surface {
-    return project_mesh(vertex, rgb, material, instance);
+    return project_mesh(vertex, vertex, rgb, material, instance);
 }
 
 @vertex fn vs_rig(@location(0) vertex: vec3<f32>, @location(1) rgb: vec3<f32>,
@@ -31,10 +35,10 @@ fn rotate(p: vec2<f32>, a: f32) -> vec2<f32> {
                   @location(4) y: vec4<f32>, @location(5) z: vec4<f32>) -> Surface {
     let v = vec4<f32>(vertex, 1.0);
     let posed = vec3<f32>(dot(x, v), dot(y, v), dot(z, v));
-    return project_mesh(posed, rgb, material, 0u);
+    return project_mesh(posed, vertex, rgb, material, 0u);
 }
 
-fn project_mesh(vertex: vec3<f32>, rgb: vec3<f32>, material: vec2<f32>, instance: u32) -> Surface {
+fn project_mesh(vertex: vec3<f32>, rest: vec3<f32>, rgb: vec3<f32>, material: vec2<f32>, instance: u32) -> Surface {
     var p = vertex;
     if rose {
         let petal = rotate(p.xy, radians(-44.0)) * 0.50 + vec2<f32>(0.54, 0.0);
@@ -55,7 +59,33 @@ fn project_mesh(vertex: vec3<f32>, rgb: vec3<f32>, material: vec2<f32>, instance
     let focal = 2.92 * (1.0 + 0.75 * drive_Size()) * (size_pct / 100.0) * (0.92 + u.zoom * 0.38);
     let xy = p.xy * focal * vec2<f32>(u.height / u.width, 1.0);
     // Perspective depth, near = 1 and far = 6. Camera looks down -Z.
-    return Surface(vec4<f32>(xy, 1.2 * (distance_z - 1.0), distance_z), p, rgb, material);
+    return Surface(vec4<f32>(xy, 1.2 * (distance_z - 1.0), distance_z), p, rgb, material, rest);
+}
+
+// The shared sampler mirrors outside the image. Level zero is explicit
+// because the render targets have no mip chain.
+fn image_at(centered: vec2<f32>) -> vec3<f32> {
+    let scale = clamp(tiles * exp2(2.0 * drive_Tiles()), 0.1, 8.0);
+    let angle = radians(spin + 180.0 * drive_Spin());
+    let uv = 0.5 + rotate(centered, angle) * scale;
+    return textureSampleLevel(bus_image, bus_sampler, uv, 0.0).rgb;
+}
+
+fn map_image(s: Surface, view: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
+    if mapping == 1u {
+        return image_at(s.clip.xy / vec2<f32>(u.width, u.height) - 0.5);
+    }
+    if mapping == 2u {
+        let ray = reflect(-view, n);
+        return image_at(ray.xy * vec2<f32>(0.5, -0.5));
+    }
+    // Rest-space triplanar mapping follows hinges and deformation. Both
+    // coordinates and blend weights must be independent of the posed normal.
+    let r = s.rest * vec3<f32>(0.5, -0.5, 0.5);
+    let d = cross(dpdx(r), dpdy(r));
+    let w = d * d;
+    let weights = w / max(1e-25, w.x + w.y + w.z);
+    return image_at(r.zy) * weights.x + image_at(r.xz) * weights.y + image_at(r.xy) * weights.z;
 }
 
 @fragment fn fs_main(s: Surface) -> @location(0) vec4<f32> {
@@ -78,6 +108,12 @@ fn project_mesh(vertex: vec3<f32>, rgb: vec3<f32>, material: vec2<f32>, instance
         metal = 0.0;
         rough = 0.42;
     }
+    var ink = vec3<f32>(0.0);
+    let amount = clamp(texture_mix + drive_TextureMix(), 0.0, 1.0);
+    if texture_mode != 0u {
+        ink = map_image(s, view, n);
+        if texture_mode == 1u { base = mix(base, ink, amount); }
+    }
     let diffuse = max(0.0, dot(n, key));
     let spec = pow(max(dot(n, half_dir), 0.0), mix(160.0, 8.0, rough));
     let edge = pow(1.0 - clamp(dot(n, view), 0.0, 1.0), 3.0);
@@ -86,5 +122,16 @@ fn project_mesh(vertex: vec3<f32>, rgb: vec3<f32>, material: vec2<f32>, instance
     let illumination = (0.24 + 0.12*n.y) * sky + warm * diffuse * (1.1 - metal * 0.6);
     let reflected = spec * mix(vec3<f32>(0.45), base, metal) * 2.0 + sky * edge * (0.42 + metal);
     let lit = (base * illumination + reflected) * (power / 100.0) * (1.0 + drive_Power()) * (1.0 + accent);
-    return vec4<f32>(lit, 1.0);
+    if texture_mode == 0u { return vec4<f32>(lit, 1.0); }
+    var colour = lit;
+    if texture_mode == 2u { colour += ink * amount; }
+    if texture_mode == 3u { colour = mix(lit, ink, amount); }
+    // Read only the last completed frame. Fragments outside the current
+    // silhouette remain clear even when the mesh moves.
+    let history = clamp(memory_mix + drive_History(), 0.0, 0.98);
+    if history > 0.0 {
+        let prior = textureLoad(previous_mesh, vec2<i32>(s.clip.xy), 0).rgb;
+        colour = mix(colour, prior, history);
+    }
+    return vec4<f32>(clamp(colour, vec3<f32>(0.0), vec3<f32>(16.0)), 1.0);
 }

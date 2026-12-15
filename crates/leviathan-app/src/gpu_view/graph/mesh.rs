@@ -1,5 +1,6 @@
 //! Geometry comes from baked buffers or a validated recipe. Only graph
 //! installation uploads geometry. Live and movie frames share this pass.
+mod material;
 mod modulation;
 mod recipe;
 mod rig;
@@ -31,6 +32,8 @@ pub(super) struct Params {
     #[serde(skip_serializing_if = "Option::is_none")]
     playback: Option<Box<rig::Playback>>,
     finish: Finish,
+    #[serde(skip_serializing_if = "material::Material::is_default")]
+    material: material::Material,
     yaw: i16,
     tilt: i16,
     orbit: i16,
@@ -48,6 +51,7 @@ impl Default for Params {
             recipe: None,
             playback: None,
             finish: Finish::Original,
+            material: Default::default(),
             yaw: -18,
             tilt: 8,
             orbit: 12,
@@ -64,6 +68,9 @@ pub(super) fn defaults(v: &[Params; BUSES]) -> bool {
 }
 
 impl Params {
+    pub(super) fn uses_input(&self) -> bool {
+        self.finish != Finish::Normals && self.material.active()
+    }
     fn buffers(&self) -> (&[u8], &[u8]) {
         if self.model == Model::Recipe {
             return self.recipe.as_ref().expect("validated recipe").buffers();
@@ -95,6 +102,7 @@ impl Params {
             + self.active_clip().map_or(0, |(r, _)| r.bytes())
     }
     pub(super) fn validate(&self) -> Result<(), String> {
+        self.material.validate()?;
         modulation::validate(&self.routes)?;
         rig::validate(self.recipe.as_ref(), self.playback.as_deref())?;
         if self.model == Model::Recipe && self.recipe.is_none() {
@@ -138,6 +146,11 @@ impl Params {
                 ui.selectable_value(&mut self.finish, finish, format!("{finish:?}"));
             }
         });
+        if self.finish != Finish::Normals {
+            self.material.edit(ui);
+        } else {
+            ui.small("Normals bypasses bus textures and lighting.");
+        }
         ui.horizontal_wrapped(|ui| {
             ui.add(
                 egui::DragValue::new(&mut self.yaw)
@@ -191,7 +204,7 @@ impl Params {
         format!(
             "const rose = {}; const finish = {}u;
             const yaw = {}.0; const tilt = {}.0; const orbit = {}.0;
-            const size_pct = {}.0; const light = {}.0; const power = {}.0;\n{}\n{}",
+            const size_pct = {}.0; const light = {}.0; const power = {}.0;\n{}\n{}\n{}",
             self.model == Model::Rose,
             finish,
             self.yaw,
@@ -200,6 +213,7 @@ impl Params {
             self.scale,
             self.light,
             self.intensity,
+            self.material.shader(),
             modulation::shader(&self.routes),
             include_str!("mesh/scene.wgsl")
         )
@@ -650,6 +664,141 @@ mod tests {
             assert!(rest == frame(&mut gpu, 70));
             gpu.graph.as_mut().unwrap().clear(&rs);
             assert!(end == render(&mut gpu, &u, &Default::default()));
+        }
+    }
+    fn textured(mode: &str, projection: &str) -> Settings {
+        let mut cfg = Settings {
+            width: 320,
+            height: 180,
+            output: 1,
+            ..Default::default()
+        };
+        cfg.passes[1] = Pass {
+            effect: Effect::Mesh,
+            source: 0,
+            delay: 0,
+        };
+        cfg.meshes[1] = serde_json::from_value(serde_json::json!({
+            "model":"Rose","orbit":0,
+            "material":{"mode":mode,"projection":projection,"mix_pct":100}
+        }))
+        .unwrap();
+        cfg
+    }
+
+    #[test]
+    fn material_routes_validate_and_budget_history_only_when_used() {
+        let mut cfg = textured("Paint", "Object");
+        assert_eq!(cfg.plan().unwrap().reads(1, 0), (0, 0, 2));
+        let encoded = serde_json::to_value(&cfg).unwrap();
+        assert_eq!(
+            serde_json::from_value::<Settings>(encoded.clone()).unwrap(),
+            cfg
+        );
+        for (field, value) in [
+            ("mix_pct", 101),
+            ("tiles_pct", 0),
+            ("tiles_pct", 801),
+            ("turn_deg", -181),
+            ("history_pct", 99),
+        ] {
+            let mut bad = encoded.clone();
+            bad["meshes"][1]["material"][field] = value.into();
+            assert!(serde_json::from_value::<Settings>(bad)
+                .unwrap()
+                .plan()
+                .is_err());
+        }
+        cfg.passes[1].source = 1;
+        assert!(cfg.plan().is_err());
+        cfg.passes[1].source = 3;
+        assert!(cfg.plan().is_err());
+        cfg.passes[1].delay = 6;
+        let delayed = cfg.plan().unwrap();
+        assert_eq!(delayed.reads(1, 0), (3, 1, 6));
+        cfg.meshes[1].finish = Finish::Normals;
+        assert!(!cfg.meshes[1].uses_input());
+        let bypass = cfg.plan().unwrap().target_bytes;
+        assert!(bypass < delayed.target_bytes);
+        cfg.meshes[1] = Params::default();
+        assert_eq!(cfg.plan().unwrap().target_bytes, bypass);
+        assert!(!serde_json::to_string(&cfg.meshes[1])
+            .unwrap()
+            .contains("material"));
+    }
+
+    #[test]
+    #[ignore = "requires a wgpu adapter"]
+    fn mesh_material_reads_current_delayed_and_previous_images_and_clears() {
+        let rs = crate::gpu_view::tests::headless_render_state();
+        let mut gpu = GpuPingPong::new(&rs, 320, 180);
+        let white = TRANSFER.replace("return value;", "return vec4<f32>(1.0);");
+        for fp in [false, true] {
+            let mut cfg = textured("Unlit", "Screen");
+            cfg.half_float = fp;
+            cfg.meshes[1].material = serde_json::from_value(serde_json::json!({
+                "mode":"Unlit","projection":"Screen","mix_pct":100,"history_pct":50
+            }))
+            .unwrap();
+            for delay in [0, 2] {
+                cfg.passes[1].delay = delay;
+                gpu.graph = Some(Graph::new(&gpu, cfg.clone(), &white).unwrap());
+                for _ in 0..2 {
+                    gpu.graph.as_mut().unwrap().clear(&rs);
+                    for i in 0..delay + 3 {
+                        let pixels = frame(&mut gpu, i.into());
+                        let peak = pixels.chunks_exact(4).map(|p| p[0]).max().unwrap();
+                        let expected = if i < delay {
+                            0
+                        } else {
+                            [128i16, 191, 223][usize::from(i - delay)]
+                        };
+                        assert!(
+                            (i16::from(peak) - expected).abs() <= 1,
+                            "{fp} {delay} {i} {peak}"
+                        );
+                        assert_eq!(&pixels[..3], &[0; 3]);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "requires a wgpu adapter"]
+    fn material_mappings_and_live_lanes_change_the_surface() {
+        let rs = crate::gpu_view::tests::headless_render_state();
+        let mut gpu = GpuPingPong::new(&rs, 320, 180);
+        let mut images = Vec::new();
+        for mode in ["Paint", "Glow", "Unlit"] {
+            for projection in ["Object", "Screen", "Reflection"] {
+                let mut cfg = textured(mode, projection);
+                cfg.passes[0].effect = Effect::Source(source::Kind::Grid);
+                cfg.meshes[1].routes = serde_json::from_value(serde_json::json!([
+                    {"target":"TextureMix","source":{"Lane":4},"depth":-100},
+                    {"target":"Spin","source":{"Lane":5},"depth":24},
+                    {"target":"Tiles","source":{"Lane":6},"depth":50},
+                    {"target":"History","source":{"Lane":7},"depth":60}
+                ]))
+                .unwrap();
+                configure(&mut gpu, cfg);
+                let first = frame(&mut gpu, 0);
+                assert!(!images.contains(&first), "{mode} {projection}");
+                for index in 0..4 {
+                    gpu.graph.as_mut().unwrap().clear(&rs);
+                    let mut u = VisualUniforms {
+                        width: 320.,
+                        height: 180.,
+                        ..Default::default()
+                    };
+                    u.gate_energy[index] = 1.;
+                    assert!(
+                        first != render(&mut gpu, &u, &Default::default()),
+                        "{mode} {projection} {index}"
+                    );
+                }
+                images.push(first);
+            }
         }
     }
 }

@@ -91,9 +91,10 @@ impl Default for Settings {
     }
 }
 
-fn uses_input(effect: Effect, settings: texture::Params, field: field::Params) -> bool {
+fn uses_input(effect: Effect, settings: texture::Params, field: field::Params, mesh: &mesh::Params) -> bool {
     match effect {
-        Effect::Source(_) | Effect::Mesh => false,
+        Effect::Source(_) => false,
+        Effect::Mesh => mesh.uses_input(),
         Effect::Field(k) => field.uses_input(k),
         Effect::Texture(kind) => settings.uses_input(kind),
         _ => true,
@@ -110,7 +111,7 @@ impl Settings {
             params.validate()?;
         }
         for (i, p) in self.passes.iter().enumerate() {
-            if !uses_input(p.effect, self.textures[i], self.fields[i])
+            if !uses_input(p.effect, self.textures[i], self.fields[i], &self.meshes[i])
                 && (p.source >= BUSES || p.delay > MAX_DELAY || (p.delay == 0 && p.source >= i))
             {
                 return Err("Invalid stored route for procedural source".into());
@@ -129,7 +130,7 @@ impl Settings {
             self.half_float,
             std::array::from_fn(|i| {
                 let p = self.passes[i];
-                if uses_input(p.effect, self.textures[i], self.fields[i]) {
+                if uses_input(p.effect, self.textures[i], self.fields[i], &self.meshes[i]) {
                     (p.source, p.delay)
                 } else {
                     (0, 1)
@@ -226,10 +227,10 @@ impl FeedbackViewport {
                                 );
                             }
                         });
-                    if !uses_input(p.effect, cfg.textures[i], cfg.fields[i]) {
+                    if !uses_input(p.effect, cfg.textures[i], cfg.fields[i], &cfg.meshes[i]) {
                         return;
                     }
-                    ui.label("from");
+                    ui.label(if p.effect == Effect::Mesh { "Texture from" } else { "from" });
                     for (j, label) in LABELS.iter().enumerate() {
                         ui.selectable_value(&mut p.source, j, *label);
                     }

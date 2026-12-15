@@ -265,7 +265,7 @@ impl Studio {
         let painter = ui.painter();
         for (i, p) in cfg.passes.iter().enumerate() {
             let main =
-                uses_input(p.effect, cfg.textures[i], cfg.fields[i]).then_some((p.source, p.delay));
+                uses_input(p.effect, cfg.textures[i], cfg.fields[i], &cfg.meshes[i]).then_some((p.source, p.delay));
             let aux = if p.effect == Effect::Process {
                 cfg.processors[i].route()
             } else {
