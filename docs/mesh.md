@@ -4,6 +4,33 @@ Open [Rose Window](../examples/rose-window.leviathan.json) and start playback wi
 
 ![Rose Window at 1.35 seconds in the desktop movie export](media/rose-window.png)
 
+## Model studio
+
+Open **Visuals → Model studio** on a desktop with wgpu. Try **Vessel** first. Drag a point on the right to change its radius and height. Drag the model on the left to orbit it. Double-click the model to reset the view. The camera and the rest-pose preview are private to the editor. The live patch keeps playing with its existing feedback.
+
+![Vessel in Model studio with the 3D preview beside its lathe profile](media/model-studio.png)
+
+### Reshape a moving instrument
+
+1. Open [Nacre](../examples/nacre.leviathan.json), start playback and open **Model studio**. Select **B → Load from bus**. Choosing a destination alone keeps the current model on the workbench.
+2. Choose **left_blade** under **Part**, select point 3 of 4 and change **Radius** from 0.25 to 0.60. Try moving the tip as well. The profile affects only that blade. Changing the **bone** material affects every part using it.
+3. Click **Stage on B**. In **Visual Patch Studio**, inspect the FOLD clip and bus texture. The draft keeps compatible playback, material settings and modulation. A replacement that cannot play the selected clip returns to a static pose.
+4. Click **Apply and clear history** when ready to reset feedback. The reshaped blade now folds under Grid Y control. Its silhouette feeds back into the pattern on A, which colors both wings. Save the project under a new name to keep the result.
+
+### Editing and saving
+
+| Tool | What changes |
+| --- | --- |
+| **+ Lathe** | Revolve a profile around an axis. Adjust the origin, radius, height and segment count. |
+| **+ Sweep** | Move the path of a tube or other fixed profile. Switch between YZ, XZ and XY to edit each pair of coordinates. |
+| **+ Loft** | Move section origins in the same projections. Select a section to edit its profile dimensions. All sections need the same number of profile points. |
+| **Insert** and **Remove** | Insert a midpoint in the next segment or remove the selected point. At the end, Insert splits the last segment. Keep at least two points. |
+| **Undo** and **Redo** | Step through up to 32 edits, including model loads. A continuous point drag counts as one edit. Invalid geometry reverts to the last valid shape. |
+
+Use **Import Armature recipe** for a local [supported JSON recipe](#supported-input). The editor preserves existing joint, clip and copy data. Edit these in the source file. New parts use the first joint when one is available. Large edits rebuild geometry on the UI thread, so prepare complex models before a set.
+
+**Display bus** switches the draft's display and optical scan to the destination. Leave it unchecked to keep a downstream effect on screen. **Revert draft** in Visual Patch Studio discards staged graph changes. Closing Model studio keeps the workbench for this session. Loading a project resets it. Only applied changes are saved with a project. **Copy recipe JSON** also lets you keep an independent copy before applying.
+
 ## Build a scene
 
 1. Open **Scene → Multipass feedback** and enable four buses.

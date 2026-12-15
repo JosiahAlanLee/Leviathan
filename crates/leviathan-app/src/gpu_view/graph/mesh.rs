@@ -1,6 +1,7 @@
-//! Geometry comes from baked buffers or a validated recipe. Only graph
+//! Geometry comes from baked buffers or a validated recipe. For performance, only graph
 //! installation uploads geometry. Live and movie frames share this pass.
 mod material;
+pub(crate) mod modeler;
 mod modulation;
 mod recipe;
 mod rig;

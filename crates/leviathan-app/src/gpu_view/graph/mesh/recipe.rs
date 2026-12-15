@@ -10,7 +10,7 @@ use std::{collections::BTreeMap, sync::Arc};
 const LIMIT: usize = 65536;
 const VERTICES: usize = 32768;
 pub(super) const FAN: &str = include_str!("recipe/tidal-fan.armature.json");
-const SWITCH: &str = include_str!("recipe/lever_switch.json");
+pub(super) const SWITCH: &str = include_str!("recipe/lever_switch.json");
 
 #[derive(Clone, Debug)]
 pub(super) struct Recipe(Arc<Built>);
@@ -324,6 +324,12 @@ impl Builder {
     }
 }
 impl Recipe {
+    pub(super) fn source(&self) -> &str {
+        &self.0.source
+    }
+    pub(super) fn name(&self) -> &str {
+        &self.0.name
+    }
     pub(super) fn rig(&self) -> Result<Option<&Rig>, String> {
         self.0
             .rig
@@ -396,7 +402,7 @@ impl Recipe {
     }
 }
 
-fn coil(turns: u32, strands: u32, thickness: u32) -> String {
+pub(super) fn coil(turns: u32, strands: u32, thickness: u32) -> String {
     use serde_json::json;
     let mut materials = vec![];
     let mut parts = vec![];
@@ -430,7 +436,7 @@ struct Editor {
     error: Option<String>,
     controls: Option<(u32, u32, u32)>,
 }
-fn load(path: &str) -> Result<String, String> {
+pub(super) fn load(path: &str) -> Result<String, String> {
     use std::io::Read;
     let path = std::path::Path::new(path.trim());
     if !path.is_file() {
