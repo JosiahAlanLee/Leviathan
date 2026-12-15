@@ -4,6 +4,10 @@ Read [AGENTS.md](AGENTS.md) before picking up a ticket for `#![no_std]`, lock-fr
 
 The [UI specification](docs/UI_SPEC.md) records the desktop workflow pass and the decisions to validate for future grid, sample, and performance controls.
 
+## Prism Harp
+
+Implemented in `a23de76be1d6`. [Prism Harp](docs/prism-harp.md) couples seven resonating strings to a playable strip, a Scene shader and Mesh modulation in live playback and native movie export. No new shortcuts or `AudioCommand` variants.
+
 ## Armature Wave 5 — Live shader materials
 
 Implemented in `fbebc5b523a0`. [Bus textures](docs/mesh.md#live-shader-materials) add three mapping modes, color feedback and live material modulation to animated surfaces. No new shortcuts or `AudioCommand` variants.
