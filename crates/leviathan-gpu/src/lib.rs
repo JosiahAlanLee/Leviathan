@@ -4,6 +4,7 @@ use leviathan_core::CvFrame;
 pub mod visual_control;
 pub mod optical;
 pub mod render_graph;
+pub mod sources;
 
 /// Maximum accepted custom `.wgsl` shader source size (`256 KiB`).
 pub const MAX_CUSTOM_WGSL_BYTES: usize = 256 * 1024;

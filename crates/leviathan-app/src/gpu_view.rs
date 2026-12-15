@@ -513,7 +513,7 @@ fn feedback_entries() -> [wgpu::BindGroupLayoutEntry; 3] {
 }
 
 fn draw(encoder: &mut wgpu::CommandEncoder, view: &wgpu::TextureView,
-    pipeline: &wgpu::RenderPipeline, input: &wgpu::BindGroup, audio: &wgpu::BindGroup) {
+    pipeline: &wgpu::RenderPipeline, input: &wgpu::BindGroup, audio: &wgpu::BindGroup, vertices: u32) {
     let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
         label: Some("leviathan_feedback_pass"),
         color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -528,7 +528,7 @@ fn draw(encoder: &mut wgpu::CommandEncoder, view: &wgpu::TextureView,
     pass.set_pipeline(pipeline);
     pass.set_bind_group(0, input, &[]);
     pass.set_bind_group(1, audio, &[]);
-    pass.draw(0..3, 0..1);
+    pass.draw(0..vertices, 0..1);
 }
 
 struct GpuPingPong {
@@ -889,7 +889,7 @@ impl GpuPingPong {
             graph.encode(&mut encoder, &self.audio_bind_group, &self.views[dst]);
         } else {
             // Each legacy group reads the opposite view.
-            draw(&mut encoder, &self.views[dst], &self.pipeline, &self.bind_groups[dst], &self.audio_bind_group);
+            draw(&mut encoder, &self.views[dst], &self.pipeline, &self.bind_groups[dst], &self.audio_bind_group, 3);
         }
         let probe_copied = probe.is_some()
             && self

@@ -1,4 +1,5 @@
 use super::*;
+mod source;
 use leviathan_gpu::render_graph::{Plan, BUSES, MAX_DELAY};
 use serde::{Deserialize, Serialize};
 
@@ -10,6 +11,7 @@ enum Effect {
     Aquifer,
     Copy,
     Echo,
+    Source(source::Kind),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -25,6 +27,8 @@ pub(crate) struct Settings {
     height: u32,
     half_float: bool,
     passes: [Pass; BUSES],
+    #[serde(default, skip_serializing_if = "source::defaults")]
+    generators: [source::Params; BUSES],
     output: usize,
 }
 
@@ -35,6 +39,7 @@ impl Default for Settings {
             width: GPU_WIDTH,
             height: GPU_HEIGHT,
             half_float: true,
+            generators: Default::default(),
             passes: [
                 Pass {
                     effect: Scene,
@@ -64,11 +69,25 @@ impl Default for Settings {
 
 impl Settings {
     pub(crate) fn plan(self) -> Result<Plan, String> {
+        for params in self.generators {
+            params.validate()?;
+        }
+        for (i, p) in self.passes.iter().enumerate() {
+            if matches!(p.effect, Effect::Source(_))
+                && (p.source >= BUSES || p.delay > MAX_DELAY || (p.delay == 0 && p.source >= i))
+            {
+                return Err("Invalid stored route for procedural source".into());
+            }
+        }
         Plan::new(
             self.width,
             self.height,
             self.half_float,
-            self.passes.map(|p| (p.source, p.delay)),
+            self.passes.map(|p| match p.effect {
+                // A generator does not read its route. Keep a safe dummy binding.
+                Effect::Source(_) => (0, 1),
+                _ => (p.source, p.delay),
+            }),
             self.output,
         )
     }
@@ -111,14 +130,26 @@ impl FeedbackViewport {
                 ui.horizontal_wrapped(|ui| {
                     ui.strong(LABELS[i]);
                     egui::ComboBox::from_id_salt(("effect", i))
-                        .width(82.0)
-                        .selected_text(format!("{:?}", p.effect))
+                        .width(116.0)
+                        .selected_text(p.effect.label())
                         .show_ui(ui, |ui| {
                             use Effect::*;
                             for e in [Scene, Mobius, Chladni, Aquifer, Copy, Echo] {
-                                ui.selectable_value(&mut p.effect, e, format!("{e:?}"));
+                                ui.selectable_value(&mut p.effect, e, e.label());
+                            }
+                            ui.separator();
+                            ui.strong("Sources");
+                            for kind in source::ALL {
+                                ui.selectable_value(
+                                    &mut p.effect,
+                                    Source(kind),
+                                    Source(kind).label(),
+                                );
                             }
                         });
+                    if matches!(p.effect, Effect::Source(_)) {
+                        return;
+                    }
                     ui.label("from");
                     for (j, label) in LABELS.iter().enumerate() {
                         ui.selectable_value(&mut p.source, j, *label);
@@ -131,6 +162,9 @@ impl FeedbackViewport {
                             .prefix("Delay "),
                     );
                 });
+                if let Effect::Source(kind) = p.effect {
+                    ui.push_id(("generator", i), |ui| cfg.generators[i].edit(ui, kind));
+                }
             }
             ui.horizontal(|ui| {
                 ui.label("Display and scan");
@@ -275,6 +309,7 @@ impl Graph {
         for (i, p) in cfg.passes.iter().enumerate() {
             stages[i] = Some(match p.effect {
                 Effect::Scene => continue,
+                Effect::Source(kind) => compile(&cfg.generators[i].shader(kind))?,
                 Effect::Mobius => compile(FEEDBACK_SHADER_WGSL)?,
                 Effect::Chladni => compile(CHLADNI_FEEDBACK_SHADER_WGSL)?,
                 Effect::Aquifer => compile(AQUIFER_SWARM_SHADER_WGSL)?,
@@ -386,9 +421,10 @@ impl Graph {
                 self.stages[i].as_ref().unwrap_or(&self.scene),
                 &self.inputs[i][w],
                 audio,
+                self.cfg.passes[i].effect.vertices(),
             );
         }
-        draw(encoder, dst, &self.present, &self.outputs[w], audio);
+        draw(encoder, dst, &self.present, &self.outputs[w], audio, 3);
         self.write = (w + 1) % self.outputs.len();
     }
 }
