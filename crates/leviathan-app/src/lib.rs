@@ -3507,6 +3507,7 @@ Usage:
   leviathan-app --catalog [--compact | --pretty] [--section <machines|params|controls|fx|morph|optical|enums|limits|quirks|patch>]
   leviathan-app --validate <project.leviathan.json> [--json]
   leviathan-app --inspect <project.leviathan.json> [--pretty | --summary]
+  leviathan-app --render-release <project.leviathan.json> <folder> [--chain] [--loops <n>] [--tail <sec>] [--end-fade <sec>] [--rate <hz>] [--stems]
   leviathan-app --render-av <project.leviathan.json> <new.mp4> [--chain] [--loops <n>] [--tail <sec>] [--end-fade <sec>] [--rate <hz>]
   leviathan-app --render-wav <project.leviathan.json> <out.wav|out_dir> [--chain] [--loops <n>] [--tail <sec>] [--end-fade <sec>] [--rate <hz>] [--float32|--pcm24|--pcm16] [--stems] [--stats-json <path>] [--probe OUT.json] [--probe-window bar|beat|pattern|seconds:N]
   leviathan-app --master IN.wav --master-spec SPEC.json --render-wav OUT.wav [--rate <hz>] [--float32|--pcm24|--pcm16] [--stats-json PATH] [--match-loudness]
@@ -3693,10 +3694,11 @@ pub fn try_run_cli<I: IntoIterator<Item = String>>(args: I) -> Result<bool, Stri
         mastering::run_cli(&args)?;
         return Ok(true);
     }
-    if matches!(args[0].as_str(), "--render-wav" | "--render-av" | "--probe") {
-        let movie = args[0] == "--render-av";
-        if movie && args.iter().skip(1).any(|s| matches!(s.as_str(), "--stems" | "--probe" | "--probe-window" | "--stats-json") || cli_parity::parse_render_wav_encoding(s).is_some()) {
-            return Err("--render-av supports --chain, --loops, --tail, --end-fade and --rate".into());
+    if matches!(args[0].as_str(), "--render-wav" | "--render-av" | "--render-release" | "--probe") {
+        let release = args[0] == "--render-release";
+        let movie = args[0] == "--render-av" || release;
+        if movie && args.iter().skip(1).any(|s| (s == "--stems" && !release) || matches!(s.as_str(), "--probe" | "--probe-window" | "--stats-json") || cli_parity::parse_render_wav_encoding(s).is_some()) {
+            return Err(format!("{} supports --chain, --loops, --tail, --end-fade and --rate{}", args[0], if release { " plus --stems" } else { "" }));
         }
         let probe_only = args[0] == "--probe";
         let leading_stems = !probe_only && args.get(2).is_some_and(|arg| arg == "--stems");
@@ -3709,6 +3711,8 @@ pub fn try_run_cli<I: IntoIterator<Item = String>>(args: I) -> Result<bool, Stri
             let project = cli_argument(&args, 1).ok_or_else(|| format!("{} requires a project file",args[0]))?;
             let destination = cli_argument(&args, last_position).ok_or(if leading_stems {
                 "--stems needs an output folder"
+            } else if release {
+                "--render-release requires an output folder"
             } else if movie {
                 "--render-av requires an output path"
             } else {
@@ -3780,7 +3784,9 @@ pub fn try_run_cli<I: IntoIterator<Item = String>>(args: I) -> Result<bool, Stri
             return Err("--probe-window requires --probe".into());
         }
         if let Some(out) = &wav {
-            if movie {
+            if release {
+                cli_folder("--render-release", out)?;
+            } else if movie {
                 cli_file("--render-av", "an MP4 output file", out)?;
             } else if settings.stems {
                 cli_folder("--stems", out)?;
@@ -3803,10 +3809,11 @@ pub fn try_run_cli<I: IntoIterator<Item = String>>(args: I) -> Result<bool, Stri
         }
         if movie {
             let destination = wav.expect("render-av output");
-            let job = export::ExportJob::movie(proj, false, export::ExportRequest {settings, destination})
+            let launch = if release { export::ExportJob::release } else { export::ExportJob::movie };
+            let job = launch(proj, false, export::ExportRequest {settings, destination})
                 .map_err(|e| format!("A/V export setup failed: {e}"))?;
             let written = job.finish().map_err(|e| format!("A/V export failed: {e}"))?;
-            println!("Wrote movie: {}",written.display());
+            println!("Wrote {}: {}", if release { "release" } else { "movie" }, written.display());
             return Ok(true);
         }
         if let Some(path) = probe_path {

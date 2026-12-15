@@ -4,6 +4,10 @@ Read [AGENTS.md](AGENTS.md) before picking up a ticket for `#![no_std]`, lock-fr
 
 The [UI specification](docs/UI_SPEC.md) records the desktop workflow pass and the decisions to validate for future grid, sample, and performance controls.
 
+## Release folder
+
+Implemented in a40540e4. [Release folder](docs/visual-composition.md#release-folder) adds desktop and CLI export from one master. No new shortcuts or AudioCommand variants.
+
 ## Song scenes
 
 Implemented in e610afc1. [Song scenes](docs/visual-composition.md#song-scenes) adds reusable two-curve envelopes over repeated chain entries. No new shortcuts or AudioCommand variants.

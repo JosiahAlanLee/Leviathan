@@ -211,6 +211,15 @@ fn invalid(message: &'static str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidInput, message)
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Output {
+    Wav,
+    #[cfg(not(target_os = "android"))]
+    Movie,
+    #[cfg(not(target_os = "android"))]
+    Release,
+}
+
 pub struct ExportJob {
     worker: JoinHandle<io::Result<PathBuf>>,
     written: Arc<AtomicU32>,
@@ -219,7 +228,7 @@ pub struct ExportJob {
 
 impl ExportJob {
     pub fn start(project: Project, fill: bool, request: ExportRequest) -> io::Result<Self> {
-        Self::launch(project, fill, request, false)
+        Self::launch(project, fill, request, Output::Wav)
     }
 
     #[cfg(not(target_os="android"))]
@@ -227,10 +236,17 @@ impl ExportJob {
         if request.settings.uses_folder() || !request.destination.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("mp4")) {
             return Err(invalid("A/V export needs a new .mp4 file without stems or CV"));
         }
-        Self::launch(project, fill, request, true)
+        Self::launch(project, fill, request, Output::Movie)
     }
 
-    fn launch(project: Project, fill: bool, request: ExportRequest, movie: bool) -> io::Result<Self> {
+    #[cfg(not(target_os = "android"))]
+    pub fn release(project: Project, fill: bool, request: ExportRequest) -> io::Result<Self> {
+        Self::launch(project, fill, request, Output::Release)
+    }
+
+    fn launch(project: Project, fill: bool, mut request: ExportRequest, output: Output) -> io::Result<Self> {
+        let movie = output != Output::Wav;
+        if movie { request.settings.encoding = WavEncoding::Pcm24; }
         if project.instruments.optical_reader.enabled {
             return Err(invalid(LIVE_OPTICAL_EXPORT_MESSAGE));
         }
@@ -240,14 +256,7 @@ impl ExportJob {
         let worker = thread::Builder::new()
             .name(if movie { "leviathan-av-export" } else { "leviathan-wav-export" }.into())
             .spawn(move || {
-                #[cfg(not(target_os="android"))]
-                if movie {
-                    let mut output = crate::gpu_view::movie::Movie::new(&project, plan.settings.sample_rate, &request.destination)?;
-                    render_observed(&project, fill, plan, &progress, None, Some(&mut output), |_, _, _, _, _, _| Ok(()))?;
-                    output.finish(&request.destination, plan.frames)?;
-                    return Ok(request.destination);
-                }
-                write_outputs(&project, fill, plan, &request.destination, &progress)?;
+                write_outputs_observed(&project, fill, plan, &request.destination, &progress, None, output)?;
                 Ok(request.destination)
             })?;
         Ok(Self {
@@ -295,7 +304,7 @@ pub(crate) fn render_with_probes(
         .spawn(move || {
             let progress = AtomicU32::new(0);
             if let Some(destination) = wav {
-                write_outputs_observed(&project, false, plan, &destination, &progress, Some(probes))
+                write_outputs_observed(&project, false, plan, &destination, &progress, Some(probes), Output::Wav)
             } else {
                 render_observed(&project, false, plan, &progress, Some(probes), None, |_, _, _, _, _, _| Ok(()))
             }
@@ -537,6 +546,7 @@ fn render_observed(
     Ok(())
 }
 
+#[cfg(test)]
 fn write_outputs(
     project: &Project,
     fill: bool,
@@ -544,17 +554,28 @@ fn write_outputs(
     destination: &Path,
     progress: &AtomicU32,
 ) -> io::Result<()> {
-    write_outputs_observed(project, fill, plan, destination, progress, None)
+    write_outputs_observed(project, fill, plan, destination, progress, None, Output::Wav)
 }
 
 fn write_outputs_observed(
     project: &Project, fill: bool, plan: RenderPlan, destination: &Path, progress: &AtomicU32,
-    probes: Option<ProbeRequest>,
+    probes: Option<ProbeRequest>, output: Output,
 ) -> io::Result<()> {
-    if plan.settings.uses_folder() {
+    let av = output != Output::Wav;
+    #[cfg(not(target_os = "android"))]
+    let release = output == Output::Release;
+    #[cfg(target_os = "android")]
+    let release = false;
+    if plan.settings.uses_folder() || release {
         require_new_folder(destination)?;
     }
     let stage = StagingDirectory::new(destination)?;
+    #[cfg(not(target_os = "android"))]
+    let movie_path = if release { stage.path.join("master.mp4") } else { destination.to_path_buf() };
+    #[cfg(not(target_os = "android"))]
+    let mut movie = if av {
+        Some(crate::gpu_view::movie::Movie::new(project, plan.settings.sample_rate, &movie_path)?)
+    } else { None };
     let create_writer = |name: &str| {
         let file = File::create(stage.path.join(name))?;
         StereoWav::new(
@@ -564,7 +585,7 @@ fn write_outputs_observed(
             plan.frames,
         )
     };
-    let mastering = project.instruments.mastering.as_deref().filter(|_| !plan.settings.stems);
+    let mastering = project.instruments.mastering.as_deref().filter(|_| av || !plan.settings.stems);
     let master_path = stage.path.join("master.wav");
     let mut mix = mastering.map(|_| crate::mastering::Scratch::new(&master_path)).transpose()?;
     let mut master_writer = if mastering.is_none() { Some(create_writer("master.wav")?) } else { None };
@@ -603,7 +624,7 @@ fn write_outputs_observed(
     } else {
         None
     };
-    render_observed(project, fill, plan, progress, probes, #[cfg(not(target_os="android"))] None, |master, stems, wet, aux, frames, return_frame| {
+    render_observed(project, fill, plan, progress, probes, #[cfg(not(target_os="android"))] movie.as_mut(), |master, stems, wet, aux, frames, return_frame| {
         for (index, writer) in &mut bus_writers {
             writer.write_frame(frames[*index])?;
         }
@@ -692,11 +713,24 @@ fn write_outputs_observed(
                 manifest["summing"][1] = "Sum direct, all four groups, delay_return, fx_return, convolution_return and aux_return once. Leave out lane files.".into();
             }
         }
+        if release {
+            manifest["master_processing"]["project_mastering"] = mastering.is_some().into();
+            manifest["summing"].as_array_mut().unwrap().push("Release mastering is applied to the stereo master only. Stems are pre-mastering.".into());
+        }
         let mut writer = BufWriter::new(File::create(stage.path.join("stems.json"))?);
         serde_json::to_writer_pretty(&mut writer, &manifest)?;
         std::io::Write::flush(&mut writer)?;
     }
-    if plan.settings.uses_folder() {
+    #[cfg(not(target_os = "android"))]
+    if let Some(movie) = movie {
+        movie.finish(&movie_path, plan.frames, &master_path)?;
+        if !release { return Ok(()); }
+        let status = std::process::Command::new("ffmpeg")
+            .args(["-nostdin", "-v", "error", "-i"]).arg(&master_path)
+            .args(["-c:a", "flac"]).arg(stage.path.join("master.flac")).status()?;
+        if !status.success() { return Err(io::Error::other("FFmpeg FLAC encode failed")); }
+    }
+    if plan.settings.uses_folder() || release {
         stage.publish(destination)?;
     } else {
         fs::rename(stage.path.join("master.wav"), destination)?;
@@ -919,6 +953,38 @@ mod tests {
             hashes.push((video,audio));
         }
         assert_eq!(hashes[0],hashes[1]);
+        assert_eq!(fs::read_dir(&temp.path).unwrap().count(), 2);
+    }
+
+    #[cfg(not(target_os = "android"))]
+    #[test]
+    #[ignore = "requires wgpu and FFmpeg with FLAC, libx264 and AAC"]
+    fn movie_release_uses_project_master_even_with_stems() {
+        let temp = StagingDirectory::new(&std::env::temp_dir().join("release-test")).unwrap();
+        let settings = ExportSettings { tail_seconds: 0.2, encoding: WavEncoding::Pcm24, ..Default::default() };
+        let fixture = || {
+            let mut p = project();
+            p.instruments.mastering = Some(Box::new(serde_json::from_str(
+                r#"{"trim":{"enabled":true,"gain_db":-8.0}}"#).unwrap()));
+            p
+        };
+        let path = temp.path.join("release");
+        let request = || ExportRequest { settings: ExportSettings { stems: true, ..settings }, destination: path.clone() };
+        ExportJob::release(fixture(), false, request()).unwrap().finish().unwrap();
+        assert!(path.join("stems.json").is_file());
+        let wav = temp.path.join("reference.wav");
+        ExportJob::start(fixture(), false, ExportRequest {settings, destination:wav.clone()}).unwrap().finish().unwrap();
+        assert_eq!(fs::read(wav).unwrap(), fs::read(path.join("master.wav")).unwrap());
+        let decode = |name: &str| {
+            let result = std::process::Command::new("ffmpeg").args(["-v","error","-i"])
+                .arg(path.join(name)).args(["-map","0:a","-f","s24le","-"]).output().unwrap();
+            assert!(result.status.success());
+            assert!(!result.stdout.is_empty());
+            result.stdout
+        };
+        assert_eq!(decode("master.flac"), decode("master.wav"));
+        decode("master.mp4");
+        assert!(ExportJob::release(fixture(), false, request()).unwrap().finish().is_err());
         assert_eq!(fs::read_dir(&temp.path).unwrap().count(), 2);
     }
 

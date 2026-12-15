@@ -13,6 +13,9 @@ pub struct ExportUi {
     settings: ExportSettings,
     path: String,
     movie: bool,
+    release: bool,
+    #[cfg(not(target_os="android"))]
+    release_path: String,
     #[cfg(not(target_os="android"))]
     alternate_path: String,
     dialog: bool,
@@ -112,17 +115,29 @@ impl ExportUi {
             ui.heading("Export");
             #[cfg(not(target_os="android"))]
             ui.horizontal(|ui| {
-                let old = self.movie;
-                ui.selectable_value(&mut self.movie, false, "WAV");
-                ui.selectable_value(&mut self.movie, true, "MP4");
-                if old != self.movie {
-                    std::mem::swap(&mut self.path, &mut self.alternate_path);
+                let old = if self.release { 2 } else { usize::from(self.movie) };
+                let mut next = old;
+                for (i, name) in ["WAV", "MP4", "Release folder"].into_iter().enumerate() {
+                    ui.selectable_value(&mut next, i, name);
+                }
+                if old != next {
+                    if self.release { std::mem::swap(&mut self.path, &mut self.release_path); }
+                    else if self.movie { std::mem::swap(&mut self.path, &mut self.alternate_path); }
+                    self.release = next == 2;
+                    self.movie = next != 0;
+                    if self.release { std::mem::swap(&mut self.path, &mut self.release_path); }
+                    else if self.movie { std::mem::swap(&mut self.path, &mut self.alternate_path); }
                     if self.path.is_empty() {
-                        self.path = if self.movie { "leviathan.mp4" } else { default_path(self.settings) }.into();
+                        self.path = [default_path(self.settings), "leviathan.mp4", "leviathan-release"][next].into();
                     }
                 }
             });
             if self.movie { ui.small("60 fps Composition • H.264 + stereo AAC • requires FFmpeg and wgpu"); }
+            if self.movie { ui.small("Uses the project mastering settings when present. Visuals follow the pre-master mix."); }
+            if self.release {
+                ui.label("24-bit WAV + FLAC + MP4");
+                ui.checkbox(&mut self.settings.stems, "Include pre-master stems");
+            }
             if optical_enabled {
                 ui.colored_label(ui.visuals().error_fg_color, crate::export::LIVE_OPTICAL_EXPORT_MESSAGE);
             }
@@ -225,7 +240,7 @@ impl ExportUi {
                 if !self.movie && self.path == previous_default {
                     self.path = default_path(self.settings).to_string();
                 }
-                ui.label(if self.movie { "New MP4 file path" } else if self.settings.uses_folder() { "New folder path" } else { "WAV file path" });
+                ui.label(if self.release { "New release folder" } else if self.movie { "New MP4 file path" } else if self.settings.uses_folder() { "New folder path" } else { "WAV file path" });
                 let path = ui.add(egui::TextEdit::singleline(&mut self.path).desired_width(400.0));
                 if std::mem::take(&mut self.focus_path) {
                     path.request_focus();
@@ -257,11 +272,11 @@ impl ExportUi {
             let mut destination = PathBuf::from(self.path.trim());
             let mut settings = self.settings;
             if self.movie {
-                settings.stems = false;
+                settings.stems &= self.release;
                 settings.shader_cv = false;
             }
             let extension = if self.movie { "mp4" } else { "wav" };
-            if !settings.uses_folder()
+            if !self.release && !settings.uses_folder()
                 && !destination
                     .extension()
                     .is_some_and(|ext| ext.eq_ignore_ascii_case(extension))
@@ -324,7 +339,7 @@ impl ExportUi {
     ) {
         self.result = None;
         #[cfg(not(target_os="android"))]
-        let launch = if self.movie { ExportJob::movie } else { ExportJob::start };
+        let launch = if self.release { ExportJob::release } else if self.movie { ExportJob::movie } else { ExportJob::start };
         #[cfg(target_os="android")]
         let launch = ExportJob::start;
         match launch(project, fill, request) {
