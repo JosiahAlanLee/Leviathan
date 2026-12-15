@@ -314,6 +314,7 @@ struct NodeRuntime {
     psum: ParallelSumNode,
     wheel: WheelNode,
     roul: RouletteNode,
+    sigil: crate::sigil::Reader,
     tower: crate::watchtower::Watchtower,
     dream: crate::dream::Dream,
     yarrow: crate::oracle::Yarrow,
@@ -363,6 +364,7 @@ impl Default for NodeRuntime {
             psum: ParallelSumNode::default(),
             wheel: WheelNode::default(),
             roul: RouletteNode::default(),
+            sigil: Default::default(),
             tower: Default::default(),
             dream: Default::default(),
             yarrow: Default::default(),
@@ -2089,6 +2091,19 @@ impl PatchState {
                     let v = ro.vco_volts * 0.12_f32;
                     out.audio[3] = [v, v];
                 }
+                PatchModule::BbSigil { path, reverse } => {
+                    use crate::bytebus_lab::BusSignal;
+                    let clock = cv2.unwrap_or_else(|| if bus0.is_some_and(|b| b.clocked && b.clk) { 10. } else { 0. });
+                    let r = &mut rt.sigil;
+                    r.step(path, reverse, cv1.unwrap_or(0.), clock, cv3.unwrap_or(0.), bus0.map_or(0, |b| b.word));
+                    let bus = |v| Some(BusSignal::clocked(v, r.tower.clock_high()));
+                    out.cv[0] = r.tower.pitch;
+                    out.bus[1] = bus(r.letter);
+                    out.bus[2] = bus(r.tower.address);
+                    out.gate[3] = r.tower.start;
+                    out.bus[4] = bus(r.cell);
+                    out.bus[5] = bus(r.sum);
+                }
                 PatchModule::BbWatchtower { table, offset } => {
                     use crate::bytebus_lab::BusSignal;
                     let clock = cv2.unwrap_or_else(|| if bus0.is_some_and(|b| b.clocked && b.clk) { 10. } else { 0. });
@@ -3562,6 +3577,7 @@ mod runtime_tests {
             let presets = [
                 PatchGraph::preset_seance_spectral_feedback(),
                 PatchGraph::preset_namagiri_k2000_phrase(),
+                PatchGraph::preset_sigil(),
                 PatchGraph::preset_watchtower(),
                 PatchGraph::preset_dream(),
                 PatchGraph::preset_yarrow_kamea(),

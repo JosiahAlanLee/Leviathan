@@ -298,6 +298,7 @@ pub enum PatchModule {
         filter_kohm: f32,
         cap_scale: f32,
     },
+    BbSigil { path: u8, reverse: bool },
     BbWatchtower { table: u8, offset: u8 },
     BbDream { auto: bool },
     BbYarrow {
@@ -634,6 +635,7 @@ impl PatchModule {
                     && range(filter_kohm, 0.0, 100.0)
                     && range(cap_scale, 0.1, 10.0)
             }
+            BbSigil { path, .. } => path < 8,
             BbWatchtower { table, offset } => table < 4 && offset < 156,
             BbDream { .. } => true,
             BbYarrow { mode, .. } => mode <= 2,
@@ -751,6 +753,7 @@ impl PatchModule {
             Self::BbParallelSum { .. } => "PSUM",
             Self::BbWheel { .. } => "WHEEL",
             Self::BbRoulette { .. } => "ROUL",
+            Self::BbSigil { .. } => "SGIL",
             Self::BbWatchtower { .. } => "WTCH",
             Self::BbDream { .. } => "DREM",
             Self::BbYarrow { .. } => "YARR",
@@ -817,6 +820,7 @@ impl PatchModule {
             Self::BbParallelSum { .. } => "Parallel Sum (8-Tap FIR)",
             Self::BbWheel { .. } => "Wheel (24-Stage Pseudo)",
             Self::BbRoulette { .. } => "Roulette (PLL Coast VCO)",
+            Self::BbSigil { .. } => "Sigil Reader",
             Self::BbWatchtower { .. } => "Enochian Watchtower",
             Self::BbDream { .. } => "Namagiri Dream",
             Self::BbYarrow { .. } => "Yarrow (six lines)",
@@ -877,6 +881,7 @@ impl PatchModule {
                 | Self::BbParallelSum { .. }
                 | Self::BbWheel { .. }
                 | Self::BbRoulette { .. }
+                | Self::BbSigil { .. }
                 | Self::BbWatchtower { .. }
                 | Self::BbDream { .. }
                 | Self::BbYarrow { .. }
@@ -985,7 +990,7 @@ impl PatchModule {
                 ("Range CV", SignalKind::Cv),
                 ("Reset", SignalKind::Gate),
             ],
-            Self::BbWatchtower { .. } => &[
+            Self::BbSigil { .. } | Self::BbWatchtower { .. } => &[
                 ("Word", SignalKind::ByteBus), ("Seed V/Oct", SignalKind::Cv),
                 ("Clock", SignalKind::Gate), ("Reset", SignalKind::Gate),
             ],
@@ -1253,6 +1258,11 @@ impl PatchModule {
                 ("Hi Bus", SignalKind::ByteBus),
                 ("Result", SignalKind::ByteBus),
                 ("VCO Out", SignalKind::Audio),
+            ],
+            Self::BbSigil { .. } => &[
+                ("Loop V/Oct", SignalKind::Cv), ("Letter", SignalKind::ByteBus),
+                ("Loop address", SignalKind::ByteBus), ("Start", SignalKind::Gate),
+                ("Cell", SignalKind::ByteBus), ("Word + letter", SignalKind::ByteBus),
             ],
             Self::BbWatchtower { .. } => &[
                 ("Loop V/Oct", SignalKind::Cv), ("Letter", SignalKind::ByteBus),
@@ -2078,6 +2088,13 @@ impl PatchGraph {
             g.cables[i] = PatchCable { source, dest };
         }
         g.cable_count = 9;
+        g.compile();
+        g
+    }
+
+    pub fn preset_sigil() -> Self {
+        let mut g = Self::preset_watchtower();
+        g.nodes[3].module = PatchModule::BbSigil { path: 0, reverse: false };
         g.compile();
         g
     }
@@ -2976,6 +2993,7 @@ mod tests {
     fn starter_graphs_validate() {
         for mut g in [
             PatchGraph::preset_seance_spectral_feedback(),
+            PatchGraph::preset_sigil(),
             PatchGraph::preset_watchtower(),
             PatchGraph::preset_dream(),
             PatchGraph::preset_yarrow_kamea(),
