@@ -2,6 +2,8 @@
 
 Observer accepts unsolicited USB MIDI events from the separate T40 Observer firmware. The rack can run freely. There is no host clock, ARM or FIRE on these connections. The [ticketed v1 simulator](BYTEBUS_USB.md) remains independent.
 
+Try [two patterns without a controller](PERFORMANCE.md#two-patterns-no-controller) to check the musical transition before connecting a module.
+
 ## First rehearsal
 
 1. Make two short, audibly different patterns. Loop the first with no chain, using the normal internal tempo. Leave MIDI REC off.

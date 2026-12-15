@@ -8,6 +8,7 @@ use midir::{Ignore, MidiInput, MidiInputConnection};
 use rtrb::{Consumer, Producer, PushError, RingBuffer};
 
 mod observer;
+mod performance_input;
 
 pub const MIDI_QUEUE_CAPACITY: usize = 512;
 
@@ -297,6 +298,7 @@ struct ActivePort {
 
 pub struct MidiControls {
     pub(crate) observer: observer::Observer,
+    performance: performance_input::Input,
     ports: Vec<Port>,
     active: Option<ActivePort>,
     idle: Option<MidiSenders>,
@@ -318,6 +320,7 @@ impl MidiControls {
         (
             Self {
                 observer: observer::Observer::default(),
+                performance: Default::default(),
                 ports: Vec::new(),
                 active: None,
                 idle: Some(MidiSenders { audio, ui }),
@@ -347,6 +350,7 @@ impl MidiControls {
         });
         self.ports = ports.unwrap_or_default();
         self.observer.refresh(&self.ports);
+        self.performance.refresh(&self.ports);
         self.error = None;
         if self
             .active
@@ -355,6 +359,24 @@ impl MidiControls {
         {
             self.disconnect();
         }
+    }
+
+    pub(crate) fn performance_batch(&mut self, ctx: &egui::Context, allow: bool) -> Vec<crate::performance::Action> {
+        let mut batch = Vec::new();
+        self.performance.drain(ctx, allow, &mut batch);
+        batch
+    }
+
+    pub(crate) fn performance_status(&self) -> Option<&'static str> {
+        if self.performance.error.is_some() {
+            Some("Controller error")
+        } else {
+            self.performance.id().map(|_| "Pads")
+        }
+    }
+
+    pub(crate) fn reset_performance_input(&mut self) {
+        self.performance = Default::default();
     }
 
     fn close_port(&mut self) {
@@ -427,7 +449,9 @@ impl MidiControls {
             .show_ui(ui, |ui| {
                 ui.selectable_value(&mut next, None, "Off");
                 for port in &self.ports {
-                    ui.selectable_value(&mut next, Some(port.id.clone()), &port.name);
+                    ui.add_enabled_ui(self.performance.id() != Some(port.id.as_str()), |ui| {
+                        ui.selectable_value(&mut next, Some(port.id.clone()), &port.name);
+                    });
                 }
             });
         if next != selected {
@@ -442,6 +466,7 @@ impl MidiControls {
         if ui.button("Refresh MIDI").clicked() {
             self.refresh();
         }
+        self.performance.draw(ui, &self.ports, self.active.as_ref().map(|port| port.id.as_str()));
         self.observer.draw(ui, &self.ports);
         ui.toggle_value(&mut self.record_armed, "MIDI REC")
             .on_hover_text("Write MIDI notes and velocities at the tracker cursor");

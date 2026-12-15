@@ -4,6 +4,12 @@ Read [AGENTS.md](AGENTS.md) before picking up a ticket for `#![no_std]`, lock-fr
 
 The [UI specification](docs/UI_SPEC.md) records the desktop workflow pass and the decisions to validate for future grid, sample, and performance controls.
 
+## Unified performance actions
+
+Implemented in e4dd81a0. [Performance](docs/PERFORMANCE.md) shares transport, launch, lane mix, Fill and morph actions between desktop controls and a dedicated generic MIDI input. Observer launches retain their guarded queue policy. Includes a hardware-free burst rehearsal. No new keyboard shortcuts or AudioCommand variants.
+
+Next, verify the original Launchpad on hardware and build its pad map and LED feedback from performance state. Editable performance recording remains separate.
+
 ## Desktop workspaces · phase 1
 
 Implemented in f8232f04. [Desktop workspaces](docs/UI_SPEC.md#desktop-workspaces) groups the existing editors by task and adds Performance and Output beside the score. No new shortcuts or AudioCommand variants.

@@ -224,6 +224,12 @@ pub(crate) struct Observer {
     error: Option<String>,
 }
 impl Observer {
+    pub(crate) fn rehearsal_target(
+        &self, song: SongStatus, patterns: usize, has_chain: bool,
+    ) -> Option<LaunchTarget> {
+        self.action.target(0, song, patterns, has_chain)
+    }
+
     pub(crate) fn armed(&self) -> bool {
         self.armed.is_some()
     }
