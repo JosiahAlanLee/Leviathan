@@ -982,6 +982,7 @@ enum Backend {
 }
 
 pub struct FeedbackViewport {
+    pub(crate) studio: graph::studio::Studio,
     graph_draft: (bool, graph::Settings),
     graph_dirty: bool,
     graph_error: Option<String>,
@@ -1020,6 +1021,7 @@ impl FeedbackViewport {
     fn from_backend(backend: Backend, status_label: String) -> Self {
         Self {
             backend,
+            studio: Default::default(),
             graph_draft: Default::default(),
             graph_dirty: false,
             graph_error: None,

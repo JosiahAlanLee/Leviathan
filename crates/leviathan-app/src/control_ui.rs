@@ -562,7 +562,7 @@ mod tests {
             space_level: instruments.echo.space_level,
             bender_params: Default::default(), optical: instruments.optical_reader,
             shader_return_centre: instruments.shader_bus.keying().centre_norm(),
-            visual_z: 0.0, visual_roll: 0.0, visual_feedback: 0.0,
+            visual: Default::default(),
         };
         catalog.add_performance_targets(&live, instruments.performance_morph.live_morph);
         for group in ControlGroup::ALL {
