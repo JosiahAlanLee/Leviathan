@@ -1,5 +1,6 @@
 use super::*;
 mod field;
+mod mesh;
 mod process;
 mod source;
 pub(crate) mod studio;
@@ -10,6 +11,7 @@ use serde::{Deserialize, Serialize};
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 enum Effect {
     Scene,
+    Mesh,
     Mobius,
     Chladni,
     Aquifer,
@@ -42,6 +44,8 @@ pub(crate) struct Settings {
     textures: [texture::Params; BUSES],
     #[serde(default, skip_serializing_if = "field::defaults")]
     fields: [field::Params; BUSES],
+    #[serde(default, skip_serializing_if = "mesh::defaults")]
+    meshes: [mesh::Params; BUSES],
     #[serde(default, skip_serializing_if = "studio::Transition::is_default")]
     transition: studio::Transition,
     output: usize,
@@ -55,6 +59,7 @@ impl Default for Settings {
             height: GPU_HEIGHT,
             half_float: true,
             fields: Default::default(),
+            meshes: Default::default(),
             textures: Default::default(),
             generators: Default::default(),
             processors: Default::default(),
@@ -88,7 +93,7 @@ impl Default for Settings {
 
 fn uses_input(effect: Effect, settings: texture::Params, field: field::Params) -> bool {
     match effect {
-        Effect::Source(_) => false,
+        Effect::Source(_) | Effect::Mesh => false,
         Effect::Field(k) => field.uses_input(k),
         Effect::Texture(kind) => settings.uses_input(kind),
         _ => true,
@@ -137,6 +142,12 @@ impl Settings {
         for (i, params) in self.fields.iter().enumerate() {
             params.validate()?;
             if self.passes[i].effect == Effect::Field(field::Kind::Physarum) {
+                storage += params.storage(self.width, self.height);
+            }
+        }
+        for (i, params) in self.meshes.iter().enumerate() {
+            params.validate()?;
+            if self.passes[i].effect == Effect::Mesh {
                 storage += params.storage(self.width, self.height);
             }
         }
@@ -196,6 +207,7 @@ impl FeedbackViewport {
                             }
                             ui.separator();
                             ui.strong("Fields and 3D");
+                            ui.selectable_value(&mut p.effect, Mesh, "Mesh");
                             for k in field::ALL {
                                 ui.selectable_value(&mut p.effect, Field(k), k.label());
                             }
@@ -229,6 +241,9 @@ impl FeedbackViewport {
                             .prefix("Delay "),
                     );
                 });
+                if p.effect == Effect::Mesh {
+                    ui.push_id(("mesh", i), |ui| cfg.meshes[i].edit(ui));
+                }
                 if let Effect::Field(kind) = p.effect {
                     ui.push_id(("field", i), |ui| cfg.fields[i].edit(ui, kind));
                 }
@@ -346,6 +361,7 @@ pub(super) struct Graph {
     scene: wgpu::RenderPipeline,
     stages: [Option<wgpu::RenderPipeline>; BUSES],
     colonies: [Option<Box<field::Colony>>; BUSES],
+    meshes: [Option<Box<mesh::Stage>>; BUSES],
     present: wgpu::RenderPipeline,
     views: [Vec<wgpu::TextureView>; BUSES],
     inputs: [Vec<wgpu::BindGroup>; BUSES],
@@ -388,9 +404,14 @@ impl Graph {
         let scene = compile(shader)?;
         let present =
             GpuPingPong::compile_pipeline(rs, &layout, gpu.tex_format, &cfg.transition.shader())?;
+        let mut meshes = std::array::from_fn(|_| None);
         let mut stages = std::array::from_fn(|_| None);
         for (i, p) in cfg.passes.iter().enumerate() {
             stages[i] = Some(match p.effect {
+                Effect::Mesh => {
+                    meshes[i] = Some(Box::new(mesh::Stage::new(rs, &layout, format, cfg.width, cfg.height, cfg.meshes[i])?));
+                    continue;
+                }
                 Effect::Scene | Effect::Field(field::Kind::Physarum) => continue,
                 Effect::Field(kind) => compile(&cfg.fields[i].shader(kind))?,
                 Effect::Texture(kind) => compile(&cfg.textures[i].shader(kind))?,
@@ -504,6 +525,7 @@ impl Graph {
             scene,
             stages,
             colonies,
+            meshes,
             present,
             views,
             inputs,
@@ -547,6 +569,10 @@ impl Graph {
     ) {
         let w = self.write;
         for i in 0..BUSES {
+            if let Some(mesh) = &self.meshes[i] {
+                mesh.encode(encoder, &self.views[i][w], &self.inputs[i][w], audio);
+                continue;
+            }
             if let Some(colony) = &mut self.colonies[i] {
                 colony.encode(encoder, w, &self.views[i][w], audio);
                 continue;

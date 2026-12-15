@@ -433,6 +433,8 @@ Check the intended performance resolution before using it live.
 
 ## Fields and 3D
 
+See [Mesh sources](mesh.md) for indexed models, lighting and the Rose Window project.
+
 In **Scene → Multipass feedback**, select a bus and open **Fields and 3D**.
 The ten choices below use that bus's saved field settings. Apply starts a
 new history. Project files store the settings and seed. The running

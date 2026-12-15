@@ -1,0 +1,411 @@
+//! Indexed geometry is baked once by tools/bake_armature.rs. Only graph
+//! installation uploads geometry. Live and movie frames share this pass.
+use super::*;
+use wgpu::util::DeviceExt;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+enum Model {
+    Wing,
+    Rose,
+    Lamp,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+enum Finish {
+    Original,
+    Bronze,
+    Porcelain,
+    Normals,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub(super) struct Params {
+    model: Model,
+    finish: Finish,
+    yaw: i16,
+    tilt: i16,
+    orbit: i16,
+    scale: u16,
+    light: i16,
+    intensity: u16,
+}
+
+impl Default for Params {
+    fn default() -> Self {
+        Self {
+            model: Model::Wing,
+            finish: Finish::Original,
+            yaw: -18,
+            tilt: 8,
+            orbit: 12,
+            scale: 100,
+            light: -40,
+            intensity: 110,
+        }
+    }
+}
+
+pub(super) fn defaults(v: &[Params; BUSES]) -> bool {
+    *v == [Params::default(); BUSES]
+}
+
+impl Params {
+    fn buffers(self) -> (&'static [u8], &'static [u8]) {
+        match self.model {
+            Model::Lamp => (
+                include_bytes!("mesh/lamp.vertices"),
+                include_bytes!("mesh/lamp.indices"),
+            ),
+            _ => (
+                include_bytes!("mesh/wing.vertices"),
+                include_bytes!("mesh/wing.indices"),
+            ),
+        }
+    }
+    pub(super) fn storage(self, w: u32, h: u32) -> u64 {
+        let (v, i) = self.buffers();
+        (v.len() + i.len()) as u64 + u64::from(w) * u64::from(h) * 4
+    }
+    pub(super) fn validate(self) -> Result<(), String> {
+        if !(-180..=180).contains(&self.yaw)
+            || !(-90..=90).contains(&self.tilt)
+            || !(-180..=180).contains(&self.orbit)
+            || !(10..=250).contains(&self.scale)
+            || !(-180..=180).contains(&self.light)
+            || self.intensity > 300
+        {
+            return Err("Mesh camera or lighting out of range".into());
+        }
+        Ok(())
+    }
+    pub(super) fn edit(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal_wrapped(|ui| {
+            ui.label("Model");
+            ui.selectable_value(&mut self.model, Model::Wing, "Leaded wing");
+            ui.selectable_value(&mut self.model, Model::Rose, "Rose window");
+            ui.selectable_value(&mut self.model, Model::Lamp, "Cage lamp");
+        });
+        ui.horizontal_wrapped(|ui| {
+            ui.label("Surface");
+            for finish in [
+                Finish::Original,
+                Finish::Bronze,
+                Finish::Porcelain,
+                Finish::Normals,
+            ] {
+                ui.selectable_value(&mut self.finish, finish, format!("{finish:?}"));
+            }
+        });
+        ui.horizontal_wrapped(|ui| {
+            ui.add(
+                egui::DragValue::new(&mut self.yaw)
+                    .range(-180..=180)
+                    .prefix("Yaw ")
+                    .suffix("°"),
+            );
+            ui.add(
+                egui::DragValue::new(&mut self.tilt)
+                    .range(-90..=90)
+                    .prefix("Tilt ")
+                    .suffix("°"),
+            );
+            ui.add(
+                egui::DragValue::new(&mut self.orbit)
+                    .range(-180..=180)
+                    .prefix("Orbit ")
+                    .suffix("°/s"),
+            );
+            ui.add(
+                egui::DragValue::new(&mut self.scale)
+                    .range(10..=250)
+                    .prefix("Size ")
+                    .suffix("%"),
+            );
+        });
+        ui.horizontal_wrapped(|ui| {
+            ui.add(
+                egui::DragValue::new(&mut self.light)
+                    .range(-180..=180)
+                    .prefix("Light ")
+                    .suffix("°"),
+            );
+            ui.add(
+                egui::DragValue::new(&mut self.intensity)
+                    .range(0..=300)
+                    .prefix("Power ")
+                    .suffix("%"),
+            );
+        });
+        ui.small("Set Orbit to 0 for a still camera. Zoom and Roll follow the visual lanes.");
+    }
+    fn shader(self) -> String {
+        let finish = match self.finish {
+            Finish::Original => 0,
+            Finish::Bronze => 1,
+            Finish::Porcelain => 2,
+            Finish::Normals => 3,
+        };
+        format!(
+            "const rose = {}; const finish = {}u;
+            const yaw = {}.0; const tilt = {}.0; const orbit = {}.0;
+            const size_pct = {}.0; const light = {}.0; const power = {}.0;\n{}",
+            self.model == Model::Rose,
+            finish,
+            self.yaw,
+            self.tilt,
+            self.orbit,
+            self.scale,
+            self.light,
+            self.intensity,
+            include_str!("mesh/scene.wgsl")
+        )
+    }
+}
+
+pub(super) struct Stage {
+    pipeline: wgpu::RenderPipeline,
+    depth: wgpu::TextureView,
+    vertices: wgpu::Buffer,
+    indices: wgpu::Buffer,
+    count: u32,
+    instances: u32,
+}
+
+impl Stage {
+    pub(super) fn new(
+        rs: &egui_wgpu::RenderState,
+        layout: &wgpu::PipelineLayout,
+        format: wgpu::TextureFormat,
+        width: u32,
+        height: u32,
+        params: Params,
+    ) -> Result<Self, String> {
+        let device = &rs.device;
+        let (v, i) = params.buffers();
+        device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("Mesh source"),
+            source: wgpu::ShaderSource::Wgsl(params.shader().into()),
+        });
+        let depth_format = wgpu::TextureFormat::Depth32Float;
+        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("Mesh source"),
+            layout: Some(layout),
+            vertex: wgpu::VertexState {
+                module: &module,
+                entry_point: Some("vs_main"),
+                compilation_options: Default::default(),
+                buffers: &[wgpu::VertexBufferLayout {
+                    array_stride: 32,
+                    step_mode: wgpu::VertexStepMode::Vertex,
+                    attributes: &wgpu::vertex_attr_array![0=>Float32x3,1=>Float32x3,2=>Float32x2],
+                }],
+            },
+            primitive: Default::default(),
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: depth_format,
+                depth_write_enabled: true,
+                depth_compare: wgpu::CompareFunction::Less,
+                stencil: Default::default(),
+                bias: Default::default(),
+            }),
+            multisample: Default::default(),
+            fragment: Some(wgpu::FragmentState {
+                module: &module,
+                entry_point: Some("fs_main"),
+                compilation_options: Default::default(),
+                targets: &[Some(format.into())],
+            }),
+            multiview: None,
+            cache: None,
+        });
+        let depth = device
+            .create_texture(&wgpu::TextureDescriptor {
+                label: Some("Mesh depth"),
+                size: wgpu::Extent3d {
+                    width,
+                    height,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: depth_format,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+                view_formats: &[],
+            })
+            .create_view(&Default::default());
+        let upload = |contents, usage| {
+            device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("Mesh geometry"),
+                contents,
+                usage,
+            })
+        };
+        let vertices = upload(v, wgpu::BufferUsages::VERTEX);
+        let indices = upload(i, wgpu::BufferUsages::INDEX);
+        if let Some(e) = block_on_wgpu_error(device, device.pop_error_scope()) {
+            return Err(format!("Mesh pipeline: {e}"));
+        }
+        Ok(Self {
+            pipeline,
+            depth,
+            vertices,
+            indices,
+            count: i.len() as u32 / 4,
+            instances: if params.model == Model::Rose { 8 } else { 1 },
+        })
+    }
+    pub(super) fn encode(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        view: &wgpu::TextureView,
+        input: &wgpu::BindGroup,
+        audio: &wgpu::BindGroup,
+    ) {
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("Mesh source"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                    store: wgpu::StoreOp::Store,
+                },
+            })],
+            depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                view: &self.depth,
+                depth_ops: Some(wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(1.),
+                    store: wgpu::StoreOp::Discard,
+                }),
+                stencil_ops: None,
+            }),
+            ..Default::default()
+        });
+        pass.set_pipeline(&self.pipeline);
+        pass.set_bind_group(0, input, &[]);
+        pass.set_bind_group(1, audio, &[]);
+        pass.set_vertex_buffer(0, self.vertices.slice(..));
+        pass.set_index_buffer(self.indices.slice(..), wgpu::IndexFormat::Uint32);
+        pass.draw_indexed(0..self.count, 0, 0..self.instances);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn mesh_settings_and_budget() {
+        let mut cfg = Settings::default();
+        let legacy = serde_json::to_string(&cfg).unwrap();
+        assert!(!legacy.contains("meshes"));
+        assert_eq!(serde_json::from_str::<Settings>(&legacy).unwrap(), cfg);
+        let before = cfg.plan().unwrap().target_bytes;
+        cfg.passes[0].effect = Effect::Mesh;
+        cfg.meshes[0].model = Model::Rose;
+        assert_eq!(
+            cfg.plan().unwrap().target_bytes,
+            before + cfg.meshes[0].storage(cfg.width, cfg.height)
+        );
+        assert_eq!(
+            serde_json::from_str::<Settings>(&serde_json::to_string(&cfg).unwrap()).unwrap(),
+            cfg
+        );
+        cfg.meshes[0].orbit = 181;
+        assert!(cfg.plan().is_err());
+    }
+
+    #[test]
+    fn baked_triangles_are_complete_and_in_bounds() {
+        for model in [Model::Wing, Model::Lamp] {
+            let (v, i) = Params {
+                model,
+                ..Default::default()
+            }
+            .buffers();
+            assert!(!v.is_empty() && v.len() % 32 == 0);
+            assert!(!i.is_empty() && i.len() % 12 == 0);
+            assert!(v
+                .chunks_exact(4)
+                .all(|b| f32::from_le_bytes(b.try_into().unwrap()).is_finite()));
+            assert!(i
+                .chunks_exact(4)
+                .all(|b| (u32::from_le_bytes(b.try_into().unwrap()) as usize) < v.len() / 32));
+        }
+    }
+    fn configure(gpu: &mut GpuPingPong, cfg: Settings) {
+        let mut graph = Graph::new(gpu, cfg, FEEDBACK_SHADER_WGSL)
+            .unwrap_or_else(|err| panic!("{:?} {err}", cfg.passes[1]));
+        graph.clear(&gpu.render_state);
+        gpu.graph = Some(graph);
+    }
+    fn frame(gpu: &mut GpuPingPong, tick: u32) -> Vec<u8> {
+        driven_frame(gpu, tick, 0.0)
+    }
+    fn driven_frame(gpu: &mut GpuPingPong, tick: u32, feedback: f32) -> Vec<u8> {
+        gpu.step(
+            &VisualUniforms {
+                width: gpu.width as f32,
+                height: gpu.height as f32,
+                frame_index: tick,
+                feedback_norm: feedback,
+                ..Default::default()
+            },
+            &Default::default(),
+            &Default::default(),
+            None,
+            Some(Default::default()),
+        );
+        let _ = gpu.render_state.device.poll(wgpu::Maintain::Wait);
+        let read = gpu.optical_readback.as_mut().unwrap();
+        let (_, rx) = read.pending.take().unwrap();
+        rx.recv().unwrap().unwrap();
+        let image = read.buffer.slice(..).get_mapped_range().to_vec();
+        read.buffer.unmap();
+        image
+    }
+    #[test]
+    #[ignore = "requires a wgpu adapter"]
+    fn indexed_mesh_renders_through_bus_and_replays() {
+        let rs = crate::gpu_view::tests::headless_render_state();
+        let mut gpu = GpuPingPong::new(&rs, 320, 180);
+        let mut cfg = Settings {
+            width: 320,
+            height: 180,
+            output: 1,
+            ..Default::default()
+        };
+        cfg.passes[0].effect = Effect::Mesh;
+        cfg.passes[1] = Pass {
+            effect: Effect::Copy,
+            source: 0,
+            delay: 0,
+        };
+        for fp in [false, true] {
+            cfg.half_float = fp;
+            for (model, finish) in [
+                (Model::Wing, Finish::Original),
+                (Model::Rose, Finish::Bronze),
+                (Model::Lamp, Finish::Porcelain),
+                (Model::Lamp, Finish::Normals),
+            ] {
+                cfg.meshes[0] = Params {
+                    model,
+                    finish,
+                    ..Default::default()
+                };
+                configure(&mut gpu, cfg);
+                let first = frame(&mut gpu, 0);
+                assert!(first.chunks_exact(4).any(|p| p != &first[..4]));
+                assert!(first != frame(&mut gpu, 60));
+                gpu.graph.as_mut().unwrap().clear(&rs);
+                assert!(first == frame(&mut gpu, 0));
+            }
+        }
+        cfg.meshes[0].orbit = 0;
+        configure(&mut gpu, cfg);
+        assert!(frame(&mut gpu, 0) == frame(&mut gpu, 60));
+    }
+}
