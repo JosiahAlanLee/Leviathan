@@ -7,7 +7,7 @@ Open [Rose Window](../examples/rose-window.leviathan.json) and start playback wi
 ## Build a scene
 
 1. Open **Scene → Multipass feedback** and enable four buses.
-2. On A, choose **Fields and 3D → Mesh**. Choose Leaded wing, Rose window or Cage lamp. Mesh generates its own image and ignores input routing.
+2. On A, choose **Fields and 3D → Mesh**. Choose Leaded wing, Rose window, Cage lamp or [Recipe](#armature-recipes). Mesh generates its own image and ignores input routing.
 3. Select A under **Display and scan**, then **Apply and clear history**. Save the project to keep your settings.
 4. To process the image, set a later bus to read A at delay zero and display that bus. Only color passes between buses. Each Mesh bus clears its own depth buffer every tick.
 
@@ -21,9 +21,38 @@ Open [Rose Window](../examples/rose-window.leviathan.json) and start playback wi
 | Bronze and Porcelain | Uniform material overrides |
 | Normals | View-space surface directions as RGB, independent of lighting |
 
-Use [Composition mode](visual-composition.md) for transport-synchronized motion. The desktop preview and movie exporter use the same wgpu pass. The software fallback retains the saved graph but cannot render it. All surfaces are opaque. Wave 1 supports the built-in models only.
+Use [Composition mode](visual-composition.md) for transport-synchronized motion. The desktop preview and movie exporter use the same wgpu pass. The software fallback retains the saved graph but cannot render it. All surfaces are opaque.
 
-## Developer reproduction
+## Armature recipes
+
+Open Rose Window and choose **Recipe** on bus A. A new recipe starts with a three-strand coil. Adjust Turns, Strands and Radius, click **Build coil**, then **Apply and clear history**. The radius control uses hundredths of a model unit. Try Tilt 32°, Orbit 32°/s and Power 150%. The coil controls generate a fresh recipe each time. They keep their own temporary values when you change models.
+
+![Three interwoven sweeps in a Leviathan movie](media/coil.png)
+
+**Lever switch** loads Armature's five-part example. To try your own file, paste a local path such as the absolute path to [spindle.armature.json](../examples/spindle.armature.json) into the recipe field and click **Load recipe**. Check the name and triangle count, then apply the graph. If parsing fails, the previous draft stays available. **Copy recipe JSON** puts the current draft source on the clipboard.
+
+![Spindle rendered from the example recipe](media/spindle.png)
+
+Saving the project embeds the applied recipe text. Reopening it builds the buffers from that text, so later changes to the original file require an explicit reload. Use small trusted local files and prepare models before playing live. Loading and generation run synchronously on the UI side. No file access or geometry generation occurs per frame or on the audio callback.
+
+### Supported input
+
+The importer reads static geometry in `armature.recipe.v0.1`. A part needs a name, a material name and shapes. Each material supplies a name, RGBA base color, metallic and roughness in the range 0–1. The mesh pass renders opaque RGB. Rig, attachment and socket metadata have no effect on the static pose.
+
+| Shape | Inputs |
+| --- | --- |
+| lathe | Origin, axis, optional up, ascending height/radius stations and segments |
+| sweep | Open path, up and a constant profile transported along the path |
+| loft | Sections with origin, normal, up and profiles of equal point count |
+| copies | A translate list on any supported shape, including a zero offset to keep the original |
+
+Profiles include circle and ellipse with segments, rect, beveled_rect and rounded_rect with corner_segments. Counts may be integers or names in detail.game. The importer rejects unsupported shape fields such as panel_shell, guided_strip, lathe_shell and surface_scatter. It does not check global self-intersection. The baked wing and lamp remain available separately.
+
+Limits per recipe are 64 KiB of source and 32,768 vertices after copies. Use up to 96 segments for circles and ellipses, 32 per rounded corner, 256 lathe stations or sweep points, and 128 loft sections.
+
+The vector math, profile validation, sweep frames and lever switch fixture come from [Armature 78bddcb](https://github.com/JosiahAlanLee/Armature/tree/78bddcb7629dbe27274990388ce52782d0689017), copyright (c) 2026, Josiah Alan Lee, under [BSD-3-Clause](../LICENSE).
+
+## Rebuilding the baked models
 
 The [Armature source snapshot](https://github.com/JosiahAlanLee/Armature/tree/ab712f4a06ec56c24fc61dde4dec8fc86a95b042) supplies the recipes and offline geometry builder under BSD-3-Clause. Copyright (c) 2026, Josiah Alan Lee. See [LICENSE](../LICENSE). Leviathan builds and runs with the checked-in buffers alone.
 
