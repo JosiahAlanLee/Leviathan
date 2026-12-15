@@ -1596,6 +1596,33 @@ pub struct ReleaseTails {
     epoch: u64,
 }
 
+impl ReleaseTails {
+    /// Initialize each retired voice directly in host-owned storage.
+    pub fn init(slot: &mut core::mem::MaybeUninit<Self>) -> &mut Self {
+        init_fields!(slot, Self {
+            voices => |slot| init::array(slot, |_| VoiceState::default()),
+            droid_parts => |slot| init::array(slot, |_| Default::default()),
+            cv: CvFrame::default(),
+            primary_cv: CvFrame::default(),
+            controls => |slot| init::array(slot, |_| Default::default()),
+            primary_controls => |slot| init::array(slot, |_| Default::default()),
+            mask: 0,
+            epoch: 0,
+        })
+    }
+}
+
+/// Borrow the tail pool regardless of whether the host stores it inline or boxed.
+pub trait TailStorage {
+    fn tails_mut(&self) -> core::cell::RefMut<'_, ReleaseTails>;
+}
+
+impl<T: core::borrow::BorrowMut<ReleaseTails>> TailStorage for core::cell::RefCell<T> {
+    fn tails_mut(&self) -> core::cell::RefMut<'_, ReleaseTails> {
+        core::cell::RefMut::map(self.borrow_mut(), |pool| pool.borrow_mut())
+    }
+}
+
 /// Stereo signals from the most recent mixer pass.
 #[derive(Clone, Copy, Default)]
 pub struct MixTaps {
@@ -2459,7 +2486,7 @@ impl SynthRack {
             self.master.next_send()
         };
         let mut lane_dry = [[0.0; 2]; NUM_LANES];
-        let mut tails = samples.release_tails.filter(|_| self.spill_lanes != 0).map(|storage| storage.borrow_mut());
+        let mut tails = samples.release_tails.filter(|_| self.spill_lanes != 0).map(|storage| storage.tails_mut());
         if let Some(tails) = tails.as_deref_mut() {
             if tails.epoch != self.spill_epoch {
                 tails.epoch = self.spill_epoch;

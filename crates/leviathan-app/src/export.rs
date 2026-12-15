@@ -376,7 +376,7 @@ fn render_observed(
     rack.set_delay_mode(project.delay_mode);
     rack.reset_master(project.master_send);
     let tails = (project.instruments.release_spillover != 0)
-        .then(Box::<std::cell::RefCell<leviathan_dsp::ReleaseTails>>::default);
+        .then(|| std::cell::RefCell::new(crate::init_box(leviathan_dsp::ReleaseTails::init)));
     let splice_host = project.instruments.splice.any_enabled().then(|| crate::splice_ui::SpliceHost::new(plan.settings.sample_rate as f32));
     let graph = project.instruments.patch_studio.to_graph();
     let mut probes = probes.map(|request| OfflineProbes::new(request, &graph, plan.settings.sample_rate)).transpose()?;
@@ -412,7 +412,7 @@ fn render_observed(
         kit: Some(&project.instruments.kit),
         extended_sampler: project.instruments.active_extended_sampler().map(|sampler| sampler as _),
         sampler_window: project.instruments.sampler_window,
-        release_tails: tails.as_deref(),
+        release_tails: tails.as_ref().map(|pool| pool as &dyn leviathan_dsp::TailStorage),
         current: project
             .instruments
             .take

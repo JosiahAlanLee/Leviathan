@@ -1024,12 +1024,12 @@ fn measure_reference_loudness(
     rack.reset_master(project.master_send);
 
     let tails = (project.instruments.release_spillover != 0)
-        .then(Box::<std::cell::RefCell<leviathan_dsp::ReleaseTails>>::default);
+        .then(|| std::cell::RefCell::new(crate::init_box(leviathan_dsp::ReleaseTails::init)));
     let samples = CaptureSamples {
         kit: Some(&project.instruments.kit),
         extended_sampler: project.instruments.active_extended_sampler().map(|sampler| sampler as _),
         sampler_window: project.instruments.sampler_window,
-        release_tails: tails.as_deref(),
+        release_tails: tails.as_ref().map(|pool| pool as &dyn leviathan_dsp::TailStorage),
         current: project
             .instruments
             .take
@@ -5315,7 +5315,7 @@ mod tests {
             let mut rack = crate::boxed_rack(48_000.0);
             rack.set_release_spillover(spillover);
             rack.set_note_release_lanes(project.instruments.note_gates.release_lanes());
-            let tails = Box::<std::cell::RefCell<leviathan_dsp::ReleaseTails>>::default();
+            let tails = std::cell::RefCell::new(crate::init_box(leviathan_dsp::ReleaseTails::init));
             let inputs = CaptureSamples {
                 extended_sampler: project.instruments.active_extended_sampler().map(|sampler| sampler as _),
                 release_tails: Some(&tails),
