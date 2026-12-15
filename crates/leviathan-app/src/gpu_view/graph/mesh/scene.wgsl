@@ -23,6 +23,18 @@ fn rotate(p: vec2<f32>, a: f32) -> vec2<f32> {
 
 @vertex fn vs_main(@location(0) vertex: vec3<f32>, @location(1) rgb: vec3<f32>,
                    @location(2) material: vec2<f32>, @builtin(instance_index) instance: u32) -> Surface {
+    return project_mesh(vertex, rgb, material, instance);
+}
+
+@vertex fn vs_rig(@location(0) vertex: vec3<f32>, @location(1) rgb: vec3<f32>,
+                  @location(2) material: vec2<f32>, @location(3) x: vec4<f32>,
+                  @location(4) y: vec4<f32>, @location(5) z: vec4<f32>) -> Surface {
+    let v = vec4<f32>(vertex, 1.0);
+    let posed = vec3<f32>(dot(x, v), dot(y, v), dot(z, v));
+    return project_mesh(posed, rgb, material, 0u);
+}
+
+fn project_mesh(vertex: vec3<f32>, rgb: vec3<f32>, material: vec2<f32>, instance: u32) -> Surface {
     var p = vertex;
     if rose {
         let petal = rotate(p.xy, radians(-44.0)) * 0.50 + vec2<f32>(0.54, 0.0);

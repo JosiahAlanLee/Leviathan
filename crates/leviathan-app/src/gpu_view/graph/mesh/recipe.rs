@@ -1,20 +1,29 @@
-//! Bounded static subset of armature.recipe.v0.1. Build only at import or
+//! Bounded subset of armature.recipe.v0.1. Build only at import or
 //! project decode. Graph drafts share immutable geometry and save source only.
 use eframe::egui;
-mod geometry;
+pub(super) mod geometry;
+use super::rig::Rig;
 use geometry::*;
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, sync::Arc};
 
 const LIMIT: usize = 65536;
 const VERTICES: usize = 32768;
+pub(super) const FAN: &str = include_str!("recipe/tidal-fan.armature.json");
 const SWITCH: &str = include_str!("recipe/lever_switch.json");
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug)]
 pub(super) struct Recipe(Arc<Built>);
 
-#[derive(Debug, PartialEq, Eq)]
+impl PartialEq for Recipe {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0) || self.0.source == other.0.source
+    }
+}
+impl Eq for Recipe {}
+#[derive(Debug)]
 struct Built {
+    rig: Option<Result<Rig, String>>,
     source: String,
     name: String,
     vertices: Vec<u8>,
@@ -35,6 +44,7 @@ impl<'de> Deserialize<'de> for Recipe {
 #[derive(Deserialize)]
 struct Document {
     schema: String,
+    rig: Option<serde_json::Value>,
     name: String,
     #[serde(default)]
     detail: Detail,
@@ -59,8 +69,7 @@ struct Part {
     name: String,
     material: String,
     shapes: Vec<Shape>,
-    #[serde(rename = "attachment")]
-    _attachment: Option<String>,
+    attachment: Option<String>,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -273,7 +282,7 @@ impl Builder {
         }
         Ok(())
     }
-    fn normalize(&mut self) -> Result<(), String> {
+    fn normalize(&mut self) -> Result<(Vec3, f32), String> {
         if self.vertices.is_empty() {
             return Err("Recipe has no geometry".into());
         }
@@ -311,10 +320,17 @@ impl Builder {
                 return Err("Degenerate mesh face".into());
             }
         }
-        Ok(())
+        Ok((center, radius))
     }
 }
 impl Recipe {
+    pub(super) fn rig(&self) -> Result<Option<&Rig>, String> {
+        self.0
+            .rig
+            .as_ref()
+            .map(|r| r.as_ref().map_err(Clone::clone))
+            .transpose()
+    }
     pub(super) fn buffers(&self) -> (&[u8], &[u8]) {
         (&self.0.vertices, &self.0.indices)
     }
@@ -339,7 +355,9 @@ impl Recipe {
                 return Err("Expected unique materials with values in 0..1".into());
             }
         }
+        let mut parts = Vec::new();
         for p in doc.parts {
+            let start = builder.indices.len() as u32;
             let m = materials
                 .get(&p.material)
                 .ok_or_else(|| format!("Unknown material {}", p.material))?;
@@ -348,9 +366,19 @@ impl Recipe {
                     .append(&s, &doc.detail, m)
                     .map_err(|e| format!("{}: {e}", p.name))?;
             }
+            if doc.rig.is_some() && builder.indices.len() as u32 > start {
+                parts.push((
+                    start..builder.indices.len() as u32,
+                    p.attachment.unwrap_or_else(|| "root".into()),
+                ));
+            }
         }
-        builder.normalize()?;
+        let (center, radius) = builder.normalize()?;
+        // Older projects could contain arbitrary ignored rig metadata. Keep
+        // their static geometry available even when animation is unsupported.
+        let rig = doc.rig.map(|v| Rig::build(v, parts, center, radius));
         Ok(Self(Arc::new(Built {
+            rig,
             source,
             name: doc.name,
             vertices: builder
@@ -414,7 +442,11 @@ fn load(path: &str) -> Result<String, String> {
         .map_err(|e| e.to_string())?;
     Ok(text)
 }
-pub(super) fn edit(ui: &mut egui::Ui, current: &mut Option<Recipe>) {
+pub(super) fn edit(
+    ui: &mut egui::Ui,
+    current: &mut Option<Recipe>,
+    playback: &mut Option<Box<super::rig::Playback>>,
+) {
     let id = ui.id().with("recipe_controls");
     let mut editor = ui
         .data_mut(|d| d.remove_temp::<Editor>(id))
@@ -437,6 +469,9 @@ pub(super) fn edit(ui: &mut egui::Ui, current: &mut Option<Recipe>) {
         if ui.button("Build coil").clicked() {
             request = Some(Ok(coil(*turns, *strands, *radius)))
         }
+        if ui.button("Tidal Fan").clicked() {
+            request = Some(Ok(FAN.to_owned()))
+        }
         if ui.button("Lever switch").clicked() {
             request = Some(Ok(SWITCH.to_owned()))
         }
@@ -454,6 +489,7 @@ pub(super) fn edit(ui: &mut egui::Ui, current: &mut Option<Recipe>) {
         match result.and_then(Recipe::parse) {
             Ok(built) => {
                 *current = Some(built);
+                *playback = None;
                 editor.error = None;
             }
             Err(e) => editor.error = Some(e),
@@ -474,9 +510,7 @@ pub(super) fn edit(ui: &mut egui::Ui, current: &mut Option<Recipe>) {
             }
         });
     }
-    ui.small(
-        "Static lathe, loft and sweep recipes up to 64 KiB. Apply to install and embed the recipe.",
-    );
+    ui.small("Lathe, loft and sweep recipes up to 64 KiB. Apply to install and embed the recipe.");
     ui.data_mut(|d| d.insert_temp(id, editor));
 }
 

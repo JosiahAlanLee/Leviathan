@@ -107,7 +107,7 @@ impl Transition {
     }
 }
 
-fn picker(ui: &mut egui::Ui, id: &mut u16) {
+pub(super) fn picker(ui: &mut egui::Ui, id: &mut u16) {
     egui::ComboBox::from_id_salt("visual scalar")
         .selected_text(VISUAL_PARAMETERS[usize::from(*id - 1)].label)
         .show_ui(ui, |ui| {
