@@ -140,7 +140,7 @@ pub struct StoredNode {
 }
 
 /// The ByteBusLab modules as the Patch Studio palette adds them.
-fn bytebus_palette() -> [(&'static str, PatchModule); 18] {
+fn bytebus_palette() -> [(&'static str, PatchModule); 19] {
     [
         (
             "Clocked Register",
@@ -282,6 +282,9 @@ fn bytebus_palette() -> [(&'static str, PatchModule); 18] {
                 filter_kohm: 50.0,
                 cap_scale: 1.0,
             },
+        ),
+        (
+            "Enochian Watchtower", PatchModule::BbWatchtower { table: 0, offset: 0 },
         ),
         (
             "Namagiri Dream", PatchModule::BbDream { auto: true },
@@ -464,7 +467,7 @@ fn palette_covers(module: &StoredModule) {
         StoredModule::BbParallelSum { .. } => {}
         StoredModule::BbWheel { .. } => {}
         StoredModule::BbRoulette { .. } => {}
-        StoredModule::BbDream { .. } | StoredModule::BbYarrow { .. } | StoredModule::BbKamea { .. } => {}
+        StoredModule::BbWatchtower { .. } | StoredModule::BbDream { .. } | StoredModule::BbYarrow { .. } | StoredModule::BbKamea { .. } => {}
         StoredModule::BbNamagiri { .. } => {}
         StoredModule::K2000Vast { .. } => {}
         StoredModule::Es5505Chip { .. } => {}
@@ -1030,6 +1033,7 @@ pub enum StoredModule {
         filter_kohm: f32,
         cap_scale: f32,
     },
+    BbWatchtower { table: u8, offset: u8 },
     BbDream { auto: bool },
     BbYarrow {
         seed: u32,
@@ -1465,6 +1469,7 @@ impl From<PatchModule> for StoredModule {
                 filter_kohm,
                 cap_scale,
             },
+            PatchModule::BbWatchtower { table, offset } => Self::BbWatchtower { table, offset },
             PatchModule::BbDream { auto } => Self::BbDream { auto },
             PatchModule::BbYarrow { seed, mode, coins } => Self::BbYarrow { seed, mode, coins },
             PatchModule::BbKamea {
@@ -1985,6 +1990,7 @@ impl From<StoredModule> for PatchModule {
                 filter_kohm,
                 cap_scale,
             },
+            StoredModule::BbWatchtower { table, offset } => Self::BbWatchtower { table, offset },
             StoredModule::BbDream { auto } => Self::BbDream { auto },
             StoredModule::BbYarrow { seed, mode, coins } => Self::BbYarrow { seed, mode, coins },
             StoredModule::BbKamea {
@@ -3529,6 +3535,15 @@ impl PatchStudioUi {
                 }
                 if ui.button("Namagiri Dream → Kamea").clicked() {
                     if !self.load_preset(PatchGraph::preset_dream(), 1) {
+                        ui.close_menu();
+                        return;
+                    }
+                    self.canvas_action = CanvasAction::Fit;
+                    actions.graph_changed = true;
+                    ui.close_menu();
+                }
+                if ui.button("Namagiri → Watchtower Dream → Kamea").clicked() {
+                    if !self.load_preset(PatchGraph::preset_watchtower(), 1) {
                         ui.close_menu();
                         return;
                     }
@@ -5424,6 +5439,12 @@ impl PatchStudioUi {
                         - usize::from(was_freeze);
                 }
             }
+            PatchModule::BbWatchtower { table, offset } => {
+                for (i, label) in ["Air", "Water", "Earth", "Fire"].into_iter().enumerate() {
+                    changed |= ui.radio_value(table, i as u8, label).changed();
+                }
+                changed |= ui.add(egui::Slider::new(offset, 0..=155).text("Cell offset")).changed();
+            }
             PatchModule::BbDream { auto } => {
                 changed |= ui.checkbox(auto, "Auto · listen 16 / dream 16").changed();
             }
@@ -6619,6 +6640,7 @@ mod tests {
     #[test]
     fn oracle_controls_round_trip() {
         for module in [
+            PatchModule::BbWatchtower { table: 3, offset: 155 },
             PatchModule::BbDream { auto: false },
             PatchModule::BbYarrow {
                 seed: 2026,
