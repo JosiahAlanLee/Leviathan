@@ -890,7 +890,7 @@ impl GpuPingPong {
                     label: Some("leviathan_feedback_step"),
                 });
         if let Some(graph) = &mut self.graph {
-            graph.encode(&mut encoder, &self.audio_bind_group, &self.views[dst]);
+            graph.encode(&mut encoder, &self.audio_bind_group, &self.views[dst], &self.render_state.queue, uniforms);
         } else {
             // Each legacy group reads the opposite view.
             draw(&mut encoder, &self.views[dst], &self.pipeline, &self.bind_groups[dst], &self.audio_bind_group, 3);

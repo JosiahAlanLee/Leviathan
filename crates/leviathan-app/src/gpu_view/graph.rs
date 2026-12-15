@@ -567,11 +567,13 @@ impl Graph {
         encoder: &mut wgpu::CommandEncoder,
         audio: &wgpu::BindGroup,
         dst: &wgpu::TextureView,
+        queue: &wgpu::Queue,
+        uniforms: &VisualUniforms,
     ) {
         let w = self.write;
         for i in 0..BUSES {
             if let Some(mesh) = &self.meshes[i] {
-                mesh.encode(encoder, &self.views[i][w], &self.inputs[i][w], audio);
+                mesh.encode(encoder, &self.views[i][w], &self.inputs[i][w], audio, queue, uniforms);
                 continue;
             }
             if let Some(colony) = &mut self.colonies[i] {

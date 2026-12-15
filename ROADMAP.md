@@ -4,6 +4,10 @@ Read [AGENTS.md](AGENTS.md) before picking up a ticket for `#![no_std]`, lock-fr
 
 The [UI specification](docs/UI_SPEC.md) records the desktop workflow pass and the decisions to validate for future grid, sample, and performance controls.
 
+## Armature Wave 4 — Articulated meshes
+
+Implemented in `b06658ccaca3`. [Rigid clips](docs/mesh.md#articulated-meshes) follow the visual clock, held poses or a visual lane, including live morphs. No new shortcuts or `AudioCommand` variants.
+
 ## Armature Wave 3 — Mesh modulation
 
 Implemented in `51c92d2ace71`. Four [mesh modulation](docs/mesh.md#mesh-modulation) routes per bus use existing visual lanes, morph snapshots and audio analysis. No new shortcuts or `AudioCommand` variants.

@@ -23,6 +23,38 @@ Open [Rose Window](../examples/rose-window.leviathan.json) and start playback wi
 
 Use [Composition mode](visual-composition.md) for transport-synchronized motion. The desktop preview and movie exporter use the same wgpu pass. The software fallback retains the saved graph but cannot render it. All surfaces are opaque.
 
+## Articulated meshes
+
+Play [Tidal Fan](../examples/tidal-fan.leviathan.json) in Composition mode. On bus A, Grid Y moves the FOLD clip through its poses. Each wing has a hinge at the hub and another at the tip. The whole assembly turns and rises while the tips fold. Field N moves the camera, Byte pattern moves the light and master analysis adds accents.
+
+![Three poses from the first pattern of Tidal Fan](media/tidal-fan.png)
+
+### Put the joints under live control
+
+1. In **Visual Patch Studio** select a Mesh bus and choose **Recipe → Tidal Fan → FOLD**. For a mechanical switch try **Lever switch → THROW_ON**. The other switch clips are THROW_OFF and RATTLE.
+2. Choose **Lane** and **Grid Y**, then **Apply and clear history**. Click **Use lane** to select Grid Y in the row editor. This selection alone writes no cells.
+3. Set Grid Y to 0 on row 00. On row 04 ramp to 1 over two beats. To play the movement by hand, use **Morph A/B** to assign different Grid Y values to the snapshots and move the morph fader.
+4. For eight-bit control, choose **Byte pattern** in place of Grid Y and apply. A held word of 0 selects the first frame and 255 selects the last. Clear or release any existing Byte pattern locks to follow the incoming word. In Tidal Fan the same word will also move the light.
+
+| Playback | Behavior |
+| --- | --- |
+| Rest | Original geometry, including projects saved before clip playback |
+| Once | Run from visual tick zero, then hold the last frame |
+| Loop | Repeat every frame count divided by clip fps, interpolating from last to first |
+| Ping-pong | Reverse at each end without an extra hold |
+| Hold | Select a fixed position from 0% to 100% |
+| Lane | Scrub with any visual scalar, including captured performance morphs |
+
+Apply installs the selection and clears history. Timed modes use the 60 Hz visual clock and speed from 1% to 400%. A pattern boundary alone does not restart the clip. Use Composition mode to follow transport or reproduce motion in a movie. Lane mode maps the full control range to the clip. Zero volts on Field M/N and zero Roll select the midpoint. All other visual consumers still receive the same lane.
+
+### Recipe support
+
+See the [Tidal Fan source](../crates/leviathan-app/src/gpu_view/graph/mesh/recipe/tidal-fan.armature.json). Each supported part attaches rigidly to one named joint, defaulting to `root`. List the single root first, followed by children after their parents. Pivots are absolute recipe coordinates. A track can supply degrees around an axis, translation offsets, or both. Keys use frame numbers and smooth or linear easing. Pose transforms precede the mesh modulation routes, so a twist can bend the posed assembly.
+
+An animated recipe supports 32 joints, 32 clips and 128 parts within the existing geometry limits. Clips accept 2–65,535 frames at 1–240 fps. Each active joint adds 48 bytes to the GPU buffer budget. A missing or unsupported rig leaves valid static geometry available. The editor reports rig errors and rejects playback settings that reference an unavailable clip.
+
+Wave 4 covers rigid attachments. Weighted skinning, driven joint constraints and modeling frames are outside this subset. Clip events, joint limits, sockets and collision metadata are not executed. Loading a different recipe resets the clip selection to Rest.
+
 ## Mesh modulation
 
 Open [Coil Motion](../examples/coil-motion.leviathan.json) and play the chain. The same 16 rows repeat four times while the camera orbits. Grid Y winds and unwinds the strands, Byte pattern bends them in steps, Field N changes the taper and low frequencies compress the coil. Try disabling audio reactivity to isolate the three authored movements.
@@ -52,7 +84,7 @@ A visual lane is shared across the patch. A Byte pattern lock also overrides the
 
 Roll and Field M/N are bipolar. Their full ranges are ±π and ±5 V respectively. Feedback reaches full scale at 0.98 and Byte pattern at 255. Other visual inputs run from 0 to 1. Audio level, Low, Mid, High and Onset read the master analysis when audio reactivity is on. Audio inputs have no row editor.
 
-Depth scales each input from −100% to +100%. Contributions to the same destination add and clamp to ±1. Deformations use the original model height before camera rotation. Extreme settings can push the model out of frame or fold surfaces through one another. Reduce Size or depth if that happens. The shader moves existing vertices. Changes to the number of strands, sections or triangles still require a fresh build and Apply.
+Depth scales each input from −100% to +100%. Contributions to the same destination add and clamp to ±1. Deformations use the posed model height before camera rotation. Extreme settings can push the model out of frame or fold surfaces through one another. Reduce Size or depth if that happens. The shader moves existing vertices. Changes to the number of strands, sections or triangles still require a fresh build and Apply.
 
 ## Armature recipes
 
@@ -68,7 +100,7 @@ Saving the project embeds the applied recipe text. Reopening it builds the buffe
 
 ### Supported input
 
-The importer reads static geometry in `armature.recipe.v0.1`. A part needs a name, a material name and shapes. Each material supplies a name, RGBA base color, metallic and roughness in the range 0–1. The mesh pass renders opaque RGB. Rig, attachment and socket metadata have no effect on the static pose.
+The importer reads geometry and [rigid animation clips](#articulated-meshes) in `armature.recipe.v0.1`. A part needs a name, a material name and shapes. Each material supplies a name, RGBA base color, metallic and roughness in the range 0–1. The mesh pass renders opaque RGB. Rest keeps the original static pose.
 
 | Shape | Inputs |
 | --- | --- |

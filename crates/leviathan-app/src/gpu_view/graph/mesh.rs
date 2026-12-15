@@ -2,6 +2,7 @@
 //! installation uploads geometry. Live and movie frames share this pass.
 mod modulation;
 mod recipe;
+mod rig;
 use super::*;
 use wgpu::util::DeviceExt;
 
@@ -27,6 +28,8 @@ pub(super) struct Params {
     model: Model,
     #[serde(skip_serializing_if = "Option::is_none")]
     recipe: Option<recipe::Recipe>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    playback: Option<Box<rig::Playback>>,
     finish: Finish,
     yaw: i16,
     tilt: i16,
@@ -43,6 +46,7 @@ impl Default for Params {
         Self {
             model: Model::Wing,
             recipe: None,
+            playback: None,
             finish: Finish::Original,
             yaw: -18,
             tilt: 8,
@@ -75,12 +79,24 @@ impl Params {
             ),
         }
     }
+    fn active_clip(&self) -> Option<(&rig::Rig, &rig::Playback)> {
+        if self.model != Model::Recipe {
+            return None;
+        }
+        Some((
+            self.recipe.as_ref()?.rig().ok()??,
+            self.playback.as_deref()?,
+        ))
+    }
     pub(super) fn storage(&self, w: u32, h: u32) -> u64 {
         let (v, i) = self.buffers();
-        (v.len() + i.len()) as u64 + u64::from(w) * u64::from(h) * 4
+        (v.len() + i.len()) as u64
+            + u64::from(w) * u64::from(h) * 4
+            + self.active_clip().map_or(0, |(r, _)| r.bytes())
     }
     pub(super) fn validate(&self) -> Result<(), String> {
         modulation::validate(&self.routes)?;
+        rig::validate(self.recipe.as_ref(), self.playback.as_deref())?;
         if self.model == Model::Recipe && self.recipe.is_none() {
             return Err("Load a recipe first".into());
         }
@@ -95,7 +111,7 @@ impl Params {
         }
         Ok(())
     }
-    pub(super) fn edit(&mut self, ui: &mut egui::Ui, lock: Option<&mut u16>) {
+    pub(super) fn edit(&mut self, ui: &mut egui::Ui, mut lock: Option<&mut u16>) {
         ui.horizontal_wrapped(|ui| {
             ui.label("Model");
             ui.selectable_value(&mut self.model, Model::Wing, "Leaded wing");
@@ -104,7 +120,12 @@ impl Params {
             ui.selectable_value(&mut self.model, Model::Recipe, "Recipe");
         });
         if self.model == Model::Recipe {
-            recipe::edit(ui, &mut self.recipe);
+            recipe::edit(ui, &mut self.recipe, &mut self.playback);
+            if let Some(recipe) = &self.recipe {
+                ui.push_id("rig", |ui| {
+                    rig::edit(ui, recipe, &mut self.playback, lock.as_deref_mut())
+                });
+            }
         }
         ui.horizontal_wrapped(|ui| {
             ui.label("Surface");
@@ -192,6 +213,7 @@ pub(super) struct Stage {
     indices: wgpu::Buffer,
     count: u32,
     instances: u32,
+    player: Option<rig::Player>,
 }
 
 impl Stage {
@@ -211,18 +233,31 @@ impl Stage {
             source: wgpu::ShaderSource::Wgsl(params.shader().into()),
         });
         let depth_format = wgpu::TextureFormat::Depth32Float;
+        let player = rig::Player::new(device, params);
+        let layouts = [
+            wgpu::VertexBufferLayout {
+                array_stride: 32,
+                step_mode: wgpu::VertexStepMode::Vertex,
+                attributes: &wgpu::vertex_attr_array![0=>Float32x3,1=>Float32x3,2=>Float32x2],
+            },
+            wgpu::VertexBufferLayout {
+                array_stride: 48,
+                step_mode: wgpu::VertexStepMode::Instance,
+                attributes: &wgpu::vertex_attr_array![3=>Float32x4,4=>Float32x4,5=>Float32x4],
+            },
+        ];
         let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("Mesh source"),
             layout: Some(layout),
             vertex: wgpu::VertexState {
                 module: &module,
-                entry_point: Some("vs_main"),
+                entry_point: Some(if player.is_some() {
+                    "vs_rig"
+                } else {
+                    "vs_main"
+                }),
                 compilation_options: Default::default(),
-                buffers: &[wgpu::VertexBufferLayout {
-                    array_stride: 32,
-                    step_mode: wgpu::VertexStepMode::Vertex,
-                    attributes: &wgpu::vertex_attr_array![0=>Float32x3,1=>Float32x3,2=>Float32x2],
-                }],
+                buffers: &layouts[..if player.is_some() { 2 } else { 1 }],
             },
             primitive: Default::default(),
             depth_stencil: Some(wgpu::DepthStencilState {
@@ -276,6 +311,7 @@ impl Stage {
             vertices,
             indices,
             count: i.len() as u32 / 4,
+            player,
             instances: if params.model == Model::Rose { 8 } else { 1 },
         })
     }
@@ -285,6 +321,8 @@ impl Stage {
         view: &wgpu::TextureView,
         input: &wgpu::BindGroup,
         audio: &wgpu::BindGroup,
+        queue: &wgpu::Queue,
+        uniforms: &VisualUniforms,
     ) {
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("Mesh source"),
@@ -311,7 +349,11 @@ impl Stage {
         pass.set_bind_group(1, audio, &[]);
         pass.set_vertex_buffer(0, self.vertices.slice(..));
         pass.set_index_buffer(self.indices.slice(..), wgpu::IndexFormat::Uint32);
-        pass.draw_indexed(0..self.count, 0, 0..self.instances);
+        if let Some(player) = &self.player {
+            player.draw(&mut pass, queue, uniforms);
+        } else {
+            pass.draw_indexed(0..self.count, 0, 0..self.instances);
+        }
     }
 }
 
@@ -552,6 +594,62 @@ mod tests {
             pitch.pitch_norm[0] = -4.;
             assert!(rest != render(&mut gpu, &pitch, &silence));
             assert!(rest == render(&mut gpu, &u, &silence));
+        }
+    }
+
+    #[test]
+    #[ignore = "requires a wgpu adapter"]
+    fn byte_scrub_moves_the_lever_and_returns_to_rest() {
+        let rs = crate::gpu_view::tests::headless_render_state();
+        let mut gpu = GpuPingPong::new(&rs, 320, 180);
+        let mut cfg = Settings {
+            width: 320,
+            height: 180,
+            output: 0,
+            ..Default::default()
+        };
+        cfg.passes[0].effect = Effect::Mesh;
+        cfg.meshes[0] = Params {
+            model: Model::Recipe,
+            recipe: Some(
+                recipe::Recipe::parse(include_str!("mesh/recipe/lever_switch.json").into())
+                    .unwrap(),
+            ),
+            orbit: 0,
+            yaw: 48,
+            ..Default::default()
+        };
+
+        assert!(!serde_json::to_string(&cfg).unwrap().contains("playback"));
+        for fp in [false, true] {
+            cfg.half_float = fp;
+            cfg.meshes[0].playback = None;
+            let base = cfg.plan().unwrap().target_bytes;
+            configure(&mut gpu, cfg.clone());
+            let rest = frame(&mut gpu, 0);
+            cfg.meshes[0].playback = Some(
+                serde_json::from_value(serde_json::json!({
+                    "clip":"THROW_ON","mode":"Lane","lane":10,"speed":100,"position":0
+                }))
+                .unwrap(),
+            );
+            assert_eq!(cfg.plan().unwrap().target_bytes, base + 96);
+            let saved = serde_json::to_vec(&cfg).unwrap();
+            let restored: Settings = serde_json::from_slice(&saved).unwrap();
+            assert_eq!(restored, cfg);
+            configure(&mut gpu, restored);
+            assert!(rest == frame(&mut gpu, 0));
+            let u = VisualUniforms {
+                width: 320.,
+                height: 180.,
+                byte_mask: 255,
+                ..Default::default()
+            };
+            let end = render(&mut gpu, &u, &Default::default());
+            assert!(rest != end);
+            assert!(rest == frame(&mut gpu, 70));
+            gpu.graph.as_mut().unwrap().clear(&rs);
+            assert!(end == render(&mut gpu, &u, &Default::default()));
         }
     }
 }
