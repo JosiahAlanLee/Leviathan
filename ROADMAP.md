@@ -6,7 +6,7 @@ The [UI specification](docs/UI_SPEC.md) records the desktop workflow pass and th
 
 ## Sigil Reader
 
-[Sigil Reader](docs/SIGIL.md) adds eight Air name paths, a Patch Studio preset and a paired Dream example. No new shortcuts or AudioCommand variants.
+Implemented in e820a28c. [Sigil Reader](docs/SIGIL.md) adds eight Air name paths, a Patch Studio preset and a paired Dream example. No new shortcuts or AudioCommand variants.
 
 ## Enochian Watchtower
 
