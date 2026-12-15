@@ -342,6 +342,9 @@ impl FeedbackViewport {
                     }
                     ui.vertical(|ui| {
                         ui.label("Live output · routing edits take effect on Apply");
+                        if ui.button("Model studio").clicked() {
+                            self.modeler.launch(self.studio.selected);
+                        }
                         if ui.button("Revert draft").clicked() {
                             self.graph_draft = (saved.is_some(), saved.as_deref().cloned().unwrap_or_default());
                         }

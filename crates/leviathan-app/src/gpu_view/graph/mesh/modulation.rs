@@ -124,6 +124,29 @@ impl Default for Route {
     }
 }
 pub(super) type Routes = [Route; 4];
+
+// The modeling viewport owns a private uniform buffer. Camera gestures
+// use the same projection as a performance without changing its controls.
+pub(super) fn preview_routes() -> Routes {
+    [
+        Route {
+            target: Target::Yaw,
+            source: Source::Lane(8),
+            depth: 100,
+        },
+        Route {
+            target: Target::Tilt,
+            source: Source::Lane(9),
+            depth: 100,
+        },
+        Route {
+            target: Target::Size,
+            source: Source::Lane(4),
+            depth: 100,
+        },
+        Route::default(),
+    ]
+}
 pub(super) fn defaults(routes: &Routes) -> bool {
     *routes == Routes::default()
 }

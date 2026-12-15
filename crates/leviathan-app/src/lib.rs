@@ -3099,6 +3099,7 @@ impl eframe::App for LeviathanApp {
                         self.draw_morph_strip(ui, eff_morph);
                     } else if self.deck == Deck::Scene {
                         ui.toggle_value(&mut self.viewport.studio.open, "Visual patch");
+                        ui.toggle_value(&mut self.viewport.modeler.open, "Model studio");
                     } else if self.deck == Deck::Samples {
                         self.droid_memory_ui.button(ui, None);
                     }
@@ -3358,6 +3359,9 @@ impl eframe::App for LeviathanApp {
 
         {
             let sel_pat = self.selected_pattern;
+            if !modal_open {
+                self.viewport.model_window(ctx);
+            }
             if !modal_open && self.viewport.studio_window(ctx, preview, &mut self.instruments.visual_graph,
                 &mut self.patterns[sel_pat], &mut self.histories[sel_pat], self.cursor.row, &mut self.morph_ui) {
                 editing_history::set_scope(ctx,editing_history::Scope::Pattern);

@@ -8,6 +8,10 @@ The [UI specification](docs/UI_SPEC.md) records the desktop workflow pass and th
 
 Implemented in `a23de76be1d6`. [Prism Harp](docs/prism-harp.md) couples seven resonating strings to a playable strip, a Scene shader and Mesh modulation in live playback and native movie export. No new shortcuts or `AudioCommand` variants.
 
+## Armature Wave 6 — Model studio
+
+Implemented in `50d8d73a16d7`. [Model studio](docs/mesh.md#model-studio) adds interactive lathe, sweep and loft editing with a private rest-pose viewport, local undo and explicit staging into Visual Patch Studio. No new shortcuts or `AudioCommand` variants.
+
 ## Armature Wave 5 — Live shader materials
 
 Implemented in `fbebc5b523a0`. [Bus textures](docs/mesh.md#live-shader-materials) add three mapping modes, color feedback and live material modulation to animated surfaces. No new shortcuts or `AudioCommand` variants.

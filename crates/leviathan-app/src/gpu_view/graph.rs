@@ -1,6 +1,7 @@
 use super::*;
 mod field;
 mod mesh;
+pub(crate) use mesh::modeler::Modeler;
 mod process;
 mod source;
 pub(crate) mod studio;
@@ -243,6 +244,9 @@ impl FeedbackViewport {
                     );
                 });
                 if p.effect == Effect::Mesh {
+                    if !studio && ui.button(format!("Model studio · {}", LABELS[i])).clicked() {
+                        self.modeler.launch(i);
+                    }
                     let lock = studio.then_some(&mut self.studio.parameter);
                     ui.push_id(("mesh", i), |ui| cfg.meshes[i].edit(ui, lock));
                 }
@@ -286,6 +290,7 @@ impl FeedbackViewport {
     }
 
     pub(crate) fn restore_graph(&mut self, settings: Option<Settings>) {
+        self.modeler = Default::default();
         self.graph_draft = (settings.is_some(), settings.unwrap_or_default());
         self.graph_dirty = true;
     }
