@@ -1631,7 +1631,7 @@ impl RtAudioWorker {
         if let Some(stream) = &mut self.visual_stream {
             stream.observe(self.visual_mode, self.visual_epoch, cv.sample_position,
                 self.player.evaluator.config.sample_rate as u32, cv, || crate::visual_timeline::VisualInputs {
-                    scope: self.scope_tap.snapshot(),
+                    scope: self.scope_tap.with_prism(self.synth.prism_snapshot()),
                     morph: leviathan_gpu::visual_control::VisualMorphState::capture(&*self.compiled_morph, eff_morph),
                     audio: leviathan_gpu::AudioUniforms::from_analysis(
                         self.latest_analysis.level, self.latest_analysis.low, self.latest_analysis.mid,
@@ -1671,7 +1671,7 @@ impl RtAudioWorker {
                 more_gestures: self.pending_gestures.len() > 1,
                 master: self.synth.master_peaks(),
                 bus_peaks: self.synth.bus_peaks(),
-                scope: self.scope_tap.snapshot(),
+                scope: self.scope_tap.with_prism(self.synth.prism_snapshot()),
                 playing: self.player.evaluator.playing,
                 play_request: self.play_request,
                 capture_stage: self.recorder.as_ref().map_or(Stage::Idle, Recorder::stage),
@@ -5152,6 +5152,26 @@ mod tests {
         for _ in 0..64 {
             assert_eq!(worker.next_stereo(), (0.0, 0.0));
         }
+    }
+
+    #[test]
+    fn prism_midi_pluck_publishes_string_motion_without_master_analysis() {
+        let (mut midi, receiver) = MidiControls::new();
+        let (mut tx, rx) = rtrb::RingBuffer::new(8);
+        let (tel_tx, mut telemetry) = rtrb::RingBuffer::new(16);
+        let mut worker = RtAudioWorker::new(&Pattern::default(), 48_000.0, rx, tel_tx, Some(receiver));
+        assert!(tx.push(AudioCommand::SetLanePatch {
+            lane: 0, patch: LanePatch::for_machine(leviathan_dsp::MachineKind::PrismHarp),
+        }).is_ok());
+        let key = MidiKey { channel: 0, note: 50 };
+        midi.inject(MidiEvent::NoteOn { key, velocity: 110 });
+        midi.inject(MidiEvent::NoteOff(key));
+        let mut output = [0.0f32; 1024];
+        worker.render_output(&mut output, 2, false, |v| v, 0.0);
+        assert!(output.iter().any(|v| v.abs() > 0.001));
+        let scope = std::iter::from_fn(|| telemetry.pop().ok()).last().unwrap().scope;
+        assert!(scope.prism[0][0] > 0.5);
+        assert!(scope.prism[4][0] > 0.001);
     }
 
     #[test]

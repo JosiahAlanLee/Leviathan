@@ -9,6 +9,7 @@ fn tags(kind: MachineKind) -> &'static str {
         FourOpFm => "fm opm opz tx81z yamaha",
         SubBass | Bass | PolivoksSub | AcidLead => "bass synth",
         NoiseWash | Gendyn => "noise texture",
+        PrismHarp => "string pluck resonance physical model rainbow av",
         VarSampler => "sample wav bank jungle grain",
         OtisKit => "sample wav slices drum kit",
         ChordStab | Ensemble => "chord poly",

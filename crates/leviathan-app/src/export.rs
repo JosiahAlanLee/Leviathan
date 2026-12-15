@@ -551,7 +551,7 @@ fn render_observed(
         #[cfg(not(target_os="android"))]
         if let Some(output) = movie.as_mut() {
             let m = resolved_morph();
-            output.sample(frame, cv, master, &morph_bank, m, return_frame.address.map(|(_, word)| word))?;
+            output.sample(frame, cv, master, &rack, &morph_bank, m, return_frame.address.map(|(_, word)| word))?;
         }
         write(master, &stems, wet, aux, &buses, return_frame)?;
         if frame & 1023 == 1023 {

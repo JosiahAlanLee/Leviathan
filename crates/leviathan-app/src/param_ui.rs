@@ -39,6 +39,19 @@ pub fn draw_macro_styled(
     let mut tip = format!(
         "Parameter P{slot} ({name}) · normalized value 0–1. Drag the bar or click the value for precise entry."
     );
+    if machine.kind == MachineKind::PrismHarp {
+        tip.push_str("\n");
+        tip.push_str([
+            "Pick position. Center suppresses even harmonics.",
+            "Ring time, from short plucks to sustained chords.",
+            "Higher values let the upper partials decay more slowly.",
+            "Sympathetic excitation across strings with shared harmonics.",
+            "Stretch the tuning of upper partials.",
+            "Low, middle or high register. The middle register begins at D3.",
+            "Damp the last plucked string on gate release. Zero lets it ring.",
+            "Output gain before the lane mixer.",
+        ][slot]);
+    }
     if let Some(meaning) = droid_macro_help(machine.kind, slot, *value) {
         tip.push_str("\n");
         tip.push_str(&meaning);

@@ -579,6 +579,23 @@ pub const MACHINE_SPECS: [MachineSpec; MACHINE_COUNT] = [
             ParamSpec::new("Release", 0.25),
         ],
     },
+    MachineSpec {
+        kind: MachineKind::PrismHarp,
+        id: 37,
+        slug: "prism",
+        badge: "HARP",
+        name: "Prism Harp",
+        params: [
+            ParamSpec::new("Pluck", 0.28),
+            ParamSpec::new("Decay", 0.64),
+            ParamSpec::new("Bright", 0.58),
+            ParamSpec::new("Bridge", 0.72),
+            ParamSpec::new("Stiff", 0.06),
+            ParamSpec::new("Octave", 0.50),
+            ParamSpec::new("Damper", 0.0),
+            ParamSpec::new("Level", 0.60),
+        ],
+    },
 ];
 
 const fn droid_params(x_name: &'static str, y_name: &'static str) -> [ParamSpec; SOUND_PARAMS] {

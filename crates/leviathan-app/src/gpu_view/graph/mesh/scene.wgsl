@@ -6,6 +6,7 @@ struct Visual {
 struct Audio {
     level: f32, low: f32, mid: f32, high: f32,
     onset: f32, reactive: f32, pad: vec2<f32>,
+    prism: array<vec4<f32>, 7>,
 }
 @group(0) @binding(0) var<uniform> u: Visual;
 @group(0) @binding(1) var bus_image: texture_2d<f32>;

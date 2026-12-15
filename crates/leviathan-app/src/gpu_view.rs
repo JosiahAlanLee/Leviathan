@@ -735,7 +735,8 @@ impl GpuPingPong {
 
         let audio_uniform_buf = rs.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("leviathan_audio_uniforms"),
-            size: std::mem::size_of::<AudioUniforms>() as u64,
+            // Existing shaders consume the unchanged 32-byte prefix.
+            size: (std::mem::size_of::<AudioUniforms>() + std::mem::size_of::<[[f32; 4]; 7]>()) as u64,
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
@@ -864,6 +865,11 @@ impl GpuPingPong {
             audio_uniforms.as_bytes(),
         );
 
+        self.render_state.queue.write_buffer(
+            &self.audio_uniform_buf,
+            std::mem::size_of::<AudioUniforms>() as u64,
+            scope.prism_bytes(),
+        );
         scope.pack_rgba8(&mut self.audio_rgba);
         self.render_state.queue.write_texture(
             self.audio_tex.as_image_copy(),
@@ -1200,6 +1206,12 @@ impl FeedbackViewport {
         self.shader_status = "Shader: Built-in Möbius/PDE + audio_tex".to_string();
     }
 
+    pub(crate) fn load_prism(&mut self) {
+        let _ = self.apply_custom_shader_source(
+            "prism_harp.wgsl".into(), include_str!("gpu_view/prism.wgsl").into(), None,
+        );
+    }
+
     pub fn is_chladni_shader(&self) -> bool {
         self.active_shader
             .as_ref()
@@ -1425,6 +1437,11 @@ impl FeedbackViewport {
                 self.toggle_chladni_shader();
             }
 
+            if ui.selectable_label(self.active_shader.as_ref().is_some_and(|s| s.name == "prism_harp.wgsl"), "Prism Harp")
+                .on_hover_text("Show seven resonating strings. Choose Prism Harp on a tracker lane to excite them.")
+                .clicked() {
+                self.load_prism();
+            }
             let swarm_on = self.is_aquifer_swarm_shader();
             if ui
                 .selectable_label(swarm_on, "Aquifer Swarm 3D")

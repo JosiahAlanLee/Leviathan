@@ -73,6 +73,7 @@ mod cli_parity;
 #[cfg(not(target_os = "android"))]
 pub use cli_parity::CliOutcome;
 mod param_ui;
+mod prism_ui;
 mod pcm;
 mod project;
 mod probes;
@@ -1310,6 +1311,7 @@ impl LeviathanApp {
             let lock = &self.patterns[pattern].lanes[lane][row].lock;
             MachineKind::from_patch_and_lock(patch, lock)
         };
+        if machine == MachineKind::PrismHarp { self.prism_strip(ui, lane); }
         if machine == MachineKind::Esq1Hybrid {
             self.esq1_ui.button(ui, &self.instruments.esq1);
         }

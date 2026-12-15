@@ -2465,6 +2465,15 @@ mod tests {
     }
 
     #[test]
+    fn prism_demo_embeds_the_builtin_shader_and_round_trips() {
+        let demo = decode(include_bytes!("../../../examples/prism-harp.leviathan.json")).unwrap();
+        let restored = decode(&encode(demo).unwrap()).unwrap();
+        assert_eq!(restored.lane_patches[0].machine, MachineKind::PrismHarp);
+        assert_eq!(restored.patterns[0].lanes[0][7].lock.mask, 1);
+        assert_eq!(restored.custom_shader.unwrap().wgsl, include_str!("gpu_view/prism.wgsl"));
+    }
+
+    #[test]
     fn gendyn_demo_round_trips_lane_and_step_locks() {
         let demo = decode(include_bytes!("../../../examples/gendyn-demo.leviathan.json")).unwrap();
         let restored = decode(&encode(demo).unwrap()).unwrap();

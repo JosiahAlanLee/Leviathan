@@ -285,7 +285,7 @@ fn is_native_only_droid(machine: MachineKind) -> bool {
 #[cfg(test)]
 fn is_native_only_machine(machine: MachineKind) -> bool {
     is_native_only_droid(machine) || machine == MachineKind::Esq1Hybrid || machine == MachineKind::Ion
-        || machine == MachineKind::Gendyn
+        || machine == MachineKind::Gendyn || machine == MachineKind::PrismHarp
 }
 
 fn validate_request(project: &Project, request: &HeavyRequest) -> io::Result<(String, String, LaunchTarget, [usize; NUM_LANES])> {
@@ -353,6 +353,9 @@ fn validate_request(project: &Project, request: &HeavyRequest) -> io::Result<(St
             LaunchTarget::Chain => project.chain.as_slice().iter()
                 .any(|&index| unsupported_in_pattern(&project.patterns[usize::from(index)], predicate)),
         };
+    if uses_machine(|machine| machine == MachineKind::PrismHarp) {
+        return Err(invalid("Prism Harp requires native playback or WAV, stem or movie export."));
+    }
     if uses_machine(|machine| machine == MachineKind::Gendyn) {
         return Err(invalid("Heavy/hvcc does not implement GENDYN. Use native WAV/stem export for this voice."));
     }
@@ -3890,6 +3893,7 @@ fn build_machine_voice(
         MachineKind::Esq1Hybrid => {
             unreachable!("ESQ-1 is rejected by Heavy preflight before generation")
         }
+        MachineKind::PrismHarp => unreachable!("Prism Harp rejected by Heavy preflight"),
         MachineKind::Gendyn => unreachable!("GENDYN rejected by Heavy preflight"),
         MachineKind::Ion => {
             unreachable!("The Ion is rejected by Heavy preflight before generation")
