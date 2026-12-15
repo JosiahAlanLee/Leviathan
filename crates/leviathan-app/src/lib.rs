@@ -20,6 +20,7 @@ mod perc_ui;
 mod patch_studio_ui;
 mod performance;
 mod performance_take;
+mod gestures;
 mod ans_ui;
 mod swarm_ui;
 mod patch_host;
@@ -375,6 +376,7 @@ struct LeviathanApp {
     latest_scope: leviathan_gpu::AudioScopeSnapshot,
     take: performance_take::Take,
     offline_pass: performance_take::Pass,
+    gesture: Option<gestures::State>,
     latest_song: SongStatus,
     transport_position: (f64, usize),
     viewport: FeedbackViewport,
@@ -575,6 +577,7 @@ impl LeviathanApp {
             latest_scope: leviathan_gpu::AudioScopeSnapshot::default(),
             take: Default::default(),
             offline_pass: Default::default(),
+            gesture: None,
             latest_song: SongStatus::default(),
             transport_position: (0.0, 0),
             viewport,
@@ -837,10 +840,13 @@ impl LeviathanApp {
             // Bound work after a suspended window. This fallback only clocks the UI.
             let steps = elapsed.clamp(0.0, 15.0) as usize;
             for _ in 0..steps {
-                let (cv, started) = player.step_sample(&self.patterns);
+                let (cv, started, tick, motion) = gestures::step(player, &self.patterns, &self.instruments.gestures);
+                self.gesture = motion;
                 self.latest_cv = cv;
-                if started {
-                    self.offline_pass.start(player.status(), self.lane_mix.audible_mask(), player.evaluator.fill_active);
+                let m = &self.instruments.performance_morph;
+                let state = gestures::State::resolve(motion, m.live_morph, [m.active_a, m.active_b],
+                    self.lane_mix.audible_mask(), player.evaluator.fill_active);
+                if self.offline_pass.update(player.status(), started, tick, state) {
                     self.take.observe(self.offline_pass, true, &self.chain);
                 }
             }
@@ -2489,6 +2495,7 @@ impl LeviathanApp {
         self.selected_pattern = project.selected_pattern;
         self.take = Default::default();
         self.offline_pass = Default::default();
+        self.gesture = None;
         self.chain = project.chain;
         self.chain_history = editing_history::History::default();
         self.chain_status.clear();
@@ -2614,7 +2621,8 @@ impl eframe::App for LeviathanApp {
                 self.lan_publications = telemetry.bus_publications;
                 self.midi.clock_bpm = telemetry.midi_clock_bpm;
                 self.latest_scope = telemetry.scope;
-                self.take.observe(telemetry.pass, telemetry.playing, &self.chain);
+                self.gesture = telemetry.gesture;
+                self.take.observe(telemetry.pass, telemetry.playing || telemetry.more_gestures, &self.chain);
                 self.latest_song = telemetry.song;
                 self.rack_panel.stage = telemetry.capture_stage;
                 self.rack_panel.beats_left = telemetry.capture_beats_left;
@@ -3000,14 +3008,18 @@ impl eframe::App for LeviathanApp {
             });
         let eff_morph = if self.offline_player.is_some() {
             leviathan_dsp::control::resolve_morph_value(
-                self.instruments.performance_morph.live_morph,
+                self.gesture.map_or(self.instruments.performance_morph.live_morph, |s| s.morph),
                 &visual_cv.controls,
             )
         } else {
             self.effective_morph
         };
+        let mut visual_bank = self.instruments.performance_morph.to_bank();
+        if let Some(state) = self.gesture {
+            [visual_bank.active_a, visual_bank.active_b] = state.pair;
+        }
         self.viewport.set_visual_morph(
-            &self.instruments.performance_morph.to_bank(),
+            &visual_bank,
             eff_morph,
         );
         if self.offline_player.is_some() {
@@ -3684,6 +3696,11 @@ impl eframe::App for LeviathanApp {
         self.sync_midi_target();
         let mut lights = self.feedback();
         lights.morph = eff_morph;
+        if let Some(state) = self.gesture {
+            [lights.a, lights.b] = state.pair;
+            lights.muted |= state.muted;
+            lights.fill |= state.fill;
+        }
         self.midi.update_pad_lights(lights, (now * 4.0) as u64 % 2 == 0);
         self.histories[self.selected_pattern].end_control_frame(ctx);
         if !ctx.input(|i| i.pointer.any_down()) {
@@ -4578,7 +4595,7 @@ mod tests {
         let before = app.chain;
         frame(&ctx,&mut app,vec![]);
         click_text(&ctx,&mut app,"P01");
-        click_text(&ctx,&mut app,"Capture order");
+        click_text(&ctx,&mut app,"Capture performance");
         click_text(&ctx,&mut app,"Play");
         assert!(app.take.active);
         click_text(&ctx,&mut app,"P00");

@@ -116,6 +116,7 @@ pub enum AudioCommand {
     // The UI can be a telemetry block behind a manual launch, stop or chain change.
     ObserverLaunch { from: SongStatus, target: LaunchTarget },
     SetChain(PatternChain),
+    SetGestures(Arc<crate::gestures::Bank>),
     SetCell {
         pattern: usize,
         lane: usize,
@@ -225,6 +226,7 @@ pub struct AudioProject {
     shader_route: shader_bus::Route,
     shader_keying: shader_bus::Keying,
     optical_reader: OpticalParams,
+    gestures: Arc<crate::gestures::Bank>,
     morph_bank: Box<MorphBank>,
     live_morph: f32,
     morph_midi_cc: Option<u8>,
@@ -287,6 +289,7 @@ impl AudioProject {
             shader_route: project.instruments.shader_bus.route,
             shader_keying: project.instruments.shader_bus.keying(),
             optical_reader: project.instruments.optical_reader.to_dsp_params(),
+            gestures: project.instruments.gestures.clone(),
             morph_bank: Box::new(project.instruments.performance_morph.to_bank()),
             live_morph: project.instruments.performance_morph.live_morph.clamp(0.0, 1.0),
             morph_midi_cc: project.instruments.performance_morph.midi_cc,
@@ -332,6 +335,7 @@ enum RetainedSnapshot {
     Kit(Arc<Kit>),
     Audition(Arc<audition::Request>),
     ShaderTake(Arc<shader_bus::Recorder>),
+    Gestures(Arc<crate::gestures::Bank>),
     MorphBank(Arc<MorphBank>),
 }
 
@@ -350,6 +354,7 @@ impl RetainedSnapshot {
             Self::Kit(kit) => Arc::strong_count(kit) > 1,
             Self::Audition(audition) => Arc::strong_count(audition) > 1,
             Self::ShaderTake(take) => Arc::strong_count(take) > 1,
+            Self::Gestures(bank) => Arc::strong_count(bank) > 1,
             Self::MorphBank(bank) => Arc::strong_count(bank) > 1,
         }
     }
@@ -478,6 +483,7 @@ impl AudioControl {
             AudioCommand::SetPatchGraph(graph) => Some(RetainedSnapshot::PatchGraph(Arc::clone(graph))),
             AudioCommand::Audition(request) => Some(RetainedSnapshot::Audition(Arc::clone(request))),
             AudioCommand::RecordShaderTake(take) => Some(RetainedSnapshot::ShaderTake(Arc::clone(take))),
+            AudioCommand::SetGestures(bank) => Some(RetainedSnapshot::Gestures(bank.clone())),
             AudioCommand::SetMorphBank(bank) => Some(RetainedSnapshot::MorphBank(Arc::clone(bank))),
             AudioCommand::ReplaceProject(project) => {
                 Some(RetainedSnapshot::Project(Arc::clone(project)))
@@ -527,6 +533,7 @@ pub struct AudioTelemetry {
     pub cv: CvFrame,
     pub song: SongStatus,
     pub pass: crate::performance_take::Pass,
+    pub more_gestures: bool,
     pub master: MasterPeaks,
     pub bus_peaks: leviathan_dsp::buses::Levels,
     pub scope: AudioScopeSnapshot,
@@ -546,6 +553,7 @@ pub struct AudioTelemetry {
     pub shader: shader_bus::Status,
     pub patch: leviathan_dsp::patchbay::PatchTelemetry,
     pub droid_memory_seconds: [f32; NUM_LANES],
+    pub gesture: Option<crate::gestures::State>,
     pub effective_morph: f32,
     /// Resolved audio-side settings, including score controls and the smoothed morph.
     /// The visual scanner consumes these same settings on its next frame.
@@ -583,6 +591,7 @@ struct RtAudioWorker {
     pattern_count: usize,
     player: SongPlayer,
     pass: crate::performance_take::Pass,
+    pending_gestures: VecDeque<crate::performance_take::Pass>,
     synth: Box<SynthRack>,
     scope_tap: AudioScopeTap,
     cmd_rx: rtrb::Consumer<AudioCommand>,
@@ -625,6 +634,9 @@ struct RtAudioWorker {
     optical_reader: OpticalReaderSynth,
     optical_base_params: OpticalParams,
     morph_bank: Box<MorphBank>,
+    playing_motion: bool,
+    live_pair: [u8; 2],
+    gestures: Arc<crate::gestures::Bank>,
     compiled_morph: Box<CompiledMorph>,
     live_morph: f32,
     smooth_morph: f32,
@@ -706,6 +718,7 @@ impl RtAudioWorker {
             last_transport_epoch: None,
             pattern_count: 1,
             pass: Default::default(),
+            pending_gestures: VecDeque::with_capacity(256),
             player: SongPlayer::new(EngineConfig {
                 sample_rate,
                 ..EngineConfig::default()
@@ -753,10 +766,13 @@ impl RtAudioWorker {
             optical_reader: OpticalReaderSynth::new(),
             optical_base_params: OpticalParams::default(),
             morph_bank: Box::new(MorphBank { active_a: 0, active_b: 1, ..Default::default() }),
+            playing_motion: false,
+            live_pair: [0, 1],
+            gestures: Arc::default(),
             compiled_morph: Box::new(CompiledMorph::default()),
             live_morph: 0.0,
             smooth_morph: 0.0,
-            morph_slew: 1.0 - (-1.0_f32 / (0.004 * (sample_rate as f32).max(1_000.0))).exp(),
+            morph_slew: crate::gestures::rate(sample_rate as f32),
             morph_midi_cc: None,
             last_effective_morph: 0.0,
             audio_reactive: false,
@@ -919,7 +935,9 @@ impl RtAudioWorker {
                 AudioCommand::OpticalFrame(frame) => {
                     self.optical_reader.push_frame(frame);
                 }
+                AudioCommand::SetGestures(bank) => self.gestures = bank,
                 AudioCommand::SetMorphBank(bank) => {
+                    self.live_pair = [bank.active_a, bank.active_b];
                     *self.morph_bank = *bank;
                     self.compiled_morph.rebuild(&self.morph_bank);
                     self.tel_divider = 255;
@@ -934,6 +952,7 @@ impl RtAudioWorker {
                     let max_idx = (MAX_MORPH_SNAPSHOTS - 1) as u8;
                     self.morph_bank.active_a = a.min(max_idx);
                     self.morph_bank.active_b = b.min(max_idx);
+                    self.live_pair = [a.min(max_idx), b.min(max_idx)];
                     self.compiled_morph.rebuild(&self.morph_bank);
                     self.tel_divider = 255;
                 }
@@ -1074,6 +1093,8 @@ impl RtAudioWorker {
                     self.optical_reader.reset();
                     self.optical_base_params = project.optical_reader;
                     self.optical_reader.set_params(project.optical_reader);
+                    self.gestures = project.gestures.clone();
+                    self.live_pair = [project.morph_bank.active_a, project.morph_bank.active_b];
                     *self.morph_bank = *project.morph_bank;
                     self.compiled_morph.rebuild(&self.morph_bank);
                     self.live_morph = project.live_morph.clamp(0.0, 1.0);
@@ -1099,6 +1120,8 @@ impl RtAudioWorker {
                     self.synth.reset_master(project.master_send);
                     self.generation = project.generation;
                     self.pass = Default::default();
+                    self.playing_motion = false;
+                    self.pending_gestures.clear();
                     self.tel_divider = 255;
                     // Match the project-open cursor before the next MIDI batch.
                     self.midi_target = MidiTarget {
@@ -1441,14 +1464,17 @@ impl RtAudioWorker {
             self.frame_in_block = self.frame_in_block.saturating_add(1);
         }
         self.sample_clock += 1;
-        let (cv, retrigger) = self
-            .player
-            .step_sample(&self.patterns[..self.pattern_count]);
-        if retrigger {
-            self.pass.start(self.player.status(), self.midi_output_audible_mask, self.player.evaluator.fill_active);
-        }
+        let (cv, retrigger, tick, motion) = crate::gestures::step(
+            &mut self.player, &self.patterns[..self.pattern_count], &self.gestures,
+        );
+        let state = crate::gestures::State::resolve(motion, self.live_morph, self.live_pair,
+            self.midi_output_audible_mask, self.player.evaluator.fill_active);
+        crate::gestures::pair(&mut self.morph_bank, &mut self.compiled_morph, state.pair);
+        self.synth.set_lane_audible_mask(!state.muted);
+        let changed = self.player.evaluator.playing &&
+            self.pass.update(self.player.status(), retrigger, tick, state);
         if let Some(output) = &mut self.midi_output {
-            output.observe(&cv, retrigger, self.midi_output_audible_mask, &self.player.evaluator.config);
+            output.observe(&cv, retrigger, !state.muted, &self.player.evaluator.config);
         }
         if self.last_transport_epoch != Some(cv.transport_epoch) {
             self.last_transport_epoch = Some(cv.transport_epoch);
@@ -1488,12 +1514,9 @@ impl RtAudioWorker {
             )
         });
         self.last_playing_beat = self.player.evaluator.playing.then_some(cv.beat);
-        let morph_delta = self.live_morph - self.smooth_morph;
-        if morph_delta.abs() < 1e-6 {
-            self.smooth_morph = self.live_morph;
-        } else {
-            self.smooth_morph += self.morph_slew * morph_delta;
-        }
+        if retrigger && motion.is_some() && !self.playing_motion { self.smooth_morph = state.morph; }
+        self.playing_motion = motion.is_some() && self.player.evaluator.playing;
+        crate::gestures::slew(&mut self.smooth_morph, state.morph, self.morph_slew);
         let eff_morph = leviathan_dsp::control::resolve_morph_value(
             self.smooth_morph,
             &render_cv.controls,
@@ -1617,7 +1640,16 @@ impl RtAudioWorker {
                 });
         }
         self.tel_divider = self.tel_divider.wrapping_add(1);
-        let telemetry_due = shader_edge
+        // The scope ring can fill between a pass start and the next MIDI
+        // event. Preserve their order without growing the queue on the RT path.
+        if changed {
+            if self.pending_gestures.len() == self.pending_gestures.capacity() {
+                // A serial gap tells the UI to stop at its last reliable point.
+                self.pending_gestures.clear();
+            }
+            self.pending_gestures.push_back(self.pass);
+        }
+        let telemetry_due = !self.pending_gestures.is_empty() || shader_edge
             || retrigger
             || cv.retrigger_mask != 0
             || cv.note_on_mask != 0
@@ -1635,7 +1667,8 @@ impl RtAudioWorker {
                 generation: self.generation,
                 cv,
                 song: self.player.status(),
-                pass: self.pass,
+                pass: self.pending_gestures.front().copied().unwrap_or(self.pass),
+                more_gestures: self.pending_gestures.len() > 1,
                 master: self.synth.master_peaks(),
                 bus_peaks: self.synth.bus_peaks(),
                 scope: self.scope_tap.snapshot(),
@@ -1662,12 +1695,14 @@ impl RtAudioWorker {
                 shader: self.shader.status(),
                 patch: self.patch_host.telemetry(),
                 droid_memory_seconds: self.droid_memory.durations(),
+                gesture: motion,
                 effective_morph: self.last_effective_morph,
                 optical: self.optical_reader.params(),
                 analysis: self.latest_analysis,
             };
             // Carry the interval's peaks forward if the UI hasn't drained its ring yet.
             if self.tel_tx.push(telemetry).is_ok() {
+                self.pending_gestures.pop_front();
                 self.last_reported_gates = cv.gate_v;
                 self.synth.clear_master_peaks();
             }
@@ -2007,7 +2042,13 @@ mod tests {
         audio.send(AudioCommand::SetFill(false));
         worker.begin_block(256, Instant::now());
         for _ in 0..256 { worker.next_stereo(); }
-        assert_eq!(tel_rx.pop().unwrap().pass, expected);
+        let first = tel_rx.pop().unwrap();
+        assert_eq!(first.pass, expected);
+        assert!(first.more_gestures);
+        worker.next_stereo();
+        let next = tel_rx.pop().unwrap();
+        assert_ne!(next.pass, expected);
+        assert!(!next.more_gestures);
     }
 
     fn midi_output_worker(pattern: Pattern) -> (crate::midi_output::Controller, AudioControl, RtAudioWorker) {
@@ -2740,6 +2781,101 @@ mod tests {
             rendered.push(worker.next_stereo());
         }
         rendered
+    }
+
+    #[test]
+    fn performance_gesture_capture_matches_original_audio_after_reload_and_chain_export() {
+        use crate::gestures::State;
+        use leviathan_core::{control::ControlTarget, morph::MorphEntry};
+        let mut p = modular_test_project();
+        let m = &mut p.instruments.performance_morph;
+        m.active_a = 0;
+        m.active_b = 1;
+        m.snapshots[1].entries.push(MorphEntry {
+            target: ControlTarget::Mixer {
+                lane: 0,
+                parameter: leviathan_dsp::control::MIXER_LEVEL,
+            },
+            value: 0.15,
+            depth: 1.0,
+        });
+        let (tx, rx) = rtrb::RingBuffer::new(16);
+        let (tel_tx, mut tel_rx) = rtrb::RingBuffer::new(32);
+        let mut audio = AudioControl::new(tx);
+        let mut worker = RtAudioWorker::new(&Pattern::default(), 48000., rx, tel_tx, None);
+        audio.send(AudioCommand::ReplaceProject(Arc::new(
+            AudioProject::prepare(&p, 1),
+        )));
+        audio.send(AudioCommand::SetPlaying {
+            playing: true,
+            request: 1,
+        });
+        let ctx = eframe::egui::Context::default();
+        let cc = eframe::CreationContext::_new_kittest(ctx.clone());
+        let mut app = crate::LeviathanApp::with_audio(&cc, |_, _, _, _, _| Err("Offline".into()));
+        app.install_project(p);
+        app.take.toggle();
+        let mut live = vec![];
+        for n in 0..6000 {
+            match n {
+                3180..=3500 if n % 20 == 0 => {
+                    audio.send(AudioCommand::SetMorphValue((n - 3180) as f32 / 320.))
+                }
+                3700 => audio.send(AudioCommand::SetLaneAudibleMask(0xfe)),
+                4020 => audio.send(AudioCommand::SetLaneAudibleMask(0xff)),
+                4300 => audio.send(AudioCommand::SetFill(true)),
+                4600 => audio.send(AudioCommand::SetMorphPair { a: 1, b: 0 }),
+                5200 => audio.send(AudioCommand::SetFill(false)),
+                _ => {}
+            }
+            if n % 20 == 0 {
+                worker.begin_block(20, Instant::now());
+            }
+            let (l, r) = worker.next_stereo();
+            live.push([l, r]);
+            while let Ok(t) = tel_rx.pop() {
+                app.take.observe(t.pass, t.playing, &app.chain);
+            }
+        }
+        app.take.toggle();
+        app.commit_take(false);
+        assert_eq!(app.chain.as_slice(), &[0, 0]);
+        let bytes = crate::project::encode(app.project_snapshot()).unwrap();
+        let restored = crate::project::decode(&bytes).unwrap();
+        let tracks = &restored.instruments.gestures;
+        assert_eq!(tracks.len(), 2);
+        assert_eq!(tracks[0].len(), 1);
+        assert_eq!(
+            tracks[1].last().unwrap().state,
+            State {
+                pair: [1, 0],
+                morph: 1.,
+                muted: 0,
+                fill: false
+            }
+        );
+        assert!(tracks[1]
+            .iter()
+            .any(|p| p.state.fill && p.state.morph == 1.));
+        assert!(tracks[1].iter().any(|p| p.state.muted == 1));
+        assert!(live.iter().flatten().any(|x| x.abs() > 0.001));
+        let export = crate::export::gesture_test_render(&restored);
+        assert_eq!(live.len(), export.len());
+        for (n, (a, b)) in live.iter().zip(&export).enumerate() {
+            assert_eq!(a, b, "frame {n}");
+        }
+        audio.send(AudioCommand::ReplaceProject(Arc::new(
+            AudioProject::prepare(&restored, 2),
+        )));
+        audio.send(AudioCommand::Launch(LaunchTarget::Chain));
+        audio.send(AudioCommand::SetPlaying {
+            playing: true,
+            request: 2,
+        });
+        worker.begin_block(6000, Instant::now());
+        for (n, [l, r]) in export.into_iter().enumerate() {
+            assert_eq!(worker.next_stereo(), (l, r), "replay {n}");
+        }
     }
 
     fn modular_test_project() -> Project {

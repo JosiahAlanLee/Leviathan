@@ -35,6 +35,7 @@ use crate::wav::{sample_peaks, DecodedWav};
 pub const PATTERN_BANK_CAPACITY: usize = 64;
 pub const MAX_SNAPSHOT_NAME_CHARS: usize = 32;
 const PROJECT_VERSION: u32 = 5;
+const MAX_GESTURE_BYTES: u64 = crate::gestures::MAX_POINTS as u64 * 128;
 const MAX_PROJECT_BYTES: u64 = 8 * 1024 * 1024;
 const EXTENDED_PCM_BYTES: u64 = (EXTENDED_BANKS * ((EXTENDED_FRAMES * 2).div_ceil(3) * 4 + 256)) as u64;
 const LEGACY_PATTERN_CAPACITY: usize = 16;
@@ -102,6 +103,7 @@ pub struct InstrumentSettings {
     pub mastering: Option<Box<crate::mastering::Spec>>,
     pub mixer_eq: leviathan_dsp::eq::MixerEq,
     pub mixer_drive: leviathan_dsp::drive::MixerDrive,
+    pub gestures: Arc<crate::gestures::Bank>,
     pub performance_morph: PerformanceMorphSettings,
     pub audio_reactive: bool,
     pub release_spillover: u8,
@@ -605,6 +607,7 @@ impl Project {
         if !instruments.mixer_eq.master.is_valid() || instruments.mixer_eq.lanes.iter().any(|eq| !eq.is_valid()) {
             return Err("Invalid mixer EQ frequency, gain or Q".into());
         }
+        crate::gestures::validate(&instruments.gestures, &self.chain)?;
         if !instruments.performance_morph.is_valid() {
             return Err("Invalid performance morph settings".into());
         }
@@ -824,6 +827,8 @@ struct InstrumentFile {
     mixer_eq: Box<crate::eq_file::EqFile>,
     #[serde(skip_serializing_if = "crate::drive_file::DriveFile::is_default")]
     mixer_drive: crate::drive_file::DriveFile,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    gestures: crate::gestures::Bank,
     #[serde(skip_serializing_if = "PerformanceMorphSettings::is_default")]
     performance_morph: Box<PerformanceMorphSettings>,
     #[serde(skip_serializing_if = "is_false")]
@@ -865,6 +870,7 @@ impl InstrumentFile {
             && lane_inserts_default(&self.lane_inserts)
             && self.mixer_eq.is_default()
             && self.mixer_drive.is_default()
+            && self.gestures.is_empty()
             && self.performance_morph.is_default()
             && !self.audio_reactive
             && is_zero_mask(&self.release_spillover)
@@ -1448,6 +1454,7 @@ impl ProjectFile {
                 mastering: self.mastering,
                 mixer_eq: self.instruments.mixer_eq.as_ref().into(),
                 mixer_drive: (&self.instruments.mixer_drive).into(),
+                gestures: Arc::new(self.instruments.gestures),
                 performance_morph: *self.instruments.performance_morph,
                 audio_reactive: self.instruments.audio_reactive,
                 release_spillover: self.instruments.release_spillover,
@@ -1560,7 +1567,7 @@ pub fn load_for_validation(
 fn read_project_bytes(path: &Path) -> Result<Vec<u8>, String> {
     let mut bytes = Vec::new();
     File::open(path)
-        .and_then(|file| file.take(project_bytes(PATTERN_BANK_CAPACITY, true, true) + 1).read_to_end(&mut bytes))
+        .and_then(|file| file.take((project_bytes(PATTERN_BANK_CAPACITY, true, true) + MAX_GESTURE_BYTES) + 1).read_to_end(&mut bytes))
         .map_err(|error| error.to_string())?;
     Ok(bytes)
 }
@@ -1609,12 +1616,20 @@ pub fn decode(bytes: &[u8]) -> Result<Project, String> {
     decode_file(bytes)?.into_project()
 }
 
+fn gesture_bytes(bank: &crate::gestures::Bank) -> u64 {
+    (bank.iter().map(Vec::len).sum::<usize>() as u64 * 128).min(MAX_GESTURE_BYTES)
+}
+
 fn decode_file(bytes: &[u8]) -> Result<ProjectFile, String> {
-    if bytes.len() as u64 > project_bytes(PATTERN_BANK_CAPACITY, true, true) {
+    if bytes.len() as u64 > (project_bytes(PATTERN_BANK_CAPACITY, true, true) + MAX_GESTURE_BYTES) {
         return Err("Project exceeds the maximum size limit".into());
     }
     let file: ProjectFile = serde_json::from_slice(bytes).map_err(|error| error.to_string())?;
-    if bytes.len() as u64 > project_bytes(file.patterns.len(), file.instruments.extended_sampler.is_some(), file.instruments.impulse.is_some()) {
+    if file.instruments.gestures.len() > MAX_CHAIN_ENTRIES ||
+        file.instruments.gestures.iter().map(Vec::len).sum::<usize>() > crate::gestures::MAX_POINTS {
+        return Err("Oversized performance gesture bank".into());
+    }
+    if bytes.len() as u64 > project_bytes(file.patterns.len(), file.instruments.extended_sampler.is_some(), file.instruments.impulse.is_some()) + gesture_bytes(&file.instruments.gestures) {
         return Err("Project exceeds its size limit".into());
     }
     Ok(file)
@@ -1629,8 +1644,9 @@ pub fn encode(project: Project) -> Result<Vec<u8>, String> {
     encode_at(project, None)
 }
 
-fn encode_at(project: Project, path: Option<&Path>) -> Result<Vec<u8>, String> {
+fn encode_at(mut project: Project, path: Option<&Path>) -> Result<Vec<u8>, String> {
     project.validate()?;
+    let gestures = crate::gestures::compact(&project.instruments.gestures, &mut project.chain);
     let project = ProjectFile {
         unknown_keys: Default::default(),
         version: PROJECT_VERSION,
@@ -1699,6 +1715,7 @@ fn encode_at(project: Project, path: Option<&Path>) -> Result<Vec<u8>, String> {
             lane_inserts: project.instruments.lane_inserts.map(StoredLaneInsert),
             mixer_eq: Box::new(project.instruments.mixer_eq.into()),
             mixer_drive: project.instruments.mixer_drive.into(),
+            gestures,
             performance_morph: Box::new(project.instruments.performance_morph),
             audio_reactive: project.instruments.audio_reactive,
             release_spillover: project.instruments.release_spillover,
@@ -1707,7 +1724,7 @@ fn encode_at(project: Project, path: Option<&Path>) -> Result<Vec<u8>, String> {
     };
     let mut bytes = serde_json::to_vec(&project).map_err(|error| error.to_string())?;
     bytes.push(b'\n');
-    let size_limit = project_bytes(project.patterns.len(), project.instruments.extended_sampler.is_some(), project.instruments.impulse.is_some());
+    let size_limit = project_bytes(project.patterns.len(), project.instruments.extended_sampler.is_some(), project.instruments.impulse.is_some()) + gesture_bytes(&project.instruments.gestures);
     if bytes.len() as u64 > size_limit {
         return Err("Project exceeds its size limit".into());
     }

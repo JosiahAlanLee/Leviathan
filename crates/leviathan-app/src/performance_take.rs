@@ -1,23 +1,40 @@
-//! A take references existing patterns. Only pass starts cross the audio/UI
-//! boundary. Keep the most recent start in telemetry until the next one.
+//! Capture sparse changes delivered by the audio clock, including identical
+//! pattern repeats. A sequence gap closes the take instead of guessing.
 use super::{Deck, LeviathanApp};
+use crate::gestures::{Bank, Point, State, MAX_POINTS};
 use eframe::egui;
 use leviathan_core::{ChainOverrides, PatternChain, SongStatus, MAX_CHAIN_ENTRIES, MAX_PASSES};
 
-#[derive(Default, Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Default, Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Pass {
     serial: u64,
     song: SongStatus,
-    muted: u8,
-    fill: bool,
+    start: bool,
+    point: Point,
 }
-
 impl Pass {
+    #[cfg(test)]
     pub fn start(&mut self, song: SongStatus, audible: u8, fill: bool) {
+        self.update(
+            song,
+            true,
+            0,
+            State::resolve(None, 0., [0, 1], audible, fill),
+        );
+    }
+    pub fn update(&mut self, song: SongStatus, start: bool, tick: u32, mut state: State) -> bool {
+        state.fill |= song.auto_fill;
+        if !start && state == self.point.state {
+            return false;
+        }
         self.serial = self.serial.wrapping_add(1);
         self.song = song;
-        self.muted = !audible;
-        self.fill = fill || song.auto_fill;
+        self.start = start;
+        self.point = Point {
+            at: if start { 0 } else { tick },
+            state,
+        };
+        true
     }
 }
 
@@ -27,6 +44,8 @@ pub(crate) struct Take {
     pub active: bool,
     running: bool,
     chain: PatternChain,
+    tracks: Bank,
+    points: usize,
     warning: Option<&'static str>,
     confirm: bool,
 }
@@ -49,24 +68,30 @@ impl Take {
             return;
         }
         if delta > 1 {
-            self.warning =
-                Some("Missed a pattern start. Capture stopped at the last reliable pass.");
-            self.active = false;
+            self.stop("Missed a performance event. Capture stopped at the last reliable change.");
             return;
         }
-        if delta == 1 {
-            let mut settings = pass
-                .song
-                .chain_entry
-                .and_then(|i| song.entry_overrides(i))
-                .unwrap_or_default();
-            settings.mute_mask |= pass.muted;
-            settings.repeats = 1;
-            settings.fill_every = u8::from(pass.fill);
-            settings.fill_last = false;
-            if !self.push(pass.song.pattern as u8, settings) {
-                self.warning = Some("Take full. Kept the first 64 entries.");
-                self.active = false;
+        if delta == 1 && (pass.start || !self.tracks.is_empty()) {
+            if self.points >= MAX_POINTS {
+                self.stop("Gesture limit reached. Capture stopped.");
+                return;
+            }
+            if pass.start {
+                let mut settings = pass
+                    .song
+                    .chain_entry
+                    .and_then(|i| song.entry_overrides(i))
+                    .unwrap_or_default();
+                settings.gestures = 0;
+                settings.mute_mask |= pass.point.state.muted;
+                settings.repeats = 1;
+                settings.fill_every = u8::from(pass.point.state.fill);
+                settings.fill_last = false;
+                if !self.push(pass.song.pattern as u8, settings, pass.point) {
+                    self.stop("Take full. Kept the first 64 entries.");
+                }
+            } else if !self.change(pass, song) {
+                self.stop("Cannot fit this gesture. Capture stopped.");
             }
         }
         if !playing && (self.running || delta != 0) {
@@ -75,18 +100,67 @@ impl Take {
         self.running = playing;
     }
 
-    fn push(&mut self, id: u8, settings: ChainOverrides) -> bool {
+    fn stop(&mut self, message: &'static str) {
+        self.active = false;
+        self.warning = Some(message);
+    }
+
+    fn change(&mut self, pass: Pass, song: &PatternChain) -> bool {
+        let mut i = self.tracks.len() - 1;
+        let mut o = self.chain.entry_overrides(i).unwrap();
+        if o.repeats > 1 {
+            // Only the latest iteration acquired a gesture.
+            if i + 1 >= MAX_CHAIN_ENTRIES {
+                return false;
+            }
+            o.repeats -= 1;
+            self.chain.set_entry_overrides(i, o);
+            o.repeats = 1;
+            self.chain.push_with_overrides(pass.song.pattern as u8, o);
+            self.tracks.push(vec![self.tracks[i][0]]);
+            i += 1;
+        }
+        let track = &mut self.tracks[i];
+        if pass.point.at < track.last().unwrap().at {
+            return false;
+        }
+        if pass.point.at == track.last().unwrap().at {
+            *track.last_mut().unwrap() = pass.point;
+        } else {
+            track.push(pass.point);
+        }
+        // Leave the original chain mute in place. Live switches now belong to the track.
+        o.mute_mask = pass
+            .song
+            .chain_entry
+            .and_then(|j| song.entry_overrides(j))
+            .map_or(0, |s| s.mute_mask);
+        o.fill_every = 0;
+        self.chain.set_entry_overrides(i, o);
+        self.points += 1;
+        true
+    }
+
+    fn push(&mut self, id: u8, settings: ChainOverrides, point: Point) -> bool {
         let entries = self.chain.as_slice();
         if entries.last() == Some(&id) {
             let i = entries.len() - 1;
             let mut prev = self.chain.entry_overrides(i).unwrap();
-            if prev.repeats < MAX_PASSES && (ChainOverrides { repeats: 1, ..prev }) == settings {
+            if self.tracks[i].as_slice() == [point]
+                && prev.repeats < MAX_PASSES
+                && (ChainOverrides { repeats: 1, ..prev }) == settings
+            {
                 prev.repeats += 1;
                 self.chain.set_entry_overrides(i, prev);
                 return true;
             }
         }
-        self.chain.push_with_overrides(id, settings)
+        if !self.chain.push_with_overrides(id, settings) {
+            return false;
+        }
+        self.tracks.push(vec![point]);
+        self.points += 1;
+        true
     }
 
     fn clear(&mut self) {
@@ -119,9 +193,37 @@ impl LeviathanApp {
         } else {
             PatternChain::default()
         };
-        let Some(after) = self.take.combine(base) else {
+        let Some(mut after) = self.take.combine(base) else {
             return;
         };
+        let first = self.take.tracks[0][0].state;
+        let moving = self
+            .take
+            .tracks
+            .iter()
+            .flatten()
+            .any(|p| p.state.morph != first.morph || p.state.pair != first.pair);
+        let mut bank = self.instruments.gestures.clone();
+        for (i, track) in self.take.tracks.iter().enumerate() {
+            if track.len() == 1 && !moving {
+                continue;
+            }
+            let index = base.as_slice().len() + i;
+            let mut o = after.entry_overrides(index).unwrap();
+            let tracks = std::sync::Arc::make_mut(&mut bank);
+            tracks.push(track.clone());
+            o.gestures = tracks.len() as u32;
+            after.set_entry_overrides(index, o);
+        }
+        if crate::gestures::validate(&bank, &after).is_err() {
+            self.take.warning =
+                Some("Combined song exceeds the gesture limit. Try replacing instead.");
+            return;
+        }
+        if !std::sync::Arc::ptr_eq(&bank, &self.instruments.gestures) {
+            self.instruments.gestures = bank.clone();
+            self.send_audio(super::AudioCommand::SetGestures(bank));
+        }
         let label = if append {
             "Append take"
         } else {
@@ -143,7 +245,11 @@ impl LeviathanApp {
         ui.horizontal_wrapped(|ui| {
             if active || count == 0 {
                 if ui
-                    .button(if active { "Stop take" } else { "Capture order" })
+                    .button(if active {
+                        "Stop take"
+                    } else {
+                        "Capture performance"
+                    })
                     .clicked()
                 {
                     self.perform(
@@ -190,7 +296,13 @@ impl LeviathanApp {
                         } else {
                             format!(" M{muted}")
                         };
-                        ui.monospace(format!("{id:02X} ×{}{fill}{mix}", o.repeats))
+                        let changes = self.take.tracks[i].len() - 1;
+                        let motion = if changes > 0 {
+                            format!(" · {changes} changes")
+                        } else {
+                            String::new()
+                        };
+                        ui.monospace(format!("{id:02X} ×{}{fill}{mix}{motion}", o.repeats))
                             .on_hover_text(format!(
                                 "F means Fill · M lists muted lanes · transpose {:+} · scene {}",
                                 o.transpose, o.scene
@@ -205,9 +317,14 @@ impl LeviathanApp {
         if self.chain_editable() {
             ui.small("Add the take to Song before saving. Unused takes disappear on project load.");
             if self.lane_mix.audible_mask() != u8::MAX || self.fill_active {
-                ui.small(
-                    "Live mutes, solos and Fill still apply. Clear them before replaying the song.",
-                );
+                ui.small("Live mutes, solos and Fill still apply during playback.");
+                if ui.button("Clear live mutes, solos and Fill").clicked() {
+                    self.perform(
+                        super::PerformanceSource::Manual,
+                        super::PerformanceAction::Mix(crate::lane_mix::LaneMixAction::Clear),
+                    );
+                    self.set_fill(false);
+                }
             }
         } else {
             ui.small("Pause playback to add this take to Song.");

@@ -226,7 +226,7 @@ impl Input {
             ui.label("Notes 36–51 patterns 00–0F · 52–59 mute · 60–67 solo");
             ui.label("68–75 snapshot A · 76–83 snapshot B · CC 1 morph");
             ui.label(
-                "84 play · 85 pause · 86 reset · 87 fill · 88 song · 89 clear mix · 90 capture order",
+                "84 play · 85 pause · 86 reset · 87 fill · 88 song · 89 clear mix · 90 capture performance",
             );
         });
     }
