@@ -4,6 +4,10 @@ Read [AGENTS.md](AGENTS.md) before picking up a ticket for `#![no_std]`, lock-fr
 
 The [UI specification](docs/UI_SPEC.md) records the desktop workflow pass and the decisions to validate for future grid, sample, and performance controls.
 
+## Enochian Watchtower
+
+Implemented in eda73262. [Watchtower](docs/WATCHTOWER.md) adds four ByteBus tables, a Dream feedback loop, a Patch Studio preset and a controlled render. No new shortcuts or AudioCommand variants.
+
 ## Namagiri Dream
 
 Implemented in a28f7f0b. [Dream](docs/DREAM.md) adds clocked phrase memory, a Patch Studio preset and a stereo example. No new shortcuts or AudioCommand variants.

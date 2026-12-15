@@ -298,6 +298,7 @@ pub enum PatchModule {
         filter_kohm: f32,
         cap_scale: f32,
     },
+    BbWatchtower { table: u8, offset: u8 },
     BbDream { auto: bool },
     BbYarrow {
         seed: u32,
@@ -633,6 +634,7 @@ impl PatchModule {
                     && range(filter_kohm, 0.0, 100.0)
                     && range(cap_scale, 0.1, 10.0)
             }
+            BbWatchtower { table, offset } => table < 4 && offset < 156,
             BbDream { .. } => true,
             BbYarrow { mode, .. } => mode <= 2,
             BbKamea {
@@ -749,6 +751,7 @@ impl PatchModule {
             Self::BbParallelSum { .. } => "PSUM",
             Self::BbWheel { .. } => "WHEEL",
             Self::BbRoulette { .. } => "ROUL",
+            Self::BbWatchtower { .. } => "WTCH",
             Self::BbDream { .. } => "DREM",
             Self::BbYarrow { .. } => "YARR",
             Self::BbKamea { .. } => "KAMA",
@@ -814,6 +817,7 @@ impl PatchModule {
             Self::BbParallelSum { .. } => "Parallel Sum (8-Tap FIR)",
             Self::BbWheel { .. } => "Wheel (24-Stage Pseudo)",
             Self::BbRoulette { .. } => "Roulette (PLL Coast VCO)",
+            Self::BbWatchtower { .. } => "Enochian Watchtower",
             Self::BbDream { .. } => "Namagiri Dream",
             Self::BbYarrow { .. } => "Yarrow (six lines)",
             Self::BbKamea { .. } => "Kamea (magic square)",
@@ -873,6 +877,7 @@ impl PatchModule {
                 | Self::BbParallelSum { .. }
                 | Self::BbWheel { .. }
                 | Self::BbRoulette { .. }
+                | Self::BbWatchtower { .. }
                 | Self::BbDream { .. }
                 | Self::BbYarrow { .. }
                 | Self::BbKamea { .. }
@@ -979,6 +984,10 @@ impl PatchModule {
                 ("Div Clk", SignalKind::Gate),
                 ("Range CV", SignalKind::Cv),
                 ("Reset", SignalKind::Gate),
+            ],
+            Self::BbWatchtower { .. } => &[
+                ("Word", SignalKind::ByteBus), ("Seed V/Oct", SignalKind::Cv),
+                ("Clock", SignalKind::Gate), ("Reset", SignalKind::Gate),
             ],
             Self::BbDream { .. } => &[
                 ("V/Oct", SignalKind::Cv), ("Clock", SignalKind::Gate),
@@ -1244,6 +1253,10 @@ impl PatchModule {
                 ("Hi Bus", SignalKind::ByteBus),
                 ("Result", SignalKind::ByteBus),
                 ("VCO Out", SignalKind::Audio),
+            ],
+            Self::BbWatchtower { .. } => &[
+                ("Loop V/Oct", SignalKind::Cv), ("Letter", SignalKind::ByteBus),
+                ("Loop address", SignalKind::ByteBus), ("Start", SignalKind::Gate),
             ],
             Self::BbDream { .. } => &[
                 ("Dream", SignalKind::Cv), ("Playing", SignalKind::Gate),
@@ -2065,6 +2078,28 @@ impl PatchGraph {
             g.cables[i] = PatchCable { source, dest };
         }
         g.cable_count = 9;
+        g.compile();
+        g
+    }
+
+    pub fn preset_watchtower() -> Self {
+        let mut g = Self::preset_dream();
+        g.nodes[3].module = PatchModule::BbWatchtower { table: 0, offset: 0 };
+        if let PatchModule::BbNamagiri { params, .. } = &mut g.nodes[0].module {
+            params.radius = 0.964;
+            params.angle_turns = 0.377;
+            params.root_midi = 45;
+            params.span_semi = 24;
+            params.thresh = 0.;
+        }
+        for (i, port) in [(9,1), (10,2), (11,3)] {
+            g.cables[i].dest = PatchDest::NodeIn { node_id: 4, port };
+        }
+        g.cables[12] = PatchCable {
+            source: PatchSource::NodeOut { node_id: 1, port: 9 },
+            dest: PatchDest::NodeIn { node_id: 4, port: 0 },
+        };
+        g.cable_count = 13;
         g.compile();
         g
     }
@@ -2941,6 +2976,7 @@ mod tests {
     fn starter_graphs_validate() {
         for mut g in [
             PatchGraph::preset_seance_spectral_feedback(),
+            PatchGraph::preset_watchtower(),
             PatchGraph::preset_dream(),
             PatchGraph::preset_yarrow_kamea(),
             PatchGraph::preset_namagiri_k2000_phrase(),
