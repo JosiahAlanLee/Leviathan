@@ -19,6 +19,7 @@ mod splice_ui;
 mod perc_ui;
 mod patch_studio_ui;
 mod performance;
+mod performance_take;
 mod ans_ui;
 mod swarm_ui;
 mod patch_host;
@@ -372,6 +373,8 @@ struct LeviathanApp {
     audio_render_health: audio_health::AudioRenderHealth,
     latest_cv: CvFrame,
     latest_scope: leviathan_gpu::AudioScopeSnapshot,
+    take: performance_take::Take,
+    offline_pass: performance_take::Pass,
     latest_song: SongStatus,
     transport_position: (f64, usize),
     viewport: FeedbackViewport,
@@ -570,6 +573,8 @@ impl LeviathanApp {
             audio_render_health: Default::default(),
             latest_cv: CvFrame::default(),
             latest_scope: leviathan_gpu::AudioScopeSnapshot::default(),
+            take: Default::default(),
+            offline_pass: Default::default(),
             latest_song: SongStatus::default(),
             transport_position: (0.0, 0),
             viewport,
@@ -832,7 +837,12 @@ impl LeviathanApp {
             // Bound work after a suspended window. This fallback only clocks the UI.
             let steps = elapsed.clamp(0.0, 15.0) as usize;
             for _ in 0..steps {
-                self.latest_cv = player.step_sample(&self.patterns).0;
+                let (cv, started) = player.step_sample(&self.patterns);
+                self.latest_cv = cv;
+                if started {
+                    self.offline_pass.start(player.status(), self.lane_mix.audible_mask(), player.evaluator.fill_active);
+                    self.take.observe(self.offline_pass, true, &self.chain);
+                }
             }
             *clock = if elapsed > 15.0 {
                 now
@@ -843,6 +853,7 @@ impl LeviathanApp {
                 self.transport_position = (self.latest_cv.beat, self.latest_cv.row);
             }
         } else {
+            self.take.observe(self.offline_pass, false, &self.chain);
             self.offline_clock = None;
             self.latest_cv = player.step_sample(&self.patterns).0;
             self.transport_position = player.cursor_position(&self.patterns);
@@ -1106,6 +1117,7 @@ impl LeviathanApp {
     }
 
     fn draw_performance(&mut self, ui: &mut egui::Ui, eff_morph: f32, preview: Option<egui::TextureId>) {
+        self.draw_take(ui);
         self.performance_controls(ui);
         ui.heading("Snapshot morph");
         ui.label("Use Morph to capture two snapshots, then drag between A and B.");
@@ -2475,6 +2487,8 @@ impl LeviathanApp {
             .collect();
         self.patterns = project.patterns;
         self.selected_pattern = project.selected_pattern;
+        self.take = Default::default();
+        self.offline_pass = Default::default();
         self.chain = project.chain;
         self.chain_history = editing_history::History::default();
         self.chain_status.clear();
@@ -2600,6 +2614,7 @@ impl eframe::App for LeviathanApp {
                 self.lan_publications = telemetry.bus_publications;
                 self.midi.clock_bpm = telemetry.midi_clock_bpm;
                 self.latest_scope = telemetry.scope;
+                self.take.observe(telemetry.pass, telemetry.playing, &self.chain);
                 self.latest_song = telemetry.song;
                 self.rack_panel.stage = telemetry.capture_stage;
                 self.rack_panel.beats_left = telemetry.capture_beats_left;
@@ -2794,6 +2809,9 @@ impl eframe::App for LeviathanApp {
                         self.send_audio(AudioCommand::SetBpm(self.bpm));
                     }
                     ui.separator();
+                    if self.take.active && ui.button(egui::RichText::new("■ Take").color(ui_style::ACCENT_RED)).on_hover_text("Stop capturing pattern order").clicked() {
+                        self.perform(PerformanceSource::Manual, PerformanceAction::ToggleTake);
+                    }
                     self.master_meters.draw(ui, now);
                     ui.separator();
                     let follow = self.midi.follow_clock;
@@ -4548,6 +4566,35 @@ mod tests {
         }
         assert_eq!(player.status().pattern, 0);
         assert_eq!(player.status().queued, None);
+    }
+
+    #[test]
+    fn performance_take_uses_played_order_and_commits_as_one_song_edit() {
+        let ctx = egui::Context::default();
+        let mut app = offline_app(&ctx);
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/first-session.leviathan.json");
+        app.install_project(project::load(&path).unwrap());
+        app.deck = Deck::Performance;
+        let before = app.chain;
+        frame(&ctx,&mut app,vec![]);
+        click_text(&ctx,&mut app,"P01");
+        click_text(&ctx,&mut app,"Capture order");
+        click_text(&ctx,&mut app,"Play");
+        assert!(app.take.active);
+        click_text(&ctx,&mut app,"P00");
+        app.commit_take(false);
+        assert_eq!(app.chain,before);
+        app.set_playing(false);
+        frame(&ctx,&mut app,vec![]);
+        assert!(!app.take.active);
+        click_text(&ctx,&mut app,if before.as_slice().is_empty() {"Use as song"} else {"Replace song"});
+        assert_eq!(app.deck,Deck::Song);
+        assert_eq!(app.chain.as_slice(),&[1]);
+        assert_eq!(app.latest_song.chain_entry,Some(0));
+        app.step_chain_history(editing_history::Action::Undo);
+        assert_eq!(app.chain,before);
+        app.step_chain_history(editing_history::Action::Redo);
+        assert_eq!(app.chain.as_slice(),&[1]);
     }
 
     fn offline_app(ctx: &egui::Context) -> LeviathanApp {

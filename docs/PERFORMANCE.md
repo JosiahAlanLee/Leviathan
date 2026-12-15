@@ -14,6 +14,20 @@ Pattern numbers are hexadecimal. A cyan pad marks the current pattern. Amber mar
 
 **Test end of burst** exercises the selected [Observer mapping](BYTEBUS_OBSERVER.md) and the same guarded launch used after a valid burst. It leaves the hardware arm setting alone. **Bits → pattern** tests with zero. **Restart chain** needs a nonempty chain. The test checks musical behavior only. It bypasses USB, firmware, packet validation and arming. A project with a single pattern can only launch that same pattern.
 
+## Turn a rehearsal into a song
+
+1. Open [first-session.leviathan.json](../examples/first-session.leviathan.json). In **Performance**, cue **P00** while paused, click **Capture order**, then press **Play**.
+2. Let 00 loop a few times. Queue **P01** or use **Test end of burst**. Watch the take grow when the pattern starts. If you change your mind before the boundary, only the pattern that actually starts goes into the take.
+3. **Pause** ends capture. **Stop take** ends capture while playback continues. The red Take button in the top bar also stops capture from another workspace.
+4. While paused, choose **Append to song** to keep existing entries, **Replace song** to start over from this take, or **Use as song** for an empty chain. Leviathan opens Song and cues the first entry. Song Undo restores the previous chain in one step. **Discard…** asks before deleting an unused take.
+5. Clear live mutes, solos and Fill before listening back. Adjust repeats, scene assignments and fills in **Song**. Save the project, then choose the chain in **Output → Export…**.
+
+![Four passes condensed into two editable entries in Performance](media/performance-take.png)
+
+Each start counts as one whole pattern, even if you pause partway through it. Starting capture mid-loop waits for the next start. Cue the first pad before Play to capture from the beginning. Identical consecutive passes combine into repeats, up to 16 per entry. The take preserves the lane mutes (including lanes silenced by solo), Fill, chain transpose and scene at each start. **M** lists muted lanes and **F** marks Fill. Mid-pattern gestures, morph movements and audio are outside this capture. Editing the source patterns changes their playback in the song.
+
+A take stays in memory until you add it to Song, discard it, load another project or quit. Saving alone does not keep a pending take. A second capture cannot overwrite it. If a start goes missing or the next entry would exceed the 64-entry limit, capture stops with a warning and keeps the reliable portion. Append is disabled if the combined song would exceed 64 entries.
+
 ## Generic MIDI pad input
 
 After opening your project, use **MIDI → Refresh MIDI** and select a dedicated port under **Performance input**. The normal input remains available for notes, recording and clock. Choose different ports for the controller and instrument. The toolbar shows **Pads** when the controller port is open. The input stays active across workspaces. Choose **Off** to disconnect. Loading another project disconnects it as well.
@@ -32,6 +46,7 @@ This fixed map accepts all MIDI channels. Use momentary pads that send one posit
 | Note 87 | Toggle Fill |
 | Note 88 | Cue or queue the song |
 | Note 89 | Clear all mutes and solos |
+| Note 90 | Start or stop order capture |
 
 Selecting an absent pattern or an empty chain has no effect. Selecting an A or B slot changes the pair without changing the crossfade position. Automation can change the effective mix.
 
@@ -52,7 +67,7 @@ Open [first-session.leviathan.json](../examples/first-session.leviathan.json) be
 | Row 4 | Toggle solo for lanes 1–8 | Solo amber |
 | Rows 5–6 | Select snapshots A and B | Selected A bright green, B bright amber |
 | Row 7 | Morph in eight steps from A to B | Nearest effective mix position green |
-| Row 8 | Play, pause, reset, Fill, song, clear mutes and solos, two unused | Active transport bright, Fill includes automatic fills, song flashes when queued, clear red when needed |
+| Row 8 | Play, pause, reset, Fill, song, clear mutes and solos, capture order, unused | Active transport bright, Fill includes automatic fills, song flashes when queued, clear red when needed, capture red while armed |
 
 Bank changes only change the view. The top round buttons are unused. Inputs use channel 1 in the original [Novation X-Y layout](https://fael-downloads-prod.focusrite.com/customer/prod/downloads/launchpad-programmers-reference.pdf). Connecting LED output resets the device to that layout. Disconnecting it clears the lights. For input alone, start in X-Y mode. If the lights lose sync, toggle **MK1 LED output** off and select it again. Avoid sharing the Launchpad with another application that changes layouts or writes LEDs.
 

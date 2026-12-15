@@ -526,6 +526,7 @@ pub struct AudioTelemetry {
     pub generation: u64,
     pub cv: CvFrame,
     pub song: SongStatus,
+    pub pass: crate::performance_take::Pass,
     pub master: MasterPeaks,
     pub bus_peaks: leviathan_dsp::buses::Levels,
     pub scope: AudioScopeSnapshot,
@@ -581,6 +582,7 @@ struct RtAudioWorker {
     patterns: Box<[Pattern]>,
     pattern_count: usize,
     player: SongPlayer,
+    pass: crate::performance_take::Pass,
     synth: Box<SynthRack>,
     scope_tap: AudioScopeTap,
     cmd_rx: rtrb::Consumer<AudioCommand>,
@@ -703,6 +705,7 @@ impl RtAudioWorker {
             visual_epoch: 0,
             last_transport_epoch: None,
             pattern_count: 1,
+            pass: Default::default(),
             player: SongPlayer::new(EngineConfig {
                 sample_rate,
                 ..EngineConfig::default()
@@ -1095,6 +1098,7 @@ impl RtAudioWorker {
                     self.synth.set_tempo(project.bpm);
                     self.synth.reset_master(project.master_send);
                     self.generation = project.generation;
+                    self.pass = Default::default();
                     self.tel_divider = 255;
                     // Match the project-open cursor before the next MIDI batch.
                     self.midi_target = MidiTarget {
@@ -1440,6 +1444,9 @@ impl RtAudioWorker {
         let (cv, retrigger) = self
             .player
             .step_sample(&self.patterns[..self.pattern_count]);
+        if retrigger {
+            self.pass.start(self.player.status(), self.midi_output_audible_mask, self.player.evaluator.fill_active);
+        }
         if let Some(output) = &mut self.midi_output {
             output.observe(&cv, retrigger, self.midi_output_audible_mask, &self.player.evaluator.config);
         }
@@ -1628,6 +1635,7 @@ impl RtAudioWorker {
                 generation: self.generation,
                 cv,
                 song: self.player.status(),
+                pass: self.pass,
                 master: self.synth.master_peaks(),
                 bus_peaks: self.synth.bus_peaks(),
                 scope: self.scope_tap.snapshot(),
@@ -1979,6 +1987,28 @@ mod tests {
     use crate::midi::MidiControls;
     use crate::wav::{sample_peaks, DecodedWav, WavEncoding};
     use leviathan_core::PlaybackRate;
+
+    #[test]
+    fn performance_take_worker_keeps_start_state_across_a_full_telemetry_queue() {
+        let (tx, rx) = rtrb::RingBuffer::new(16);
+        let (mut tel_tx, mut tel_rx) = rtrb::RingBuffer::new(1);
+        assert!(tel_tx.push(AudioTelemetry::default()).is_ok());
+        let mut audio = AudioControl::new(tx);
+        let mut worker = RtAudioWorker::new(&midi_output_pattern(), 48_000.0, rx, tel_tx, None);
+        audio.send(AudioCommand::SetLaneAudibleMask(0xFE));
+        audio.send(AudioCommand::SetFill(true));
+        audio.send(AudioCommand::SetPlaying { playing: true, request: 1 });
+        worker.begin_block(1, Instant::now());
+        worker.next_stereo();
+        let mut expected = crate::performance_take::Pass::default();
+        expected.start(worker.player.status(), 0xFE, true);
+        tel_rx.pop().unwrap();
+        audio.send(AudioCommand::SetLaneAudibleMask(0xFF));
+        audio.send(AudioCommand::SetFill(false));
+        worker.begin_block(256, Instant::now());
+        for _ in 0..256 { worker.next_stereo(); }
+        assert_eq!(tel_rx.pop().unwrap().pass, expected);
+    }
 
     fn midi_output_worker(pattern: Pattern) -> (crate::midi_output::Controller, AudioControl, RtAudioWorker) {
         midi_output_worker_at_rate(pattern, 48_000.0)

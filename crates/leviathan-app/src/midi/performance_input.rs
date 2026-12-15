@@ -30,6 +30,7 @@ fn map(event: MidiEvent) -> Option<Action> {
             87 => ToggleFill,
             88 => Launch(LaunchTarget::Chain),
             89 => Mix(LaneMixAction::Clear),
+            90 => ToggleTake,
             _ => return None,
         }),
         MidiEvent::ControlChange {
@@ -216,7 +217,7 @@ impl Input {
                     self.bank * 16,
                     self.bank * 16 + 15
                 ));
-                ui.small("Rows 1–2 patterns, 3 mute, 4 solo, 5–6 A/B snapshots, 7 morph. Bottom row plays, pauses, resets, fills, cues song or clears mutes and solos.");
+                ui.small("Rows 1–2 patterns, 3 mute, 4 solo, 5–6 A/B snapshots, 7 morph. Bottom row plays, pauses, resets, fills, cues song, clears mutes and solos or toggles take capture.");
             }
             return;
         }
@@ -225,7 +226,7 @@ impl Input {
             ui.label("Notes 36–51 patterns 00–0F · 52–59 mute · 60–67 solo");
             ui.label("68–75 snapshot A · 76–83 snapshot B · CC 1 morph");
             ui.label(
-                "84 play · 85 pause · 86 reset · 87 fill · 88 song · 89 clear mutes and solos",
+                "84 play · 85 pause · 86 reset · 87 fill · 88 song · 89 clear mix · 90 capture order",
             );
         });
     }
