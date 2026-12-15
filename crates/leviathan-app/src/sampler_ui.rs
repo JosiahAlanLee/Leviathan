@@ -114,6 +114,29 @@ impl SamplerBankUi {
         if self.extended_enabled() { EXTENDED_BANKS } else { NUM_BANKS }
     }
 
+    pub fn lane_bank(&self, patch: &leviathan_dsp::LanePatch) -> usize {
+        leviathan_dsp::sampler::window_bank(&patch.resolve_lock(&Default::default()), self.bank_count())
+    }
+
+    pub fn bank_label(&self, bank: usize) -> Option<&str> {
+        if let Some(memory) = self.extended.as_deref().filter(|m| m.enabled) {
+            memory.banks.get(bank)?.as_ref().map(|wav| wav.name.as_str())
+        } else {
+            self.slots.get(bank).map(|slot| slot.label.as_str())
+        }
+    }
+
+    pub fn assign_bank(&self, patch: &mut leviathan_dsp::LanePatch) -> bool {
+        if patch.machine != leviathan_dsp::MachineKind::VarSampler
+            || self.bank_label(self.active_bank).is_none()
+            || self.lane_bank(patch) == self.active_bank {
+            return false;
+        }
+        // Use the centre of the bank's normalized interval, away from quantization edges.
+        patch.params[3] = (self.active_bank as f32 + 0.5) / self.bank_count() as f32;
+        true
+    }
+
     fn frame_limit(&self) -> usize {
         if self.extended_enabled() { EXTENDED_FRAMES } else { MAX_WAVE_LEN }
     }
@@ -384,6 +407,37 @@ impl SamplerBankUi {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn studio_bank_assignment_round_trips_through_dsp_and_preserves_other_macros() {
+        use leviathan_dsp::{MachineKind, LanePatch};
+        let mut ui = SamplerBankUi::default();
+        let mut patch = LanePatch::for_machine_with_calibration(MachineKind::VarSampler);
+        let defaults = patch.params;
+        for extended in [false, true] {
+            if extended {
+                ui.extended = Some(Arc::new(ExtendedSampler::default()));
+            }
+            for bank in 0..ui.bank_count() {
+                ui.active_bank = bank;
+                if extended {
+                    assert!(!ui.assign_bank(&mut patch));
+                    ui.apply_decoded(bank, DecodedWav {
+                        name: format!("{bank}.wav"), samples: Arc::from([0, 1, 2]),
+                        c4_rate_hz: 48000., original_frames: 3, original_sr: 48000, peaks: [0.; 64],
+                    });
+                }
+                ui.assign_bank(&mut patch);
+                assert_eq!(ui.lane_bank(&patch), bank);
+                assert!(!ui.assign_bank(&mut patch));
+                let mut params = patch.params;
+                params[3] = defaults[3];
+                assert_eq!(params, defaults);
+            }
+        }
+        let mut other = LanePatch::for_machine(MachineKind::SubBass);
+        assert!(!ui.assign_bank(&mut other));
+    }
 
     #[test]
     fn wgsl_file_drops_do_not_trigger_wav_bank_errors() {

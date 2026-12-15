@@ -45,6 +45,7 @@ mod heavy_ui;
 mod gen_ui;
 mod gpu_view;
 mod inspector_ui;
+mod instrument_browser;
 mod kit;
 mod kit_ui;
 mod lane_mix;
@@ -1173,12 +1174,105 @@ impl LeviathanApp {
         self.heavy_ui.toolbar(ui, ready);
     }
 
+    fn draw_lane_preview(&mut self, ui: &mut egui::Ui, lane: usize) {
+        if ui.add_enabled(!self.playing && self.offline_player.is_none(), egui::Button::new("Hear C-4"))
+            .on_hover_text("Pause playback to hear the lane without step locks. Leaves the score unchanged.")
+            .on_disabled_hover_text(if self.playing { "Pause playback first." } else { "Audio output is unavailable." })
+            .clicked() {
+            let cell = NoteCell { active: true, midi: 60, velocity: 100, ..Default::default() };
+            self.send_audio(AudioCommand::PreviewStep { lane, cell });
+        }
+    }
+
+    fn draw_lane_sound(&mut self, ui: &mut egui::Ui, lane: usize) {
+        let machine = self.lane_patches[lane].machine;
+        ui.horizontal_wrapped(|ui| {
+            ui.colored_label(ui_style::lane_color(lane), format!("Lane {}", lane + 1));
+            if let Some(choice) = instrument_browser::choose(ui, Some(machine), false) {
+                if choice != machine {
+                    let patch = locks_ui::defaults(choice, self.voice_calibration);
+                    self.lane_patches[lane] = patch;
+                    self.send_audio(AudioCommand::SetLanePatch { lane, patch });
+                }
+            }
+            self.draw_lane_preview(ui, lane);
+        });
+        let patch = self.lane_patches[lane];
+        let lock = self.patterns[self.selected_pattern].lanes[lane][self.cursor.row].lock;
+        if lock.machine >= 0 {
+            ui.colored_label(ui_style::ACCENT_AMBER, format!("Row {:02X} uses a step override · {}",
+                self.cursor.row, MachineKind::from_patch_and_lock(&patch, &lock).display_name()));
+        }
+        if patch.machine == MachineKind::VarSampler {
+            if self.instruments.routing.inputs[lane] == leviathan_core::rack_routing::LaneInput::Capture {
+                ui.colored_label(ui_style::ACCENT_AMBER, "Capture is the sample source. Select Instrument in Routing to use banks.");
+            }
+            let bank = self.sampler_ui.lane_bank(&patch);
+            let name = self.sampler_ui.bank_label(bank).unwrap_or("Empty");
+            if ui.button(format!("Open bank B{bank} · {name}")).clicked() {
+                self.sampler_ui.active_bank = bank;
+                self.show_waveform = false;
+                self.show_kit = false;
+                self.deck = Deck::Samples;
+            }
+        } else if patch.machine == MachineKind::OtisKit && ui.button("Open kit slots").clicked() {
+            self.show_waveform = false;
+            self.show_kit = true;
+            self.deck = Deck::Samples;
+        }
+        if self.patch_studio_ui.layout == patch_studio_ui::PatchLayoutMode::Off
+            && ui.button("Open modular patchbay").clicked() {
+            self.patch_studio_ui.layout = patch_studio_ui::PatchLayoutMode::RightSplit;
+        }
+    }
+
+    fn draw_bank_destination(&mut self, ui: &mut egui::Ui) {
+        let lane = self.cursor.lane;
+        let patch = &mut self.lane_patches[lane];
+        if patch.machine != MachineKind::VarSampler {
+            ui.label(format!("Lane {} uses {}. Choose VarSampler in Lane sound to play a bank.",
+                lane + 1, patch.machine.display_name()));
+            if ui.button("Choose lane instrument").clicked() {
+                self.edit_lane_patch = true;
+                self.deck = Deck::Voice;
+            }
+            return;
+        }
+        if self.instruments.routing.inputs[lane] == leviathan_core::rack_routing::LaneInput::Capture {
+            ui.label("This lane plays the captured take. Select Instrument in Routing to use sample banks.");
+            if ui.button("Open routing").clicked() { self.deck = Deck::Routing; }
+            return;
+        }
+        let bank = self.sampler_ui.lane_bank(patch);
+        let target = self.sampler_ui.active_bank;
+        ui.strong(format!("Lane {} bank · B{bank} · {}", lane + 1,
+            self.sampler_ui.bank_label(bank).unwrap_or("Empty")));
+        if bank != target {
+            if let Some(name) = self.sampler_ui.bank_label(target) {
+                if ui.button(format!("Use B{target} · {name} on lane {}", lane + 1)).clicked()
+                    && self.sampler_ui.assign_bank(patch) {
+                    let patch = *patch;
+                    self.send_audio(AudioCommand::SetLanePatch { lane, patch });
+                }
+            } else {
+                ui.label(format!("Load a WAV into B{target} before assigning it."));
+            }
+        }
+        let lock = self.patterns[self.selected_pattern].lanes[lane][self.cursor.row].lock;
+        if lock.machine >= 0 || lock.has_param(3) {
+            ui.colored_label(ui_style::ACCENT_AMBER, "This step has an engine or bank lock. Check Step Lock in Tracker.");
+        }
+    }
+
     fn draw_voice_deck(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
             ui.selectable_value(&mut self.edit_lane_patch, false, "Step Lock");
             ui.selectable_value(&mut self.edit_lane_patch, true, "Lane Patch");
         });
         let (lane, row, pattern) = (self.cursor.lane, self.cursor.row, self.selected_pattern);
+        if self.edit_lane_patch {
+            self.draw_lane_sound(ui, lane);
+        }
         let gates = &mut self.instruments.note_gates;
         let before = *gates;
         ui.horizontal_wrapped(|ui| {
@@ -1474,6 +1568,15 @@ impl LeviathanApp {
     }
 
     fn draw_samples_deck(&mut self, ui: &mut egui::Ui, hovering_wav: bool) -> Vec<BankAction> {
+        let bank_actions = if self.show_kit {
+            Vec::new()
+        } else {
+            self.draw_bank_destination(ui);
+            if self.lane_patches[self.cursor.lane].machine == MachineKind::VarSampler {
+                self.draw_lane_preview(ui, self.cursor.lane);
+            }
+            self.sampler_ui.draw(ui, hovering_wav)
+        };
         let selected = self.show_kit.then_some(self.kit_ui.slot);
         let capture_action = ui.add_enabled_ui(!self.capture_review.has_pending(), |ui| {
             self.rack_panel.draw_capture(
@@ -1550,11 +1653,7 @@ impl LeviathanApp {
                 rework_ui::Target::Kit(_) => self.publish_kit(),
             }
         }
-        if self.show_kit {
-            Vec::new()
-        } else {
-            self.sampler_ui.draw(ui, hovering_wav)
-        }
+        bank_actions
     }
 
     fn apply_capture_review(&mut self, action: capture_review::Action) {
@@ -3064,10 +3163,10 @@ impl eframe::App for LeviathanApp {
         if self.deck == Deck::Samples {
             egui::TopBottomPanel::top("sampler_views").show(ctx, |ui| {
                 ui.horizontal_wrapped(|ui| {
-                    if ui.selectable_label(self.show_waveform, "Waveform").clicked() {
+                    if ui.selectable_label(self.show_waveform, "Waveform").on_hover_text("Trim a WAV and slice it into OtisKit").clicked() {
                         self.show_waveform = true;
                     }
-                    if ui.selectable_label(!self.show_waveform && !self.show_kit, "Capture and Banks").clicked() {
+                    if ui.selectable_label(!self.show_waveform && !self.show_kit, "Capture and Banks").on_hover_text("Load a WAV directly into a VarSampler bank or record a take").clicked() {
                         self.show_waveform = false;
                         self.show_kit = false;
                     }
@@ -3130,6 +3229,7 @@ impl eframe::App for LeviathanApp {
             });
             let patch_bpm = self.midi.clock_bpm.filter(|_| self.midi.follow_clock)
                 .map_or(self.bpm, |bpm| f64::from(bpm).clamp(40.0, 240.0));
+            self.patch_studio_ui.tracker_lane = self.cursor.lane;
             let patch_actions = self.patch_studio_ui.show(
                 ctx,
                 self.playing,
@@ -4231,6 +4331,96 @@ mod tests {
         })
     }
 
+
+    #[test]
+    fn studio_select_search_and_audition_leave_pattern_intact() {
+        let ctx = egui::Context::default();
+        let mut app = offline_app(&ctx);
+        let (tx, mut rx) = rtrb::RingBuffer::new(128);
+        app.audio = AudioControl::new(tx);
+        app.offline_player = None;
+        app.patterns[0] = Pattern::default();
+        app.cursor.select(0, 2, SubColumn::Note, false);
+        app.lane_patches[0] = LanePatch::for_machine(MachineKind::KickDrum);
+        app.patterns[0].lanes[0][2].lock.machine = MachineKind::SubBass as i16;
+        let before = app.patterns[0].lanes;
+        frame(&ctx, &mut app, vec![]);
+        click_text(&ctx, &mut app, "Studio");
+        click_text(&ctx, &mut app, "Kick Drum");
+        frame(&ctx, &mut app, vec![]);
+        frame(&ctx, &mut app, vec![Event::Text("wav bank".into())]);
+        let output = frame(&ctx, &mut app, vec![]);
+        let visible = |label| output.shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text() == label));
+        assert!(visible("VarSampler") && !visible("4-Op FM"));
+        click_text(&ctx, &mut app, "VarSampler");
+        assert_eq!(app.lane_patches[0].machine, MachineKind::VarSampler);
+        click_text(&ctx, &mut app, "Hear C-4");
+        let commands: Vec<_> = std::iter::from_fn(|| rx.pop().ok()).collect();
+        assert_eq!(commands.iter().filter(|msg| matches!(msg, AudioCommand::PreviewStep { lane: 0, cell }
+            if cell.active && cell.midi == 60 && cell.lock.machine == -1)).count(), 1);
+        assert_eq!(before, app.patterns[0].lanes);
+        assert_eq!((app.cursor.lane, app.cursor.row), (0, 2));
+        assert_eq!(app.histories[0].undo_len(), 0);
+    }
+
+    #[test]
+    fn studio_drop_wav_assigns_only_on_request_and_survives_project_reload() {
+        let ctx = egui::Context::default();
+        let mut app = offline_app(&ctx);
+        app.cursor.select(0, 0, SubColumn::Note, false);
+        app.lane_patches[0] = LanePatch::for_machine(MachineKind::VarSampler);
+        app.lane_patches[0].params[3] = 0.0;
+        app.patterns[0].lanes[0][0].lock.mask = 1 << 3;
+        let before = app.patterns[0].lanes[0][0];
+        frame(&ctx, &mut app, vec![]);
+        click_text(&ctx, &mut app, "Studio");
+        let open = format!("Open bank B0 · {}", app.sampler_ui.bank_label(0).unwrap());
+        click_text(&ctx, &mut app, &open);
+        assert_eq!(app.deck, Deck::Samples);
+        assert!(!app.show_waveform && !app.show_kit);
+        click_text(&ctx, &mut app, "B3");
+        let mut wav = wav::StereoWav::new(Vec::new(), wav::WavEncoding::Pcm16, 48000, 64).unwrap();
+        for n in 0..64 {
+            wav.write_frame([(n as f32 * 0.2).sin() * 0.4; 2]).unwrap();
+        }
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280., 840.))),
+            dropped_files: vec![egui::DroppedFile {
+                name: "test.wav".into(), bytes: Some(wav.finish().unwrap().into()), ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let _ = ctx.run(input, |ctx| eframe::App::update(&mut app, ctx, &mut eframe::Frame::_new_kittest()));
+        assert_eq!(app.sampler_ui.bank_label(3), Some("test.wav"));
+        assert_eq!(app.sampler_ui.lane_bank(&app.lane_patches[0]), 0);
+        click_text(&ctx, &mut app, "Use B3 · test.wav on lane 1");
+        let saved = app.project_snapshot();
+        app.install_project(saved);
+        assert_eq!(app.sampler_ui.lane_bank(&app.lane_patches[0]), 3);
+        assert_eq!(app.sampler_ui.bank_label(3), Some("test.wav"));
+        assert_eq!(app.patterns[0].lanes[0][0], before);
+    }
+
+    #[test]
+    fn studio_lane_delay_is_connected_and_undoable() {
+        use leviathan_dsp::patchbay::{PatchSource, PatchDest};
+        let ctx = egui::Context::default();
+        let mut app = offline_app(&ctx);
+        app.cursor.select(3, 0, SubColumn::Note, false);
+        frame(&ctx, &mut app, vec![]);
+        click_text(&ctx, &mut app, "Studio");
+        click_text(&ctx, &mut app, "Open modular patchbay");
+        let before = app.patch_studio_ui.graph;
+        click_text(&ctx, &mut app, "Start with delay on lane 4");
+        let graph = &app.patch_studio_ui.graph;
+        assert!(graph.enabled);
+        assert_eq!((graph.node_count, graph.cable_count), (1, 2));
+        assert_eq!(graph.cables[0].source, PatchSource::LaneAudio(3));
+        assert_eq!(graph.cables[1].dest, PatchDest::LaneAudioReturn(3));
+        assert!(leviathan_dsp::patchbay::validate_runtime(graph).is_ok());
+        click_text(&ctx, &mut app, "Undo patch");
+        assert_eq!(app.patch_studio_ui.graph, before);
+    }
 
     #[test]
     fn desktop_workspaces_follow_editor_and_preserve_the_score() {
