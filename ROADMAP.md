@@ -4,6 +4,10 @@ Read [AGENTS.md](AGENTS.md) before picking up a ticket for `#![no_std]`, lock-fr
 
 The [UI specification](docs/UI_SPEC.md) records the desktop workflow pass and the decisions to validate for future grid, sample, and performance controls.
 
+## Visual Wave 6
+
+Implemented in 56dffd25. [Visual Patch Studio](docs/visual-composition.md#visual-patch-studio) adds bus editing, row locks, visual morph targets and output transitions. No new shortcuts or AudioCommand variants.
+
 ## Visual Wave 5
 
 Implemented in c5ea8a53. [Fields and 3D](docs/visual-composition.md#fields-and-3d) adds GPU Physarum, marbling, four mathematical fields and four ray-marched solids. No new shortcuts or AudioCommand variants.
