@@ -702,13 +702,19 @@ fn ffprobe(path: &Path) -> Result<Vec<u8>, String> {
     run(command, PROBE_TIME, 1 << 20, &|_| true)
 }
 
-/// How FFmpeg turns a file's YCbCr into RGB: its own matrix and range, or BT.709 for
-/// untagged HD and BT.601 below it.
-#[derive(Debug, PartialEq, Eq)]
-struct Colour {
+/// What decoding needs beyond the media list: how FFmpeg turns the file's YCbCr into
+/// RGB (its own matrix and range, or BT.709 for untagged HD and BT.601 below it), and
+/// when its picture stream starts, in seconds.
+#[derive(Debug, PartialEq)]
+struct Source {
     matrix: &'static str,
     range: Option<&'static str>,
+    start: f64,
 }
+
+/// How far before In a movie's decode seeks. The frames around In then come from the
+/// same input frames as in a decode from the start, so seeking changes nothing but time.
+const SEEK_MARGIN: f64 = 1.0;
 
 /// "num/den" or "num:den", reduced; none for zero or nonsense.
 fn ratio(text: &str) -> Option<[u32; 2]> {
@@ -724,8 +730,8 @@ fn ratio(text: &str) -> Option<[u32; 2]> {
     Some([u32::try_from(num / a).ok()?, u32::try_from(den / a).ok()?])
 }
 
-/// Reads a clip's shown size, rate, length and colour from ffprobe's JSON.
-fn parse_probe(json: &[u8], path: PathBuf) -> Result<(Clip, Colour), String> {
+/// Reads a clip's shown size, rate, length, colour and start from ffprobe's JSON.
+fn parse_probe(json: &[u8], path: PathBuf) -> Result<(Clip, Source), String> {
     #[derive(Deserialize)]
     struct Probe {
         #[serde(default)]
@@ -744,6 +750,7 @@ fn parse_probe(json: &[u8], path: PathBuf) -> Result<(Clip, Colour), String> {
         duration: Option<String>,
         color_space: Option<String>,
         color_range: Option<String>,
+        start_time: Option<String>,
         #[serde(default)]
         tags: HashMap<String, serde_json::Value>,
         #[serde(default)]
@@ -752,6 +759,7 @@ fn parse_probe(json: &[u8], path: PathBuf) -> Result<(Clip, Colour), String> {
     #[derive(Deserialize)]
     struct Format {
         duration: Option<String>,
+        start_time: Option<String>,
     }
     let probe: Probe = serde_json::from_slice(json).map_err(|e| format!("Unexpected ffprobe output: {e}"))?;
     let name = path.file_name().map_or_else(|| path.display().to_string(), |n| n.to_string_lossy().into_owned());
@@ -809,8 +817,13 @@ fn parse_probe(json: &[u8], path: PathBuf) -> Result<(Clip, Colour), String> {
         Some("pc") => Some("pc"),
         _ => None,
     };
+    let start = [stream.start_time.as_deref(), probe.format.as_ref().and_then(|f| f.start_time.as_deref())]
+        .into_iter()
+        .flatten()
+        .find_map(|t| t.trim().parse::<f64>().ok().filter(|t| t.is_finite()))
+        .unwrap_or(0.0);
     let clip = Clip { path, width: width as u32, height: height as u32, frames: frames as u32, rate };
-    Ok((clip, Colour { matrix, range }))
+    Ok((clip, Source { matrix, range, start }))
 }
 
 /// Reads a file's picture size, rate and length, for the media list.
@@ -821,25 +834,38 @@ pub(super) fn probe(path: &Path) -> Result<Clip, String> {
 
 /// Decodes a clip's In–Out frames as RGBA display values at the decode's size: every
 /// frame for a movie, resampled to its rate so frame numbers are times, or the one
-/// picture of a still.
+/// picture of a still. A movie seeks to just before In rather than reading from the
+/// start.
 fn decode(task: &Decode, going: &dyn Fn(u64) -> bool) -> Result<Vec<u8>, String> {
+    decode_with(task, going, true)
+}
+
+fn decode_with(task: &Decode, going: &dyn Fn(u64) -> bool, seek: bool) -> Result<Vec<u8>, String> {
     let path = local_file(&task.path)?;
-    let (_, colour) = parse_probe(&ffprobe(&path)?, path.clone())?;
+    let (_, source) = parse_probe(&ffprobe(&path)?, path.clone())?;
     let [width, height] = task.size;
+    let mut command = Command::new("ffmpeg");
+    command.args(["-nostdin", "-v", "error", "-protocol_whitelist", "file"]);
     let mut filters = Vec::new();
     if let Some([num, den]) = task.rate {
-        filters.push(format!("fps={num}/{den}"));
+        // The file's own timestamps, and a frame grid from the stream's start, so frame
+        // numbers mean the same whether or not the decode seeks.
+        command.arg("-copyts");
+        let seconds = f64::from(task.first) * f64::from(den) / f64::from(num) - SEEK_MARGIN;
+        if seek && seconds > 0.0 {
+            command.args(["-ss", &format!("{seconds:.6}")]);
+        }
+        filters.push(format!("fps={num}/{den}:start_time={:.6}", source.start));
         filters.push(format!("trim=start_frame={}:end_frame={}", task.first, u64::from(task.first) + u64::from(task.count)));
     }
-    let mut scale = format!("scale={width}:{height}:flags=lanczos+accurate_rnd+full_chroma_int:in_color_matrix={}", colour.matrix);
-    if let Some(range) = colour.range {
+    let mut scale = format!("scale={width}:{height}:flags=lanczos+accurate_rnd+full_chroma_int:in_color_matrix={}", source.matrix);
+    if let Some(range) = source.range {
         scale += &format!(":in_range={range}");
     }
     filters.push(scale);
     filters.push("format=rgba".into());
-    let mut command = Command::new("ffmpeg");
     command
-        .args(["-nostdin", "-v", "error", "-protocol_whitelist", "file", "-i"])
+        .arg("-i")
         .arg(file_url(&path))
         .args(["-map", "0:v:0", "-vf"])
         .arg(filters.join(","))
@@ -1200,8 +1226,8 @@ mod tests {
     fn probe_reads_rate_length_shape_and_colour() {
         let parse = |json: &str| parse_probe(json.as_bytes(), PathBuf::from("/m/clip.mkv"));
         let read = |json: &str| {
-            let (clip, colour) = parse(json).unwrap();
-            ((clip.width, clip.height, clip.frames, clip.rate), (colour.matrix, colour.range))
+            let (clip, source) = parse(json).unwrap();
+            ((clip.width, clip.height, clip.frames, clip.rate), (source.matrix, source.range))
         };
         // Matroska has no frame count: the length comes from the duration.
         assert_eq!(
@@ -1235,6 +1261,11 @@ mod tests {
             let error = parse(bad).unwrap_err();
             assert!(error.contains(says) && error.contains("clip.mkv"), "{bad}: {error}");
         }
+        // Where the picture starts: the stream's own start, the file's, or zero.
+        let start = |json: &str| parse(json).unwrap().1.start;
+        assert_eq!(start(r#"{"streams":[{"width":9,"height":9,"start_time":"1.480000"}],"format":{"start_time":"1.400000"}}"#), 1.48);
+        assert_eq!(start(r#"{"streams":[{"width":9,"height":9}],"format":{"start_time":"5.000000"}}"#), 5.0);
+        assert_eq!(start(r#"{"streams":[{"width":9,"height":9,"start_time":"N/A"}]}"#), 0.0);
         assert_eq!([ratio("60000/1001"), ratio("48/2"), ratio("8:9")], [Some([60_000, 1001]), Some([24, 1]), Some([8, 9])]);
         assert_eq!([ratio("0/0"), ratio("1/0"), ratio("abc"), ratio("99999999999/1")], [None; 4]);
     }
@@ -1545,6 +1576,30 @@ mod tests {
         assert!(first[0] != first[2], "the movie doesn't move");
         // With Fit, 16:9 footage fills the 16:9 frame: no transparent bars.
         assert!(first[0].chunks_exact(4).all(|p| p[3] == 255));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    #[ignore = "requires FFmpeg"]
+    fn seeking_to_a_late_in_gives_the_frames_of_a_decode_from_the_start() {
+        let dir = std::env::temp_dir().join(format!("leviathan-seek-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        // Matroska's millisecond timestamps, an inter-coded NTSC movie with a keyframe every
+        // twelve frames, and an MPEG-TS stream that starts three seconds in.
+        let movies = [
+            make_movie(&dir.join("intra.mkv"), "64x36", "30", "12", ",format=rgb24", &["-c:v", "ffv1"]),
+            make_movie(&dir.join("gop.mp4"), "64x36", "24000/1001", "12", "", &["-c:v", "mpeg4", "-q:v", "2", "-g", "12"]),
+            make_movie(&dir.join("late.ts"), "64x36", "25", "12", "", &["-c:v", "mpeg4", "-g", "25", "-output_ts_offset", "3"]),
+        ];
+        for movie in movies {
+            let clip = probe(&movie).unwrap();
+            for first in [0, 100, 250] {
+                let task = Decode { path: clip.path.clone(), size: [32, 18], first, count: 20, rate: clip.rate };
+                let read = decode_with(&task, &|_| true, false).unwrap();
+                assert_eq!(read.len() as u64, task.bytes(), "{} from {first}", movie.display());
+                assert!(decode_with(&task, &|_| true, true).unwrap() == read, "{} seeking to {first}", movie.display());
+            }
+        }
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

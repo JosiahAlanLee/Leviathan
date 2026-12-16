@@ -382,8 +382,9 @@ so 23.976 fps stays exact over a long song.
   larger than the file. Then any frame is ready at once, so reverse,
   ping-pong and seeking cost nothing.
 - **Loading.** A progress bar shows the load, and the bus is transparent
-  until it's ready. Decoding reads the file from its start, so a late In on
-  a long file takes longer.
+  until it's ready. A movie's decode seeks to a second before In instead of
+  reading from the start, so a late In on a long file loads quickly. The
+  frames are the same either way.
 - **Sharing.** Buses that show the same part of the same file at the same
   size share one decode. Applying the graph again doesn't decode again
   unless In, Out, Resolution or the shown size changed.

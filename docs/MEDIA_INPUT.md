@@ -82,6 +82,12 @@ Version 1 decodes a clip **once, into memory**:
   `queue.write_texture` into an RGBA8 texture. A draw then applies Fit into the
   bus. Each Media bus's texture counts against the graph's 256 MiB, like
   stored Time Machine frames.
+- **Seeking:** a movie's decode seeks to a second before In. FFmpeg keeps
+  the file's own timestamps (`-copyts`), and the frame grid starts at the
+  stream's start (`fps=…:start_time=…`). So frame numbers mean the same as in
+  a decode from the start, including Matroska's millisecond timestamps and
+  streams that don't start at zero. On a 60-second 1080p H.264 clip, In at
+  50 s loads in 0.26 s instead of 0.99 s.
 - **Loading:** decoding happens in the background. Until a clip has loaded, its
   bus is transparent black and the progress bar moves. Export waits for every
   clip before rendering tick zero, so renders stay repeatable.
