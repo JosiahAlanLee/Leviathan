@@ -33,11 +33,17 @@ impl Transition {
     pub(super) fn is_default(&self) -> bool {
         *self == Self::default()
     }
-    pub(super) fn validate(self) -> Result<(), String> {
-        if self.destination >= BUSES || !(1..=10).contains(&self.parameter) {
+    pub(super) fn validate(self, buses: usize) -> Result<(), String> {
+        if (self.style != Style::Off && self.destination >= buses) || !(1..=10).contains(&self.parameter) {
             return Err("Invalid visual transition".into());
         }
         Ok(())
+    }
+    /// Keep the destination inside a graph that has lost buses.
+    pub(super) fn fit(&mut self, buses: usize) {
+        if self.destination >= buses {
+            self.destination = 0;
+        }
     }
     pub(super) fn target(self, output: usize) -> usize {
         if self.style == Style::Off {
@@ -46,7 +52,7 @@ impl Transition {
             self.destination
         }
     }
-    pub(super) fn edit(&mut self, ui: &mut egui::Ui, output: usize) {
+    pub(super) fn edit(&mut self, ui: &mut egui::Ui, output: usize, buses: usize) {
         ui.horizontal_wrapped(|ui| {
             use Style::*;
             ui.label("Transition");
@@ -59,7 +65,7 @@ impl Transition {
         }
         ui.horizontal_wrapped(|ui| {
             ui.label(format!("{} →", LABELS[output]));
-            for (i, name) in LABELS.iter().enumerate() {
+            for (i, name) in LABELS.iter().enumerate().take(buses) {
                 ui.selectable_value(&mut self.destination, i, *name);
             }
             ui.label("Progress");
@@ -254,14 +260,30 @@ impl Studio {
         changed
     }
     pub(super) fn diagram(&mut self, ui: &mut egui::Ui, cfg: &mut Settings) {
-        let width = ui.available_width().max(400.0);
-        let (r, _) = ui.allocate_exact_size(egui::vec2(width, 162.0), egui::Sense::hover());
-        let nodes: [egui::Rect; 4] = std::array::from_fn(|i| {
-            egui::Rect::from_center_size(
-                egui::pos2(r.left() + width * (i as f32 + 0.5) / 4.0, r.center().y),
-                egui::vec2(width / 4.0 - 10.0, 52.0),
-            )
-        });
+        let n = cfg.passes.len();
+        // A project with fewer buses may have been loaded since the last selection.
+        self.selected = self.selected.min(n - 1);
+        // Each bus's edges get their own lane above (main) and below (auxiliary, matte)
+        // the row of nodes; lanes pack closer as buses are added.
+        let spacing = if n <= 4 { 11.0 } else { (44.0 / (n - 1) as f32).max(5.0) };
+        let height = 52.0 + 2.0 * (22.0 + spacing * (n.max(4) - 1) as f32);
+        // Past about eight buses the row scrolls rather than squeezing the nodes.
+        let width = ui.available_width().max(400.0).max(n as f32 * 96.0);
+        egui::ScrollArea::horizontal().id_salt("bus diagram").show(ui, |ui| self.draw_diagram(ui, cfg, width, height, spacing));
+        ui.small("Select a bus to edit its wiring. Main above, auxiliary and matte (m) below. Amber paths read previous ticks.");
+    }
+
+    fn draw_diagram(&mut self, ui: &mut egui::Ui, cfg: &Settings, width: f32, height: f32, spacing: f32) {
+        let n = cfg.passes.len();
+        let (r, _) = ui.allocate_exact_size(egui::vec2(width, height), egui::Sense::hover());
+        let nodes: Vec<egui::Rect> = (0..n)
+            .map(|i| {
+                egui::Rect::from_center_size(
+                    egui::pos2(r.left() + width * (i as f32 + 0.5) / n as f32, r.center().y),
+                    egui::vec2(width / n as f32 - 10.0, 52.0),
+                )
+            })
+            .collect();
         let painter = ui.painter();
         for (i, p) in cfg.passes.iter().enumerate() {
             let main =
@@ -277,10 +299,13 @@ impl Studio {
             };
             // A matte edge runs just below the auxiliary one and is marked "m".
             for (route, sign, lane) in [(main, -1.0, 0.0), (aux, 1.0, 0.0), (matte, 1.0, 5.0)] {
-                let Some((j, delay)) = route else { continue };
-                let start = nodes[j].center() + egui::vec2(16.0 + lane, 26.0 * sign);
+                // A route to a removed bus has nothing to draw from; plan() names it.
+                let Some((from, delay)) = route.and_then(|(j, delay)| Some((nodes.get(j)?, delay))) else {
+                    continue;
+                };
+                let start = from.center() + egui::vec2(16.0 + lane, 26.0 * sign);
                 let end = nodes[i].center() + egui::vec2(-16.0 + lane, 26.0 * sign);
-                let y = start.y + sign * (12.0 + 11.0 * i as f32 + lane);
+                let y = start.y + sign * (12.0 + spacing * i as f32 + lane);
                 let colour = if delay > 0 {
                     egui::Color32::from_rgb(244, 177, 85)
                 } else {
@@ -318,7 +343,6 @@ impl Studio {
                 self.selected = i;
             }
         }
-        ui.small("Select a bus to edit its wiring. Main above, auxiliary and matte (m) below. Amber paths read previous ticks.");
     }
 }
 

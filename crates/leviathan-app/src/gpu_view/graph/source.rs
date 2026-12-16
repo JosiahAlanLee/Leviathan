@@ -61,10 +61,6 @@ impl Default for Params {
     }
 }
 
-pub(super) fn defaults(settings: &[Params; BUSES]) -> bool {
-    *settings == [Params::default(); BUSES]
-}
-
 impl Params {
     pub(super) fn validate(self) -> Result<(), String> {
         if !(10..=400).contains(&self.scale_pct)
@@ -244,12 +240,9 @@ mod tests {
             validate_wgsl_contract(&cfg.generators[2].shader(kind)).unwrap();
         }
         cfg.passes[2].delay = MAX_DELAY;
-        assert_eq!(
-            cfg.plan().unwrap().slots(),
-            3,
-            "unused routes should not grow history"
-        );
-        cfg.passes[2].source = BUSES;
+        let plan = cfg.plan().unwrap();
+        assert!((0..4).all(|bus| plan.ring(bus) <= 3), "unused routes should not grow history");
+        cfg.passes[2].source = 4;
         assert!(cfg.plan().is_err());
         cfg.passes[2].source = 0;
         cfg.generators[2].block_px = 0;

@@ -160,7 +160,10 @@ impl Document {
     // other buses or retain a playback reference invalidated by a new recipe.
     fn stage(&self, draft: &mut (bool, Settings), bus: usize, display: bool) -> Result<(), String> {
         let mut next = draft.1.clone();
-        next.passes[bus].effect = Effect::Mesh;
+        let Some(pass) = next.passes.get_mut(bus) else {
+            return Err(format!("Bus {} has been removed. Choose another destination.", LABELS[bus]));
+        };
+        pass.effect = Effect::Mesh;
         let m = &mut next.meshes[bus];
         m.model = Model::Recipe;
         m.recipe = Some(self.asset.clone());
@@ -263,7 +266,7 @@ impl FeedbackViewport {
                 };
                 let bus = *modeler.bus.get_or_insert_with(|| {
                     let cfg = &draft.1;
-                    if cfg.passes[cfg.output].effect == Effect::Mesh {
+                    if cfg.passes.get(cfg.output).is_some_and(|p| p.effect == Effect::Mesh) {
                         cfg.output
                     } else {
                         cfg.passes
@@ -343,7 +346,7 @@ impl FeedbackViewport {
     ) {
         ui.horizontal_wrapped(|ui| {
             ui.strong("Destination");
-            for (i, label) in LABELS.iter().enumerate() {
+            for (i, label) in LABELS.iter().enumerate().take(draft.1.passes.len()) {
                 ui.selectable_value(destination, Some(i), *label);
             }
             let bus = destination.unwrap_or(bus);

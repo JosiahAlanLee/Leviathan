@@ -77,9 +77,6 @@ impl Default for Params {
         }
     }
 }
-pub(super) fn defaults(v: &[Params; BUSES]) -> bool {
-    *v == [Params::default(); BUSES]
-}
 impl Params {
     pub(super) fn validate(self) -> Result<(), String> {
         if self.speed > 400
@@ -267,7 +264,7 @@ impl Colony {
         gpu: &GpuPingPong,
         format: wgpu::TextureFormat,
         plan: &Plan,
-        views: &[Vec<wgpu::TextureView>; BUSES],
+        views: &[Vec<wgpu::TextureView>],
         bus: usize,
         params: Params,
     ) -> Result<Self, String> {
@@ -383,7 +380,7 @@ const turn = PI*{turn}.0/180.0;
         if let Some(err) = block_on_wgpu_error(device, device.pop_error_scope()) {
             return Err(format!("Physarum: {err}"));
         }
-        let inputs = (0..plan.slots())
+        let inputs = (0..plan.period())
             .map(|w| {
                 let (source, slot, previous) = plan.reads(bus, w);
                 let config = wgpu::BindGroupEntry {
@@ -500,9 +497,11 @@ mod tests {
             population: 128,
             ..Default::default()
         });
-        cfg.passes[3].delay = 2;
+        // Room for 15 history textures. Only C, which D taps, keeps the deeper ring:
+        // 6 + delay + 1 textures, where four shared rings needed 4 × (delay + 1).
+        cfg.passes[3].delay = 8;
         assert!(cfg.plan().is_ok());
-        cfg.passes[3].delay = 3;
+        cfg.passes[3].delay = 9;
         assert!(cfg.plan().is_err());
         // The same history fits after removing two colonies.
         cfg.passes[0].effect = Effect::Scene;

@@ -92,10 +92,6 @@ impl Default for Params {
     }
 }
 
-pub(super) fn defaults(params: &[Params; BUSES]) -> bool {
-    *params == [Params::default(); BUSES]
-}
-
 impl Params {
     pub(super) fn validate(self) -> Result<(), String> {
         if !(8..=128).contains(&self.bars)

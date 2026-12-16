@@ -40,10 +40,6 @@ impl Default for Params {
     }
 }
 
-pub(super) fn defaults<T: Default + PartialEq>(params: &[T; BUSES]) -> bool {
-    params.iter().all(|p| *p == T::default())
-}
-
 impl Params {
     pub(super) fn validate(self) -> Result<(), String> {
         if !(1..=4).contains(&self.levels) || self.threshold > 50 || self.smoothing > 95 || !(1..=100).contains(&self.range) {
@@ -271,7 +267,7 @@ impl Default for Smear {
 impl Smear {
     pub(super) fn validate(self, bus: usize) -> Result<(), String> {
         let (source, delay) = (usize::from(self.flow_bus), self.flow_delay);
-        if source >= BUSES
+        if source >= MAX_BUSES
             || delay > MAX_DELAY
             || (delay == 0 && source >= bus)
             || !(-400..=400).contains(&self.amount)
@@ -288,10 +284,10 @@ impl Smear {
         Some((usize::from(self.flow_bus), self.flow_delay))
     }
 
-    pub(super) fn edit(&mut self, ui: &mut egui::Ui, bus: usize) {
+    pub(super) fn edit(&mut self, ui: &mut egui::Ui, bus: usize, buses: usize) {
         ui.horizontal_wrapped(|ui| {
             ui.label("Flow from");
-            for (i, name) in LABELS.iter().enumerate() {
+            for (i, name) in LABELS.iter().enumerate().take(buses) {
                 ui.selectable_value(&mut self.flow_bus, i as u8, *name);
             }
             let min = u8::from(usize::from(self.flow_bus) >= bus);
@@ -386,9 +382,12 @@ fn gathered(pos: vec2f, size: vec2f) -> vec2f {
 }
 "#;
 
-/// The smear preset: Flow on B and Smear on C, both reading A, displaying C. A and D
-/// keep their settings.
+/// The smear preset: Flow on B and Smear on C, both reading A, displaying C. Other
+/// buses keep their settings; a graph with fewer than three buses gains some.
 pub(super) fn smear_example(cfg: &mut Settings) {
+    while cfg.passes.len() < 3 {
+        cfg.add_bus();
+    }
     cfg.passes[1] = Pass { effect: Effect::Flow, source: 0, delay: 0 };
     cfg.flows[1] = Params::default();
     cfg.passes[2] = Pass { effect: Effect::Smear, source: 0, delay: 0 };

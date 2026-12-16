@@ -108,10 +108,6 @@ impl Default for Params {
         }
     }
 }
-pub(super) fn defaults(params: &[Params; BUSES]) -> bool {
-    *params == [Params::default(); BUSES]
-}
-
 impl Params {
     pub(super) fn validate(self) -> Result<(), String> {
         if self.injection > 100
@@ -313,9 +309,9 @@ mod tests {
         }
         cfg.passes[1].effect = Effect::Texture(Life);
         cfg.passes[1].delay = 16;
-        assert_eq!(cfg.plan().unwrap().slots(), 3);
+        assert_eq!(cfg.plan().unwrap().ring(0), 2);
         cfg.textures[1].injection = 1;
-        assert_eq!(cfg.plan().unwrap().slots(), 17);
+        assert!(cfg.plan().unwrap().ring(0) > 16);
         cfg.textures[1].span = 17;
         assert!(cfg.plan().is_err());
     }

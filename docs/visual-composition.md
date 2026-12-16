@@ -200,7 +200,7 @@ limitations above still apply.
 
 ## Multipass feedback (wgpu)
 
-Open **Scene (F6) → Multipass feedback**, select **Enable four buses** and
+Open **Scene (F6) → Multipass feedback**, select **Enable multipass buses** and
 choose **Apply and clear history**. Keep the initial routing to try a delayed
 Chladni field. Raise Feedback gradually to extend the trails. You can hear the changes if
 the optical reader is active. Applying changes rebuilds the targets and
@@ -213,11 +213,16 @@ starts their history at black. Do this before a performance.
 | C | Chladni | B | 0 |
 | D | Echo | C | 2 |
 
-Every tick renders A through D in order. Zero delay reads a bus already
+A graph has 1 to 16 buses, lettered A to P. **Add bus** appends a bus that
+copies the one before it this tick; **Remove** takes the last bus away with
+its settings. A route that still reads a removed bus is named in red until
+you point it elsewhere. Projects saved with four buses open with four.
+
+Every tick renders the buses in order, A first. Zero delay reads a bus already
 rendered in this tick. Any bus can read any other bus or itself with a
 delay from 1 to 16 ticks, subject to the memory limit. At 60 Hz in
 Composition, 6 ticks is 100 ms. Free mode counts actual simulation steps.
-Reset clears all four histories. The project stores the applied settings
+Reset clears every history. The project stores the applied settings
 in the optional instruments.visual_graph field. History pixels are transient.
 
 **Scene** uses the current Scene shader, including custom WGSL and hot
@@ -237,10 +242,31 @@ sequence the visual Feedback lane. Routing itself is edited in Scene.
 shader probe. Internal targets can use RGBA16F to retain values between
 passes or RGBA8 to reduce memory. The final conversion to RGBA8 clamps
 values outside the display range. Choose 640×360, 960×540, 1280×720 or
-1920×1080. Each bus reserves one more slot than the longest delay.
+1920×1080. Each bus keeps its own history: one target more than the
+longest delay anything reads from it, sometimes a little more so the
+rings stay in step. A single long Echo therefore costs memory on the bus it
+taps, not on every bus. Most buses keep two targets, so 16 half-float buses
+fit at 1280×720 but not at 1920×1080.
 The 256 MiB estimate covers these targets and two display textures.
 Driver overhead, readback buffers and briefly overlapping old and new
 allocations during Apply are additional.
+
+![Eight buses on the Cistern Square patch](media/visual-buses.png)
+
+These are the eight buses of one graph, each displayed in turn in a movie
+export of the Cistern Square patch:
+
+- A: the Chladni plate.
+- B: the Metaballs source.
+- C: **Flow** of B.
+- D: **Smear** of A along C.
+- E: **Lookup** of D through an Ice table.
+- F: **Remap** of E by B at 25%.
+- G: **Echo** of F.
+- H: **Matte**, laying G over A from eight ticks back where B is light.
+
+Only A keeps a deep history, so at 1280×720 in RGBA16F the graph needs
+169 MiB. With every bus as deep as A it would need 513 MiB and would not fit.
 
 Disable the graph and apply to return to the original single-pass 640×360
 renderer. Projects without graph settings use that path automatically.
@@ -251,7 +277,7 @@ To check the GPU path on a machine with an adapter, run
 
 ## Procedural sources
 
-In **Scene → Multipass feedback**, enable four buses. Open the effect menu
+In **Scene → Multipass feedback**, enable multipass buses. Open the effect menu
 for A and scroll to **Sources**. Choose a source, select A under **Display
 and scan**, then click **Apply and clear history**. To add trails, set B to
 Echo, read A with zero delay, select B for display and raise Feedback.
@@ -613,7 +639,7 @@ picture anywhere.
 
 ## Texture and simulation
 
-Open **Scene → Multipass feedback**, enable four buses and open a bus's
+Open **Scene → Multipass feedback**, enable multipass buses and open a bus's
 effect menu. The **Texture and simulation** section has 18 stages. Apply
 edits before starting a take. Applying clears the histories on all buses.
 The project keeps one set of texture settings per bus and rebuilds the
@@ -766,7 +792,7 @@ live set, especially with several 3D buses running together.
 
 ## Visual Patch Studio
 
-Open Visual patch or right-click the GPU display in Patch Studio. Select a bus in the wiring diagram to edit its source, processor and routing. Apply the draft to install the graph. Revert discards unapplied routing changes. Tracker edits take effect separately and participate in tracker undo.
+Open Visual patch or right-click the GPU display in Patch Studio. Select a bus in the wiring diagram to edit its source, processor and routing. With more than about eight buses the diagram scrolls sideways. Apply the draft to install the graph. Revert discards unapplied routing changes. Tracker edits take effect separately and participate in tracker undo.
 
 For a timed reveal, prepare distinct images on A and B. Select A as output, Wipe to B and choose the same visual scalar in Progress and the row editor. Use Set at its minimum on the first row and Ramp to its maximum over four beats on a later row. Return releases the lock. Clear removes that cell. Use Morph A/B for snapshot control. All ten visual scalar targets are available. Choose a scalar that the two scenes can share, since its value also reaches their shaders.
 
