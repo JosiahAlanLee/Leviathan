@@ -1099,7 +1099,7 @@ impl Graph {
                 continue;
             }
             if let Some(stage) = &mut self.media[i] {
-                stage.encode(encoder, queue, view, w, uniforms.frame_index, audio);
+                stage.encode(encoder, queue, view, w, uniforms, audio);
                 continue;
             }
             if let Some(time) = &mut self.times[i] {

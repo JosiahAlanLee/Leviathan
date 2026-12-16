@@ -113,6 +113,24 @@ impl Transition {
     }
 }
 
+/// A visual parameter's value from 0 to 1, as the transition's shader reads it.
+pub(super) fn lane_unit(id: u16, u: &VisualUniforms) -> f32 {
+    let value = match id {
+        1 => u.z_norm,
+        2 => 0.5 + u.roll_rad / std::f32::consts::TAU,
+        3 => u.feedback_norm / 0.98,
+        4..=7 => u.gate_energy[usize::from(id - 4)],
+        8 | 9 => 0.5 + u.pitch_norm[usize::from(id - 8)] * 0.1,
+        10 => (u.byte_mask & 255) as f32 / 255.0,
+        _ => 0.0,
+    };
+    if value.is_finite() {
+        value.clamp(0.0, 1.0)
+    } else {
+        0.0
+    }
+}
+
 pub(super) fn picker(ui: &mut egui::Ui, id: &mut u16) {
     egui::ComboBox::from_id_salt("visual scalar")
         .selected_text(VISUAL_PARAMETERS[usize::from(*id - 1)].label)
