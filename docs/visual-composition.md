@@ -995,6 +995,21 @@ For a timed reveal, prepare distinct images on A and B. Select A as output, Wipe
 
 Fade mixes both pictures, Wipe moves left to right, Iris opens from the centre, Luma reveals the darker parts of the destination first and Cut switches halfway. Both buses continue running. The blend is applied to the final output before optical sampling, leaving each bus's feedback history intact. Older projects default to Off.
 
+### Trace visual dependencies
+
+In **Visual Patch Studio**, select a bus and turn on **Trace draft paths**. In **Inspect buses**, use **Trace applied paths** to follow the running graph. Each window keeps its own selection. Click a bus name to move the trace there. Click a cable under **Cable loops** to jump to its source. You can do this during playback without applying the draft or clearing history.
+
+![Draft trace of C with feedback between B and C, A feeding the matte background and D receiving C two ticks later](media/visual-path-trace.png)
+
+In this example, **C** is a Matte pass. It uses the Rings on A for its background. B supplies the foreground and reads C one tick back. D reads C two ticks back.
+
+- **Upstream** lists everything that can reach the selection. Follow the turquoise cables back to the sources.
+- **Downstream** lists everything the selection can reach. Blue cables lead to consumers. The heading says whether the selection can reach the output or a transition destination.
+- **Cable loops** lists connections on a return path. The pink B and C cables form a loop, so B appears both upstream and downstream of C. The blue cable to D has a delay but no route back. Negative numbers count visual ticks. Auxiliary and matte inputs appear below the diagram.
+- **Local history** and **H** mark built-in passes that use their own previous output. Select B in the inspector and choose **Previous B −1** to see the earlier Echo frame. Compare it with **Main C −1** to separate the two sources of feedback.
+
+Unrelated paths dim. The trace shows configured dependencies. A blend at zero can hide a connected source, and a custom shader can ignore its input. Local history covers Echo, enabled Flow smoothing and Smear persistence, active mesh history and simulations that read their previous output. Private frame stores such as Time Machine's buffer are separate.
+
 ### Inspect applied buses
 
 Open **Visuals → Visual patch → Inspect buses**. The inspector can stay open while you close Visual Patch Studio. It needs an applied multipass graph and wgpu. If you are starting from an empty project, enable multipass and choose **Apply and clear history** once. An existing graph is ready to inspect immediately.

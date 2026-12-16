@@ -4,6 +4,10 @@ Read [AGENTS.md](AGENTS.md) before picking up a ticket for `#![no_std]`, lock-fr
 
 The [UI specification](docs/UI_SPEC.md) records the desktop workflow pass and the decisions to validate for future grid, sample, and performance controls.
 
+## Visual dependency tracing
+
+Implemented in `a73f78ce1d4b`. [Trace visual dependencies](docs/visual-composition.md#trace-visual-dependencies) covers draft and applied paths, cable loops and local frame history. No new shortcuts or `AudioCommand` variants.
+
 ## Visual bus inspector
 
 Implemented in `dea3f51e1a2d`. [Inspect applied buses](docs/visual-composition.md#inspect-applied-buses) covers current frames, delayed inputs and full-resolution viewing. No new shortcuts or `AudioCommand` variants.
