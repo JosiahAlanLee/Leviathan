@@ -62,6 +62,24 @@ Read the label next to **In**, **Out** or **Loop** to check what the destination
 
 The display holds activity for 150 ms so short pulses remain visible. Several hits can merge into one indication. **Wiring only** appears when the patch is disabled, the graph and readings disagree, or reports have stopped for 350 ms. A lit jack tells you about the input to that destination. To check audible output, follow the return through the mixer and monitor the actual output pair.
 
+### Read macro units
+
+In **Lane Patch** or **Step Lock**, drag the bar to see the musical value. Click the number on the right to enter a normalized value from 0 to 1. The project stores that number. Hover over the bar or number for more detail, especially in a narrow drawer. Step summaries show the lock in the selected engine's units. Parameter provenance uses the lane engine for the base and the step engine for the result.
+
+![FS77 lane patch showing decay time, vowel range, both formant frequencies and algorithm ratio](media/macro-units.png)
+
+Try **FS77 Formant FM**. Set **FormantHz** to 0.42. The two centers are 640 Hz and 1118 Hz, between /o/ and /a/. Lock the same control to 0.50 on one step to hear /a/ at 730 Hz and 1150 Hz with a vowel patch. Clear the lock to inherit the lane again.
+
+| Engines | What the bars show |
+|---|---|
+| Kick Drum, Sub Bass, Noise Wash, Acid Lead, Chord Stab | Held decay time and drive, level or interval multiplier. Kick Punch shows the pitch sweep above 48 Hz. Acid Drive bypasses shaping at exactly 0.50. |
+| FS77 | Held decay, linked formants and algorithm with modulator ratio. Hover over Decay for release. |
+| Prism Harp | Pick position along the string, root decay, bridge transfer, register root, damping rate and level. Higher partials and other strings can decay faster. |
+| Droid oscillator voices | Oscillator controls, attack and release, pitch bend in semitones, phase in degrees, amplitude and level. |
+| Droid graph voices | Shaper and filter names, then the engine's envelope, depth, mix, memory bank or grain direction. Hover over the first four controls for their linked functions. |
+
+Times describe envelope time constants. The bars describe control targets. Modulation, gate state and smoothing can affect the sound. Unmapped controls retain the normalized display.
+
 ### Trace a parameter
 
 Open **Tracker → Step editor** or **Studio → Lane sound**, expand **Parameter provenance**, then choose a voice macro (P0–P7) or mixer level, pan, delay send or FX send. The parameter picker follows the same slot when you change lanes. Check the engine name when a step overrides the lane instrument.
@@ -286,7 +304,7 @@ Test the current desktop workflow at 1280×840 and 1024×720 using *Trace Curren
 | Bar gutter and folded rows | Define meter, displayed row grouping and true musical bar boundaries. At `2×`, 16 rows are two quarter-note beats. Preserve measured beat durations across playback, MIDI export and WAV export |
 | Additional conditions and seek | Currently `NoteCell` carries probability, FILL, nudge and 1–4 retrigs. Specify pass counting and reset for `A:B` and `1ST`, and event ordering for `NEI` across lanes, nudges, retrigs and seeks, before assigning tokens and keys |
 | Pattern-wide automation column | `Bxx` can represent both explicit `B00` and absent override, using the existing field plus flag. Preserve legacy nonzero words even without that flag. Future scene slots and `V0..V3` can live alongside the three legacy visual fields. Keep old shader uniforms valid |
-| Unit-aware macros | Keep normalized patch and lock values and stable parameter IDs. Map display units to actual DSP behavior, including ranges, scaling and discrete zones. FS77 `FormantHz` selects linked formant frequencies. Show the mapped range and vowel rather than only knob position |
+| Unit-aware macros | [First pass](#read-macro-units) covers selected controls across 17 engines. Verify remaining mappings against their DSP, especially controls shared by several engine modes. |
 | Expanded Song view and performance mode (F8) | Prototype repeats, scene cues, loop markers and entry-start mute baselines. Define how live overrides are cleared and what seek and export replay. Prototype scene pads and lane mutes in performance mode with note entry disabled |
 | Undo | Current undo is per-pattern and covers the grid and row edits. Define coalescing and the undo boundaries for mixer, routing, chain, sample swaps and other project edits before moving to a project-wide history |
 
