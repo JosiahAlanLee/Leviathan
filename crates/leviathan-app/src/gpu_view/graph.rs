@@ -141,6 +141,9 @@ pub(crate) struct Settings {
     clips: Vec<media::Clip>,
     #[serde(default, skip_serializing_if = "PerBus::is_default")]
     media: PerBus<media::Params>,
+    /// Memory every Media bus's decoded frames share, in MiB.
+    #[serde(default = "default_media_memory", skip_serializing_if = "is_default_media_memory")]
+    media_memory_mib: u32,
     #[serde(default, skip_serializing_if = "studio::Transition::is_default")]
     transition: studio::Transition,
     output: usize,
@@ -165,6 +168,7 @@ impl Default for Settings {
             times: Default::default(),
             clips: Vec::new(),
             media: Default::default(),
+            media_memory_mib: media::DEFAULT_MEMORY_MIB,
             textures: Default::default(),
             generators: Default::default(),
             processors: Default::default(),
@@ -321,12 +325,16 @@ impl Settings {
                 storage += params.storage(self.width, self.height);
             }
         }
-        for (i, params) in self.media.iter().enumerate().take(n) {
-            if self.passes[i].effect == Effect::Media {
-                storage += params.storage(&self.clips, self.width, self.height);
-            }
+        for (_, params) in self.media_shown() {
+            storage += params.storage(&self.clips, self.width, self.height);
         }
+        media::check_memory(self.media_shown(), &self.clips, self.width, self.height, self.media_memory_mib)?;
         plan.reserve(storage)
+    }
+
+    /// The Media buses, with their settings.
+    fn media_shown(&self) -> impl Iterator<Item = (usize, media::Params)> + '_ {
+        self.passes.iter().enumerate().filter(|(_, p)| p.effect == Effect::Media).map(|(i, _)| (i, self.media[i]))
     }
 
     /// Forget media files no Media bus shows.
@@ -377,6 +385,14 @@ impl Settings {
         self.output = self.output.min(gone - 1);
         self.transition.fit(gone);
     }
+}
+
+fn default_media_memory() -> u32 {
+    media::DEFAULT_MEMORY_MIB
+}
+
+fn is_default_media_memory(mib: &u32) -> bool {
+    *mib == media::DEFAULT_MEMORY_MIB
 }
 
 fn project_dir(project: &std::path::Path) -> std::path::PathBuf {
@@ -436,6 +452,7 @@ impl FeedbackViewport {
             }
             let buses = cfg.passes.len();
             let only_media = cfg.passes.iter().filter(|p| p.effect == Effect::Media).count() == 1;
+            let media_used = media::memory_used(cfg.media_shown(), &cfg.clips, cfg.width, cfg.height);
             for (i, p) in cfg.passes.iter_mut().enumerate() {
                 if studio && self.studio.selected != i {
                     continue;
@@ -535,7 +552,15 @@ impl FeedbackViewport {
                     ui.push_id(("time", i), |ui| cfg.times[i].edit(ui, i, buses));
                 }
                 if p.effect == Effect::Media {
-                    ui.push_id(("media", i), |ui| cfg.media[i].edit(ui, i, only_media, &mut cfg.clips, &library));
+                    let mut editing = media::Editing {
+                        clips: &mut cfg.clips,
+                        library: &library,
+                        only: only_media,
+                        limit_mib: &mut cfg.media_memory_mib,
+                        used: media_used,
+                        size: [cfg.width, cfg.height],
+                    };
+                    ui.push_id(("media", i), |ui| cfg.media[i].edit(ui, i, &mut editing));
                 }
                 if let Effect::Source(kind) = p.effect {
                     ui.push_id(("generator", i), |ui| cfg.generators[i].edit(ui, kind));
@@ -589,11 +614,11 @@ impl FeedbackViewport {
         }
     }
 
-    /// Waits up to two minutes for the applied graph's media, for a render.
+    /// Waits for the applied graph's media to decode, for a render.
     #[cfg_attr(target_os = "android", allow(dead_code))]
     pub(crate) fn wait_for_media(&self) -> Result<(), String> {
         match &self.backend {
-            Backend::Hardware(gpu) => gpu.graph.as_ref().map_or(Ok(()), |g| g.wait_for_media(std::time::Duration::from_secs(120))),
+            Backend::Hardware(gpu) => gpu.graph.as_ref().map_or(Ok(()), |g| g.wait_for_media(media::DECODE_TIME + std::time::Duration::from_secs(30))),
             _ => Ok(()),
         }
     }
@@ -1070,7 +1095,7 @@ impl Graph {
                 continue;
             }
             if let Some(stage) = &mut self.media[i] {
-                stage.encode(encoder, queue, view, w, audio);
+                stage.encode(encoder, queue, view, w, uniforms.frame_index, audio);
                 continue;
             }
             if let Some(time) = &mut self.times[i] {

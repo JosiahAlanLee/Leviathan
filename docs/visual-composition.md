@@ -323,46 +323,99 @@ offset for each cell. Leave Echo bypassed for crisp binary edges.
 
 ## Media
 
-A **Media** bus shows an image file, like TouchDesigner's Movie File In TOP or
-Jitter's `jit.movie`. Movies will follow; see the
-[design note](MEDIA_INPUT.md). Choose **Media** in the Sources group of the
-effect menu, then type or paste a path and press **Open**. You can also drop
-an image file on the bus's settings. When the graph has only one Media bus,
-you can drop it anywhere on the window.
+A **Media** bus shows an image or a movie file, like TouchDesigner's Movie
+File In TOP or Jitter's `jit.movie`. Choose **Media** in the Sources group
+of the effect menu, then type or paste a path and press **Open**. You can
+also drop a file on the bus's settings. When the graph has only one Media
+bus, you can drop it anywhere on the window. The
+[design note](MEDIA_INPUT.md) explains the choices.
+
+![A movie on Media buses, slit-scanned, keyed and driving a smear](media/visual-movie.png)
+
+These frames come from movie exports of the Cistern Square patch. The movie
+is eight seconds of FFmpeg's `mandelbrot` source zooming in, 640×360 at
+24 fps:
+
+- C plays it with Ping-pong; it's shown at 1 and 4 seconds.
+- D fills the frame at 250%.
+- E slit-scans C over two seconds, so the right side shows older, wider
+  frames.
+- In F, the movie's magenta is chroma-keyed out over the Chladni plate.
+- In H, Smear drags the plate along D's motion.
 
 ![A still on Media buses, keyed and smeared](media/visual-media.png)
 
-These frames come from movie exports of the Cistern Square patch, with a
-1024×1024 Mandelbrot image from FFmpeg's `mandelbrot` source. In F, the
-image's magenta is chroma-keyed out over the Chladni plate. In H, Smear
-drags the image along the Metaballs' motion.
+The same patch with a 1024×1024 still from the `mandelbrot` source.
 
 | Setting | Effect |
 | --- | --- |
-| File | The image shown. FFmpeg reads PNG, JPEG, TIFF, WebP, BMP and GIF (the first frame), up to 8,192 pixels a side. **Clear** shows nothing. When the project lists more than one file, a menu picks between them. |
+| File | The image or movie shown. FFmpeg reads stills such as PNG, JPEG, TIFF, WebP and BMP, animated GIFs, and movies such as MP4, MOV, MKV and WebM, up to 8,192 pixels a side. The panel shows the size, and for a movie its frame rate and length. **Clear** shows nothing. When the project lists more than one file, a menu picks between them. |
 | Fit | **Fit** shows the whole picture with transparent bars. **Fill** covers the frame and crops the overhang. **Stretch** fills the frame and ignores the picture's shape. **Original** centres it, one picture pixel to each graph pixel. |
-| Keep alpha, Opaque | Keep the image's transparency, or show it as opaque. |
+| Keep alpha, Opaque | Keep the file's transparency (PNG, GIF, ProRes 4444, VP9 with alpha), or show it as opaque. |
+| Resolution | Movies. The decoded size against the shown size: **Full**, **Half** or **Quarter**. Half holds four times the frames in the same memory, Quarter sixteen. |
+| In, Out | Movies. The first and last frames used. Only this part is decoded and kept. |
+| Speed | Movies. −400% to 400%. 100% plays at the movie's own rate, 0% holds the Start frame, and negative values play backwards. |
+| Start | Movies. The frame shown at the song's start, counted from In. |
+| Ends | Movies. **Loop** goes from Out back to In. **Hold** plays once and keeps the last frame, or the first when playing backwards. **Ping-pong** plays back and forth. |
+| Memory | The memory this bus's frames take, the total for all media, and the limit they share. The limit is 1,024 MiB by default and is saved with the project. |
 
-**Decoding.** Media needs FFmpeg on the PATH, as movie export does. Each
-picture is decoded once on a background thread, at the size it's shown, and
-never larger than the file. The bus is transparent until the picture is
-ready. Decoded pictures count toward the graph's 256 MiB.
+**Timing.** A movie follows the visual clock: the 60 Hz tick that shaders see
+as `frame_index`, counted from the song's sample position. At tick t, a bus
+shows frame Start + ⌊t × Speed × rate ÷ 60⌋ of its In–Out part, then Ends
+wraps or holds it. The sum uses whole numbers on the file's own frame rate,
+so 23.976 fps stays exact over a long song.
+
+- Seeking the song seeks the movie. An export shows the same frame at the
+  same moment as a performance.
+- 24 fps footage holds each frame for three ticks, then two: the 3:2 cadence
+  of telecine. Frames aren't blended.
+- In Composition, Reset clears feedback but doesn't restart a movie, because
+  the tick comes from the song. In Free mode the clock counts rendered steps,
+  and Reset restarts it, as it does for shaders.
+- Footage with a variable frame rate, such as phone video, is resampled to its
+  average rate, so frame numbers stay times.
+
+**Decoding.** Media needs FFmpeg on the PATH, as movie export does.
+
+- **Once, into memory.** Each clip's In–Out part is decoded once, on a
+  background thread, at the size it's shown after Resolution, and never
+  larger than the file. Then any frame is ready at once, so reverse,
+  ping-pong and seeking cost nothing.
+- **Loading.** A progress bar shows the load, and the bus is transparent
+  until it's ready. Decoding reads the file from its start, so a late In on
+  a long file takes longer.
+- **Sharing.** Buses that show the same part of the same file at the same
+  size share one decode. Applying the graph again doesn't decode again
+  unless In, Out, Resolution or the shown size changed.
+- **Picture.** Phone footage is turned upright, and non-square pixels are
+  shown at their proper shape. Colour uses the file's own matrix and range,
+  or BT.709 for untagged HD and BT.601 below it.
+
+**Memory.** Media that doesn't fit the limit can't be applied, so nothing is
+decoded. The graph panel gives the total and the bus that takes the most.
+Lower that bus's Resolution, shorten its In–Out, or raise the limit. At 1280×720 Full, 1 GiB holds about 290 frames (12 s at 24 fps). At
+Half, it holds about 1,160 (48 s). Each Media bus's current frame also counts
+toward the graph's 256 MiB on the GPU.
 
 **Files.** The project keeps a list of the files its Media buses show, with
-each picture's size. A file inside the project's folder is saved relative to
-it, so you can move or share the folder with its media. Other files keep
-their full path. Applying the graph forgets files no bus shows.
+each file's size, frame rate and length. A file inside the project's folder
+is saved relative to it, so you can move or share the folder with its media.
+Other files keep their full path. Applying the graph forgets files no bus
+shows.
 
 **Missing files.** A missing or unreadable file never stops a project
 opening. Its bus stays transparent, and its settings show the problem. MP4
 and release-folder exports refuse to start and name the file, so a render
-can't silently lose a picture. They also wait for every picture before the
-first frame.
+can't silently lose footage. They also wait for every clip to load before
+the first frame, so a render repeats exactly.
 
 **Safety.** Media opens only regular local files. Project files are shared,
 so FFmpeg is restricted to plain files: no network addresses, devices or
-pipes. It runs without a shell and with a time limit. Android has no FFmpeg,
-so Media buses there stay transparent.
+pipes. It runs without a shell, with 5 seconds to read a file's details and
+10 minutes to decode it. Movie soundtracks aren't played; bring sound in
+through the sampler. Footage can hold flashes and hard cuts that no setting
+here removes, so check exports that use it. Android has no FFmpeg, so Media
+buses there stay transparent.
 
 ### Smear a still along motion
 
@@ -375,6 +428,17 @@ so Media buses there stay transparent.
 
 Display D. The picture is dragged wherever the blobs move, then heals back
 to the still.
+
+### Drag a plate along filmed motion
+
+| Bus | Pass | Main input | Settings |
+| --- | --- | --- | --- |
+| A | Chladni | — | — |
+| B | Media | — | A movie, Fill |
+| C | Flow | B, delay 0 | — |
+| D | Smear | A, delay 0 | Flow from C; Everywhere; Persistence 96%; Spread 6 |
+
+Display D. The plate is dragged wherever the footage moves.
 
 ## Audio passes
 

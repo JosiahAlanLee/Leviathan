@@ -1,8 +1,9 @@
 # Movie and image input
 
-**Status:** Approved. Stills are implemented: see
-[Media](visual-composition.md#media). Movies are next. This is the design note
-for step 7 of the TouchDesigner/Jitter build order. Desktop first.
+**Status:** Approved and implemented. Stills came in #324 and movies in the
+pull request that follows it. See [Media](visual-composition.md#media). The
+later items below are still open. This is the design note for step 7 of the
+TouchDesigner/Jitter build order. Desktop first.
 
 ## What it is for
 
@@ -31,8 +32,8 @@ in the graph can then work on real material:
 | Fit | **Fit** letterboxes it, with transparent bars. **Fill** crops it to cover the frame. **Stretch** fills the frame and ignores the clip's aspect. **Original** places it 1:1 at the centre. |
 | Resolution | The decoded size against the displayed size: **Full**, **Half** or **Quarter**, as for the Time Machine. Lower holds four or sixteen times as many frames in the same memory. |
 | In, Out | The part of the clip used, in frames. Only this part is decoded and kept. |
-| Speed | −400% to 400%. 100% plays at the clip's own rate, 0% holds the In frame, and negative values play backwards. |
-| Start | Frames into the clip at tick zero. |
+| Speed | −400% to 400%. 100% plays at the clip's own rate, 0% holds the Start frame, and negative values play backwards. |
+| Start | Frames after In, shown at tick zero. |
 | Ends | **Loop** (the default), **Hold** (play once, then keep the last frame) or **Ping-pong**. |
 | Alpha | **Keep** the clip's alpha (PNG, ProRes 4444, VP9 with alpha) or make it **Opaque**. |
 
@@ -50,8 +51,12 @@ stays exact), so:
 - 24 fps footage holds each frame for two or three ticks, the 3:2 cadence of
   telecine. Version 1 doesn't blend frames, because blending ghosts motion.
 - Free mode counts rendered steps instead, as it does for everything else.
-- A visual Reset clears feedback but doesn't restart a movie. The movie is part
-  of the timeline, not of the feedback state.
+- A visual Reset clears feedback but doesn't restart a movie in Composition,
+  where the tick comes from the song. The movie is part of the timeline, not
+  of the feedback state. In Free mode, Reset restarts the count, as it does
+  for shaders.
+- Variable-frame-rate footage is resampled to its average rate, so frame
+  numbers stay times.
 
 ## Decoding
 
@@ -69,8 +74,8 @@ Version 1 decodes a clip **once, into memory**:
 - **Random access:** any frame is ready at once. Reverse, ping-pong, seeking
   and scrubbing cost nothing, and a render never waits on the decoder
   mid-stream.
-- **Memory cap:** all clips share **1 GiB** by default, with a setting to change
-  it. A clip that doesn't fit is refused, and the message gives its size: lower
+- **Memory cap:** all clips share **1 GiB** by default. The limit is saved with
+  the project and shown on every Media bus. A clip that doesn't fit is refused, and the message gives its size: lower
   the Resolution or shorten In–Out. At 1280×720 Full, 1 GiB is about 290
   frames (12 s at 24 fps). At Half it is about 1,160 (48 s).
 - **Uploads:** when the frame changes, it goes up with one
