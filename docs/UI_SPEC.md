@@ -37,6 +37,20 @@ Choose **VarSampler** in **Lane sound**. **Open bank** selects the lane's curren
 
 If the input is a captured take, choose **Routing → Instrument** to play banks. **Waveform** is the separate trim and slice editor for **OtisKit**. Choose **Open kit slots** on an OtisKit lane to inspect its samples.
 
+### Make a variation of a loop
+
+1. Pause playback and click a block header in **Song**. Click **Duplicate**. Song selects the copy, and the two entries still use the same pattern.
+2. Check **Shared ×2** above the timeline. A gold bar across another header means edits to the selected pattern also affect that entry. The count is by entry, so a block with four repeats counts once.
+3. Click **Make unique**, then **Edit pattern**. Change a note or automation in the tracker. Return to **Song** (F7) and listen to both entries. To change both together, skip **Make unique**.
+
+![Entry 5 shares P06 with entry 3. Each block plays twice.](media/song-variations.png)
+
+**Make unique** uses one free pattern slot. It copies the pattern used by the indicated entry, even if a different pattern is open in the tracker. Automation phrases that read from the original pattern now read from the copy. References to other patterns stay linked. Entry settings and shared resources such as scene slots and instruments keep their existing assignments.
+
+To reuse an existing pattern, open the pattern selector beside the entry number. Each choice shows its duration per pass and the number of entries using it. Switching patterns preserves the entry settings and can change the duration of the song. Both operations act on the first highlighted entry and cue entry 1.
+
+**Undo chain** restores the previous pattern link. The copy stays in the bank along with any edits you made to it. Select it again from the list or use **Redo chain** to restore the assignment. A full bank still allows relinking.
+
 ### Arrange and audition a section
 
 Open **Song** (F7) and add a few patterns. Each block is a chain entry. Its width includes pattern length, playback rate and all repeats at the current tempo. The white line shows the current position in the chain. Use **+** to inspect short entries and **Fit** to see the whole piece.

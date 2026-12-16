@@ -60,6 +60,10 @@ Project stack follow-up in 06c17cfc. Copy patterns directly into bank slots duri
 
 Implemented in `27d59d979751`. [Song timeline](docs/UI_SPEC.md#arrange-and-audition-a-section) shows proportional entries, notes, scene and gesture curves, and scheduled inputs for a selected Patch Studio process. Shift-click extends a range. New transport commands are `AudioCommand::CueEntry` and `AudioCommand::ReleaseSection`. No new keyboard shortcuts.
 
+## Song pattern variations
+
+Implemented in `34c601d548c7`. [Song variations](docs/UI_SPEC.md#make-a-variation-of-a-loop) mark shared entries and allow independent copies, relinking and direct tracker editing. No new shortcuts or `AudioCommand` variants.
+
 ## Desktop workspaces · phase 1
 
 Implemented in f8232f04. [Desktop workspaces](docs/UI_SPEC.md#desktop-workspaces) groups the existing editors by task and adds Performance and Output beside the score. No new shortcuts or AudioCommand variants.
