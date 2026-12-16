@@ -198,8 +198,6 @@ impl State {
                     action = Some(Action::Audition(i, Some(self.through)));
                 }
             });
-        });
-        ui.horizontal_wrapped(|ui| {
             if ui
                 .add_enabled(
                     editable && last + 1 < MAX_CHAIN_ENTRIES,
@@ -478,7 +476,7 @@ impl State {
                 for (lane, patch) in sources.patches.iter().enumerate() {
                     label(
                         HEADER + lane as f32 * ROW,
-                        &format!("{} {:.9}", lane + 1, patch.machine.short_name()),
+                        &format!("L{} {:.9}", lane + 1, patch.machine.short_name()),
                     );
                 }
                 label(SCENE + 5., "Scene");

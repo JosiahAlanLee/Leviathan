@@ -3466,7 +3466,7 @@ impl eframe::App for LeviathanApp {
                     .show(ctx, draw_deck);
             } else if song_drawer {
                 // Leave enough room for the score and the selected process together.
-                let max = (workspace.height() - 110.).max(100.);
+                let max = (workspace.height() - 245.).max(100.);
                 egui::TopBottomPanel::bottom("song_timeline_drawer")
                     .resizable(true)
                     .default_height(535_f32.min(max))
