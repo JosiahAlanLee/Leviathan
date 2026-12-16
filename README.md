@@ -148,6 +148,7 @@ with CZ-5000 emulation accuracy still unverified.
 | Instruments | [Bessel and Beater percussion](docs/PERCUSSION_REVIEW.md) · [K2600 KB3](docs/K2600_KB3.md) · [Live pitch splice](docs/H3000_LIVE_SPLICE.md) |
 | Patch Studio | [Genesis signal chain](docs/GENESIS_MODULAR.md) · [Jungle modules](docs/JUNGLE_MODULAR.md) · [Resampling and capture](docs/FLOW_MODULAR_RESAMPLING.md) |
 | Visuals | [Clocked shader return](docs/REFERENCE.md#clocked-shader-return) · [LumaKeyer design](docs/LUMA_KEYER.md) |
+| Testing | [Physical testing checklist](docs/PHYSICAL_TESTING.md) · [Parameter provenance](docs/UI_SPEC.md#trace-a-parameter) |
 | Integration | [ByteBus control protocol](docs/BYTEBUS_CONTROL_PLANE.md) · [Android preview](docs/ANDROID_PREVIEW.md) |
 
 </details>
