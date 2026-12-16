@@ -56,6 +56,10 @@ Worker stack follow-up in cb3d1d40 and a8b30e95. Initialize the BEND tank and re
 
 Project stack follow-up in 06c17cfc. Copy patterns directly into bank slots during audio preparation and project snapshots. The 384 KiB project round-trip test remains unchanged. No new shortcuts or audio commands.
 
+## Process clips and seeking
+
+Implemented in `0c89cd797b68`. [Process clips](docs/UI_SPEC.md#process-clips-and-seeking) score Kinetic Sculpture and Double Helix by entry and add a row jog mark with restart, carry and audible lead-in. Added `AudioCommand::SeekSong`. No new keyboard shortcuts or hardware bindings.
+
 ## Visual arrangement timeline
 
 Implemented in `27d59d979751`. [Song timeline](docs/UI_SPEC.md#arrange-and-audition-a-section) shows proportional entries, notes, scene and gesture curves, and scheduled inputs for a selected Patch Studio process. Shift-click extends a range. New transport commands are `AudioCommand::CueEntry` and `AudioCommand::ReleaseSection`. No new keyboard shortcuts.
