@@ -42,6 +42,10 @@ impl Default for Material {
 }
 
 impl Material {
+    pub(super) fn uses_history(&self) -> bool {
+        self.history_pct != 0 && self.mix_pct != 0
+    }
+
     pub(super) fn is_default(&self) -> bool {
         *self == Self::default()
     }

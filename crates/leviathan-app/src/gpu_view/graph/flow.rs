@@ -41,6 +41,10 @@ impl Default for Params {
 }
 
 impl Params {
+    pub(super) fn uses_history(&self) -> bool {
+        self.smoothing != 0
+    }
+
     pub(super) fn validate(self) -> Result<(), String> {
         if !(1..=4).contains(&self.levels) || self.threshold > 50 || self.smoothing > 95 || !(1..=100).contains(&self.range) {
             return Err("Flow parameter outside supported range".into());
@@ -265,6 +269,10 @@ impl Default for Smear {
 }
 
 impl Smear {
+    pub(super) fn uses_history(&self) -> bool {
+        self.persistence != 0
+    }
+
     pub(super) fn validate(self, bus: usize) -> Result<(), String> {
         let (source, delay) = (usize::from(self.flow_bus), self.flow_delay);
         if source >= MAX_BUSES
