@@ -354,13 +354,16 @@ The same patch with a 1024×1024 still from the `mandelbrot` source.
 | Keep alpha, Opaque | Keep the file's transparency (PNG, GIF, ProRes 4444, VP9 with alpha), or show it as opaque. |
 | Resolution | Movies. The decoded size against the shown size: **Full**, **Half** or **Quarter**. Half holds four times the frames in the same memory, Quarter sixteen. |
 | In, Out | Movies. The first and last frames used. Only this part is decoded and kept. |
-| Speed | Movies. −400% to 400%. 100% plays at the movie's own rate, 0% holds the Start frame, and negative values play backwards. |
-| Start | Movies. The frame shown at the song's start, counted from In. |
-| Ends | Movies. **Loop** goes from Out back to In. **Hold** plays once and keeps the last frame, or the first when playing backwards. **Ping-pong** plays back and forth. |
+| Position | Movies. **Song clock** plays the movie at Speed from Start. A visual parameter instead places the frame: 0 shows In, and full shows Out. |
+| Glide | Movies placed by a lane. The fastest the frame may chase the lane, as a playing speed from 0% to 1,600%; 400% by default. A jumping lane, such as a gate, then scrubs through the footage instead of cutting. 0% jumps straight to the frame, which cuts and can flash. |
+| Speed | Movies on the song clock. −400% to 400%. 100% plays at the movie's own rate, 0% holds the Start frame, and negative values play backwards. |
+| Start | Movies on the song clock. The frame shown at the song's start, counted from In. |
+| Ends | Movies on the song clock. **Loop** goes from Out back to In. **Hold** plays once and keeps the last frame, or the first when playing backwards. **Ping-pong** plays back and forth. |
 | Memory | The memory this bus's frames take, the total for all media, and the limit they share. The limit is 1,024 MiB by default and is saved with the project. |
 
-**Timing.** A movie follows the visual clock: the 60 Hz tick that shaders see
-as `frame_index`, counted from the song's sample position. At tick t, a bus
+**Timing.** On the song clock, a movie follows the visual clock: the 60 Hz
+tick that shaders see as `frame_index`, counted from the song's sample
+position. At tick t, a bus
 shows frame Start + ⌊t × Speed × rate ÷ 60⌋ of its In–Out part, then Ends
 wraps or holds it. The sum uses whole numbers on the file's own frame rate,
 so 23.976 fps stays exact over a long song.
@@ -374,6 +377,27 @@ so 23.976 fps stays exact over a long song.
   and Reset restarts it, as it does for shaders.
 - Footage with a variable frame rate, such as phone video, is resampled to its
   average rate, so frame numbers stay times.
+
+**Scrubbing from a lane.** With a visual parameter as Position, the score
+moves through the movie. A slow lane, such as Zoom or a pitch, scrubs it
+smoothly. A gate's pulse dives into the footage on each hit and drifts back
+as it decays.
+
+- **Glide.** The frame moves at most Glide's speed each tick, so a jump of
+  the lane becomes a fast scrub rather than a cut. The first tick after
+  Apply, and every export's first frame, go straight to the lane's frame.
+- **Repeatable renders.** The position is kept in whole fractions of a frame,
+  so a render repeats exactly.
+- **What it reads.** It reads the same values shaders see, after morphs and
+  score overlays.
+
+![A movie placed by the Grid Y gate lane, gliding back out as the gate decays](media/visual-movie-lane.png)
+
+The zoom movie on Cistern Square, placed by Grid Y with the default glide.
+The gate starts high, showing a deep frame. The movie then scrubs back out
+to the wide view as the gate decays. Every lane's render passes the flash
+check. With Glide at 0%, the Grid Y and Byte pattern lanes fail it, because
+each jump cuts across the whole zoom.
 
 **Decoding.** Media needs FFmpeg on the PATH, as movie export does.
 

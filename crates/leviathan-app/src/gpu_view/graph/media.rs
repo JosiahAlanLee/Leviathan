@@ -7,6 +7,7 @@
 //! local files reach FFmpeg, as `file:` URLs under a file-only protocol whitelist, with no
 //! shell and with time limits.
 use super::time::Resolution;
+use leviathan_gpu::visual_control::VISUAL_PARAMETERS;
 use super::*;
 use std::collections::HashMap;
 use std::io::Read;
@@ -27,6 +28,9 @@ pub(super) const DEFAULT_MEMORY_MIB: u32 = 1024;
 pub(super) const MEMORY_MIB: std::ops::RangeInclusive<u32> = 64..=65536;
 /// Speed, in percent of a clip's own rate, either way.
 const MAX_SPEED: i16 = 400;
+/// How fast a lane-placed frame may move, in percent of the clip's rate.
+const MAX_GLIDE: u16 = 1600;
+const DEFAULT_GLIDE: u16 = 400;
 const PROBE_TIME: Duration = Duration::from_secs(5);
 /// The longest one decode may take. A render waits as long for its media.
 pub(crate) const DECODE_TIME: Duration = Duration::from_secs(600);
@@ -153,6 +157,12 @@ pub(super) struct Params {
     /// Frames into the In–Out part at tick zero.
     start: u32,
     ends: Ends,
+    /// A visual parameter that places the frame instead of the clock: 0 shows In and
+    /// full shows Out.
+    position_lane: Option<u16>,
+    /// The fastest the shown frame chases the lane, in percent of the clip's rate, so a
+    /// jumping lane scrubs instead of cutting. Zero jumps.
+    glide: u16,
 }
 
 impl Default for Params {
@@ -167,6 +177,8 @@ impl Default for Params {
             speed: 100,
             start: 0,
             ends: Ends::Loop,
+            position_lane: None,
+            glide: DEFAULT_GLIDE,
         }
     }
 }
@@ -217,6 +229,28 @@ pub(super) fn frame_at(tick: u32, speed: i16, [num, den]: [u32; 2], start: u32, 
         }
     };
     folded as u32
+}
+
+/// The frame of an In–Out part of `count` frames that a lane at `unit` (0 to 1) places:
+/// In at 0, Out at 1, rounded to the nearest frame.
+pub(super) fn frame_from_lane(unit: f32, count: u32) -> u32 {
+    let last = count.max(1) - 1;
+    ((unit.clamp(0.0, 1.0) as f64 * f64::from(last)).round() as u32).min(last)
+}
+
+/// Moves a lane-placed position toward the lane's frame by at most `glide` percent of
+/// the clip's rate for one tick; none, or a glide of zero, goes straight there. Positions
+/// count in whole fractions of a frame, so a render repeats exactly. The new position
+/// and the frame nearest it.
+pub(super) fn glide_toward(at: Option<i128>, target: u32, glide: u16, [num, den]: [u32; 2]) -> (i128, u32) {
+    let unit = 100 * i128::from(crate::visual_timeline::TICKS_PER_SECOND) * i128::from(den.max(1));
+    let goal = i128::from(target) * unit;
+    let step = i128::from(glide) * i128::from(num);
+    let at = match at {
+        Some(at) if glide > 0 => at + (goal - at).clamp(-step, step),
+        _ => goal,
+    };
+    (at, ((at + unit / 2) / unit) as u32)
 }
 
 /// What one bus decodes. Buses that agree share one decode.
@@ -311,6 +345,9 @@ impl Params {
         if !(-MAX_SPEED..=MAX_SPEED).contains(&self.speed) {
             return Err(format!("Bus {}'s speed is beyond ±{MAX_SPEED}%", LABELS[bus]));
         }
+        if self.position_lane.is_some_and(|id| !(1..=10).contains(&id)) || self.glide > MAX_GLIDE {
+            return Err(format!("Bus {}'s position lane or glide is out of range", LABELS[bus]));
+        }
         let Some(index) = self.clip else { return Ok(()) };
         let clip = clips
             .get(usize::from(index))
@@ -359,6 +396,7 @@ impl Params {
     /// Keeps In, Out and Start inside the clip shown, as the panel edits them.
     fn keep_inside(&mut self, clips: &[Clip]) {
         self.speed = self.speed.clamp(-MAX_SPEED, MAX_SPEED);
+        self.glide = self.glide.min(MAX_GLIDE);
         let Some(clip) = self.clip(clips) else { return };
         let end = clip.frames.saturating_sub(1);
         let (first, count) = self.span(clip);
@@ -509,6 +547,32 @@ const opaque = {opaque};
             }
         });
         ui.horizontal_wrapped(|ui| {
+            ui.label("Position");
+            let label = |lane: Option<u16>| match lane {
+                None => "Song clock".to_owned(),
+                Some(id) => VISUAL_PARAMETERS.iter().find(|d| d.id == id).map_or("?".into(), |d| d.label.to_owned()),
+            };
+            egui::ComboBox::from_id_salt("media position")
+                .width(160.0)
+                .selected_text(label(self.position_lane))
+                .show_ui(ui, |ui| {
+                    ui.selectable_value(&mut self.position_lane, None, label(None))
+                        .on_hover_text("Play at Speed from Start, following the song");
+                    for d in VISUAL_PARAMETERS {
+                        ui.selectable_value(&mut self.position_lane, Some(d.id), d.label);
+                    }
+                })
+                .response
+                .on_hover_text("Follow the song's clock, or let a visual parameter place the frame: 0 shows In and full shows Out.");
+            if self.position_lane.is_some() {
+                ui.label("Glide");
+                ui.add(egui::DragValue::new(&mut self.glide).range(0..=MAX_GLIDE).speed(10).suffix("%")).on_hover_text(
+                    "The fastest the frame chases the lane, as a playing speed, so a jumping lane scrubs through the \
+                     footage. 0 jumps straight to the frame: a cut, which can flash with footage that changes a lot.",
+                );
+            }
+        });
+        ui.horizontal_wrapped(|ui| {
             ui.label("In");
             ui.add(egui::DragValue::new(&mut self.first).range(0..=end)).on_hover_text("The first frame used. Only In to Out is decoded.");
             ui.label("Out");
@@ -516,12 +580,13 @@ const opaque = {opaque};
             if ui.add(egui::DragValue::new(&mut last).range(self.first.min(end)..=end)).on_hover_text("The last frame used").changed() {
                 self.last = Some(last);
             }
-            ui.label("Start");
             let count = self.span(clip).1;
-            ui.add(egui::DragValue::new(&mut self.start).range(0..=count - 1))
+            let clock = self.position_lane.is_none();
+            ui.add_enabled(clock, egui::Label::new("Start"));
+            ui.add_enabled(clock, egui::DragValue::new(&mut self.start).range(0..=count - 1))
                 .on_hover_text("Frames after In shown at the song's start");
         });
-        ui.horizontal_wrapped(|ui| {
+        ui.add_enabled_ui(self.position_lane.is_none(), |ui| ui.horizontal_wrapped(|ui| {
             ui.label("Speed");
             ui.add(egui::DragValue::new(&mut self.speed).range(-MAX_SPEED..=MAX_SPEED).suffix("%")).on_hover_text(
                 "100% plays at the clip's own rate, 0% holds the Start frame, and negative plays backwards. It follows the song's clock.",
@@ -534,7 +599,7 @@ const opaque = {opaque};
             ] {
                 ui.selectable_value(&mut self.ends, ends, label).on_hover_text(hint);
             }
-        });
+        }));
     }
 }
 
@@ -950,6 +1015,8 @@ pub(super) struct Stage {
     pub(super) groups: Vec<wgpu::BindGroup>,
     /// The frame on the GPU.
     shown: Option<u32>,
+    /// Where a lane-placed position has glided to.
+    glided: Option<i128>,
     params: Params,
     rate: [u32; 2],
 }
@@ -993,6 +1060,7 @@ impl Stage {
             pipeline: GpuPingPong::compile_pipeline(rs, layout, format, &params.shader(clips, width, height))?,
             groups: Vec::new(),
             shown: None,
+            glided: None,
             params,
             rate: params.clip(clips).map_or([1, 1], Clip::rate),
         })
@@ -1005,14 +1073,15 @@ impl Stage {
         entry.wait(until).map_err(|e| if e.contains(&name) { e } else { format!("{name}: {e}") })
     }
 
-    /// Draws the frame for visual tick `tick`, uploading it when it changes.
+    /// Draws the frame for this tick, uploading it when it changes: from the clock
+    /// (`frame_index`), or from the position lane.
     pub(super) fn encode(
         &mut self,
         encoder: &mut wgpu::CommandEncoder,
         queue: &wgpu::Queue,
         view: &wgpu::TextureView,
         slot: usize,
-        tick: u32,
+        uniforms: &VisualUniforms,
         audio: &wgpu::BindGroup,
     ) {
         if self.frames.is_none() {
@@ -1027,7 +1096,15 @@ impl Stage {
             let bytes = frame_bytes([size.width, size.height]) as usize;
             let count = (frames.len() / bytes) as u32;
             let p = self.params;
-            let frame = frame_at(tick, p.speed, self.rate, p.start, count, p.ends);
+            let frame = match p.position_lane {
+                Some(id) => {
+                    let target = frame_from_lane(super::studio::lane_unit(id, uniforms), count);
+                    let (at, frame) = glide_toward(self.glided, target, p.glide, self.rate);
+                    self.glided = Some(at);
+                    frame.min(count - 1)
+                }
+                None => frame_at(uniforms.frame_index, p.speed, self.rate, p.start, count, p.ends),
+            };
             if self.shown != Some(frame) {
                 queue.write_texture(
                     wgpu::TexelCopyTextureInfo {
@@ -1194,6 +1271,57 @@ mod tests {
             // The far end of the clock at the fastest rates stays in range.
             assert!(frame_at(u32::MAX, -MAX_SPEED, [1000, 1], 0, 30, ends) < 30);
         }
+    }
+
+    #[test]
+    fn lanes_place_frames_from_in_to_out() {
+        use super::super::studio::lane_unit;
+        let u = VisualUniforms {
+            z_norm: 0.25,
+            roll_rad: std::f32::consts::FRAC_PI_2,
+            feedback_norm: 0.49,
+            gate_energy: [0.0, 0.5, 1.0, 2.0],
+            pitch_norm: [2.5, -5.0, 0.0, 0.0],
+            byte_mask: 0x180,
+            ..Default::default()
+        };
+        // The transition's mapping: every parameter from 0 to 1, clamped.
+        let expected = [0.25, 0.75, 0.5, 0.0, 0.5, 1.0, 1.0, 0.75, 0.0, 128.0 / 255.0];
+        for (id, want) in (1..=10).zip(expected) {
+            assert!((lane_unit(id, &u) - want).abs() < 1e-6, "parameter {id}: {} not {want}", lane_unit(id, &u));
+        }
+        assert_eq!(lane_unit(1, &VisualUniforms { z_norm: f32::NAN, ..Default::default() }), 0.0);
+        // 0 shows In and 1 shows Out, rounding to the nearest frame between.
+        let frames: Vec<u32> = [0.0, 0.25, 0.5, 1.0, 2.0, -1.0].iter().map(|&unit| frame_from_lane(unit, 30)).collect();
+        assert_eq!(frames, [0, 7, 15, 29, 29, 0]);
+        assert_eq!(frame_from_lane(0.7, 1), 0);
+        let clips = [movie()];
+        let scrub: Params = serde_json::from_str(r#"{"clip":0,"position_lane":6}"#).unwrap();
+        assert_eq!((scrub.position_lane, scrub.glide), (Some(6), DEFAULT_GLIDE));
+        assert!(Params { position_lane: Some(10), glide: MAX_GLIDE, ..scrub }.validate(0, &clips).is_ok());
+        for bad in [Params { position_lane: Some(0), ..scrub }, Params { position_lane: Some(11), ..scrub }, Params { glide: MAX_GLIDE + 1, ..scrub }] {
+            assert!(bad.validate(0, &clips).is_err());
+        }
+        // Glide: the first tick goes straight to the lane's frame, then 400% of 24 fps
+        // covers 1.6 frames a tick toward a jump, so 0 to 29 takes 18 ticks, not one.
+        let mut at = None;
+        let mut path = Vec::new();
+        for target in [0, 29, 29, 29, 29, 29] {
+            let (next, frame) = glide_toward(at, target, 400, [24, 1]);
+            at = Some(next);
+            path.push(frame);
+        }
+        assert_eq!(path, [0, 2, 3, 5, 6, 8]);
+        let ticks = (0..100).scan(Some(glide_toward(None, 0, 400, [24, 1]).0), |at, _| {
+            let (next, frame) = glide_toward(*at, 29, 400, [24, 1]);
+            *at = Some(next);
+            Some(frame)
+        });
+        assert_eq!(ticks.take_while(|&f| f < 29).count(), 17);
+        // Back down, at 24000/1001 exactly, and zero glide jumps.
+        let (high, _) = glide_toward(None, 10, 100, [24_000, 1001]);
+        assert_eq!(glide_toward(Some(high), 0, 100, [24_000, 1001]).1, 10);
+        assert_eq!(glide_toward(Some(high), 0, 0, [24_000, 1001]).1, 0);
     }
 
     #[test]
@@ -1385,6 +1513,11 @@ mod tests {
         params.first = 80;
         frame(vec![], true, &mut params, &mut clips);
         assert_eq!(params.first, 49, "edits stay inside the clip");
+        // A lane-placed movie shows Glide, kept inside its range.
+        params.position_lane = Some(5);
+        params.glide = 5000;
+        frame(vec![], true, &mut params, &mut clips);
+        assert_eq!((params.position_lane, params.glide), (Some(5), MAX_GLIDE));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -1461,8 +1594,11 @@ mod tests {
 
     /// Steps the graph at visual tick `tick` and reads the displayed bus back.
     fn show_tick(rs: &egui_wgpu::RenderState, gpu: &mut GpuPingPong, tick: u32) -> Vec<u8> {
-        let uniforms = VisualUniforms { frame_index: tick, ..Default::default() };
-        gpu.step(&uniforms, &Default::default(), &Default::default(), None, Some(Default::default()));
+        show_with(rs, gpu, &VisualUniforms { frame_index: tick, ..Default::default() })
+    }
+
+    fn show_with(rs: &egui_wgpu::RenderState, gpu: &mut GpuPingPong, uniforms: &VisualUniforms) -> Vec<u8> {
+        gpu.step(uniforms, &Default::default(), &Default::default(), None, Some(Default::default()));
         let _ = rs.device.poll(wgpu::Maintain::Wait);
         let read = gpu.optical_readback.as_mut().unwrap();
         let (_, rx) = read.pending.take().unwrap();
@@ -1526,6 +1662,27 @@ mod tests {
         assert_eq!(frames(&mut gpu, bounce, &[0, 1, 2, 3, 4, 5, 6, 7, 8]), [10, 11, 12, 13, 12, 11, 10, 11, 12]);
         assert_eq!(frames(&mut gpu, Params { speed: 0, start: 5, ..play }, &[0, 500]), [5, 5]);
         assert_eq!(frames(&mut gpu, Params { resolution: Resolution::Quarter, first: 20, ..play }, &[0, 3]), [20, 21]);
+        // A lane places the frame instead of the clock, whatever the tick: Grid X at 0
+        // shows In, at full shows Out.
+        apply(&mut gpu, &clip, Params { fit: Fit::Stretch, position_lane: Some(5), glide: 0, first: 10, last: Some(13), speed: 400, ..play });
+        let scrubbed: Vec<u8> = [(0.0, 0), (1.0, 500), (0.5, 3), (0.34, 9)]
+            .iter()
+            .map(|&(unit, tick)| {
+                let uniforms = VisualUniforms { frame_index: tick, gate_energy: [0.0, unit, 0.0, 0.0], ..Default::default() };
+                show_with(&rs, &mut gpu, &uniforms)[0] / 8
+            })
+            .collect();
+        assert_eq!(scrubbed, [10, 13, 12, 11]);
+        // With glide, a jump from In to Out scrubs: 250% of 24 fps is one frame a tick.
+        apply(&mut gpu, &clip, Params { fit: Fit::Stretch, position_lane: Some(5), glide: 250, first: 10, last: Some(13), ..play });
+        let glided: Vec<u8> = [0.0, 1.0, 1.0, 1.0, 1.0, 0.0]
+            .iter()
+            .map(|&unit| {
+                let uniforms = VisualUniforms { gate_energy: [0.0, unit, 0.0, 0.0], ..Default::default() };
+                show_with(&rs, &mut gpu, &uniforms)[0] / 8
+            })
+            .collect();
+        assert_eq!(glided, [10, 11, 12, 13, 13, 12]);
         // The decode is shared across graphs while one holds it, and reports itself ready.
         let task = Params { clip: Some(0), fit: Fit::Stretch, ..play }.decode(&[clip.clone()], W as u32, H as u32).unwrap();
         apply(&mut gpu, &clip, Params { fit: Fit::Stretch, ..play });

@@ -134,7 +134,8 @@ Android's `BitmapFactory`, and movies through `MediaCodec`.
    loads. The test movie, made with FFmpeg's `testsrc`, carries its frame
    number as a grey level. Tests check exact frames at several speeds, for
    every End, after a seek, and in two identical renders.
-3. **Later.** Position from a lane, to scrub a movie with a control. Image
+3. **Later.** Position from a lane, to scrub a movie with a control: done,
+   with a Glide limit so a jumping lane scrubs instead of cutting. Image
    sequences. Streaming for clips over the cap. YUV storage, for about 2.7×
    the frames.
 
