@@ -89,6 +89,7 @@ impl Decoder {
 }
 
 struct Link {
+    meter: Arc<super::activity::Meter>,
     id: String,
     _connection: Option<MidiInputConnection<()>>,
     rx: Consumer<(Instant, Frame)>,
@@ -103,11 +104,14 @@ impl Link {
         let lost = Arc::new(AtomicBool::new(false));
         let flag = lost.clone();
         let mut decoder = Decoder::default();
+        let mut tap = super::activity::Tap::default();
+        let meter = tap.meter.clone();
         let connection = input
             .connect(
                 &port,
                 "ByteBus Observer",
                 move |_, bytes, _| {
+                    tap.feed(bytes);
                     decoder.feed(bytes, |frame| {
                         if tx.push((Instant::now(), frame)).is_err() {
                             flag.store(true, Ordering::Release);
@@ -118,6 +122,7 @@ impl Link {
             )
             .map_err(|e| e.to_string())?;
         Ok(Self {
+            meter,
             id,
             _connection: Some(connection),
             rx,
@@ -221,9 +226,13 @@ pub(crate) struct Observer {
     source: usize,
     action: Action,
     armed: Option<Instant>,
-    error: Option<String>,
+    pub(super) error: Option<String>,
 }
 impl Observer {
+    pub(super) fn meter(&self, i: usize) -> Option<(&str, &super::activity::Meter)> {
+        self.links[i].as_ref().map(|l| (l.id.as_str(), l.meter.as_ref()))
+    }
+
     pub(crate) fn rehearsal_target(
         &self, song: SongStatus, patterns: usize, has_chain: bool,
     ) -> Option<LaunchTarget> {
@@ -431,6 +440,7 @@ mod tests {
         let (tx, rx) = RingBuffer::new(16);
         let mut obs = Observer::default();
         obs.links[0] = Some(Link {
+            meter: Default::default(),
             id: String::new(),
             _connection: None,
             rx,

@@ -4,6 +4,10 @@ Read [AGENTS.md](AGENTS.md) before picking up a ticket for `#![no_std]`, lock-fr
 
 The [UI specification](docs/UI_SPEC.md) records the desktop workflow pass and the decisions to validate for future grid, sample, and performance controls.
 
+## External MIDI activity
+
+Implemented in `92f7ce916954`. [Monitor external MIDI](docs/MIDI_OUTPUT.md#monitor-external-midi) shows the six device paths, clock and sensing counts and per-port message history. No new shortcuts or `AudioCommand` variants.
+
 ## Live cable activity
 
 Implemented in `c9eebea099b2`. [Read live cable activity](docs/UI_SPEC.md#read-live-cable-activity) covers audio, CV, gate and ByteBus readings in signal traces and the patch canvas. No new shortcuts or `AudioCommand` variants.

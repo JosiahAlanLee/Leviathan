@@ -2881,7 +2881,7 @@ impl eframe::App for LeviathanApp {
                         Some(status) => format!("{midi_label} · {status}"),
                         None => midi_label.to_string(),
                     };
-                    ui.menu_button(
+                    let midi_button = ui.menu_button(
                         if self.midi.record_armed {
                             egui::RichText::new(midi_label).color(ui_style::ACCENT_RED).strong()
                         } else {
@@ -2889,6 +2889,7 @@ impl eframe::App for LeviathanApp {
                         },
                         |ui| {
                             ui.set_max_width(420.0);
+                            self.midi.activity_button(ui);
                             ui.strong("Input");
                             self.midi.draw(ui, &self.midi_output);
                             ui.separator();
@@ -2896,6 +2897,8 @@ impl eframe::App for LeviathanApp {
                             self.midi_output.draw(ui, audio_ready, self.playing, self.midi.follow_clock, transport_settled, self.midi.led_port());
                         },
                     );
+                    self.midi.activity_ui(ui, midi_button.response.rect, &self.midi_output);
+                    midi_button.response.on_hover_text("Activity monitor · green left line for input, blue right line for output");
                     if self.midi.follow_clock != follow {
                         let follow = self.midi.follow_clock;
                         self.send_audio(AudioCommand::SetMidiClockFollow(follow));

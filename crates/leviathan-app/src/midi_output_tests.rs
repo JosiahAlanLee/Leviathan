@@ -776,3 +776,18 @@ fn delivery_rejects_clock_compression_after_a_delayed_clock_write_completes() {
     assert!(!controller.status().armed);
     assert_eq!(record.lock().unwrap().messages, vec![vec![0xfa], vec![0xf8]]);
 }
+
+#[test]
+fn midi_monitor_counts_backend_success_and_cleanup_but_excludes_failed_writes() {
+    let meter = Arc::new(crate::midi::activity::Meter::default());
+    let mut output = Dispatch::new(Monitored {
+        sink: FakeSink { fail_attempt: Some(2), ..Default::default() },
+        meter: meter.clone(),
+    });
+    let now = Instant::now();
+    output.send(&packet(now, &[0x92, 60, 100]), || now).unwrap();
+    assert!(output.send(&packet(now, &[0x92, 61, 100]), || now).is_err());
+    output.cleanup(false).unwrap();
+    assert_eq!(meter.failed_writes(), 1);
+    assert_eq!(meter.recent().collect::<Vec<_>>(), [[0x82, 60, 0, 3], [0x92, 60, 100, 3]]);
+}

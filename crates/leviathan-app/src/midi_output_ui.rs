@@ -35,6 +35,8 @@ impl MidiOutputControls {
         )
     }
 
+    pub(crate) fn monitor_status(&self) -> &Status { &self.status }
+
     fn refresh_status(&mut self) {
         self.status = self.controller.status();
         if !self.status.busy && self.pending_port.as_ref().is_some_and(|requested| {
