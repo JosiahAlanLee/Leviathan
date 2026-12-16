@@ -5,6 +5,8 @@ pub mod visual_control;
 pub mod optical;
 pub mod render_graph;
 pub mod sources;
+pub mod spectra;
+pub use spectra::{SpectraImage, SPECTRA_HEIGHT, SPECTRA_WIDTH, SPECTRUM_BANDS};
 
 /// Maximum accepted custom `.wgsl` shader source size (`256 KiB`).
 pub const MAX_CUSTOM_WGSL_BYTES: usize = 256 * 1024;
@@ -31,6 +33,11 @@ pub struct AudioScopeSnapshot {
     pub bands: [f32; 4],
     /// Prism modal energy and three signed displacements per string.
     pub prism: [[f32; 4]; 7],
+    /// Left, right and mid levels and mid's falling peak in 512 bands from 20 Hz to 20 kHz,
+    /// mapped from -100..0 dBFS to 0..65535. See [`spectra`].
+    pub spectrum: [[u16; 4]; SPECTRUM_BANDS],
+    /// Left and right of a triggered 512-point trace, `spectra::TRACE_SCALE` per unit.
+    pub trace: [[i16; 2]; SPECTRUM_BANDS],
 }
 
 impl AudioScopeSnapshot {
@@ -51,6 +58,8 @@ impl Default for AudioScopeSnapshot {
             wave_r: [128; 256],
             bands: [0.0; 4],
             prism: [[0.; 4]; 7],
+            spectrum: [[0; 4]; SPECTRUM_BANDS],
+            trace: [[0; 2]; SPECTRUM_BANDS],
         }
     }
 }
@@ -306,6 +315,7 @@ impl AudioScopeTap {
             wave_r,
             bands: self.bands,
             prism,
+            ..AudioScopeSnapshot::default()
         }
     }
 }
@@ -955,15 +965,16 @@ pub fn validate_wgsl_contract(source: &str) -> Result<(), String> {
         let compact: String = stripped.chars().filter(|c| !c.is_whitespace()).collect();
         let has_g1_b0 = compact.contains("@group(1)@binding(0)");
         let has_g1_b1 = compact.contains("@group(1)@binding(1)");
-        if has_g1_b0 && !stripped.contains("texture_2d<f32>") {
+        let has_g1_b2 = compact.contains("@group(1)@binding(2)");
+        if (has_g1_b0 || has_g1_b2) && !stripped.contains("texture_2d<f32>") {
             return Err(
-                "WGSL @group(1) @binding(0) `audio_tex` must be declared as `texture_2d<f32>`"
+                "WGSL @group(1) @binding(0) `audio_tex` and @binding(2) `audio_spectra` must be declared as `texture_2d<f32>`"
                     .to_string(),
             );
         }
-        if !has_g1_b0 && !has_g1_b1 {
+        if !has_g1_b0 && !has_g1_b1 && !has_g1_b2 {
             return Err(
-                "WGSL @group(1) only supports @binding(0) `audio_tex` and optional @binding(1) `AudioUniforms`"
+                "WGSL @group(1) only supports @binding(0) `audio_tex`, @binding(1) `AudioUniforms` and @binding(2) `audio_spectra`"
                     .to_string(),
             );
         }
@@ -1130,6 +1141,17 @@ mod tests {
             }
         "#;
         validate_wgsl_contract(t10_only).expect("T10 @group(0)-only shader must remain valid");
+        let spectra_only = t10_only.replace(
+            "@vertex",
+            "@group(1) @binding(2) var audio_spectra: texture_2d<f32>;\n@vertex",
+        );
+        validate_wgsl_contract(&spectra_only).expect("a shader may read only audio_spectra");
+        assert!(validate_wgsl_contract(&spectra_only.replace("texture_2d<f32>", "texture_2d<u32>")).is_err());
+        assert!(validate_wgsl_contract(&t10_only.replace(
+            "@vertex",
+            "@group(1) @binding(3) var other: texture_2d<f32>;\n@vertex",
+        ))
+        .is_err());
         validate_wgsl_contract(CHLADNI_FEEDBACK_SHADER_WGSL)
             .expect("Built-in CHLADNI_FEEDBACK_SHADER_WGSL must pass contract");
         assert_eq!(chladni_feedback_shader(1.0), CHLADNI_FEEDBACK_SHADER_WGSL);

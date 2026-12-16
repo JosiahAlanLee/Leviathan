@@ -600,6 +600,8 @@ struct RtAudioWorker {
     pending_gestures: VecDeque<crate::performance_take::Pass>,
     synth: Box<SynthRack>,
     scope_tap: AudioScopeTap,
+    /// Spectrum and triggered trace for `audio_spectra`; buffers sized once in `new`.
+    spectrum_tap: crate::spectrum_tap::SpectrumTap,
     cmd_rx: rtrb::Consumer<AudioCommand>,
     tel_tx: rtrb::Producer<AudioTelemetry>,
     tel_divider: u32,
@@ -732,6 +734,7 @@ impl RtAudioWorker {
             // Allocate once during setup, before the worker reaches the callback.
             synth: crate::boxed_rack(sample_rate as f32),
             scope_tap: AudioScopeTap::new(sample_rate as f32),
+            spectrum_tap: crate::spectrum_tap::SpectrumTap::new(sample_rate as f32),
             cmd_rx,
             tel_tx,
             tel_divider: 0,
@@ -853,6 +856,7 @@ impl RtAudioWorker {
                         self.visual_epoch = self.visual_epoch.wrapping_add(1);
                         if mode == RunMode::Composition {
                             self.scope_tap = AudioScopeTap::new(self.player.evaluator.config.sample_rate as f32);
+                            self.spectrum_tap.reset(self.player.evaluator.config.sample_rate as f32);
                         }
                     }
                 }
@@ -1497,6 +1501,7 @@ impl RtAudioWorker {
             self.visual_epoch = self.visual_epoch.wrapping_add(1);
             if self.visual_mode == RunMode::Composition {
                 self.scope_tap = AudioScopeTap::new(self.player.evaluator.config.sample_rate as f32);
+                self.spectrum_tap.reset(self.player.evaluator.config.sample_rate as f32);
             }
         }
         if cv.run_v > 2.5 {
@@ -1633,6 +1638,7 @@ impl RtAudioWorker {
             )
         };
         self.scope_tap.push_stereo(pair.0, pair.1);
+        self.spectrum_tap.push_stereo(pair.0, pair.1);
         if self.audio_reactive {
             self.analysis_block[self.analysis_cursor] = [pair.0, pair.1];
             self.analysis_cursor += 1;
@@ -1647,7 +1653,11 @@ impl RtAudioWorker {
         if let Some(stream) = &mut self.visual_stream {
             stream.observe(self.visual_mode, self.visual_epoch, cv.sample_position,
                 self.player.evaluator.config.sample_rate as u32, cv, || crate::visual_timeline::VisualInputs {
-                    scope: crate::patch_host::PatchHostBox::visual_scope(Some(&self.patch_host), self.scope_tap.with_prism(self.synth.prism_snapshot())),
+                    scope: {
+                    let mut scope = crate::patch_host::PatchHostBox::visual_scope(Some(&self.patch_host), self.scope_tap.with_prism(self.synth.prism_snapshot()));
+                    self.spectrum_tap.write(&mut scope);
+                    scope
+                },
                     morph: leviathan_gpu::visual_control::VisualMorphState::capture(&*self.compiled_morph, eff_morph),
                     audio: leviathan_gpu::AudioUniforms::from_analysis(
                         self.latest_analysis.level, self.latest_analysis.low, self.latest_analysis.mid,
@@ -1687,7 +1697,11 @@ impl RtAudioWorker {
                 more_gestures: self.pending_gestures.len() > 1,
                 master: self.synth.master_peaks(),
                 bus_peaks: self.synth.bus_peaks(),
-                scope: crate::patch_host::PatchHostBox::visual_scope(Some(&self.patch_host), self.scope_tap.with_prism(self.synth.prism_snapshot())),
+                scope: {
+                    let mut scope = crate::patch_host::PatchHostBox::visual_scope(Some(&self.patch_host), self.scope_tap.with_prism(self.synth.prism_snapshot()));
+                    self.spectrum_tap.write(&mut scope);
+                    scope
+                },
                 playing: self.player.evaluator.playing,
                 play_request: self.play_request,
                 capture_stage: self.recorder.as_ref().map_or(Stage::Idle, Recorder::stage),

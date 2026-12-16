@@ -52,6 +52,7 @@ mod desktop {
         tx: VisualProducer,
         rx: VisualConsumer,
         scope: AudioScopeTap,
+        spectrum: crate::spectrum_tap::SpectrumTap,
         analyzer: AudioAnalyzer,
         analysis: AudioAnalysis,
         block: [[f32; 2]; 128],
@@ -141,6 +142,7 @@ mod desktop {
                 tx,
                 rx,
                 scope: AudioScopeTap::new(rate as f32),
+                spectrum: crate::spectrum_tap::SpectrumTap::new(rate as f32),
                 analyzer: Default::default(),
                 analysis: Default::default(),
                 block: [[0.; 2]; 128],
@@ -164,6 +166,7 @@ mod desktop {
             word: Option<u8>,
         ) -> io::Result<()> {
             self.scope.push_stereo(master[0], master[1]);
+            self.spectrum.push_stereo(master[0], master[1]);
             if self.reactive {
                 let i = frame as usize % self.block.len();
                 self.block[i] = master;
@@ -181,7 +184,11 @@ mod desktop {
                 self.rate,
                 cv,
                 || VisualInputs {
-                    scope: crate::patch_host::PatchHostBox::visual_scope(patch, self.scope.with_prism(rack.prism_snapshot())),
+                    scope: {
+                        let mut scope = crate::patch_host::PatchHostBox::visual_scope(patch, self.scope.with_prism(rack.prism_snapshot()));
+                        self.spectrum.write(&mut scope);
+                        scope
+                    },
                     morph: VisualMorphState::capture(bank, m),
                     audio: AudioUniforms::from_analysis(
                         self.analysis.level,

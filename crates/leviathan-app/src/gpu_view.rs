@@ -555,6 +555,9 @@ struct GpuPingPong {
     audio_uniform_buf: wgpu::Buffer,
     audio_bind_group: wgpu::BindGroup,
     audio_rgba: Box<[u8; AUDIO_TEX_BYTES]>,
+    /// `@group(1) @binding(2)`: spectrum, triggered trace and spectrogram history.
+    audio_spectra: wgpu::Texture,
+    spectra: leviathan_gpu::SpectraImage,
     texture_ids: [egui::TextureId; 2],
     front_idx: usize,
     width: u32,
@@ -739,6 +742,24 @@ impl GpuPingPong {
             },
         );
 
+        let audio_spectra = rs.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("leviathan_audio_spectra"),
+            size: wgpu::Extent3d {
+                width: leviathan_gpu::SPECTRA_WIDTH,
+                height: leviathan_gpu::SPECTRA_HEIGHT,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba16Float,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        let audio_spectra_view = audio_spectra.create_view(&wgpu::TextureViewDescriptor::default());
+        let mut spectra = leviathan_gpu::SpectraImage::default();
+        spectra.upload(|row, rows, bytes| write_spectra(&rs.queue, &audio_spectra, row, rows, bytes));
+
         let audio_uniform_buf = rs.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("leviathan_audio_uniforms"),
             // Existing shaders consume the unchanged 32-byte prefix.
@@ -777,6 +798,17 @@ impl GpuPingPong {
                             },
                             count: None,
                         },
+                        // Vertex stages read it too, to draw traces as strokes.
+                        wgpu::BindGroupLayoutEntry {
+                            binding: 2,
+                            visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+                            ty: wgpu::BindingType::Texture {
+                                sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                                view_dimension: wgpu::TextureViewDimension::D2,
+                                multisampled: false,
+                            },
+                            count: None,
+                        },
                     ],
                 });
 
@@ -791,6 +823,10 @@ impl GpuPingPong {
                 wgpu::BindGroupEntry {
                     binding: 1,
                     resource: audio_uniform_buf.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: wgpu::BindingResource::TextureView(&audio_spectra_view),
                 },
             ],
         });
@@ -830,6 +866,8 @@ impl GpuPingPong {
             audio_uniform_buf,
             audio_bind_group,
             audio_rgba,
+            audio_spectra,
+            spectra,
             texture_ids,
             front_idx: 0,
             width,
@@ -891,6 +929,10 @@ impl GpuPingPong {
                 depth_or_array_layers: 1,
             },
         );
+
+        self.spectra.push(scope);
+        let (queue, texture) = (&self.render_state.queue, &self.audio_spectra);
+        self.spectra.upload(|row, rows, bytes| write_spectra(queue, texture, row, rows, bytes));
 
         let src = self.front_idx;
         let dst = 1 - src;
@@ -962,6 +1004,25 @@ impl Drop for GpuPingPong {
             renderer.free_texture(id);
         }
     }
+}
+
+/// Write `rows` rows of `audio_spectra` from `first`.
+fn write_spectra(queue: &wgpu::Queue, texture: &wgpu::Texture, first: u32, rows: u32, bytes: &[u8]) {
+    queue.write_texture(
+        wgpu::TexelCopyTextureInfo {
+            texture,
+            mip_level: 0,
+            origin: wgpu::Origin3d { x: 0, y: first, z: 0 },
+            aspect: wgpu::TextureAspect::All,
+        },
+        bytes,
+        wgpu::TexelCopyBufferLayout {
+            offset: 0,
+            bytes_per_row: Some(8 * leviathan_gpu::SPECTRA_WIDTH),
+            rows_per_image: Some(rows),
+        },
+        wgpu::Extent3d { width: leviathan_gpu::SPECTRA_WIDTH, height: rows, depth_or_array_layers: 1 },
+    );
 }
 
 fn clear_feedback<'a>(rs: &egui_wgpu::RenderState, views: impl IntoIterator<Item = &'a wgpu::TextureView>) {
@@ -1784,6 +1845,7 @@ impl FeedbackViewport {
                 if let Some(graph) = &mut gpu.graph {
                     graph.clear(&gpu.render_state);
                 }
+                gpu.spectra.clear();
                 clear_feedback(&gpu.render_state, [&gpu.views[0], &gpu.views[1]])
             }
             Backend::Software { surface, .. } => surface.clear(),

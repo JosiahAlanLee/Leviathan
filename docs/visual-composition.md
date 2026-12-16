@@ -295,6 +295,51 @@ Sequence a slow Field M ramp from 0 to 2 V. Switch the geometry to Random
 and vary Seed to replace the regular saddle with a distinct frequency
 offset for each cell. Leave Echo bypassed for crisp binary edges.
 
+## Audio passes
+
+Audio passes draw the sound itself, like TouchDesigner's CHOP to TOP or
+Jitter's `jit.catch~`. Open the effect menu and scroll to **Audio**. They
+read the master output, analysed on the audio clock, so a movie export draws
+exactly what was heard. Mono pictures are white and stereo uses warm for left
+and cool for right, so colour them with Process or route them as a matte or
+displacement map.
+
+| Menu choice | Picture | Controls |
+| --- | --- | --- |
+| Spectrum | Level across frequency, low on the left | Fill, Line or Bars; Mirror; Peaks; Rise; Low and High; Floor and Ceiling |
+| Spectrogram | The spectrum's recent history, newest at the bottom | Length, 16 to 256 frames (240, four seconds, by default); Low and High; Floor and Ceiling |
+| Scope | The waveform, held still by triggering on a rising zero crossing | Gain; Thickness |
+| Vectorscope | Stereo image: Mid/Side stands mono upright; Left/Right is a Lissajous figure | Gain; Thickness |
+
+**Channel** picks Mid (the default), Left, Right or Stereo. Stereo draws left
+above the centre and right below it. **Floor** and **Ceiling** set the level
+range shown, from −72 dB to −6 dB by default. **Low** and **High** set the
+frequency range, at least an octave apart. Levels rise in about 10 ms and fall
+over about 250 ms, and the peak line falls at 20 dB a second.
+
+Some ideas to start from:
+- **A displacement map.** Route a mirrored Spectrum into Process as the
+  auxiliary input with Displace. The picture shifts one way inside the
+  spectrum's outline and the other way outside it, so it tears along the
+  shape of the sound.
+- **Shape-reactive feedback.** Scope on A and Echo on B, reading A with Feedback
+  raised, draws the classic oscilloscope trail.
+- **A stereo mandala.** A Vectorscope through Process with the Kaleidoscope
+  transform folds the stereo image into a mandala that widens as the mix does.
+- **A spectral matte.** Spectrogram as a luma Matte reveals another picture
+  wherever the sound has been.
+
+**Rise** sets how many frames a Spectrum level takes to climb the full
+height; levels fall as the analyser does. The default, 10 frames, keeps a
+full-band entrance under the flash limit for a frame-filling Fill. Lower values
+follow transients more tightly. 0 shows the analyser exactly, which can flash
+on every entrance. A large bright fill still pulses with the beat, so keep it
+below a quarter of the frame, or use Line or Bars, and check exports before
+publishing.
+
+Custom shaders can read the same data from `@group(1) @binding(2)`; see
+[audio shader analysis](AUDIO_SHADER_ANALYSIS.md#spectrum-trace-and-spectrogram-audio_spectra).
+
 ## Two-input processing
 
 Under **Scene → Multipass feedback**, choose **Process** on a bus. This runs
