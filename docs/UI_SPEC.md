@@ -22,6 +22,29 @@ The desktop has three rows above the score. The first handles the project, playb
 
 **Patchbay** opens the modular editor in a split or a second window. **Controls** opens pattern automation. Both remain accessible across workspaces. The active workspace follows the editor, including when you switch between Step Lock and Lane Patch or use a function key. Re-selecting the active workspace keeps its current tool. Android retains its existing deck tabs.
 
+### Read a tracker step
+
+Select a note or velocity in **Tracker**. The line above the lane headers describes the selected step. Hover another note, velocity or group of marks to inspect it without moving the cursor. The grid keeps hexadecimal velocity values. The summary shows the decimal MIDI value, so `5E` reads as **Velocity 94**.
+
+![Tracker showing six indicators below C-2 in the first lane](media/tracker-indicators.png)
+
+Click or tap the summary to see the full text, named locks and **Indicator key**. In this example the kick lane switches to Prism Harp for one step. During a fill, it has a 75% chance of playing three hits starting four ticks late. The step locks decay and pans 30% left. Outside a fill it stays silent.
+
+![Open summary with decay and pan locks and the key to all six indicators](media/tracker-key.png)
+
+Read the marks from left to right. Only the settings in use appear.
+
+| Mark | Meaning |
+|---|---|
+| Amber diamond | One or more sound or mixer locks |
+| Coral tag | Machine override for this step |
+| Partly filled circle | Chance of playing |
+| Vertical bars | Number of hits in the step |
+| Left or right chevron | Early or late timing |
+| Purple line | Play only during a fill. A slash through the line means skip during a fill. |
+
+Turn off **Indicators** for tighter rows. The summary and tooltips remain available. In the note text, `*` signals a lock or override and takes priority over `?` for probability or fill conditions. A rest with stored settings stays silent until enabled.
+
 ### Hear a lane and patch it
 
 1. Click a note column, then open **Studio → Lane sound**. The lane number identifies the destination. Click the instrument name and type a name, badge or description. Try `drum`, `wav bank` or `TX81Z`. Selecting a different instrument loads its default macros across the lane. Searching alone leaves it unchanged.
@@ -192,7 +215,7 @@ Test the current desktop workflow at 1280×840 and 1024×720 using *Trace Curren
 
 | Proposal | Decision to validate |
 |---|---|
-| Optional **Cond** and **Fx** columns | Show existing probability, FILL, nudge, ratchet, machine and lock information in the grid first. Keep all six Note/Velocity pairs visible at laptop width by hiding wider columns. Skip hidden columns in keyboard traversal and define how column-specific copy and paste works. Use a documented priority for stacked tokens, or persist an ordering if last-edited display is wanted |
+| Optional **Cond** and **Fx** columns | [Step indicators](#read-a-tracker-step) now show these settings together. If editable columns are added, keep all eight Note/Velocity pairs visible at laptop width by hiding wider columns. Skip hidden columns in keyboard traversal and define how column-specific copy and paste works. Use a documented priority for stacked tokens, or persist an ordering if last-edited display is wanted |
 | Bar gutter and folded rows | Define meter, displayed row grouping and true musical bar boundaries. At `2×`, 16 rows are two quarter-note beats. Preserve measured beat durations across playback, MIDI export and WAV export |
 | Additional conditions and seek | Currently `NoteCell` carries probability, FILL, nudge and 1–4 retrigs. Specify pass counting and reset for `A:B` and `1ST`, and event ordering for `NEI` across lanes, nudges, retrigs and seeks, before assigning tokens and keys |
 | Pattern-wide automation column | `Bxx` can represent both explicit `B00` and absent override, using the existing field plus flag. Preserve legacy nonzero words even without that flag. Future scene slots and `V0..V3` can live alongside the three legacy visual fields. Keep old shader uniforms valid |
