@@ -45,6 +45,8 @@ If the input is a captured take, choose **Routing → Instrument** to play banks
 4. Add three entries in **Song**, assign different scene slots and cue the chain. Check the transitions during playback.
 5. Select **Output → Export…**, choose the chain and render a movie. Movie rendering needs FFmpeg and a working GPU backend.
 
+In **Performance**, [mark and select passes](PERFORMANCE.md#keep-part-of-an-improvisation) to turn a section of a live take into Song entries. While paused, the strip shows each repeat separately. Hover for its start time at the current tempo.
+
 ## Desktop workflow
 
 Leviathan supports one laptop screen and a desktop arrangement with the tracker on the left and a patching window on a second monitor. The audio callback owns transport while audio is available. The UI and feedback surface consume telemetry without blocking the callback. Leviathan runs independently of Rack.
