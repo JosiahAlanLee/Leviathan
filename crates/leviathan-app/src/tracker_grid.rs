@@ -3,6 +3,7 @@
 //! system avoids a one-frame header/body offset during wheel or cursor scrolling.
 
 use super::*;
+mod indicators;
 
 fn column<R>(
     ui: &mut egui::Ui,
@@ -90,6 +91,7 @@ impl LeviathanApp {
         let cur_lane = self.cursor.lane;
         let cur_row = self.cursor.row;
         let cur_col = self.cursor.column;
+        let indicators = self.step_strip(ui, selected);
         let scroll_to_cursor = std::mem::take(&mut self.cursor.moved_this_frame);
         let sel_rect = self.cursor.active_rect();
         let pat_len = self.patterns[selected].length;
@@ -203,10 +205,12 @@ impl LeviathanApp {
                         .auto_shrink([false, false])
                         .show(ui, |ui| {
                             ui.set_min_width(total_width);
+                            let gap = if indicators { 10. } else { ui.spacing().item_spacing.y };
+                            ui.spacing_mut().item_spacing.y = gap;
                             let grid_origin = ui.next_widget_position();
                             let grid_full = egui::Rect::from_min_size(
                                 grid_origin,
-                                egui::vec2(total_width, row_height * ROWS_PER_PATTERN as f32),
+                                egui::vec2(total_width, (row_height + gap) * ROWS_PER_PATTERN as f32 - gap),
                             );
                             ui.painter().rect_filled(grid_full, 2.0, crate::ui_style::BG_WELL);
 
@@ -310,6 +314,15 @@ impl LeviathanApp {
                                             column(ui, lane_width, row_height, |ui| {
                                                 let lane_rect = ui.max_rect();
                                                 let cell = self.patterns[selected].lanes[lane][row];
+                                                if indicators && row < pat_len {
+                                                    let marks_rect = egui::Rect::from_min_size(
+                                                        egui::pos2(lane_rect.left(), row_rect.bottom()),
+                                                        egui::vec2(lane_width, gap),
+                                                    );
+                                                    if let Some(response) = indicators::paint(ui, marks_rect, &cell) {
+                                                        response.on_hover_ui(|ui| self.step_details(ui, lane, row, &cell));
+                                                    }
+                                                }
                                                 let mark = inspector_ui::step_marker(&cell);
                                                 let note_str = if cell.active {
                                                     if cell.air {
@@ -342,7 +355,8 @@ impl LeviathanApp {
                                                     );
                                                     let response = ui.add_enabled_ui(row < pat_len, |ui| {
                                                         ui.add_sized([lane_width, 30.0], button)
-                                                    }).inner.on_disabled_hover_text("Increase Rows to edit this inactive row");
+                                                    }).inner.on_disabled_hover_text("Increase Rows to edit this inactive row")
+                                                        .on_hover_ui(|ui| self.step_details(ui, lane, row, &cell));
                                                     if response.clicked() {
                                                         tracker_focus::acquire(ui.ctx());
                                                         self.control_editor.clear_selection();
@@ -439,7 +453,8 @@ impl LeviathanApp {
                                                     let r_note = ui.add_enabled(
                                                         row < pat_len,
                                                         egui::SelectableLabel::new(is_note_cur, note_rt),
-                                                    ).on_disabled_hover_text("Increase Rows to edit this inactive row");
+                                                    ).on_disabled_hover_text("Increase Rows to edit this inactive row")
+                                                        .on_hover_ui(|ui| self.step_details(ui, lane, row, &cell));
                                                     if r_note.clicked() {
                                                         tracker_focus::acquire(ui.ctx());
                                                         self.control_editor.clear_selection();
@@ -471,34 +486,11 @@ impl LeviathanApp {
                                                         horizontal_cursor_target = Some(lane_rect);
                                                     }
 
-                                                    let mut r_vel = ui.add_enabled(
+                                                    let r_vel = ui.add_enabled(
                                                         row < pat_len,
                                                         egui::SelectableLabel::new(is_vel_cur, vel_rt),
-                                                    ).on_disabled_hover_text("Increase Rows to edit this inactive row");
-                                                    if cell.active {
-                                                        r_vel = r_vel.on_hover_ui(|ui| {
-                                                            ui.label(format!(
-                                                                "MIDI velocity {}",
-                                                                cell.velocity
-                                                            ));
-                                                            let machine =
-                                                                MachineKind::from_patch_and_lock(
-                                                                    &self.lane_patches[lane],
-                                                                    &cell.lock,
-                                                                );
-                                                            if machine == MachineKind::OtisKit {
-                                                                ui.label(format!(
-                                                                    "Kit hit gain · {}",
-                                                                    param_ui::format_kit_velocity(
-                                                                        cell.velocity,
-                                                                        self.instruments.kit.lanes
-                                                                            [lane]
-                                                                            .velocity,
-                                                                    )
-                                                                ));
-                                                            }
-                                                        });
-                                                    }
+                                                    ).on_disabled_hover_text("Increase Rows to edit this inactive row")
+                                                        .on_hover_ui(|ui| self.step_details(ui, lane, row, &cell));
                                                     if r_vel.clicked() {
                                                         tracker_focus::acquire(ui.ctx());
                                                         self.control_editor.clear_selection();
@@ -543,6 +535,7 @@ impl LeviathanApp {
                                     },
                                 );
                             }
+                            if indicators { ui.add_space(gap); }
                         });
                     // The vertical ScrollArea consumes scroll_to_me targets on
                     // both axes. Reissue the selected cell's rectangle here so
@@ -773,6 +766,72 @@ mod tests {
             "Selected lane header and note must share the horizontal offset"
         );
         assert_eq!((app.cursor.lane, app.cursor.row), (7, 60));
+    }
+
+    #[test]
+    fn indicator_summary_opens_on_touch_and_describes_the_selected_step() {
+        let ctx = egui::Context::default();
+        let mut app = app(&ctx);
+        let c = &mut app.patterns[0].lanes[0][0];
+        c.active = true;
+        c.probability = 65;
+        c.fill = leviathan_core::FillCondition::WhenFill;
+        c.retrig = 3;
+        c.micro_offset = -4;
+        c.mix.pan = Some(-0.25);
+        let before = *c;
+        let render = |app: &mut LeviathanApp, events| {
+            ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(420., 760.),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default()
+                        .show(ctx, |ui| app.draw_tracker_grid(ui, 0, true, None));
+                },
+            )
+        };
+        let _ = render(&mut app, vec![]);
+        let output = render(&mut app, vec![]);
+        let pos = output
+            .shapes
+            .iter()
+            .find_map(|s| match &s.shape {
+                egui::Shape::Text(t) if t.galley.text().starts_with("Lane 1 · Row 00") => {
+                    assert!(t.galley.text().contains("65% chance"));
+                    assert!(t.galley.text().contains("3 hits"));
+                    assert!(t.galley.text().contains("4 ticks early"));
+                    assert!(t.galley.text().contains("Fill only"));
+                    assert!(t.visual_bounding_rect().right() <= 420.);
+                    Some(t.visual_bounding_rect().center())
+                }
+                _ => None,
+            })
+            .expect("current step summary");
+        for pressed in [true, false] {
+            let _ = render(
+                &mut app,
+                vec![
+                    Event::PointerMoved(pos),
+                    Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: Modifiers::NONE,
+                    },
+                ],
+            );
+        }
+        let _ = render(&mut app, vec![]);
+        let output = render(&mut app, vec![]);
+        assert!(!visible_text(&output, "Indicator key").is_empty());
+        assert!(!visible_text(&output, "Pan · 25% left").is_empty());
+        assert_eq!(app.patterns[0].lanes[0][0], before);
     }
 
     #[test]

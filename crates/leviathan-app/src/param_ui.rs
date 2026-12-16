@@ -179,7 +179,7 @@ fn droid_graph_macro_help(machine: MachineKind, slot: usize, value: f32) -> Opti
     })
 }
 
-fn scan_label(mode: TwinLoopMode) -> &'static str {
+pub(crate) fn scan_label(mode: TwinLoopMode) -> &'static str {
     match mode {
         TwinLoopMode::OneShot => "One shot",
         TwinLoopMode::Bidir => "Bidirectional",
