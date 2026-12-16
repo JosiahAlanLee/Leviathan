@@ -1616,6 +1616,7 @@ impl RtAudioWorker {
                 (pair.1 + audition[1] + optical.1).clamp(-1.0, 1.0),
             )
         };
+        self.scope_tap.helix = self.patch_host.helix_frame();
         self.scope_tap.push_stereo(pair.0, pair.1);
         if self.audio_reactive {
             self.analysis_block[self.analysis_cursor] = [pair.0, pair.1];

@@ -317,6 +317,7 @@ struct NodeRuntime {
     sigil: crate::sigil::Reader,
     tower: crate::watchtower::Watchtower,
     dream: crate::dream::Dream,
+    helix: crate::helix::Engine,
     yarrow: crate::oracle::Yarrow,
     kamea: crate::oracle::Kamea,
     nama: NamagiriNode,
@@ -367,6 +368,7 @@ impl Default for NodeRuntime {
             sigil: Default::default(),
             tower: Default::default(),
             dream: Default::default(),
+            helix: Default::default(),
             yarrow: Default::default(),
             kamea: Default::default(),
             nama: NamagiriNode::default(),
@@ -506,6 +508,7 @@ impl PickupSlotState {
 /// All small state is preallocated. Large stereo spectral rows are supplied
 /// by the host as separate storage, allocated during stream/export setup.
 pub struct PatchState {
+    helix_index: Option<usize>,
     graph: PatchGraph,
     input_routing: InputRouting,
     sum_lane_returns: [bool; NUM_LANES],
@@ -597,10 +600,16 @@ fn compatible_node_state(old: PatchNodeDef, next: PatchNodeDef) -> bool {
         // Séance retains spectral reconstruction. Disorder retains only its
         // edge detectors across bypass; its separate body pool is cleared.
         && (old.bypassed == next.bypassed
+            // Entering bypass clears the helix. Keep its edge detectors on return.
+            || (old.bypassed && matches!(next.module, PatchModule::DoubleHelix { .. }))
             || matches!(next.module, PatchModule::Seance { .. } | PatchModule::DisorderResonator { .. } | PatchModule::CodaVowel { .. }))
 }
 
 impl PatchState {
+    pub fn helix_frame(&self) -> [[f32; 4]; 4] {
+        self.helix_index.map_or([[0.; 4]; 4], |i| self.nodes[i].helix.frame())
+    }
+
     /// Build site telemetry only when the host has room to publish a snapshot.
     /// The audio sample loop does not copy the 32-site energy arrays.
     pub fn telemetry_snapshot(&self) -> PatchTelemetry {
@@ -647,6 +656,7 @@ impl PatchState {
             48000.0
         };
         init_fields!(slot, Self {
+            helix_index: None,
             graph: PatchGraph::default(),
             input_routing: InputRouting::default(),
             sum_lane_returns: [false; NUM_LANES],
@@ -721,6 +731,7 @@ impl PatchState {
         // A disabled graph may contain unsupported editor nodes; retain it
         // without allocating runtime ownership or changing tracker audio.
         if next.is_empty() {
+            self.helix_index = None;
             self.graph = next;
             self.input_routing = InputRouting::default();
             self.seance_owner = [None; MAX_SEANCE_SLOTS];
@@ -1034,6 +1045,8 @@ impl PatchState {
                 }),
             }
         });
+        self.helix_index = next.nodes[..usize::from(next.node_count)].iter()
+            .position(|n| !n.bypassed && matches!(n.module, PatchModule::DoubleHelix { .. }));
         self.graph = next;
         self.telemetry = PatchTelemetry {
             sample_rate_hz: self.telemetry.sample_rate_hz,
@@ -1493,6 +1506,10 @@ impl PatchState {
                     self.nodes[ni].coda_trig.step(strike.unwrap_or(0.0));
                     self.nodes[ni].coda_reset.step(reset.unwrap_or(0.0));
                 }
+                if matches!(def.module, PatchModule::DoubleHelix { .. }) {
+                    let [clk, rst] = [0, 1].map(|port| self.read_cv_input(ni, port, cv, transport_clk_high, lane_audio, kit_audio));
+                    self.nodes[ni].helix.observe(clk, rst);
+                }
                 let rt = &mut self.nodes[ni];
                 rt.run_gain = (rt.run_gain - fade_step).max(0.0);
                 let held = rt.held_output;
@@ -1580,6 +1597,9 @@ impl PatchState {
                     }
                 }
                 let rt = &mut self.nodes[ni];
+                if matches!(def.module, PatchModule::DoubleHelix { .. }) {
+                    rt.helix.observe(cv0, cv1);
+                }
                 if matches!(def.module, PatchModule::DisorderResonator { .. }) {
                     // Bypass is silent for this instrument. Observe edges while
                     // muted so re-enabling a held gate never invents a strike.
@@ -2117,6 +2137,17 @@ impl PatchState {
                 PatchModule::BbDream { auto } => {
                     out.cv[0] = rt.dream.step(cv0.unwrap_or(0.), [cv1, cv2, cv3, cv4].map(|v| v.unwrap_or(0.)), auto);
                     out.gate[1] = rt.dream.playing;
+                }
+                PatchModule::DoubleHelix { params } => {
+                    let h = &mut rt.helix;
+                    out.audio[0] = h.step(params, bpm, sr, [cv0, cv1, cv2, cv3, cv4, cv5]);
+                    for (i, strand) in h.strands.iter().enumerate() {
+                        out.cv[1 + i * 3] = strand.pitch;
+                        out.gate[2 + i * 3] = strand.gate;
+                        out.cv[3 + i * 3] = strand.size;
+                    }
+                    out.bus[7] = Some(crate::bytebus_lab::BusSignal::clocked(h.cursor, h.tick));
+                    out.gate[8] = h.tick;
                 }
                 PatchModule::BbYarrow { seed, mode, coins } => {
                     let y = &mut rt.yarrow;
@@ -3170,6 +3201,36 @@ mod runtime_tests {
             .unwrap()
             .join()
             .unwrap();
+    }
+
+    #[test]
+    fn helix_freezes_on_pause_and_consumes_clocks_while_bypassed() {
+        with_host(|state, rows| {
+            let mut graph = PatchGraph::preset_double_helix();
+            graph.cables[1] = PatchCable { source: PatchSource::LaneGate(0),
+                dest: PatchDest::NodeIn { node_id: 1, port: 0 } };
+            graph.cable_count = 2;
+            state.set_graph(graph, rows).unwrap();
+            let bank = SampleBank::new();
+            let step = |state: &mut PatchState, rows: &mut [SeanceRow], run, gate| {
+                let mut cv = CvFrame { run_v: run, ..Default::default() };
+                cv.gate_v[0] = gate;
+                state.step_frame(&cv, 120., 48000., &mut [[0.; 2]; NUM_LANES],
+                    [0.; 2], &bank, None, rows);
+                state.helix_frame()
+            };
+            let hit = step(state, rows, 5., 5.);
+            assert!(hit[1][1] > 0.);
+            assert_eq!(hit, step(state, rows, 0., 0.));
+            graph.nodes[0].bypassed = true;
+            state.set_graph(graph, rows).unwrap();
+            assert_eq!(step(state, rows, 5., 5.), [[0.; 4]; 4]);
+            graph.nodes[0].bypassed = false;
+            state.set_graph(graph, rows).unwrap();
+            assert_eq!(step(state, rows, 5., 5.)[3][3], 0.);
+            step(state, rows, 5., 0.);
+            assert_eq!(step(state, rows, 5., 5.), hit);
+        });
     }
 
     #[test]

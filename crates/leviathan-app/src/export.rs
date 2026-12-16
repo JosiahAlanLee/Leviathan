@@ -550,6 +550,7 @@ fn render_observed(
         }
         #[cfg(not(target_os="android"))]
         if let Some(output) = movie.as_mut() {
+            output.set_helix(patch_host.as_ref().map_or([[0.; 4]; 4], |host| host.helix_frame()));
             let m = resolved_morph();
             output.sample(frame, cv, master, &rack, &morph_bank, m, return_frame.address.map(|(_, word)| word))?;
         }

@@ -19,6 +19,8 @@ pub const AUDIO_TEX_BYTES: usize = (AUDIO_TEX_WIDTH as usize) * (AUDIO_TEX_HEIGH
 /// Lock-free `Copy` snapshot of 256 decimated stereo waveform samples and 4 smoothed band envelopes.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct AudioScopeSnapshot {
+    /// Geometry, two strike histories and pickup state from the audio clock.
+    pub helix: [[f32; 4]; 4],
     /// Left waveform mapped `[-1.0, +1.0] -> [0, 255]` (`128` = `0.0` silence).
     pub wave_l: [u8; 256],
     /// Right waveform mapped `[-1.0, +1.0] -> [0, 255]` (`128` = `0.0` silence).
@@ -29,9 +31,16 @@ pub struct AudioScopeSnapshot {
     pub prism: [[f32; 4]; 7],
 }
 
+impl AudioScopeSnapshot {
+    pub fn helix_bytes(&self) -> &[u8] {
+        bytemuck::bytes_of(&self.helix)
+    }
+}
+
 impl Default for AudioScopeSnapshot {
     fn default() -> Self {
         Self {
+            helix: [[0.; 4]; 4],
             wave_l: [128; 256],
             wave_r: [128; 256],
             bands: [0.0; 4],
@@ -166,6 +175,7 @@ fn one_pole_coeff(cutoff_hz: f32, sample_rate: f32) -> f32 {
 
 /// Zero-allocation real-time stereo waveform decimator and stereo 4-band crossover envelope follower.
 pub struct AudioScopeTap {
+    pub helix: [[f32; 4]; 4],
     ring_l: [u8; 256],
     ring_r: [u8; 256],
     write_pos: usize,
@@ -193,6 +203,7 @@ impl AudioScopeTap {
         let attack = (1.0 - (-1.0 / (sr * 0.004)).exp()).clamp(0.001, 0.5);
         let release = (1.0 - (-1.0 / (sr * 0.075)).exp()).clamp(0.0001, 0.1);
         Self {
+            helix: [[0.; 4]; 4],
             ring_l: [128; 256],
             ring_r: [128; 256],
             write_pos: 0,
@@ -283,6 +294,7 @@ impl AudioScopeTap {
             wave_r[i] = self.ring_r[src];
         }
         AudioScopeSnapshot {
+            helix: self.helix,
             wave_l,
             wave_r,
             bands: self.bands,

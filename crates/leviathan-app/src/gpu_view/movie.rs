@@ -152,6 +152,10 @@ mod desktop {
             })
         }
 
+        pub(crate) fn set_helix(&mut self, frame: [[f32; 4]; 4]) {
+            self.scope.helix = frame;
+        }
+
         pub(crate) fn sample(
             &mut self,
             frame: u32,

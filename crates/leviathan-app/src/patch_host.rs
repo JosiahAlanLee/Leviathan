@@ -76,6 +76,9 @@ impl PatchHostBox {
         // Keep its diagnostic until a valid graph is explicitly installed.
         state.telemetry.runtime_error = error;
     }
+    pub(crate) fn helix_frame(&self) -> [[f32; 4]; 4] {
+        self.storage.borrow().state.helix_frame()
+    }
     pub(crate) fn telemetry(&self) -> PatchTelemetry {
         self.storage.borrow().state.telemetry_snapshot()
     }

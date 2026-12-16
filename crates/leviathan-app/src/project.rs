@@ -1788,6 +1788,23 @@ mod tests {
     }
 
     #[test]
+    fn double_helix_project_keeps_the_rotation_cable_and_mesh() {
+        let bytes = include_bytes!("../../../examples/double-helix.leviathan.json");
+        let demo = decode(bytes).unwrap();
+        let patch = demo.instruments.patch_studio.clone();
+        let restored = decode(&encode(demo).unwrap()).unwrap();
+        assert_eq!(restored.instruments.patch_studio, patch);
+        let graph = patch.to_graph();
+        assert_eq!(graph.cable_count, 2);
+        assert!(graph.compile_error.is_none());
+        let json: serde_json::Value = serde_json::from_slice(&encode(restored).unwrap()).unwrap();
+        assert_eq!(json["instruments"]["visual_graph"]["meshes"][0]["model"], "Helix");
+        let mut invalid = json;
+        invalid["instruments"]["patch_studio"]["nodes"][0]["module"]["stride"] = 0.into();
+        assert!(decode(&serde_json::to_vec(&invalid).unwrap()).is_err());
+    }
+
+    #[test]
     fn lane_dynamics_loads_and_saves_only_zero_based_sidechain_keys() {
         use serde_json::{json, Value};
 
