@@ -995,6 +995,18 @@ For a timed reveal, prepare distinct images on A and B. Select A as output, Wipe
 
 Fade mixes both pictures, Wipe moves left to right, Iris opens from the centre, Luma reveals the darker parts of the destination first and Cut switches halfway. Both buses continue running. The blend is applied to the final output before optical sampling, leaving each bus's feedback history intact. Older projects default to Off.
 
+### Inspect applied buses
+
+Open **Visuals → Visual patch → Inspect buses**. The inspector can stay open while you close Visual Patch Studio. It needs an applied multipass graph and wgpu. If you are starting from an empty project, enable multipass and choose **Apply and clear history** once. An existing graph is ready to inspect immediately.
+
+![D Echo selected with its main input from C two ticks back, alongside current thumbnails for A through D](media/visual-bus-inspector.png)
+
+1. Select a thumbnail to see the latest completed frame on that bus, before the final output transition. Scroll sideways for more buses. The header shows the applied output and any transition destination.
+2. Choose **Main**, **Aux** or **Matte** to see the frame that arrived on that cable. For example, **Main C −2** shows what D received from C two visual ticks earlier (33.3 ms at 60 Hz). C's thumbnail still shows its newest frame. Choose **Bus D** to return to the result.
+3. Choose **1:1** to inspect source pixels and scroll around a large frame. **Fit** shows the full picture. Transparent areas appear over black. The images are display previews, so floating-point values outside the display range can look identical.
+
+The inspector follows the applied graph while you edit a draft. Selecting a thumbnail leaves the editor selection, projection, optical scan, feedback and movie position alone. If the draft differs, the inspector flags it and keeps showing the applied bus names and routes. History inputs may be empty immediately after a reset. Delays count visual ticks, independent of movie frame rate.
+
 ## Desktop movies and projectors
 
 Choose **Export… → MP4**. Set the pattern or chain, loop count, sample rate, release tail and end fade. Apply any pending graph edits before exporting. The worker uses a snapshot of the session. For headless rendering, save the project first and run the following from the checkout.
