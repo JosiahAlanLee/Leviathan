@@ -458,15 +458,18 @@ projects default to no processing.
 ## Matte
 
 **Matte** cuts its main input out along a matte and lays it over a
-background, like TouchDesigner's Matte TOP. Choose it on a bus, and choose
-the foreground with that bus's own input selector.
+background, like TouchDesigner's Matte TOP. With the Chroma channel it is
+also a chroma keyer, like the Chroma Key TOP or Jitter's `jit.chromakey`.
+Choose it on a bus, and choose the foreground with that bus's own input
+selector.
 
 | Setting | Effect |
 | --- | --- |
 | Output | **Composite** lays the foreground over the background where the matte is white. **Cutout** keeps only the foreground, with the matte as its alpha, for a later Over, Under or AlphaMask. **Matte** shows the matte in grey, for checking the edge. |
 | Background | The bus and delay laid behind the foreground. Hidden when the output doesn't use it. |
 | Matte from | **Main** (the foreground), **Background** or **Bus**, which adds a third input with its own delay. |
-| Channel | Alpha (the default), Luma, Red, Green or Blue. |
+| Channel | Alpha (the default), Luma, Red, Green, Blue or **Chroma**: how far each colour lies from the key colour. |
+| Key, Spill | For Chroma: the colour keyed out, with **Green** and **Blue** screen presets and a colour picker, and how much of its tint to take out of what is kept. |
 | Invert | Swaps what is kept and what is cut. |
 | Threshold, Softness | Where in the channel's range the edge sits, and how wide a range it ramps across. 50% and 100% use the channel as it is. Softness 0 is a hard key. |
 | Choke | Moves the edge inwards by up to 16 pixels. Negative values spread it outwards. |
@@ -479,6 +482,40 @@ at a shifted level, as After Effects' Matte Choker does, so it also rounds
 corners. A positive choke removes details narrower than twice the choke,
 and a negative one fills holes that narrow. A 1-pixel feather smooths the
 stepped edge of a hard key.
+
+### Chroma key
+
+The Chroma channel is 0 at the key colour and 1 at grey, white or black,
+so the matte cuts where colours are close to the key. It compares hue and
+saturation in OKLab, relative to lightness, so a screen in shadow keys
+like the lit screen: the key green at a quarter of the light is still
+0.003 from the key. Below a lightness of 5%, colour fades out of the
+comparison, so near-black hair and costume stay foreground.
+
+![Chroma keys on the Cistern Square patch](media/visual-chroma.png)
+
+In the top row, a Lookup paints the Metaballs (B) onto chroma green, and a
+Matte keys that green out over the Chladni plate (A). In the bottom row the
+key is the Metaballs' own teal fill, `[4, 60, 70]`. One key takes all of
+its shading, and Invert keeps only the teal.
+
+| Bus | Pass | Main input | Settings |
+| --- | --- | --- | --- |
+| A | Chladni | A, delay 1 | — |
+| B | Metaballs | — | — |
+| C | Lookup | B, delay 0 | Gradient: chroma green to 25%, then warm colours |
+| D | Matte | C, delay 0 | Background A, delay 0; Chroma, Green; Threshold 30%, Softness 25% |
+
+Start from the Matte output and move Threshold until the screen is black and
+the subject white, then widen Softness for the edge. Threshold 30–40% with
+Softness 20–30% suits an evenly lit screen. Colours near the key's hue,
+such as a leaf in front of a green screen, key out with it.
+
+**Spill** removes the part of each kept colour that leans toward the key's
+hue, at up to 100%. That clears the green fringe where a subject blends
+into the screen, and green light reflected onto it. Colours leaning away
+from the key, such as skin tones in front of green, are left alone. Yellows
+and greens lose saturation, because they share the key's direction.
 
 ### Key a sculpture's silhouette over a plate
 
