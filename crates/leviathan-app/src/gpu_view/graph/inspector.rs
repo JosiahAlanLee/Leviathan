@@ -7,6 +7,7 @@ pub(super) struct Inspector {
     bus: usize,
     input: Option<usize>,
     actual_size: bool,
+    tracing: bool,
 }
 
 // egui retains its own bind groups. Tie them to this graph, including on
@@ -67,7 +68,7 @@ impl Inspector {
         }
         if self
             .input
-            .is_some_and(|i| cfg.input_routes(self.bus)[i].is_none())
+            .is_some_and(|i| cfg.inspection_routes(self.bus)[i].is_none())
         {
             self.input = None;
         }
@@ -91,7 +92,7 @@ impl Inspector {
             ui.label(format!("Output {}", LABELS[cfg.output]));
             let target = cfg.transition.target(cfg.output);
             if target != cfg.output {
-                ui.label(format!("→ {}", LABELS[target]));
+                ui.label(format!("to {}", LABELS[target]));
             }
         });
         if pending {
@@ -100,6 +101,18 @@ impl Inspector {
                 "Draft differs · previews follow the applied graph.",
             );
         }
+        let mut reveal = false;
+        ui.toggle_value(&mut self.tracing, "Trace applied paths")
+            .on_hover_text(
+                "Select a bus in the trace to inspect it. The draft selection stays separate.",
+            );
+        if self.tracing {
+            if let Some(bus) = trace::Trace::new(cfg, self.bus).summary(ui, cfg) {
+                self.select(bus);
+                reveal = true;
+            }
+        }
+        let trace = self.tracing.then(|| trace::Trace::new(cfg, self.bus));
         let aspect = size.x / size.y;
         egui::ScrollArea::horizontal()
             .id_salt("bus thumbnails")
@@ -117,6 +130,17 @@ impl Inspector {
                             );
                             let response =
                                 ui.add(egui::ImageButton::new(thumb).selected(self.bus == i));
+                            if let Some(t) = &trace {
+                                ui.painter().rect_stroke(
+                                    response.rect,
+                                    2.,
+                                    egui::Stroke::new(2.0_f32, t.node(i)),
+                                    egui::StrokeKind::Inside,
+                                );
+                            }
+                            if reveal && self.bus == i {
+                                response.scroll_to_me(Some(egui::Align::Center));
+                            }
                             let name = ui.add(
                                 egui::Label::new(&label)
                                     .truncate()
@@ -130,14 +154,14 @@ impl Inspector {
                 });
             });
         ui.separator();
-        let routes = graph.cfg.input_routes(self.bus);
+        let routes = graph.cfg.inspection_routes(self.bus);
         ui.horizontal_wrapped(|ui| {
             ui.selectable_value(&mut self.input, None, format!("Bus {}", LABELS[self.bus]));
             for (i, route) in routes.iter().enumerate() {
                 let Some(&(bus, delay)) = route.as_ref() else {
                     continue;
                 };
-                let role = ["Main", "Aux", "Matte"][i];
+                let role = ["Main", "Aux", "Matte", "Previous"][i];
                 let mut label = format!("{role} {}", LABELS[bus]);
                 if delay > 0 {
                     label.push_str(&format!(" −{delay}"));

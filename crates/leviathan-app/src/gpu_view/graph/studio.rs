@@ -147,6 +147,7 @@ pub(crate) struct Studio {
     pub(super) inspector: inspector::Inspector,
     pub open: bool,
     pub(super) selected: usize,
+    tracing: bool,
     pub(super) parameter: u16,
     value: f32,
     beats: f32,
@@ -158,6 +159,7 @@ impl Default for Studio {
             open: false,
             inspector: Default::default(),
             selected: 0,
+            tracing: false,
             parameter: 6,
             value: 1.0,
             beats: 4.0,
@@ -285,17 +287,31 @@ impl Studio {
         let n = cfg.passes.len();
         // A project with fewer buses may have been loaded since the last selection.
         self.selected = self.selected.min(n - 1);
+        let mut reveal = false;
+        ui.toggle_value(&mut self.tracing, "Trace draft paths")
+            .on_hover_text("Follow configured cables from the selected bus. The inspector traces the applied graph separately.");
+        if self.tracing {
+            if let Some(bus) = trace::Trace::new(cfg, self.selected).summary(ui, cfg) {
+                self.selected = bus;
+                reveal = true;
+            }
+        }
         // Each bus's edges get their own lane above (main) and below (auxiliary, matte)
         // the row of nodes; lanes pack closer as buses are added.
         let spacing = if n <= 4 { 11.0 } else { (44.0 / (n - 1) as f32).max(5.0) };
         let height = 52.0 + 2.0 * (22.0 + spacing * (n.max(4) - 1) as f32);
         // Past about eight buses the row scrolls rather than squeezing the nodes.
         let width = ui.available_width().max(400.0).max(n as f32 * 96.0);
-        egui::ScrollArea::horizontal().id_salt("bus diagram").show(ui, |ui| self.draw_diagram(ui, cfg, width, height, spacing));
-        ui.small("Select a bus to edit its wiring. Main above, auxiliary and matte (m) below. Amber paths read previous ticks.");
+        egui::ScrollArea::horizontal().id_salt("bus diagram").show(ui, |ui| self.draw_diagram(ui, cfg, width, height, spacing, reveal));
+        if self.tracing {
+            ui.small("Pink cables form loops. Negative numbers show ticks back. H marks local history. Main above, auxiliary and matte (m) below.");
+        } else {
+            ui.small("Select a bus to edit its wiring. Main above, auxiliary and matte (m) below. Amber paths read previous ticks.");
+        }
     }
 
-    fn draw_diagram(&mut self, ui: &mut egui::Ui, cfg: &Settings, width: f32, height: f32, spacing: f32) {
+    fn draw_diagram(&mut self, ui: &mut egui::Ui, cfg: &Settings, width: f32, height: f32, spacing: f32, reveal: bool) {
+        let trace = self.tracing.then(|| trace::Trace::new(cfg, self.selected));
         let n = cfg.passes.len();
         let (r, _) = ui.allocate_exact_size(egui::vec2(width, height), egui::Sense::hover());
         let nodes: Vec<egui::Rect> = (0..n)
@@ -312,7 +328,8 @@ impl Studio {
             // A matte edge runs just below the auxiliary one and is marked "m".
             for (route, sign, lane) in [(main, -1.0, 0.0), (aux, 1.0, 0.0), (matte, 1.0, 5.0)] {
                 // A route to a removed bus has nothing to draw from; plan() names it.
-                let Some((from, delay)) = route.and_then(|(j, delay)| Some((nodes.get(j)?, delay))) else {
+                let Some((source, delay)) = route else { continue };
+                let Some(from) = nodes.get(source) else {
                     continue;
                 };
                 let start = from.center() + egui::vec2(16.0 + lane, 26.0 * sign);
@@ -323,7 +340,8 @@ impl Studio {
                 } else {
                     egui::Color32::from_rgb(68, 207, 190)
                 };
-                let stroke = egui::Stroke::new(1.5_f32, colour);
+                let stroke = trace.as_ref().map_or(egui::Stroke::new(1.5_f32, colour), |t| t.edge(source, i, delay));
+                let colour = stroke.color;
                 painter.line_segment([start, egui::pos2(start.x, y)], stroke);
                 painter.line_segment([egui::pos2(start.x, y), egui::pos2(end.x, y)], stroke);
                 let tip = egui::pos2(end.x, y);
@@ -332,7 +350,7 @@ impl Studio {
                 if delay > 0 || lane > 0.0 {
                     let delay = if delay > 0 { format!("−{delay}") } else { String::new() };
                     painter.text(
-                        tip + egui::vec2(3.0, sign * 5.0),
+                        tip + egui::vec2(3.0, sign * 7.0),
                         egui::Align2::LEFT_CENTER,
                         format!("{mark}{delay}"),
                         egui::FontId::monospace(10.0),
@@ -342,14 +360,22 @@ impl Studio {
             }
         }
         for (i, node) in nodes.iter().enumerate() {
+            if reveal && i == self.selected {
+                ui.scroll_to_rect(*node, Some(egui::Align::Center));
+            }
             let label = format!(
-                "{}{}\n{}",
+                "{}{}{}\n{}",
                 LABELS[i],
                 if i == cfg.output { " · OUT" } else { "" },
+                if self.tracing && cfg.local_history(i) { " · H" } else { "" },
                 cfg.passes[i].effect.label()
             );
+            let mut button = egui::Button::new(label).selected(i == self.selected);
+            if let Some(t) = &trace {
+                button = button.stroke(egui::Stroke::new(2.0_f32, t.node(i)));
+            }
             if ui
-                .put(*node, egui::Button::new(label).selected(i == self.selected))
+                .put(*node, button)
                 .clicked()
             {
                 self.selected = i;

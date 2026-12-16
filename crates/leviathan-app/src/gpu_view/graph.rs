@@ -14,6 +14,7 @@ mod source;
 pub(crate) mod studio;
 mod texture;
 mod time;
+mod trace;
 use leviathan_gpu::render_graph::{Plan, Route, MAX_BUSES, MAX_DELAY};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 

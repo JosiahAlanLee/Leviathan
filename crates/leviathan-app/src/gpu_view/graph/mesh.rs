@@ -81,6 +81,10 @@ impl Default for Params {
 }
 
 impl Params {
+    pub(super) fn uses_history(&self) -> bool {
+        self.uses_input() && self.material.uses_history()
+    }
+
     pub(super) fn uses_input(&self) -> bool {
         self.finish != Finish::Normals && self.material.active()
     }
