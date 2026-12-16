@@ -3,6 +3,7 @@ mod audio;
 mod chladni;
 mod field;
 mod flow;
+mod inspector;
 mod lookup;
 mod matte;
 pub(crate) mod media;
@@ -709,6 +710,7 @@ pub(super) struct Graph {
     times: Vec<Option<Box<time::Stage>>>,
     media: Vec<Option<Box<media::Stage>>>,
     present: wgpu::RenderPipeline,
+    inspection: Option<inspector::Bindings>,
     /// Each bus's history ring, as long as Plan::ring says.
     views: Vec<Vec<wgpu::TextureView>>,
     /// Each bus's bind groups, one per tick of the plan's period.
@@ -1023,6 +1025,7 @@ impl Graph {
             times,
             media,
             present,
+            inspection: None,
             views,
             inputs,
             outputs,

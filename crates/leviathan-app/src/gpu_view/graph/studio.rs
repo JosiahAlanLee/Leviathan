@@ -123,7 +123,28 @@ pub(super) fn picker(ui: &mut egui::Ui, id: &mut u16) {
         });
 }
 
+impl Settings {
+    /// Visible inputs in diagram order. Procedural sources have no main cable.
+    pub(super) fn input_routes(&self, i: usize) -> [Option<Route>; 3] {
+        let p = &self.passes[i];
+        let main =
+            uses_input(p.effect, self.textures[i], self.fields[i], &self.meshes[i]).then_some((p.source, p.delay));
+        let (aux, matte) = match p.effect {
+            Effect::Process => (self.processors[i].route(), None),
+            Effect::Matte => self.mattes[i].routes(),
+            Effect::Flow => (flow::Params::route(*p), None),
+            Effect::Smear => (self.smears[i].route(), None),
+            Effect::Lookup => (self.lookups[i].route(), None),
+            Effect::Remap => (self.remaps[i].route(), None),
+            Effect::TimeMachine => (self.times[i].route(), None),
+            _ => (None, None),
+        };
+        [main, aux, matte]
+    }
+}
+
 pub(crate) struct Studio {
+    pub(super) inspector: inspector::Inspector,
     pub open: bool,
     pub(super) selected: usize,
     pub(super) parameter: u16,
@@ -135,6 +156,7 @@ impl Default for Studio {
     fn default() -> Self {
         Self {
             open: false,
+            inspector: Default::default(),
             selected: 0,
             parameter: 6,
             value: 1.0,
@@ -285,19 +307,8 @@ impl Studio {
             })
             .collect();
         let painter = ui.painter();
-        for (i, p) in cfg.passes.iter().enumerate() {
-            let main =
-                uses_input(p.effect, cfg.textures[i], cfg.fields[i], &cfg.meshes[i]).then_some((p.source, p.delay));
-            let (aux, matte) = match p.effect {
-                Effect::Process => (cfg.processors[i].route(), None),
-                Effect::Matte => cfg.mattes[i].routes(),
-                Effect::Flow => (flow::Params::route(*p), None),
-                Effect::Smear => (cfg.smears[i].route(), None),
-                Effect::Lookup => (cfg.lookups[i].route(), None),
-                Effect::Remap => (cfg.remaps[i].route(), None),
-                Effect::TimeMachine => (cfg.times[i].route(), None),
-                _ => (None, None),
-            };
+        for i in 0..cfg.passes.len() {
+            let [main, aux, matte] = cfg.input_routes(i);
             // A matte edge runs just below the auxiliary one and is marked "m".
             for (route, sign, lane) in [(main, -1.0, 0.0), (aux, 1.0, 0.0), (matte, 1.0, 5.0)] {
                 // A route to a removed bus has nothing to draw from; plan() names it.
@@ -358,6 +369,7 @@ impl FeedbackViewport {
         row: usize,
         morph: &mut crate::morph_ui::MorphUiState,
     ) -> bool {
+        self.bus_inspector(ctx);
         let mut open = self.studio.open;
         if !open {
             return false;
@@ -374,6 +386,12 @@ impl FeedbackViewport {
                     }
                     ui.vertical(|ui| {
                         ui.label("Live output · routing edits take effect on Apply");
+                        if ui.selectable_label(self.studio.inspector.open, "Inspect buses")
+                            .on_hover_text("Preview the applied buses and their inputs without switching the projector.")
+                            .clicked()
+                        {
+                            self.studio.inspector.toggle(self.studio.selected);
+                        }
                         if ui.button("Model studio").clicked() {
                             self.modeler.launch(self.studio.selected);
                         }
