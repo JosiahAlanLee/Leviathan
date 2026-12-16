@@ -354,6 +354,7 @@ The same patch with a 1024×1024 still from the `mandelbrot` source.
 | Fit | **Fit** shows the whole picture with transparent bars. **Fill** covers the frame and crops the overhang. **Stretch** fills the frame and ignores the picture's shape. **Original** centres it, one picture pixel to each graph pixel. |
 | Keep alpha, Opaque | Keep the file's transparency (PNG, GIF, ProRes 4444, VP9 with alpha), or show it as opaque. |
 | Resolution | Movies. The decoded size against the shown size: **Full**, **Half** or **Quarter**. Half holds four times the frames in the same memory, Quarter sixteen. |
+| Compact | Movies. Keeps frames as YUV 4:2:0, as most video files do: 1.5 bytes a pixel instead of 4, so about 2.7 times the frames fit. Colour detail is kept at half the decoded size, and the picture is opaque. See [Compact storage](#compact-storage). |
 | In, Out | Movies. The first and last frames used. Only this part is decoded and kept. |
 | Position | Movies. **Song clock** plays the movie at Speed from Start. A visual parameter instead places the frame: 0 shows In, and full shows Out. |
 | Glide | Movies placed by a lane. The fastest the frame may chase the lane, as a playing speed from 0% to 1,600%; 400% by default. A jumping lane, such as a gate, then scrubs through the footage instead of cutting. 0% jumps straight to the frame, which cuts and can flash. |
@@ -412,16 +413,49 @@ each jump cuts across the whole zoom.
   frames are the same either way.
 - **Sharing.** Buses that show the same part of the same file at the same
   size share one decode. Applying the graph again doesn't decode again
-  unless In, Out, Resolution or the shown size changed.
+  unless In, Out, Resolution, Compact or the shown size changed.
 - **Picture.** Phone footage is turned upright, and non-square pixels are
   shown at their proper shape. Colour uses the file's own matrix and range,
   or BT.709 for untagged HD and BT.601 below it.
 
 **Memory.** Media that doesn't fit the limit can't be applied, so nothing is
 decoded. The graph panel gives the total and the bus that takes the most.
-Lower that bus's Resolution, shorten its In–Out, or raise the limit. At 1280×720 Full, 1 GiB holds about 290 frames (12 s at 24 fps). At
-Half, it holds about 1,160 (48 s). Each Media bus's current frame also counts
-toward the graph's 256 MiB on the GPU.
+Lower that bus's Resolution, turn on Compact, shorten its In–Out, or raise
+the limit. At 24 fps, 1 GiB holds:
+
+| 1280×720 | Full colour | Compact |
+| --- | --- | --- |
+| Full | about 290 frames (12 s) | about 776 (32 s) |
+| Half | about 1,160 (48 s) | about 3,106 (2 min 9 s) |
+
+Each Media bus's current frame also counts toward the graph's 256 MiB on the
+GPU, with the planes it's unpacked from when Compact is on.
+
+### Compact storage
+
+**Compact** keeps a movie's frames as YUV 4:2:0, the way most video files
+store them: full-size brightness, and colour at half the width and height.
+
+- **How it works.** FFmpeg writes the frames in the file's own matrix at
+  full range. When the shown frame changes, the GPU turns it back into RGB,
+  so the rest of the graph sees the same picture as before.
+- **What it changes.** Footage that is already 4:2:0 and shown at its own
+  size looks almost the same, because its colour was already at half size.
+  Decoded smaller than the file, or from an RGB source such as a PNG
+  sequence, fine coloured detail softens. Greys come back exactly. The
+  picture is always opaque, so leave it off for footage with transparency.
+
+![The zoom movie with full colour and Compact, and their difference times eight](media/visual-compact.png)
+
+The zoom movie on Cistern Square, filling the frame with Ping-pong:
+
+- **A** keeps full colour.
+- **B** turns on Compact.
+- **The third column** is their difference, eight times brighter. It sits
+  along the set's fine coloured edge, and the flat areas match.
+
+Over all 640 rendered frames the median difference is 1 level in 255, and
+the mean 1.8. Both renders pass the flash check.
 
 **Files.** The project keeps a list of the files its Media buses show, with
 each file's size, frame rate and length. A file inside the project's folder

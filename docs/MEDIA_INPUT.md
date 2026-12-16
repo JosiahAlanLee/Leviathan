@@ -31,6 +31,7 @@ in the graph can then work on real material:
 | Clip | An entry of the project's media list. |
 | Fit | **Fit** letterboxes it, with transparent bars. **Fill** crops it to cover the frame. **Stretch** fills the frame and ignores the clip's aspect. **Original** places it 1:1 at the centre. |
 | Resolution | The decoded size against the displayed size: **Full**, **Half** or **Quarter**, as for the Time Machine. Lower holds four or sixteen times as many frames in the same memory. |
+| Compact | Frames kept as YUV 4:2:0, about 2.7 times as many in the same memory. Added after version 1; see Decoding. |
 | In, Out | The part of the clip used, in frames. Only this part is decoded and kept. |
 | Speed | −400% to 400%. 100% plays at the clip's own rate, 0% holds the Start frame, and negative values play backwards. |
 | Start | Frames after In, shown at tick zero. |
@@ -95,6 +96,18 @@ Version 1 decodes a clip **once, into memory**:
   at zero at the chosen rate, so image N is frame N, and seeking works as
   for movies. A still whose name contains `%` or a glob character is opened
   with `-pattern_type none`, so FFmpeg doesn't read it as a pattern.
+- **Compact storage:** with Compact on, FFmpeg writes `yuv420p` instead of
+  RGBA, in the file's own matrix at full range (`out_color_matrix`,
+  `out_range=pc`). That's 1.5 bytes a pixel, with odd sizes rounding the
+  chroma planes up. When the shown frame changes, a GPU pass turns the three
+  planes back into the RGBA picture, so the Media shader is unchanged.
+  - **Matrix.** A single fixed matrix was ruled out. FFmpeg doesn't convert
+    between YUV matrices, and converting SD footage to BT.709 nearly doubled
+    the error.
+  - **Chroma siting.** Each chroma sample is read at the centre of its two by
+    two luma pixels. Against FFmpeg's own RGB on the zoom movie, that gave a
+    mean error of 1.1 levels at its own size and 2.8 at Half. Left siting gave
+    1.6 and 3.3.
 - **Loading:** decoding happens in the background. Until a clip has loaded, its
   bus is transparent black and the progress bar moves. Export waits for every
   clip before rendering tick zero, so renders stay repeatable.
@@ -149,8 +162,8 @@ Android's `BitmapFactory`, and movies through `MediaCodec`.
    every End, after a seek, and in two identical renders.
 3. **Later.** Position from a lane, to scrub a movie with a control: done,
    with a Glide limit so a jumping lane scrubs instead of cutting. Seeking to
-   just before In: done. Image sequences: done. Streaming for clips over the
-   cap. YUV storage, for about 2.7× the frames.
+   just before In: done. Image sequences: done. Compact (YUV 4:2:0) storage,
+   for about 2.7× the frames: done. Streaming for clips over the cap.
 
 ## Open questions, with recommendations
 
