@@ -113,6 +113,8 @@ pub enum AudioCommand {
     Reset,
 
     Launch(LaunchTarget),
+    CueEntry { first: usize, end: Option<usize> },
+    ReleaseSection,
     // The UI can be a telemetry block behind a manual launch, stop or chain change.
     ObserverLaunch { from: SongStatus, target: LaunchTarget },
     SetChain(PatternChain),
@@ -168,6 +170,8 @@ impl AudioCommand {
             Self::SetNoteGates(gates) => player.evaluator.set_retrigger_held_notes(gates.enabled),
             Self::Reset => player.reset_transport(pattern_count),
             Self::Launch(target) => player.launch(*target, pattern_count),
+            Self::CueEntry { first, end } => { player.cue_entry(*first, *end, pattern_count); }
+            Self::ReleaseSection => player.release_section(),
             Self::ObserverLaunch { from, target }
                 if player.evaluator.playing && from.queued.is_none() && player.status() == *from =>
             {
@@ -969,7 +973,9 @@ impl RtAudioWorker {
                     self.tel_divider = 255;
                 }
                 AudioCommand::RecordShaderTake(take) => self.shader.record(take),
+                AudioCommand::ReleaseSection => {}
                 AudioCommand::FinishShaderTake
+                | AudioCommand::CueEntry { .. }
                 | AudioCommand::Launch(_)
                 | AudioCommand::ObserverLaunch { .. }
                 | AudioCommand::SetChain(_) => {

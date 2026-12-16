@@ -205,6 +205,9 @@ impl ProjectUi {
 }
 
 pub enum ArrangementAction {
+    Audition(usize, Option<usize>),
+    ReleaseSection,
+    Controls(usize),
     EditChain(crate::chain_edit::Edit),
     ChainHistory(crate::editing_history::Action),
     SetEntryOverrides(usize, ChainOverrides),
@@ -367,6 +370,8 @@ pub fn draw_song(
     scenes: &mut crate::scenes::Bank,
     bpm: f64,
     phase: f32,
+    timeline: &mut crate::scenes::timeline::State,
+    sources: crate::scenes::timeline::Sources<'_>,
 ) -> Option<ArrangementAction> {
     use crate::chain_edit::Edit;
     use crate::editing_history::{self, Action, Scope};
@@ -439,7 +444,10 @@ pub fn draw_song(
         ui.label("Add a pattern to start the chain.");
         return action;
     }
-    if let Some((entry, overrides)) = scenes.draw(ui, patterns, chain, status, editable, bpm, phase) {
+    if let Some(change) = timeline.draw(ui, patterns, chain, status, editable, bpm, phase, scenes, sources) {
+        action = Some(change);
+    }
+    if let Some((entry, overrides)) = scenes.draw(ui, patterns, chain, timeline.selected, editable, bpm) {
         action = Some(ArrangementAction::SetEntryOverrides(entry, overrides));
     }
     let mut total = 0.0;

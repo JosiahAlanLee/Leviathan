@@ -308,6 +308,12 @@ impl Pattern {
         self.timing().duration_beats()
     }
 
+    /// Normalized, swung row boundary for score displays (before note nudges).
+    pub fn row_fraction(&self, row: usize) -> f32 {
+        let timing = self.timing();
+        (timing.row_start(row.min(timing.rows)) / timing.rows as f64) as f32
+    }
+
     fn timing(&self) -> PatternTiming {
         let swing = if self.swing.is_finite() {
             self.swing.clamp(straight_swing(), MAX_SWING)

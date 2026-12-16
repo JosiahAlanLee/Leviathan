@@ -131,6 +131,8 @@ pub struct SongStatus {
     /// One-based pass, or zero outside chain playback.
     pub chain_pass: u8,
     pub auto_fill: bool,
+    /// Inclusive chain addresses, only during a local section audition.
+    pub section: Option<(u8, u8)>,
 }
 
 /// Adds pattern-local timing and launches to a single continuous sample clock.
@@ -140,6 +142,7 @@ pub struct SongPlayer {
     chain_entry: Option<usize>,
     chain_pass: u8,
     queued: Option<LaunchTarget>,
+    section: Option<(u8, u8)>,
     pattern_start_beat: f64,
     timing: Option<PatternTiming>,
     previous_plays: u32,
@@ -154,6 +157,7 @@ impl SongPlayer {
             chain_entry: None,
             chain_pass: 0,
             queued: None,
+            section: None,
             pattern_start_beat: 0.0,
             timing: None,
             previous_plays: 0,
@@ -165,6 +169,7 @@ impl SongPlayer {
         SongStatus {
             pattern: self.evaluator.active_pattern,
             chain_entry: self.chain_entry,
+            section: self.section,
             queued: self.queued,
             chain_pass: self.chain_pass,
             auto_fill: self.chain_entry.and_then(|i| self.chain.entry_overrides(i))
@@ -182,6 +187,7 @@ impl SongPlayer {
     }
 
     pub fn set_chain(&mut self, chain: PatternChain) {
+        self.section = None;
         self.chain = chain;
         if chain.as_slice().is_empty() {
             self.chain_entry = None;
@@ -214,12 +220,33 @@ impl SongPlayer {
         let Some((pattern, entry)) = self.resolve(target, pattern_count) else {
             return;
         };
+        self.section = None;
         if self.evaluator.playing {
             self.queued = Some(target);
         } else {
             self.queued = None;
             self.select(pattern, entry, self.evaluator.clock.beat());
         }
+    }
+
+    /// Cue the original entry, retaining its scene, gesture and repeat indices.
+    /// A missing end continues through the whole chain. Never edits the score.
+    pub fn cue_entry(&mut self, first: usize, end: Option<usize>, pattern_count: usize) -> bool {
+        let entries = self.chain.as_slice();
+        let last = end.unwrap_or(first);
+        if self.evaluator.playing || first > last || last >= entries.len()
+            || entries[first..=last].iter().any(|&id| usize::from(id) >= pattern_count)
+        {
+            return false;
+        }
+        self.section = end.map(|i| (first as u8, i as u8));
+        self.queued = None;
+        self.select(usize::from(entries[first]), Some(first), self.evaluator.clock.beat());
+        true
+    }
+
+    pub fn release_section(&mut self) {
+        self.section = None;
     }
 
     fn select(&mut self, pattern: usize, entry: Option<usize>, beat: f64) {
@@ -237,6 +264,7 @@ impl SongPlayer {
             .chain_entry
             .and_then(|_| self.resolve(LaunchTarget::Chain, pattern_count))
             .unwrap_or((self.evaluator.active_pattern, None));
+        self.section = None;
         self.evaluator.reset_transport();
         self.queued = None;
         self.select(pattern, entry, 0.0);
@@ -249,6 +277,7 @@ impl SongPlayer {
         };
         let timing = pattern.timing();
         let beat = timing.row_start(row.min(timing.rows - 1)) / timing.rate.rows_per_beat();
+        self.section = None;
         self.evaluator.reset_transport();
         self.evaluator.clock.anchor_beat = beat;
         self.evaluator.cycle_start_beat = beat;
@@ -270,7 +299,9 @@ impl SongPlayer {
                     return (usize::from(entries[entry]), Some(entry), self.chain_pass + 1);
                 }
             }
-            let next = if entry < entries.len() {
+            let next = if let Some((first, last)) = self.section {
+                if entry == usize::from(last) { usize::from(first) } else { entry + 1 }
+            } else if entry < entries.len() {
                 (entry + 1) % entries.len()
             } else {
                 0
@@ -772,6 +803,40 @@ mod tests {
         let (beat, row) = song.cursor_position(&patterns);
         assert!(beat.is_finite());
         assert_eq!(row, 0);
+    }
+
+    #[test]
+    fn section_audition_preserves_addresses_repeats_and_release() {
+        let bank = [Pattern { length: 1, ..Default::default() }];
+        let mut chain = PatternChain::default();
+        for scene in 1..=4 {
+            assert!(chain.push_with_overrides(0, ChainOverrides {
+                scene, repeats: if scene == 2 { 2 } else { 1 }, ..Default::default()
+            }));
+        }
+        let mut song = groove_player();
+        song.evaluator.playing = false;
+        song.set_chain(chain);
+        assert!(!song.cue_entry(2, Some(1), 1));
+        assert!(!song.cue_entry(0, Some(4), 1));
+        assert!(!song.cue_entry(1, None, 0));
+        assert!(song.cue_entry(1, Some(2), 1));
+        song.evaluator.playing = true;
+        assert!(!song.cue_entry(0, None, 1));
+        for (n, (entry, pass)) in [(1,1), (1,2), (2,1), (1,1), (1,2), (2,1), (3,1), (0,1)].into_iter().enumerate() {
+            if n == 4 { song.release_section(); }
+            assert!(song.step_sample(&bank).1);
+            assert_eq!(song.status().chain_entry, Some(entry));
+            assert_eq!(song.status().chain_pass, pass);
+            for _ in 1..48 { song.step_sample(&bank); }
+        }
+        song.evaluator.playing = false;
+        assert!(song.cue_entry(3, None, 1));
+        assert_eq!(song.status().chain_entry, Some(3));
+        assert!(song.cue_entry(2, Some(2), 1));
+        song.launch(LaunchTarget::Chain, 1);
+        assert_eq!(song.status().section, None);
+        assert_eq!(song.status().chain_entry, Some(0));
     }
 
     #[test]

@@ -1,6 +1,7 @@
 //! Shared visual envelopes are evaluated at presentation time from the song clock.
-use eframe::egui::{self, Color32, Stroke};
-use leviathan_core::{ChainOverrides, CvFrame, Pattern, PatternChain, SongStatus};
+pub(crate) mod timeline;
+use eframe::egui::{self, Color32};
+use leviathan_core::{ChainOverrides, CvFrame, Pattern, PatternChain};
 use leviathan_gpu::{visual_control::VISUAL_PARAMETERS, VisualUniforms};
 use serde::{Deserialize, Serialize};
 
@@ -157,134 +158,23 @@ impl Bank {
         ui: &mut egui::Ui,
         patterns: &[Pattern],
         chain: &PatternChain,
-        status: SongStatus,
+        selected: usize,
         editable: bool,
         bpm: f64,
-        phase: f32,
     ) -> Option<(usize, ChainOverrides)> {
-        let key = ui.id().with("scene-entry");
         let count = chain.as_slice().len();
-        if count == 0 {
-            return None;
-        }
-        let mut sel = ui
-            .data(|d| d.get_temp::<usize>(key))
-            .unwrap_or_default()
-            .min(count - 1);
+        let sel = selected.min(count.checked_sub(1)?);
         let beats = |i| {
             patterns
                 .get(chain.as_slice()[i] as usize)
                 .map_or(0., |p| p.duration_beats())
                 * f64::from(chain.entry_overrides(i).unwrap_or_default().repeats)
         };
-        let total: f64 = (0..count).map(beats).sum();
         let secs = |b: f64| b * 60. / bpm.max(1.);
-        let mut reveal = false;
         let colors = [
             Color32::from_rgb(88, 214, 210),
             Color32::from_rgb(247, 177, 92),
         ];
-        ui.horizontal_wrapped(|ui| {
-            ui.strong("Visual arrangement");
-            ui.monospace(format!("{total:.2} beats   {:.1} s", secs(total)));
-            if let Some(i) = status.chain_entry.filter(|&i| i < count) {
-                if ui
-                    .small_button(format!("Go to playing entry {}", i + 1))
-                    .clicked()
-                {
-                    sel = i;
-                    reveal = true;
-                }
-            }
-        });
-        egui::ScrollArea::horizontal()
-            .id_salt("scene-strip")
-            .show(ui, |ui| {
-                ui.spacing_mut().item_spacing.x = 2.;
-                ui.horizontal(|ui| {
-                    let mut start = 0.;
-                    for i in 0..count {
-                        let len = beats(i);
-                        let scene = chain.entry_overrides(i).unwrap_or_default().scene;
-                        let (r, response) = ui.allocate_exact_size(
-                            egui::vec2((len as f32 * 8.).clamp(76., 600.), 78.),
-                            egui::Sense::click(),
-                        );
-                        if reveal && sel == i {
-                            response.scroll_to_me(Some(egui::Align::Center));
-                        }
-                        if response.clicked() {
-                            sel = i;
-                            reveal = true;
-                        }
-                        response.on_hover_text(format!(
-                            "{} · {:.2}–{:.2} s · {len:.2} beats",
-                            self.label(scene),
-                            secs(start),
-                            secs(start + len)
-                        ));
-                        start += len;
-                        let p = ui.painter().with_clip_rect(r.intersect(ui.clip_rect()));
-                        p.rect_filled(
-                            r,
-                            3.,
-                            if sel == i {
-                                Color32::from_rgb(36, 63, 75)
-                            } else {
-                                Color32::from_rgb(24, 31, 42)
-                            },
-                        );
-                        let text = |y, s: String| {
-                            p.text(
-                                r.left_top() + egui::vec2(5., y),
-                                egui::Align2::LEFT_TOP,
-                                s,
-                                egui::FontId::monospace(11.),
-                                Color32::WHITE,
-                            )
-                        };
-                        text(
-                            4.,
-                            format!(
-                                "{:02}  P{:02X} ×{}",
-                                i + 1,
-                                chain.as_slice()[i],
-                                chain.entry_overrides(i).unwrap().repeats
-                            ),
-                        );
-                        text(20., self.label(scene));
-                        if scene > 0 {
-                            for (c, color) in self.0[scene as usize - 1].lanes.iter().zip(colors) {
-                                if c.parameter == 0 {
-                                    continue;
-                                }
-                                let points = (0..=48)
-                                    .map(|k| {
-                                        let x = k as f32 / 48.;
-                                        egui::pos2(
-                                            r.left() + r.width() * x,
-                                            r.bottom() - 5. - 32. * c.sample(x),
-                                        )
-                                    })
-                                    .collect();
-                                p.add(egui::Shape::line(points, Stroke::new(1.6_f32, color)));
-                            }
-                        }
-                        if status.chain_entry == Some(i) {
-                            let x = r.left() + r.width() * phase;
-                            p.vline(x, r.y_range(), Stroke::new(2.0_f32, Color32::WHITE));
-                        }
-                        if sel == i {
-                            p.hline(
-                                r.x_range(),
-                                r.bottom() - 1.,
-                                Stroke::new(2.0_f32, colors[0]),
-                            );
-                        }
-                    }
-                });
-            });
-        ui.data_mut(|d| d.insert_temp(key, sel));
         let before = chain.entry_overrides(sel)?;
         let mut entry = before;
         let start: f64 = (0..sel).map(beats).sum();
@@ -409,15 +299,22 @@ mod tests {
                 },
                 |ctx| {
                     egui::CentralPanel::default().show(ctx, |ui| {
+                        let mut score = timeline::State::default();
+                        let graph = Box::new(leviathan_dsp::patchbay::PatchGraph::default());
+                        assert!(score.draw(ui, &[Pattern::default()], &chain, Default::default(),
+                            true, 112., 0., &bank, timeline::Sources {
+                                graph: &graph,
+                                patches: &leviathan_dsp::default_lane_patches(),
+                                gestures: &Vec::new(),
+                            }).is_none());
                         assert!(bank
                             .draw(
                                 ui,
                                 &[Pattern::default()],
                                 &chain,
-                                SongStatus::default(),
+                                0,
                                 true,
                                 112.,
-                                0.
                             )
                             .is_none());
                         assert!(ui.min_rect().width() <= width);
