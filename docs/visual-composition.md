@@ -503,8 +503,8 @@ limit.
 **Flow** measures how its input moved since the previous frame, like
 TouchDesigner's Optical Flow TOP. **Smear** carries its own previous output
 along that motion while the input refreshes it. Together they make the
-flow-feedback smear and datamosh looks. Both are under **Motion** in the
-effect menu. For a ready-made setup, open **Examples → Optical-flow smear**.
+flow-feedback smear and datamosh looks. Both are under **Motion and time** in
+the effect menu. For a ready-made setup, open **Examples → Optical-flow smear**.
 It puts Flow on B and Smear on C, both reading A, and displays C, leaving A
 and D as they were.
 
@@ -636,6 +636,47 @@ the noise into flicker.
 Remap differs from Process **Displace**, which moves each pixel by an offset.
 Remap reads from absolute places, so a map can scramble, mirror or fold the
 picture anywhere.
+
+## Time machine and slit-scan
+
+**Time machine** keeps the last frames of its input and shows each pixel
+from its own moment, like TouchDesigner's Time Machine TOP or a Jitter
+slit-scan patch. With **Position (slit-scan)**, a pixel's place in the frame
+picks its moment: the newest is at one side and the oldest at the other, so
+moving shapes stretch and bend across time. With **Map bus**, a channel of
+another bus picks it: dark is now, light is the oldest frame. It is under
+**Motion and time** in the effect menu.
+
+![Time machine on Metaballs and a Chladni plate](media/visual-time.png)
+
+These are frames from movie exports of the Cistern Square patch, with the
+Chladni plate on A and the Metaballs source on B. Each tile adds one Time
+machine reading A or B. In the last two, each bus picks the moments of the
+other.
+
+| Setting | Effect |
+| --- | --- |
+| Moment from | **Position (slit-scan)** (the default) or **Map bus**. |
+| Newest at | For Position: **Left** (the default), **Right**, **Top**, **Bottom**, **Centre** (the past spreads outward in rings) or **Edges** (it closes inward). The oldest moment is on the opposite side. |
+| Map | For Map bus: the bus and its delay, and the channel read: **Luma**, **Red**, **Green**, **Blue** or **Alpha**. **Invert** makes light the present. |
+| Frames | How far back the oldest moment is: 2 to 240 frames (60 by default). Composition mode ticks at 60 Hz, so 60 frames is one second; Free mode stores one frame per rendered step. |
+| Resolution | The size of the stored frames: **Full**, **Half** (the default) or **Quarter**. Half keeps a quarter of the memory, and the past is slightly softer. |
+| Blend | Mixes the two nearest stored frames, so time is smooth rather than banded (on by default). |
+
+The pass stores its input every tick, so the newest moment is the current
+frame. The store starts empty whenever the graph is applied. Until it fills, the old
+side shows the first frame stored rather than black. Stored frames keep 8
+bits a channel, so values above white on an RGBA16F graph are clipped.
+
+Stored frames count against the graph's 256 MiB along with its history. At
+1280×720, 240 frames take 211 MiB at half size and 53 MiB at quarter size;
+full size fits about 60 frames next to a small graph. Two or three Time
+machines in one graph need Half or Quarter, or fewer frames.
+
+A slit-scan changes only as fast as its input. A map moves each pixel
+through time as fast as the map changes. A hard-edged or flickering map
+makes pixels jump between moments up to four seconds apart, so prefer a
+smooth map such as a soft field, and check exports before publishing.
 
 ## Texture and simulation
 

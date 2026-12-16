@@ -295,6 +295,7 @@ impl Studio {
                 Effect::Smear => (cfg.smears[i].route(), None),
                 Effect::Lookup => (cfg.lookups[i].route(), None),
                 Effect::Remap => (cfg.remaps[i].route(), None),
+                Effect::TimeMachine => (cfg.times[i].route(), None),
                 _ => (None, None),
             };
             // A matte edge runs just below the auxiliary one and is marked "m".
