@@ -47,6 +47,7 @@ pub(super) fn decode(note: u8) -> Option<Press> {
             4 => Launch(LaunchTarget::Chain),
             5 => Mix(LaneMixAction::Clear),
             6 => ToggleTake,
+            7 => ToggleMark,
             _ => return None,
         },
         _ => return None,
@@ -178,6 +179,11 @@ fn lights(state: Feedback, bank: u8, blink: bool) -> Frame {
                             DIM_GREEN
                         }
                     }
+                    7 => match state.mark {
+                        Some(true) => AMBER,
+                        Some(false) => DIM_AMBER,
+                        None => OFF,
+                    },
                     _ => OFF,
                 },
             };
@@ -270,6 +276,7 @@ mod tests {
             has_chain: true,
             morph: 0.,
             capturing: false,
+            mark: None,
             playing: false,
             fill: false,
             muted: 0,
@@ -298,7 +305,7 @@ mod tests {
                 assert_eq!(frame[usize::from(page) * 9 + 8], AMBER);
             }
         }
-        for n in [9, 15, 31, 119, 127, 128] {
+        for n in [9, 15, 31, 127, 128] {
             assert_eq!(decode(n), None);
         }
     }
@@ -326,6 +333,7 @@ mod tests {
     fn launchpad_mixer_snapshots_morph_and_transport_follow_state() {
         let mut s = state();
         s.capturing = true;
+        s.mark = Some(true);
         s.muted = 128;
         s.solo = 1;
         s.morph = 1.;
@@ -346,6 +354,7 @@ mod tests {
             (116, AMBER, Action::Launch(LaunchTarget::Chain)),
             (117, RED, Action::Mix(LaneMixAction::Clear)),
             (118, RED, Action::ToggleTake),
+            (119, AMBER, Action::ToggleMark),
         ] {
             assert_eq!(decode(key), Some(Press::Action(action)));
             assert!(changes(&[OFF; 72], &frame).any(|msg| msg == [0x90, key, color]));

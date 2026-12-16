@@ -4592,6 +4592,47 @@ mod tests {
     }
 
     #[test]
+    fn performance_marked_selection_preserves_gestures_and_can_be_reused() {
+        let ctx = egui::Context::default();
+        let mut app = offline_app(&ctx);
+        app.deck = Deck::Performance;
+        app.chain = PatternChain::default();
+        app.take.toggle();
+        for number in 1..=5 {
+            app.offline_pass.start(Default::default(), 255, false);
+            app.take.observe(app.offline_pass, true, &app.chain);
+            if number == 2 || number == 4 {
+                assert!(app.perform(PerformanceSource::Controller, PerformanceAction::ToggleMark));
+            }
+            if number == 4 {
+                let state = gestures::State { morph: 0.7, pair: [0, 1], muted: 3, fill: true };
+                app.offline_pass.update(Default::default(), false, 500_000_000, state);
+                app.take.observe(app.offline_pass, true, &app.chain);
+            }
+        }
+        app.take.toggle();
+        frame(&ctx, &mut app, vec![]);
+        click_text(&ctx, &mut app, "Between marks");
+        click_text(&ctx, &mut app, "Use as song");
+        assert_eq!(app.deck, Deck::Song);
+        assert_eq!(app.chain.passes().count(), 3);
+        assert_eq!(app.chain.entry_overrides(0).unwrap().repeats, 2);
+        let id = app.chain.entry_overrides(1).unwrap().gestures;
+        let track = &app.instruments.gestures[id as usize - 1];
+        assert_eq!(track[1].at, 500_000_000);
+        assert_eq!(track[1].state.muted, 3);
+        assert!(track[1].state.fill);
+        app.step_chain_history(editing_history::Action::Undo);
+        assert!(app.chain.as_slice().is_empty());
+        app.step_chain_history(editing_history::Action::Redo);
+        app.deck = Deck::Performance;
+        click_text(&ctx, &mut app, "All passes");
+        click_text(&ctx, &mut app, "Append to song");
+        assert_eq!(app.chain.passes().count(), 8);
+        assert!(app.take.toggle());
+    }
+
+    #[test]
     fn performance_take_uses_played_order_and_commits_as_one_song_edit() {
         let ctx = egui::Context::default();
         let mut app = offline_app(&ctx);

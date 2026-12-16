@@ -31,6 +31,7 @@ fn map(event: MidiEvent) -> Option<Action> {
             88 => Launch(LaunchTarget::Chain),
             89 => Mix(LaneMixAction::Clear),
             90 => ToggleTake,
+            91 => ToggleMark,
             _ => return None,
         }),
         MidiEvent::ControlChange {
@@ -217,7 +218,7 @@ impl Input {
                     self.bank * 16,
                     self.bank * 16 + 15
                 ));
-                ui.small("Rows 1–2 patterns, 3 mute, 4 solo, 5–6 A/B snapshots, 7 morph. Bottom row plays, pauses, resets, fills, cues song, clears mutes and solos or toggles take capture.");
+                ui.small("Rows 1–2 patterns, 3 mute, 4 solo, 5–6 A/B snapshots, 7 morph. Bottom row plays, pauses, resets, fills, cues song, clears mutes and solos, toggles capture and marks the current pass.");
             }
             return;
         }
@@ -226,7 +227,7 @@ impl Input {
             ui.label("Notes 36–51 patterns 00–0F · 52–59 mute · 60–67 solo");
             ui.label("68–75 snapshot A · 76–83 snapshot B · CC 1 morph");
             ui.label(
-                "84 play · 85 pause · 86 reset · 87 fill · 88 song · 89 clear mix · 90 capture performance",
+                "84 play · 85 pause · 86 reset · 87 fill · 88 song · 89 clear mix · 90 capture · 91 mark pass",
             );
         });
     }
@@ -314,7 +315,7 @@ mod tests {
         let mut actions = vec![];
         parse_packet(
             &[
-                0x91, 36, 120, 36, 0, 0xf8, 52, 64, 0x81, 52, 1, 0xb0, 1, 127, 2, 64, 0xfa, 0xfc,
+                0x91, 36, 120, 36, 0, 0xf8, 52, 64, 0x81, 52, 1, 0xb0, 1, 127, 2, 64, 0xfa, 0xfc, 0x90, 91, 100, 91, 0,
             ],
             |event| {
                 actions.extend(map(event));
@@ -325,7 +326,8 @@ mod tests {
             [
                 Action::Launch(LaunchTarget::Pattern(0)),
                 Action::Mix(LaneMixAction::Mute(0)),
-                Action::Morph(1.)
+                Action::Morph(1.),
+                Action::ToggleMark,
             ]
         );
     }

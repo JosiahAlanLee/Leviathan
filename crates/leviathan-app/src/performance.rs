@@ -10,6 +10,7 @@ pub(crate) enum Action {
     Play(bool),
     TogglePlay,
     ToggleTake,
+    ToggleMark,
     FromCursor,
     Reset,
     Fill(bool),
@@ -39,6 +40,7 @@ pub(crate) struct Feedback {
     pub has_chain: bool,
     pub morph: f32,
     pub capturing: bool,
+    pub mark: Option<bool>,
     pub playing: bool,
     pub fill: bool,
     pub muted: u8,
@@ -56,6 +58,7 @@ impl LeviathanApp {
             has_chain: !self.chain.as_slice().is_empty(),
             morph: self.effective_morph,
             capturing: self.take.active,
+            mark: self.take.mark_state(),
             playing: self.playing,
             fill: self.fill_active,
             muted: self.lane_mix.mute_mask,
@@ -73,6 +76,7 @@ impl LeviathanApp {
         }
         let command = match action {
             ToggleTake => return self.take.toggle(),
+            ToggleMark => return self.take.toggle_mark(),
             TogglePlay => return self.perform(source, Play(!self.playing)),
             Play(playing) => {
                 self.playing = playing;

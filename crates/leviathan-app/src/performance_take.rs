@@ -48,6 +48,8 @@ pub(crate) struct Take {
     points: usize,
     warning: Option<&'static str>,
     confirm: bool,
+    marks: Vec<usize>,
+    range: Option<(usize, usize)>,
 }
 
 impl Take {
@@ -163,6 +165,201 @@ impl Take {
         true
     }
 
+    // Pass numbers stay stable when a last repeat gains motion and splits off.
+    pub(crate) fn mark_state(&self) -> Option<bool> {
+        if !self.active || self.tracks.is_empty() {
+            return None;
+        }
+        Some(self.marks.last() == Some(&self.chain.passes().count()))
+    }
+
+    pub(crate) fn toggle_mark(&mut self) -> bool {
+        match self.mark_state() {
+            None => return false,
+            Some(true) => {
+                self.marks.pop();
+            }
+            Some(false) => self.marks.push(self.chain.passes().count()),
+        }
+        true
+    }
+
+    // (original entry, pattern, clipped overrides). Never split the stored
+    // take while editing. A repeated entry only contains identical passes.
+    fn selected(&self) -> impl Iterator<Item = (usize, u8, ChainOverrides)> + '_ {
+        let (start, end) = self.range.unwrap_or((1, usize::MAX));
+        let mut offset = 0;
+        self.chain
+            .as_slice()
+            .iter()
+            .enumerate()
+            .filter_map(move |(i, &id)| {
+                let mut o = self.chain.entry_overrides(i)?;
+                let first = offset + 1;
+                offset += usize::from(o.repeats);
+                let lo = start.max(first);
+                let hi = end.min(offset);
+                if hi < lo {
+                    return None;
+                }
+                o.repeats = (hi - lo + 1) as u8;
+                Some((i, id, o))
+            })
+    }
+
+    fn review(&mut self, ui: &mut egui::Ui, patterns: &[leviathan_core::Pattern], bpm: f64) {
+        let total = self.chain.passes().count();
+        if total < 2 {
+            return;
+        }
+        let mut bounds = self.range.unwrap_or((1, total));
+        ui.horizontal_wrapped(|ui| {
+            ui.label("From pass");
+            if ui
+                .add(egui::DragValue::new(&mut bounds.0).range(1..=total))
+                .changed()
+            {
+                bounds.1 = bounds.1.max(bounds.0);
+            }
+            ui.label("through");
+            if ui
+                .add(egui::DragValue::new(&mut bounds.1).range(1..=total))
+                .changed()
+            {
+                bounds.0 = bounds.0.min(bounds.1);
+            }
+            if ui.button("All passes").clicked() {
+                bounds = (1, total);
+            }
+            if self.marks.len() >= 2
+                && ui
+                    .button("Between marks")
+                    .on_hover_text(
+                        "Select from the first mark through the last, including both passes.",
+                    )
+                    .clicked()
+            {
+                bounds = (self.marks[0], *self.marks.last().unwrap());
+            }
+            if !self.marks.is_empty() {
+                ui.menu_button(format!("Marks ({})", self.marks.len()), |ui| {
+                    egui::ScrollArea::vertical()
+                        .max_height(200.)
+                        .show(ui, |ui| {
+                            let mut passes = self.chain.passes();
+                            let mut previous = 0;
+                            for &mark in &self.marks {
+                                let id = passes.nth(mark - previous - 1).unwrap().0;
+                                previous = mark;
+                                if ui.button(format!("Pass {mark}   P{id:02X}")).clicked() {
+                                    bounds = (mark, mark);
+                                    ui.close_menu();
+                                }
+                            }
+                        });
+                });
+            }
+        });
+
+        let (rect, response) = ui.allocate_exact_size(
+            egui::vec2(ui.available_width().max(1.), 38.),
+            egui::Sense::click_and_drag(),
+        );
+        let width = rect.width() / total as f32;
+        let at = |x: f32| (((x - rect.left()) / width) as usize + 1).min(total);
+        if let Some(pos) = response.interact_pointer_pos() {
+            if response.clicked() {
+                bounds = (at(pos.x), at(pos.x));
+            } else if response.dragged() || response.drag_stopped() {
+                if let Some(origin) = ui.input(|i| i.pointer.press_origin()) {
+                    let (a, b) = (at(origin.x), at(pos.x));
+                    bounds = (a.min(b), a.max(b));
+                }
+            }
+        }
+        self.range = (bounds != (1, total)).then_some(bounds);
+        let painter = ui.painter_at(rect);
+        let v = ui.visuals();
+        let mut pass = 0;
+        let mut seconds = 0.;
+        let hover = response.hover_pos().map(|p| at(p.x));
+        for (i, &id) in self.chain.as_slice().iter().enumerate() {
+            let o = self.chain.entry_overrides(i).unwrap();
+            let changes = self.tracks[i].len() - 1;
+            let length = patterns[id as usize].duration_beats() * 60. / bpm;
+            for _ in 0..o.repeats {
+                let x = rect.left() + pass as f32 * width;
+                pass += 1;
+                let on = (bounds.0..=bounds.1).contains(&pass);
+                let block = egui::Rect::from_min_size(
+                    egui::pos2(x, rect.top()),
+                    egui::vec2(if width > 4. { width - 1. } else { width }, rect.height()),
+                );
+                let bg = if on {
+                    v.selection.bg_fill
+                } else {
+                    v.faint_bg_color
+                };
+                painter.rect_filled(block, 0., bg);
+                let color = if on {
+                    v.strong_text_color()
+                } else {
+                    v.weak_text_color()
+                };
+                if width >= 30. {
+                    painter.text(
+                        block.center(),
+                        egui::Align2::CENTER_CENTER,
+                        format!("P{id:02X}"),
+                        egui::FontId::monospace(13.),
+                        color,
+                    );
+                }
+                if self.marks.binary_search(&pass).is_ok() {
+                    painter.rect_filled(
+                        egui::Rect::from_center_size(
+                            block.center_top() + egui::vec2(0., 3.),
+                            egui::vec2(width.clamp(2., 24.), 5.),
+                        ),
+                        1.,
+                        v.warn_fg_color,
+                    );
+                }
+                if changes > 0 {
+                    painter.line_segment(
+                        [
+                            block.left_bottom() - egui::vec2(0., 2.),
+                            block.right_bottom() - egui::vec2(0., 2.),
+                        ],
+                        egui::Stroke::new(2_f32, color),
+                    );
+                }
+                if hover == Some(pass) {
+                    painter.rect_stroke(
+                        block,
+                        0.,
+                        egui::Stroke::new(1_f32, color),
+                        egui::StrokeKind::Inside,
+                    );
+                    response.clone().on_hover_text(format!(
+                        "Pass {pass} · P{id:02X} · {seconds:.1} s from start\n{changes} changes · scene {} · transpose {:+}\nClick one pass or drag across several.",o.scene,o.transpose));
+                }
+                seconds += length;
+            }
+        }
+        let beats: f64 = self
+            .selected()
+            .map(|(_, id, o)| patterns[id as usize].duration_beats() * f64::from(o.repeats))
+            .sum();
+        let count = bounds.1 - bounds.0 + 1;
+        let entries = self.selected().count();
+        let unit = if entries == 1 { "entry" } else { "entries" };
+        ui.small(format!(
+            "Selected {count} of {total}  ·  {:.1} s  ·  {entries} Song {unit}  ·  Underline = gestures",
+            beats * 60. / bpm
+        ));
+    }
+
     fn clear(&mut self) {
         *self = Self {
             last: self.last,
@@ -174,8 +371,8 @@ impl Take {
         if self.active || self.chain.as_slice().is_empty() {
             return None;
         }
-        for (i, &id) in self.chain.as_slice().iter().enumerate() {
-            if !target.push_with_overrides(id, self.chain.entry_overrides(i)?) {
+        for (_, id, settings) in self.selected() {
+            if !target.push_with_overrides(id, settings) {
                 return None;
             }
         }
@@ -204,7 +401,8 @@ impl LeviathanApp {
             .flatten()
             .any(|p| p.state.morph != first.morph || p.state.pair != first.pair);
         let mut bank = self.instruments.gestures.clone();
-        for (i, track) in self.take.tracks.iter().enumerate() {
+        for (i, (original, _, _)) in self.take.selected().enumerate() {
+            let track = &self.take.tracks[original];
             if track.len() == 1 && !moving {
                 continue;
             }
@@ -235,7 +433,12 @@ impl LeviathanApp {
         self.chain = after;
         self.chain_status = label.into();
         self.publish_chain_edit();
-        self.take.clear();
+        if self.take.range.is_some() {
+            self.chain_status
+                .push_str(" · Selection copied. Full take still in Performance.");
+        } else {
+            self.take.clear();
+        }
         self.deck = Deck::Song;
     }
 
@@ -260,6 +463,17 @@ impl LeviathanApp {
             }
             if count > 0 {
                 let passes = self.take.chain.passes().count();
+                if let Some(marked) = self.take.mark_state() {
+                    if ui
+                        .selectable_label(marked, if marked { "Unmark pass" } else { "Mark pass" })
+                        .clicked()
+                    {
+                        self.perform(
+                            super::PerformanceSource::Manual,
+                            super::PerformanceAction::ToggleMark,
+                        );
+                    }
+                }
                 let unit = if passes == 1 { "pass" } else { "passes" };
                 ui.strong(format!(
                     "Take · {passes} {unit} · {count}/{MAX_CHAIN_ENTRIES} entries"
@@ -315,7 +529,14 @@ impl LeviathanApp {
             return;
         }
         if self.chain_editable() {
-            ui.small("Add the take to Song before saving. Unused takes disappear on project load.");
+            self.take.review(ui, &self.patterns, self.bpm);
+            ui.small(if self.take.range.is_some() {
+                "Song gets a copy of the selection. The full take stays here for this session."
+            } else if self.take.chain.passes().count() == 1 {
+                "Add this take to Song before saving."
+            } else {
+                "Drag across passes to keep a section. Add it to Song before saving."
+            });
             if self.lane_mix.audible_mask() != u8::MAX || self.fill_active {
                 ui.small("Live mutes, solos and Fill still apply during playback.");
                 if ui.button("Clear live mutes, solos and Fill").clicked() {
@@ -341,7 +562,8 @@ impl LeviathanApp {
             return;
         }
         ui.horizontal_wrapped(|ui| {
-            let fits = count + self.chain.as_slice().len() <= MAX_CHAIN_ENTRIES;
+            let fits =
+                self.take.selected().count() + self.chain.as_slice().len() <= MAX_CHAIN_ENTRIES;
             let ready = self.chain_editable();
             if !self.chain.as_slice().is_empty()
                 && ui
@@ -379,6 +601,77 @@ impl LeviathanApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn range_clips_repeats_on_both_ends_and_checks_remaining_slots() {
+        let mut take = Take::default();
+        let mut pass = Pass::default();
+        let mut base = PatternChain::default();
+        take.toggle();
+        for id in [1, 1, 1, 2, 2, 2, 3] {
+            pass.start(
+                SongStatus {
+                    pattern: id,
+                    ..Default::default()
+                },
+                253,
+                true,
+            );
+            take.observe(pass, true, &base);
+        }
+        take.toggle();
+        take.range = Some((2, 5));
+        for _ in 0..MAX_CHAIN_ENTRIES - 2 {
+            assert!(base.push(0));
+        }
+        let song = take.combine(base).unwrap();
+        for index in MAX_CHAIN_ENTRIES - 2..MAX_CHAIN_ENTRIES {
+            let o = song.entry_overrides(index).unwrap();
+            assert_eq!((o.repeats, o.fill_every, o.mute_mask), (2, 1, 2));
+        }
+        assert_eq!(take.chain.passes().count(), 7);
+        assert!(base.push(0));
+        assert!(take.combine(base).is_none());
+        take.range = Some((6, 6));
+        assert_eq!(take.combine(base).unwrap().passes().last().unwrap().0, 2);
+    }
+
+    #[test]
+    fn marks_survive_a_gesture_splitting_the_last_repeat() {
+        let mut take = Take::default();
+        let mut pass = Pass::default();
+        let song = PatternChain::default();
+        assert!(!take.toggle_mark());
+        take.toggle();
+        assert!(!take.toggle_mark());
+        for n in 1..=3 {
+            pass.start(SongStatus::default(), 255, false);
+            take.observe(pass, true, &song);
+            assert_eq!(take.mark_state(), Some(false));
+            if n == 2 {
+                assert!(take.toggle_mark());
+            }
+        }
+        take.toggle_mark();
+        let state = State {
+            morph: 0.75,
+            pair: [2, 3],
+            fill: true,
+            muted: 3,
+        };
+        pass.update(SongStatus::default(), false, 400, state);
+        take.observe(pass, true, &song);
+        assert_eq!(take.mark_state(), Some(true));
+        take.toggle_mark();
+        assert_eq!(take.marks, [2]);
+        take.toggle();
+        assert!(!take.toggle_mark());
+        take.range = Some((3, 3));
+        let index = take.selected().next().unwrap().0;
+        assert_eq!(take.tracks[index][1].state, state);
+        take.clear();
+        assert!(take.range.is_none() && take.marks.is_empty());
+    }
 
     #[test]
     fn take_keeps_actual_passes_and_boundary_mix() {
