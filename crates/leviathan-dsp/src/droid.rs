@@ -169,7 +169,7 @@ impl Voice {
             48_000.0
         };
         self.rates
-            .update(sr, 0.001 + 0.3 * p[2] * p[2], 0.005 + 2.0 * p[3] * p[3]);
+            .update(sr, crate::macro_units::droid_attack(p[2]), crate::macro_units::droid_release(p[3]));
         // A newly assigned lane starts at its authored patch, with no glide
         // from an unrelated default. Subsequent controls slew across notes.
         if !self.controls_ready {

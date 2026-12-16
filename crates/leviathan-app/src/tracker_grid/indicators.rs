@@ -250,7 +250,7 @@ impl LeviathanApp {
                         grit * 100.
                     ));
                 } else {
-                    ui.label(format!("{} · {:.3}", param.name, value));
+                    ui.label(format!("{} · {}", param.name, param_ui::describe_macro(machine, slot, value)));
                 }
             }
         }

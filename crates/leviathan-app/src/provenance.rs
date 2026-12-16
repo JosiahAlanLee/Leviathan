@@ -224,6 +224,14 @@ impl LeviathanApp {
         } else {
             "Lane base"
         };
+        // An engine override can give the same slot a different meaning.
+        let display = |kind, value| {
+            if view.index < 8 {
+                crate::param_ui::describe_macro(kind, view.index, value)
+            } else {
+                format!("{value:.3}")
+            }
+        };
         let title = if live { "Score target" } else { "Stored value" };
         ui.colored_label(
             if t.locked {
@@ -231,9 +239,9 @@ impl LeviathanApp {
             } else {
                 ui_style::ACCENT_CYAN
             },
-            format!("{title}  {:.3}  ·  {owner}", t.result),
+            format!("{title}  {}  ·  {owner}", display(machine, t.result)),
         );
-        ui.label(format!("Lane base  {:.3}", t.base));
+        ui.label(format!("Lane base  {}", display(patch.machine, t.base)));
         if let Some((i, c)) = control {
             let clock = match c.source {
                 ControlSource::Rows => "rows".into(),

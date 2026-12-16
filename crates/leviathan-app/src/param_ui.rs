@@ -2,6 +2,37 @@ use eframe::egui;
 use leviathan_dsp::otis_kit::{self, VelocityCurve};
 use leviathan_dsp::{MachineKind, MachineSpec, TwinLoopMode};
 
+mod units;
+
+pub(crate) fn describe_macro(machine: MachineKind, slot: usize, value: f32) -> String {
+    match units::read(machine, slot, value) {
+        Some(r) => format!("{} · {value:.3}", r.detail),
+        None => format!("{value:.3}"),
+    }
+}
+
+// Paint over the bar without changing its drag target or the inspector width.
+fn paint_reading(ui: &egui::Ui, rect: egui::Rect, text: &str) {
+    let painter = ui.painter();
+    let layout = |text: &str| painter.layout_no_wrap(
+        text.to_owned(),
+        egui::FontId::proportional(11.0),
+        egui::Color32::WHITE,
+    );
+    let mut label = layout(text);
+    if label.size().x + 6.0 > rect.width() {
+        // Keep the vowel visible in narrow drawers.
+        if let Some((vowel, _)) = text.split_once("  ") {
+            label = layout(vowel);
+        }
+    }
+    if label.size().x + 6.0 <= rect.width() {
+        let bounds = egui::Rect::from_center_size(rect.center(), label.size());
+        painter.rect_filled(bounds.expand2(egui::vec2(2., 0.)), 2., egui::Color32::from_black_alpha(155));
+        painter.galley(bounds.min, label, egui::Color32::WHITE);
+    }
+}
+
 pub const MODE_GRIT_SLOT: usize = 7;
 const KIT_GAIN_HELP: &str =
     "Relative hit gain at the stored MIDI velocity, before slot level and mixing.";
@@ -36,26 +67,6 @@ pub fn draw_macro_styled(
         crate::ui_style::ACCENT_CYAN
     };
     let name = machine.params[slot].name;
-    let mut tip = format!(
-        "Parameter P{slot} ({name}) · normalized value 0–1. Drag the bar or click the value for precise entry."
-    );
-    if machine.kind == MachineKind::PrismHarp {
-        tip.push_str("\n");
-        tip.push_str([
-            "Pick position. Center suppresses even harmonics.",
-            "Ring time, from short plucks to sustained chords.",
-            "Higher values let the upper partials decay more slowly.",
-            "Sympathetic excitation across strings with shared harmonics.",
-            "Stretch the tuning of upper partials.",
-            "Low, middle or high register. The middle register begins at D3.",
-            "Damp the last plucked string on gate release. Zero lets it ring.",
-            "Output gain before the lane mixer.",
-        ][slot]);
-    }
-    if let Some(meaning) = droid_macro_help(machine.kind, slot, *value) {
-        tip.push_str("\n");
-        tip.push_str(&meaning);
-    }
     let mut changed = false;
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 6.0;
@@ -69,8 +80,7 @@ pub fn draw_macro_styled(
         ui.add_sized([74.0, 18.0], egui::Label::new(label_text).truncate());
 
         let bar_w = (ui.available_width() - 58.0).clamp(64.0, 150.0);
-        let bar_resp = crate::audio_widgets::filled_param_bar(ui, value, 0.0, 1.0, accent, bar_w)
-            .on_hover_text(&tip);
+        let bar_resp = crate::audio_widgets::filled_param_bar(ui, value, 0.0, 1.0, accent, bar_w);
         changed |= bar_resp.changed();
 
         let dv = egui::DragValue::new(value)
@@ -79,9 +89,38 @@ pub fn draw_macro_styled(
             .speed(0.005)
             .fixed_decimals(2)
             .update_while_editing(false);
-        let mut dv_resp = ui.add_sized([46.0, 18.0], dv).on_hover_text(&tip);
+        let dv_resp = ui.add_sized([46.0, 18.0], dv);
+        let mut tip = format!(
+            "Parameter P{slot} ({name}) · normalized value 0–1. Drag the bar or click the value for precise entry."
+        );
+        if let Some(reading) = units::read(machine.kind, slot, *value) {
+            paint_reading(ui, bar_resp.rect, &reading.compact);
+            tip.push_str(&format!("\n{} · {:.3}", reading.detail, *value));
+        }
+        if machine.kind == MachineKind::Fs77FormantFm && slot == 3 {
+            tip.push_str("\nVowels /u/ → /o/ → /a/ → /e/ → /i/. F1 spans 290–730 Hz and F2 spans 870–2290 Hz.");
+        }
+        if machine.kind == MachineKind::PrismHarp {
+            tip.push_str("\n");
+            tip.push_str([
+                "Pick position. Center suppresses even harmonics.",
+                "Ring time, from short plucks to sustained chords.",
+                "Higher values let the upper partials decay more slowly.",
+                "Sympathetic excitation across strings with shared harmonics.",
+                "Stretch the tuning of upper partials.",
+                "Low, middle or high register. The middle register begins at D3.",
+                "Damp the last plucked string on gate release. Zero lets it ring.",
+                "Output gain before the lane mixer.",
+            ][slot]);
+        }
+        if let Some(meaning) = droid_macro_help(machine.kind, slot, *value) {
+            tip.push_str("\n");
+            tip.push_str(&meaning);
+        }
+        bar_resp.on_hover_text(&tip);
+        let mut dv_resp = dv_resp.on_hover_text(&tip);
         if let Some(base) = inherited {
-            dv_resp = dv_resp.on_hover_text(format!("Unlocked value · {base:.3}"));
+            dv_resp = dv_resp.on_hover_text(format!("Unlocked value · {}", describe_macro(machine.kind, slot, base)));
         }
         changed |= dv_resp.changed();
     });

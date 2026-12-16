@@ -19,7 +19,7 @@ const VOWEL_FORMANTS_HZ: [(f32, f32); 5] = [
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Fs77Algorithm {
+pub enum Fs77Algorithm {
     Cascade,
     DualFormant,
     RcmStack,
@@ -28,7 +28,7 @@ enum Fs77Algorithm {
 
 /// Interpolates fixed-Hz `(F1, F2)` vowel formant frequencies across `0.0 ..= 1.0`.
 #[inline]
-fn vowel_formant_pair_hz(norm: f32) -> (f32, f32) {
+pub fn vowel_formant_pair_hz(norm: f32) -> (f32, f32) {
     let scaled = norm.clamp(0.0, 1.0) * 4.0;
     let idx = (scaled as usize).min(3);
     let frac = scaled - (idx as f32);
@@ -146,7 +146,7 @@ const _: () = assert!(core::mem::size_of::<Voice>() <= 128);
 
 impl Voice {
     #[inline]
-    fn decode_alg_and_ratio(value: f32) -> (Fs77Algorithm, f32) {
+    pub(crate) fn decode_alg_and_ratio(value: f32) -> (Fs77Algorithm, f32) {
         let zone = choice(value, 4);
         let intra = value * 4.0 - zone as f32;
         let alg = match zone {
@@ -181,11 +181,7 @@ impl Voice {
             self.breath_env = 1.0;
         }
 
-        let amp_tau = if gate {
-            0.05 + 3.10 * decay * decay
-        } else {
-            0.012 + 0.85 * decay * decay
-        };
+        let amp_tau = crate::macro_units::fs77_decay(decay, gate);
         let mod_tau = 0.018 + 0.90 * decay;
         let breath_tau = 0.010 + 0.22 * decay;
         self.amp_env = approach(self.amp_env, 0.0, amp_tau, sr);
@@ -678,7 +674,7 @@ mod tests {
     }
 
     #[test]
-    fn vowel_formant_pair_hz_clamps_and_hits_endpoints() {
+    pub fn vowel_formant_pair_hz_clamps_and_hits_endpoints() {
         let (f1_lo, f2_lo) = vowel_formant_pair_hz(0.0);
         assert!((f1_lo - 310.0).abs() < 1e-3 && (f2_lo - 870.0).abs() < 1e-3);
         let (f1_hi, f2_hi) = vowel_formant_pair_hz(1.0);
