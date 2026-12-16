@@ -217,6 +217,7 @@ impl Effect {
             Effect::Audio(kind) => kind.label().to_owned(),
             Effect::Source(kind) => format!("{kind:?}"),
             Effect::TimeMachine => "Time machine".to_owned(),
+            Effect::Media => "Media".to_owned(),
             other => format!("{other:?}"),
         }
     }

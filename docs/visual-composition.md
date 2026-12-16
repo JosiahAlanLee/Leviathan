@@ -321,6 +321,61 @@ Sequence a slow Field M ramp from 0 to 2 V. Switch the geometry to Random
 and vary Seed to replace the regular saddle with a distinct frequency
 offset for each cell. Leave Echo bypassed for crisp binary edges.
 
+## Media
+
+A **Media** bus shows an image file, like TouchDesigner's Movie File In TOP or
+Jitter's `jit.movie`. Movies will follow; see the
+[design note](MEDIA_INPUT.md). Choose **Media** in the Sources group of the
+effect menu, then type or paste a path and press **Open**. You can also drop
+an image file on the bus's settings. When the graph has only one Media bus,
+you can drop it anywhere on the window.
+
+![A still on Media buses, keyed and smeared](media/visual-media.png)
+
+These frames come from movie exports of the Cistern Square patch, with a
+1024×1024 Mandelbrot image from FFmpeg's `mandelbrot` source. In F, the
+image's magenta is chroma-keyed out over the Chladni plate. In H, Smear
+drags the image along the Metaballs' motion.
+
+| Setting | Effect |
+| --- | --- |
+| File | The image shown. FFmpeg reads PNG, JPEG, TIFF, WebP, BMP and GIF (the first frame), up to 8,192 pixels a side. **Clear** shows nothing. When the project lists more than one file, a menu picks between them. |
+| Fit | **Fit** shows the whole picture with transparent bars. **Fill** covers the frame and crops the overhang. **Stretch** fills the frame and ignores the picture's shape. **Original** centres it, one picture pixel to each graph pixel. |
+| Keep alpha, Opaque | Keep the image's transparency, or show it as opaque. |
+
+**Decoding.** Media needs FFmpeg on the PATH, as movie export does. Each
+picture is decoded once on a background thread, at the size it's shown, and
+never larger than the file. The bus is transparent until the picture is
+ready. Decoded pictures count toward the graph's 256 MiB.
+
+**Files.** The project keeps a list of the files its Media buses show, with
+each picture's size. A file inside the project's folder is saved relative to
+it, so you can move or share the folder with its media. Other files keep
+their full path. Applying the graph forgets files no bus shows.
+
+**Missing files.** A missing or unreadable file never stops a project
+opening. Its bus stays transparent, and its settings show the problem. MP4
+and release-folder exports refuse to start and name the file, so a render
+can't silently lose a picture. They also wait for every picture before the
+first frame.
+
+**Safety.** Media opens only regular local files. Project files are shared,
+so FFmpeg is restricted to plain files: no network addresses, devices or
+pipes. It runs without a shell and with a time limit. Android has no FFmpeg,
+so Media buses there stay transparent.
+
+### Smear a still along motion
+
+| Bus | Pass | Main input | Settings |
+| --- | --- | --- | --- |
+| A | Metaballs | — | — |
+| B | Media | — | An image, Fill |
+| C | Flow | A, delay 0 | — |
+| D | Smear | B, delay 0 | Flow from C; Everywhere; Persistence 96%; Spread 6 |
+
+Display D. The picture is dragged wherever the blobs move, then heals back
+to the still.
+
 ## Audio passes
 
 Audio passes draw the sound itself, like TouchDesigner's CHOP to TOP or

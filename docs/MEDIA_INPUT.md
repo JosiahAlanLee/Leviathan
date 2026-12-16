@@ -1,7 +1,8 @@
 # Movie and image input
 
-**Status:** Proposed. Design note for step 7 of the TouchDesigner/Jitter build
-order, before any code. Desktop first.
+**Status:** Approved. Stills are implemented: see
+[Media](visual-composition.md#media). Movies are next. This is the design note
+for step 7 of the TouchDesigner/Jitter build order. Desktop first.
 
 ## What it is for
 

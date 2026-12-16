@@ -565,6 +565,8 @@ struct GpuPingPong {
     readback: Option<ProbeReadback>,
     optical_readback: Option<OpticalReadback>,
     composition_in_flight: Arc<AtomicUsize>,
+    /// Decoded media, carried from graph to graph.
+    media: graph::media::Library,
 }
 
 impl GpuPingPong {
@@ -875,6 +877,7 @@ impl GpuPingPong {
             readback: None,
             optical_readback: None,
             composition_in_flight: Arc::new(AtomicUsize::new(0)),
+            media: Default::default(),
         }
     }
 

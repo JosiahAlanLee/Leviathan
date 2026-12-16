@@ -1439,7 +1439,12 @@ impl ProjectFile {
             instruments: InstrumentSettings {
                 scenes: self.instruments.scenes,
                 visual_mode: self.instruments.visual_mode,
-                visual_graph: self.instruments.visual_graph,
+                visual_graph: self.instruments.visual_graph.map(|mut graph| {
+                    if let Some(path) = path {
+                        graph.resolve_media(path);
+                    }
+                    graph
+                }),
                 clip_lanes: self.instruments.clip_lanes.map(|file| {
                     let path = path.ok_or("Clip lanes require a project file path to find their WAVs")?;
                     ClipLibrary::load(file, path).map(Arc::new)
@@ -1695,7 +1700,12 @@ fn encode_at(mut project: Project, path: Option<&Path>) -> Result<Vec<u8>, Strin
         instruments: Box::new(InstrumentFile {
             scenes: project.instruments.scenes,
             visual_mode: project.instruments.visual_mode,
-            visual_graph: project.instruments.visual_graph,
+            visual_graph: project.instruments.visual_graph.map(|mut graph| {
+                if let Some(path) = path {
+                    graph.relative_media(path);
+                }
+                graph
+            }),
             clip_lanes: project.instruments.clip_lanes.as_deref()
                 .map(|clips| clips.file_for(path)).transpose()?,
             routing: project.instruments.routing,
@@ -1946,6 +1956,41 @@ mod tests {
             assert!(load(&path).is_ok(), "previous save must still open after {label}");
         }
         fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn media_paths_are_saved_relative_to_the_project_and_resolved_on_load() {
+        let dir = std::env::temp_dir().join(format!("leviathan-media-project-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("media")).unwrap();
+        let dir = crate::gpu_view::graph::media::canonical(&dir).unwrap();
+        // Absolute on every platform, and outside the project's folder.
+        let elsewhere = dir.parent().unwrap().join("elsewhere-sky.png");
+        let graph_in = |dir: &std::path::Path| -> crate::gpu_view::graph::Settings {
+            serde_json::from_value(serde_json::json!({
+                "width": 640, "height": 360, "half_float": true, "output": 0,
+                "passes": [{"effect": "Media", "source": 0, "delay": 1}],
+                "clips": [
+                    {"path": dir.join("media/plate.png"), "width": 16, "height": 9},
+                    {"path": elsewhere, "width": 16, "height": 9},
+                ],
+            }))
+            .unwrap()
+        };
+        let graph = graph_in(&dir);
+        let mut project = control_project();
+        project.instruments.visual_graph = Some(Box::new(graph.clone()));
+        let path = dir.join("song.leviathan.json");
+        save(&path, project).unwrap();
+        let json: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        let clips = &json["instruments"]["visual_graph"]["clips"];
+        assert_eq!((clips[0]["path"].as_str(), clips[1]["path"].as_str()), (Some("media/plate.png"), elsewhere.to_str()));
+        assert_eq!(load(&path).unwrap().instruments.visual_graph.as_deref(), Some(&graph));
+        // Moving the folder keeps the media beside the project.
+        let moved = dir.with_extension("moved");
+        std::fs::rename(&dir, &moved).unwrap();
+        let loaded = load(&moved.join("song.leviathan.json")).unwrap();
+        assert_eq!(loaded.instruments.visual_graph.as_deref(), Some(&graph_in(&moved)));
+        std::fs::remove_dir_all(&moved).unwrap();
     }
 
     #[test]
