@@ -76,6 +76,7 @@ pub use cli_parity::CliOutcome;
 mod param_ui;
 mod provenance;
 mod signal_trace;
+mod cable_monitor;
 mod prism_ui;
 mod pcm;
 mod project;
@@ -2523,6 +2524,7 @@ impl LeviathanApp {
         self.routed_byte = None;
         self.latest_shader = shader_bus::Status::default();
         self.latest_patch_tel = Default::default();
+        self.patch_studio_ui.cable_monitor = Default::default();
         self.effective_morph = self.instruments.performance_morph.live_morph;
         self.effective_optical = self.instruments.optical_reader;
         self.latest_analysis = leviathan_dsp::AudioAnalysis::default();
@@ -2644,6 +2646,7 @@ impl eframe::App for LeviathanApp {
         let mut bus_peaks = [MasterPeaks::default(); leviathan_dsp::buses::STRIPS];
         let mut peaks = MasterPeaks::default();
         let mut visual_gates = [0.0_f32; NUM_LANES];
+        let cable_time = ctx.input(|i| i.time);
         let telemetry_generation = self.project_generation;
         while let Ok(telemetry) = self.tel_rx.pop() {
             if telemetry.generation == self.project_generation {
@@ -2674,6 +2677,7 @@ impl eframe::App for LeviathanApp {
                 self.routed_byte = telemetry.routed_byte;
                 self.latest_shader = telemetry.shader;
                 self.latest_patch_tel = telemetry.patch;
+                self.patch_studio_ui.cable_monitor.receive(telemetry.cables, cable_time);
                 self.droid_memory_seconds = telemetry.droid_memory_seconds;
                 self.effective_morph = telemetry.effective_morph;
                 self.effective_optical = telemetry.optical.into();

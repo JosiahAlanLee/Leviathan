@@ -19,6 +19,7 @@ struct Storage {
 }
 pub(crate) struct PatchHostBox {
     storage: RefCell<Storage>,
+    cable_key: std::cell::Cell<u64>,
 }
 impl PatchHostBox {
     pub(crate) fn new(rate: f32) -> Self {
@@ -33,6 +34,7 @@ impl PatchHostBox {
             .into_boxed_slice();
         let delay_storage = vec![[0.0; 2]; MAX_DELAY_SLOTS * delay_capacity(rate)].into_boxed_slice();
         Self {
+            cable_key: Default::default(),
             storage: RefCell::new(Storage { state, rows, loop_storage, delay_storage }),
         }
     }
@@ -46,6 +48,7 @@ impl PatchHostBox {
         } = &mut *storage;
         match state.set_graph(*graph, rows) {
             Ok(()) => {
+                self.cable_key.set(crate::cable_monitor::key(graph));
                 state.clear_pending_loops(loop_storage);
                 Ok(())
             }
@@ -56,6 +59,7 @@ impl PatchHostBox {
                 disabled.enabled = false;
                 let _ = state.set_graph(disabled, rows);
                 state.clear_pending_loops(loop_storage);
+                self.cable_key.set(0);
                 state.telemetry.runtime_error = Some(e);
                 Err(e)
             }
@@ -86,6 +90,12 @@ impl PatchHostBox {
             scope.kinetic = storage.state.kinetic_frame();
         }
         scope
+    }
+    pub(crate) fn cable_report(&self) -> crate::cable_monitor::Report {
+        crate::cable_monitor::Report {
+            key: self.cable_key.get(),
+            bits: self.storage.borrow().state.take_cable_activity(),
+        }
     }
     pub(crate) fn telemetry(&self) -> PatchTelemetry {
         self.storage.borrow().state.telemetry_snapshot()

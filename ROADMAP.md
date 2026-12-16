@@ -4,6 +4,10 @@ Read [AGENTS.md](AGENTS.md) before picking up a ticket for `#![no_std]`, lock-fr
 
 The [UI specification](docs/UI_SPEC.md) records the desktop workflow pass and the decisions to validate for future grid, sample, and performance controls.
 
+## Live cable activity
+
+Implemented in `c9eebea099b2`. [Read live cable activity](docs/UI_SPEC.md#read-live-cable-activity) covers audio, CV, gate and ByteBus readings in signal traces and the patch canvas. No new shortcuts or `AudioCommand` variants.
+
 ## Signal tracing
 
 Implemented in `4e114195ae46`. [Trace a signal](docs/UI_SPEC.md#trace-a-signal) shows the selected lane’s configured routes and highlights patch cables for a lane or module. No new shortcuts or `AudioCommand` variants.

@@ -38,6 +38,26 @@ Select **Highlight lane in Patch Studio**. The traced cables thicken and keep th
 
 Tracing follows configured cables through whole modules and stops at the tracker and mixer endpoints. It includes bypassed modules and disabled patches so you can inspect the wiring before enabling them. A highlighted cable can be silent. Use [parameter provenance](#trace-a-parameter) to check what sets a score value during playback.
 
+### Read live cable activity
+
+Open **Signal trace** or the **Trace** menu in Patch Studio with an audio device running. Cable thickness follows your selection. A **white dot** at a destination jack means the runtime recently read a signal on that cable. An **amber ring** means it saw a ByteBus clock high. With tracing off, all patch cables can show dots. With tracing on, dots follow the highlighted path.
+
+![Séance trace showing audio in both directions and a clock high at the register input](media/cable-activity.png)
+
+This example uses a test tone through the Séance feedback preset. Lane 5 sends and receives audio. The register input saw a clock high. The lookup received a word without a clock high during the same interval.
+
+Read the label next to **In**, **Out** or **Loop** to check what the destination received. Measurements are taken before combining cables. Two opposite signals can both read **Audio** even if their sum is silent. Cables sharing a jack also share the canvas indicator.
+
+| Destination | Reading | How to interpret it |
+|---|---|---|
+| Audio | Audio / Quiet | Either channel reached 0.0001 in magnitude, about −80 dBFS, or both remained below it. |
+| Control voltage | CV / Near zero | The absolute value reached 0.001 V or stayed below it. A constant offset can keep the dot lit. |
+| Gate | High / Low | The value reached 1 V or stayed below it. |
+| ByteBus | Bus + clock / Bus present / No word | A clock high was observed, a word was available without a clock high, or the source supplied no word. Zero is a valid word. |
+| Any cable | No read | The destination did not sample this cable recently. Check bypass, run mode and whether the module uses this input. |
+
+The display holds activity for 150 ms so short pulses remain visible. Several hits can merge into one indication. **Wiring only** appears when the patch is disabled, the graph and readings disagree, or reports have stopped for 350 ms. A lit jack tells you about the input to that destination. To check audible output, follow the return through the mixer and monitor the actual output pair.
+
 ### Trace a parameter
 
 Open **Tracker → Step editor** or **Studio → Lane sound**, expand **Parameter provenance**, then choose a voice macro (P0–P7) or mixer level, pan, delay send or FX send. The parameter picker follows the same slot when you change lanes. Check the engine name when a step overrides the lane instrument.

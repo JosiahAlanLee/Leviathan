@@ -2473,6 +2473,7 @@ pub struct AvPatchState {
 
 pub struct PatchStudioUi {
     pub tracker_lane: usize,
+    pub(super) cable_monitor: crate::cable_monitor::Monitor,
     pub(super) trace_mode: crate::signal_trace::Mode,
     pub graph: PatchGraph,
     /// Deliberately not part of undo: IDs must never be reassigned to another node.
@@ -2504,6 +2505,7 @@ impl Default for PatchStudioUi {
             graph: PatchGraph::default(),
             tracker_lane: 0,
             trace_mode: Default::default(),
+            cable_monitor: Default::default(),
             next_node_id: 1,
             layout: PatchLayoutMode::Off,
             selected_node: None,
@@ -3966,9 +3968,9 @@ impl PatchStudioUi {
                 });
             });
             if let Some(root) = self.trace_mode.root(self.tracker_lane, self.selected_node) {
-                ui.small("Bright cables follow the selection. Dim cables are outside the trace.");
+                ui.small("Thick cables follow the selection. White dots mark recent signals and amber rings mark bus clocks.");
                 egui::ScrollArea::vertical().max_height(300.).show(ui, |ui| {
-                    Trace::new(&self.graph, root).list(ui, &self.graph);
+                    Trace::new(&self.graph, root).list(ui, &self.graph, &self.cable_monitor);
                 });
             } else {
                 ui.small("Follow the tracker lane or select a module on the canvas.");
@@ -4422,6 +4424,7 @@ impl PatchStudioUi {
 
         // --- Render Cubic Bezier Patch Cables ---
         let n_cables = usize::from(self.graph.cable_count).min(MAX_PATCH_CABLES);
+        let activity = self.cable_monitor.view(&self.graph, ui.input(|i| i.time));
         for ci in 0..n_cables {
             let cab = self.graph.cables[ci];
             if let (Some(&(p0, k0)), Some(&(p1, _))) = (
@@ -4433,6 +4436,12 @@ impl PatchStudioUi {
                     Some(t) if t.contains(ci) => Self::paint_bezier_cable(&painter, p0, p1, col, 4.0),
                     Some(_) => Self::paint_bezier_cable(&painter, p0, p1, col.gamma_multiply(0.22), 1.0),
                     None => Self::paint_bezier_cable(&painter, p0, p1, col, 2.3),
+                }
+                if activity.active(ci) && trace.as_ref().is_none_or(|t| t.contains(ci)) {
+                    painter.circle_filled(p1, 2.5, egui::Color32::WHITE);
+                    if activity.clock(ci) {
+                        painter.circle_stroke(p1, 5., egui::Stroke::new(1.6_f32, crate::ui_style::ACCENT_AMBER));
+                    }
                 }
             }
         }

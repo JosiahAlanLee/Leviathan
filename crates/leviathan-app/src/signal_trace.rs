@@ -110,7 +110,12 @@ impl Trace {
             .any(|(i, c)| self.contains(i) && (source(c.source) == node || dest(c.dest) == node))
     }
 
-    pub(super) fn list(&self, ui: &mut egui::Ui, g: &PatchGraph) {
+    pub(super) fn list(
+        &self,
+        ui: &mut egui::Ui,
+        g: &PatchGraph,
+        monitor: &crate::cable_monitor::Monitor,
+    ) {
         let count = (0..cables(g).len()).filter(|&i| self.contains(i)).count();
         let state = if g.enabled { "enabled" } else { "disabled" };
         ui.strong(format!(
@@ -120,7 +125,14 @@ impl Trace {
         if count == 0 {
             return;
         }
-        ui.small("Configured paths through modules. A cable can be silent.");
+        let view = monitor.view(g, ui.input(|i| i.time));
+        if view.live {
+            ui.small(
+                "Live · 150 ms hold · No read means the destination did not sample this cable.",
+            );
+        } else {
+            ui.small("Wiring only · no current cable readings");
+        }
         for (i, c) in cables(g).iter().enumerate() {
             if !self.contains(i) {
                 continue;
@@ -135,7 +147,15 @@ impl Trace {
             } else {
                 ""
             };
-            ui.colored_label(color, format!("{side} · {}{delay}", describe(g, *c)));
+            let status = if view.live {
+                format!("{} · ", view.label(g, i))
+            } else {
+                String::new()
+            };
+            ui.colored_label(
+                color,
+                format!("{side} · {status}{}{delay}", describe(g, *c)),
+            );
         }
     }
 }
@@ -275,7 +295,7 @@ impl LeviathanApp {
             ui.label("Shader return → OT2 frame position");
         }
         ui.separator();
-        trace.list(ui, graph);
+        trace.list(ui, graph, &self.patch_studio_ui.cable_monitor);
         if ui.button("Highlight lane in Patch Studio").clicked() {
             let studio = &mut self.patch_studio_ui;
             studio.trace_mode = Mode::Lane;
