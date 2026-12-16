@@ -37,6 +37,19 @@ Choose **VarSampler** in **Lane sound**. **Open bank** selects the lane's curren
 
 If the input is a captured take, choose **Routing → Instrument** to play banks. **Waveform** is the separate trim and slice editor for **OtisKit**. Choose **Open kit slots** on an OtisKit lane to inspect its samples.
 
+### Arrange and audition a section
+
+Open **Song** (F7) and add a few patterns. Each block is a chain entry. Its width includes pattern length, playback rate and all repeats at the current tempo. The white line shows the current position in the chain. Use **+** to inspect short entries and **Fit** to see the whole piece.
+
+![Song with entries 7 through 9 selected and the Feedback input driving Kinetic Sculpture](media/song-timeline.png)
+
+1. While paused, click a pattern header. **Play from here** starts at that entry and follows the chain. To repeat a passage, Shift-click the other end or change **Through**, then press **Loop**. The gold outline marks the selection. The **Release loop** button names the active range and lets playback continue in place. Selecting a new range alone leaves playback alone.
+2. Drag a block onto its new position. **Duplicate** and **Remove** act on the first selected entry. Each copy shares its pattern. Scene assignments, captured gestures, repeats, fills, transpose and mute settings travel with the entry. Click a lane within a block to toggle its entry mute (red). Gold underlines mark scheduled fill passes. **Undo chain** reverses these arrangement edits.
+3. Choose an active Patch Studio node under **Process**. In the example, the line shows how the score changes the sculpture's Drive through Feedback. White dots mark control events targeting this node. **Edit controls** opens the selected pattern's shared control lanes. The view includes direct Feedback, Z and Roll inputs. It does not trace indirect connections or predict the simulation's output.
+4. Compare scene envelopes spanning the entire entry with recorded morph motion repeating on each pass. Expand **Gestures** for exact captured events, including pair, mute mask and fill state. Dense curves are sampled for display. Lane marks show programmed notes at swung row boundaries, before nudges and conditional playback.
+
+A loop uses the original chain addresses. It changes neither the saved chain nor the export range. A new launch, reset or chain edit clears it. Cueing a section does not reconstruct earlier feedback, external signals or free-running process state.
+
 ### Walkthrough for a first session
 
 1. Select a lane and follow **Play a WAV directly** above. Check the result with **Hear C-4**.
