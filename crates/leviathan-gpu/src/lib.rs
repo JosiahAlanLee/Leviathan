@@ -474,7 +474,12 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
 /// Built-in Chladni / Fischinger / HydraPy A/V ping-pong feedback WGSL shader.
 /// Audio waveform + 4-band spectrum (`audio_tex`) and ByteBus (`u.byte_mask`) drive
 /// dual standing-wave Chladni eigenmodes `(m, n)` with optical feedback advection.
+/// `CHLADNI_SWAY` scales the automatic rotation; see [`chladni_feedback_shader`].
 pub const CHLADNI_FEEDBACK_SHADER_WGSL: &str = r#"
+// Scales the plate's automatic rotation: the rock with the beat, the turn with the
+// ByteBus high nibble and the swirl of the feedback trail. The Roll lane still applies.
+const CHLADNI_SWAY: f32 = 1.0;
+
 struct VisualUniforms {
     beat: f32,
     z_norm: f32,
@@ -540,7 +545,8 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
     let byte_lo = f32(u.byte_mask & 15u) / 15.0;
     let byte_hi = f32((u.byte_mask >> 4u) & 15u) / 15.0;
 
-    let rot = u.roll_rad + 0.18 * sin(u.beat * 1.5707963) + 0.35 * (byte_hi - 0.5);
+    let rot = u.roll_rad + CHLADNI_SWAY * 0.18 * sin(u.beat * 1.5707963)
+        + CHLADNI_SWAY * 0.35 * (byte_hi - 0.5);
     let c = cos(rot);
     let s = sin(rot);
     let zoom = 1.22 - 0.45 * u.z_norm + 0.14 * spec.g;
@@ -576,7 +582,7 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
     );
 
     // TouchDesigner-style optical feedback warp advected by the Chladni gradient
-    let warp_a = 0.022 * sin(u.beat * 0.785398) + 0.018 * field;
+    let warp_a = CHLADNI_SWAY * 0.022 * sin(u.beat * 0.785398) + 0.018 * field;
     let wc = cos(warp_a);
     let ws = sin(warp_a);
     let cen = in.uv - vec2<f32>(0.5, 0.5);
@@ -591,6 +597,18 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
     return vec4<f32>(clamp(out_rgb, vec3<f32>(0.0), vec3<f32>(1.0)), 1.0);
 }
 "#;
+
+/// The Chladni pass with its automatic rotation scaled by `sway`: 1.0 is the built-in
+/// shader exactly, 0.0 holds the plate still apart from the Roll lane. Viewers who are
+/// prone to motion sickness react to a whole frame that rocks and turns.
+pub fn chladni_feedback_shader(sway: f32) -> String {
+    let sway = if sway.is_finite() { sway.clamp(0.0, 2.0) } else { 1.0 };
+    CHLADNI_FEEDBACK_SHADER_WGSL.replacen(
+        "const CHLADNI_SWAY: f32 = 1.0;",
+        &format!("const CHLADNI_SWAY: f32 = {sway:?};"),
+        1,
+    )
+}
 
 /// Built-in 3D Subterranean Aquifer & Bioluminescent Pulsar Bee-Swarm WGSL shader (`aquifer_swarm_3d.wgsl`).
 pub const AQUIFER_SWARM_SHADER_WGSL: &str = r#"
@@ -1114,6 +1132,13 @@ mod tests {
         validate_wgsl_contract(t10_only).expect("T10 @group(0)-only shader must remain valid");
         validate_wgsl_contract(CHLADNI_FEEDBACK_SHADER_WGSL)
             .expect("Built-in CHLADNI_FEEDBACK_SHADER_WGSL must pass contract");
+        assert_eq!(chladni_feedback_shader(1.0), CHLADNI_FEEDBACK_SHADER_WGSL);
+        for sway in [0.0, 0.25, 2.0, 7.0, f32::NAN] {
+            let shader = chladni_feedback_shader(sway);
+            validate_wgsl_contract(&shader).expect("scaled Chladni shader must pass contract");
+            let expected = if sway.is_nan() { 1.0 } else { sway.clamp(0.0, 2.0) };
+            assert!(shader.contains(&format!("const CHLADNI_SWAY: f32 = {expected:?};")));
+        }
         validate_wgsl_contract(AQUIFER_SWARM_SHADER_WGSL)
             .expect("Built-in AQUIFER_SWARM_SHADER_WGSL must pass contract");
 

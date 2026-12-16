@@ -485,6 +485,12 @@ pub(crate) mod movie;
 #[cfg(not(target_os="android"))]
 mod projector;
 
+/// The live picture on black. Movie export keeps the RGB and drops alpha, so a
+/// transparent output (a cutout mesh on display) must not show the panel behind it.
+pub(crate) fn picture(id: egui::TextureId, size: egui::Vec2) -> egui::Image<'static> {
+    egui::Image::new((id, size)).bg_fill(egui::Color32::BLACK)
+}
+
 fn feedback_entries() -> [wgpu::BindGroupLayoutEntry; 3] {
     [
         wgpu::BindGroupLayoutEntry {

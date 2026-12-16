@@ -45,6 +45,18 @@ pub(super) struct Params {
     intensity: u16,
     #[serde(skip_serializing_if = "modulation::defaults")]
     routes: modulation::Routes,
+    /// Clear to transparent instead of opaque black, so Over, Under and AlphaMask
+    /// composites cut the model out of its background.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    cutout: bool,
+    /// Roll the model with the Roll lane, as the other passes do. Off keeps the model
+    /// upright whatever the lane does.
+    #[serde(skip_serializing_if = "is_true")]
+    follow_roll: bool,
+}
+
+fn is_true(value: &bool) -> bool {
+    *value
 }
 
 impl Default for Params {
@@ -62,6 +74,8 @@ impl Default for Params {
             light: -40,
             intensity: 110,
             routes: Default::default(),
+            cutout: false,
+            follow_roll: true,
         }
     }
 }
@@ -213,7 +227,19 @@ impl Params {
                     .suffix("%"),
             );
         });
-        ui.small("Orbit 0 stops automatic rotation. Zoom and Roll still follow their lanes.");
+        ui.horizontal_wrapped(|ui| {
+            ui.checkbox(&mut self.cutout, "Cutout").on_hover_text(
+                "Transparent background: composite this bus with Over, Under or AlphaMask \
+                 to cut the model out.",
+            );
+            ui.checkbox(&mut self.follow_roll, "Follow Roll")
+                .on_hover_text("Off keeps the model upright whatever the Roll lane does.");
+        });
+        ui.small(if self.follow_roll {
+            "Orbit 0 stops automatic rotation. Zoom and Roll still follow their lanes."
+        } else {
+            "Orbit 0 stops automatic rotation. Zoom still follows its lane."
+        });
         modulation::edit(ui, &mut self.routes, lock);
     }
     fn shader(&self) -> String {
@@ -224,11 +250,12 @@ impl Params {
             Finish::Normals => 3,
         };
         format!(
-            "const rose = {}; const finish = {}u;
+            "const rose = {}; const finish = {}u; const follow_roll = {};
             const yaw = {}.0; const tilt = {}.0; const orbit = {}.0;
             const size_pct = {}.0; const light = {}.0; const power = {}.0;\n{}\n{}\n{}",
             self.model == Model::Rose,
             finish,
+            self.follow_roll,
             self.yaw,
             self.tilt,
             self.orbit,
@@ -250,6 +277,7 @@ pub(super) struct Stage {
     count: u32,
     instances: u32,
     player: Option<rig::Player>,
+    clear: wgpu::Color,
 }
 
 impl Stage {
@@ -353,6 +381,7 @@ impl Stage {
             count: i.len() as u32 / 4,
             player,
             instances: match params.model { Model::Rose => 8, Model::Helix => 512, Model::Kinetic => 768, _ => 1 },
+            clear: if params.cutout { wgpu::Color::TRANSPARENT } else { wgpu::Color::BLACK },
         })
     }
     pub(super) fn encode(
@@ -370,7 +399,7 @@ impl Stage {
                 view,
                 resolve_target: None,
                 ops: wgpu::Operations {
-                    load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                    load: wgpu::LoadOp::Clear(self.clear),
                     store: wgpu::StoreOp::Store,
                 },
             })],
@@ -850,6 +879,75 @@ mod tests {
                 }
                 images.push(first);
             }
+        }
+    }
+
+    #[test]
+    fn cutout_and_follow_roll_are_saved_only_when_changed() {
+        let legacy: Params = serde_json::from_str(r#"{"model":"Kinetic","orbit":0}"#).unwrap();
+        assert!(!legacy.cutout && legacy.follow_roll);
+        let saved = serde_json::to_string(&legacy).unwrap();
+        assert!(!saved.contains("cutout") && !saved.contains("follow_roll"));
+        assert!(legacy.shader().contains("const follow_roll = true;"));
+        let changed = Params { cutout: true, follow_roll: false, ..legacy.clone() };
+        let saved = serde_json::to_string(&changed).unwrap();
+        assert!(saved.contains(r#""cutout":true"#) && saved.contains(r#""follow_roll":false"#));
+        assert_eq!(serde_json::from_str::<Params>(&saved).unwrap(), changed);
+        assert!(changed.shader().contains("const follow_roll = false;"));
+    }
+
+    #[test]
+    #[ignore = "requires a wgpu adapter"]
+    fn cutout_mesh_composites_over_its_background() {
+        let rs = crate::gpu_view::tests::headless_render_state();
+        let mut gpu = GpuPingPong::new(&rs, 320, 180);
+        let white = TRANSFER.replace("return value;", "return vec4<f32>(1.0);");
+        let mut cfg = Settings { width: 320, height: 180, output: 2, ..Default::default() };
+        cfg.passes[0] = Pass { effect: Effect::Mesh, source: 0, delay: 1 };
+        cfg.passes[1] = Pass { effect: Effect::Scene, source: 1, delay: 1 };
+        cfg.passes[2] = Pass { effect: Effect::Process, source: 0, delay: 0 };
+        cfg.meshes[0] = Params { model: Model::Lamp, orbit: 0, ..Default::default() };
+        let mut over = serde_json::to_value(cfg.processors[2]).unwrap();
+        over["composite"] = "Over".into();
+        over["auxiliary"] = 1.into();
+        over["delay"] = 0.into();
+        over["mix"] = 100.into();
+        cfg.processors[2] = serde_json::from_value(over).unwrap();
+        for (cutout, output, corner) in [
+            (false, 2, [0, 0, 0, 255]),      // opaque black hides the background
+            (true, 2, [255, 255, 255, 255]), // the background shows around the model
+            (true, 0, [0, 0, 0, 0]),         // the cutout bus itself is transparent
+        ] {
+            cfg.meshes[0].cutout = cutout;
+            cfg.output = output;
+            let mut graph = Graph::new(&gpu, cfg.clone(), &white).unwrap();
+            graph.clear(&rs);
+            gpu.graph = Some(graph);
+            let image = frame(&mut gpu, 0);
+            assert_eq!(&image[..4], &corner, "cutout {cutout} output {output}");
+            // The model is drawn opaque, so it is not the corner colour anywhere it shows.
+            let model: Vec<_> = image.chunks_exact(4).filter(|p| p != &&corner[..]).collect();
+            assert!(!model.is_empty() && model.iter().all(|p| p[3] == 255));
+        }
+    }
+
+    #[test]
+    #[ignore = "requires a wgpu adapter"]
+    fn follow_roll_off_keeps_the_model_upright() {
+        let rs = crate::gpu_view::tests::headless_render_state();
+        let mut gpu = GpuPingPong::new(&rs, 320, 180);
+        let mut cfg = Settings { width: 320, height: 180, output: 0, ..Default::default() };
+        cfg.passes[0].effect = Effect::Mesh;
+        cfg.meshes[0] = Params { model: Model::Wing, orbit: 0, ..Default::default() };
+        for follow in [true, false] {
+            cfg.meshes[0].follow_roll = follow;
+            configure(&mut gpu, cfg.clone());
+            let mut at = |roll_rad| {
+                let u = VisualUniforms { width: 320., height: 180., roll_rad, ..Default::default() };
+                render(&mut gpu, &u, &AudioUniforms::default())
+            };
+            let upright = at(0.0);
+            assert_eq!(upright == at(1.2), !follow, "follow_roll {follow}");
         }
     }
 }

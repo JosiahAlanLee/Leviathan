@@ -338,7 +338,7 @@ impl FeedbackViewport {
             .show(ctx, |ui| {
                 ui.horizontal_wrapped(|ui| {
                     if let Some(id) = preview {
-                        ui.image((id, egui::vec2(224.0, 126.0)));
+                        ui.add(crate::gpu_view::picture(id, egui::vec2(224.0, 126.0)));
                     }
                     ui.vertical(|ui| {
                         ui.label("Live output · routing edits take effect on Apply");
