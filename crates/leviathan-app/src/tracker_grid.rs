@@ -23,27 +23,7 @@ fn column<R>(
 }
 
 impl LeviathanApp {
-    pub(super) fn draw_tracker_grid(
-        &mut self,
-        ui: &mut egui::Ui,
-        selected: usize,
-        portrait: bool,
-        follow_row: Option<usize>,
-    ) {
-        editing_history::mark_interaction(ui, editing_history::Scope::Pattern);
-        let clip_lanes = self.instruments.clip_lanes.clone();
-        if let Some(clips) = &clip_lanes {
-            if let Some((_, warning)) = clips.tempo_warnings(self.bpm).next() {
-                ui.colored_label(crate::ui_style::ACCENT_AMBER, warning);
-            }
-        }
-        self.cursor.clamp_to_pattern(self.patterns[selected].length);
-        tracker_focus::register(ui);
-        if let Some(selection) = &mut self.control_editor.selection {
-            let last = self.patterns[selected].length.saturating_sub(1);
-            selection.row = selection.row.min(last);
-            selection.anchor = selection.anchor.min(last);
-        }
+    pub(super) fn control_catalog(&self, selected: usize) -> control_ui::TargetCatalog {
         let mut base_cv = self.latest_cv;
         let base_row = self.control_editor.selection.map_or(self.cursor.row, |selection| selection.row);
         let automation = self.patterns[selected].automation[base_row];
@@ -68,6 +48,31 @@ impl LeviathanApp {
             shader_return_centre: self.instruments.shader_bus.keying().centre_norm(),
             visual: visual_base,
         }, self.instruments.performance_morph.live_morph);
+        control_catalog
+    }
+
+    pub(super) fn draw_tracker_grid(
+        &mut self,
+        ui: &mut egui::Ui,
+        selected: usize,
+        portrait: bool,
+        follow_row: Option<usize>,
+    ) {
+        editing_history::mark_interaction(ui, editing_history::Scope::Pattern);
+        let clip_lanes = self.instruments.clip_lanes.clone();
+        if let Some(clips) = &clip_lanes {
+            if let Some((_, warning)) = clips.tempo_warnings(self.bpm).next() {
+                ui.colored_label(crate::ui_style::ACCENT_AMBER, warning);
+            }
+        }
+        self.cursor.clamp_to_pattern(self.patterns[selected].length);
+        tracker_focus::register(ui);
+        if let Some(selection) = &mut self.control_editor.selection {
+            let last = self.patterns[selected].length.saturating_sub(1);
+            selection.row = selection.row.min(last);
+            selection.anchor = selection.anchor.min(last);
+        }
+        let control_catalog = self.control_catalog(selected);
         if self.control_editor.selection.is_some_and(|selection|
             matches!(self.patterns[selected].controls.lanes[selection.lane].target,
                 leviathan_core::control::ControlTarget::Visual { .. })) {
