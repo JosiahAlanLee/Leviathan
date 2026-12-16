@@ -87,6 +87,7 @@ mod rework_ui;
 mod sampler_ui;
 mod scenes;
 mod session_ui;
+mod song_patterns;
 mod shader_bus;
 mod smf;
 #[cfg(any(target_os = "android", test))]
@@ -2309,6 +2310,8 @@ impl LeviathanApp {
                 self.follow_playback = false;
                 self.select_pattern(index);
             }
+            ArrangementAction::MakeUnique(entry) => self.make_unique(ctx, entry),
+            ArrangementAction::OpenSongPattern(entry) => self.open_song_pattern(ctx, entry),
             ArrangementAction::AddPattern { clone } => {
                 self.follow_playback = false;
                 let pattern = if clone {
@@ -2379,7 +2382,7 @@ impl LeviathanApp {
             self.chain_status = "Pause playback before editing the chain.".into();
             return;
         }
-        if let chain_edit::Edit::Insert { pattern, .. } = edit {
+        if let chain_edit::Edit::Insert { pattern, .. } | chain_edit::Edit::Relink { pattern, .. } = edit {
             if usize::from(pattern) >= self.patterns.len() { return; }
         }
         let before = self.chain;
@@ -2387,6 +2390,11 @@ impl LeviathanApp {
             let label = edit.label();
             self.chain_history.observe(&before, &after, label.clone(), ctx.input(|i| i.pointer.any_down()));
             self.chain = after;
+            match edit {
+                chain_edit::Edit::Relink { at, .. } => self.focus_link(at),
+                chain_edit::Edit::Duplicate(at) => self.timeline.focus_entry(at + 1),
+                _ => {}
+            }
             self.chain_status = label;
             self.publish_chain_edit();
         }
@@ -2397,6 +2405,7 @@ impl LeviathanApp {
             self.chain_status = "Pause playback before using chain undo / redo.".into();
             return;
         }
+        let previous = self.chain;
         let label = match action {
             editing_history::Action::Undo => self.chain_history.undo(&mut self.chain),
             editing_history::Action::Redo => self.chain_history.redo(&mut self.chain),
@@ -2404,6 +2413,9 @@ impl LeviathanApp {
         if let Some(label) = label {
             let verb = if action == editing_history::Action::Undo { "Undid" } else { "Redid" };
             self.chain_status = format!("{verb}: {label}");
+            if let Some(entry) = chain_edit::relinked_entry(&previous, &self.chain) {
+                self.focus_link(entry);
+            }
             self.publish_chain_edit();
         }
     }
@@ -5258,6 +5270,80 @@ mod tests {
         frame(&ctx, &mut app, tap(Key::Y, Modifiers::CTRL));
         assert!(!app.patch_studio_ui.graph.enabled);
         assert_eq!(app.viewport.custom_shader(), Some(&external));
+    }
+
+    #[test]
+    fn song_variation_keeps_settings_and_edits_when_relinked() {
+        use chain_edit::Edit;
+        let ctx = egui::Context::default();
+        let mut app = offline_app(&ctx);
+        app.deck = Deck::Song;
+        let settings = leviathan_core::ChainOverrides {
+            repeats: 3, scene: 4, transpose: -3, mute_mask: 2, fill_last: true, ..Default::default()
+        };
+        app.apply_chain_edit(&ctx, Edit::Insert { at: 0, pattern: 0 });
+        app.apply_chain_edit(&ctx, Edit::Overrides(0, settings));
+        for _ in 0..3 { frame(&ctx, &mut app, Vec::new()); }
+        click_text(&ctx, &mut app, "Duplicate");
+        assert_eq!(app.timeline.selected, 1);
+        assert_eq!(app.chain.as_slice(), &[0, 0]);
+        click_text(&ctx, &mut app, "Make unique");
+        assert_eq!(app.chain.as_slice(), &[0, 1]);
+        assert_eq!(app.selected_pattern, 1);
+        assert_eq!(app.chain.entry_overrides(1), Some(settings));
+        assert_eq!(app.patterns[0].lanes, app.patterns[1].lanes);
+        let original = app.patterns[0].lanes[0][0].midi;
+        app.patterns[1].lanes[0][0].midi = original + 1;
+        click_text(&ctx, &mut app, "Undo chain");
+        assert_eq!(app.chain.as_slice(), &[0, 0]);
+        assert_eq!(app.selected_pattern, 0);
+        assert_eq!(app.patterns[0].lanes[0][0].midi, original);
+        click_text(&ctx, &mut app, "Redo chain");
+        assert_eq!(app.chain.as_slice(), &[0, 1]);
+        assert_eq!(app.selected_pattern, 1);
+        assert_eq!(app.patterns[1].lanes[0][0].midi, original + 1);
+        let restored = project::decode(&project::encode(app.project_snapshot()).unwrap()).unwrap();
+        assert_eq!(restored.chain, app.chain);
+        assert_eq!(restored.patterns[1].lanes[0][0].midi, original + 1);
+        click_text(&ctx, &mut app, "Edit pattern");
+        assert_eq!(app.deck, Deck::Grid);
+        assert_eq!(editing_history::scope(&ctx), editing_history::Scope::Pattern);
+    }
+
+    #[test]
+    fn song_variation_copies_the_entry_and_retargets_only_local_phrases() {
+        use chain_edit::Edit;
+        use leviathan_core::phrase::{Phrase, Slice};
+        let ctx = egui::Context::default();
+        let mut app = offline_app(&ctx);
+        app.apply_arrangement_action(&ctx, ArrangementAction::AddPattern { clone: false });
+        app.apply_chain_edit(&ctx, Edit::Insert { at: 0, pattern: 0 });
+        app.make_unique(&ctx, 0);
+        assert_eq!(app.patterns.len(), 2);
+        app.apply_chain_edit(&ctx, Edit::Duplicate(0));
+        let slice = Slice { pattern: 0, lane: 0, start: 0, length: 3 };
+        let mut phrase = Phrase::new(slice);
+        phrase.second = Some(Slice { pattern: 1, ..slice });
+        app.patterns[0].controls.lanes[1].phrase = Some(phrase);
+        app.set_playing(true);
+        app.make_unique(&ctx, 1);
+        assert_eq!(app.patterns.len(), 2);
+        app.set_playing(false);
+        app.make_unique(&ctx, 1);
+        let copy = app.patterns[2].controls.lanes[1].phrase.unwrap();
+        assert_eq!(copy.first.pattern, 2);
+        assert_eq!(copy.second, phrase.second);
+        assert_eq!(app.patterns[0].controls.lanes[1].phrase, Some(phrase));
+        app.apply_chain_edit(&ctx, Edit::Relink { at: 1, pattern: 255 });
+        assert_eq!(app.chain.as_slice(), &[0, 2]);
+        app.apply_chain_edit(&ctx, Edit::Relink { at: 1, pattern: 0 });
+        assert_eq!(app.chain.as_slice(), &[0, 0]);
+        while app.patterns.len() < project::PATTERN_BANK_CAPACITY {
+            project::push_blank_pattern(&mut app.patterns);
+        }
+        app.make_unique(&ctx, 1);
+        assert_eq!(app.patterns.len(), project::PATTERN_BANK_CAPACITY);
+        assert_eq!(app.chain.as_slice(), &[0, 0]);
     }
 
     #[test]
