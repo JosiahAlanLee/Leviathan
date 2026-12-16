@@ -113,6 +113,7 @@ pub enum AudioCommand {
     Reset,
 
     Launch(LaunchTarget),
+    SeekSong { at: leviathan_core::process::Address, carry: bool },
     CueEntry { first: usize, end: Option<usize> },
     ReleaseSection,
     // The UI can be a telemetry block behind a manual launch, stop or chain change.
@@ -170,6 +171,7 @@ impl AudioCommand {
             Self::SetNoteGates(gates) => player.evaluator.set_retrigger_held_notes(gates.enabled),
             Self::Reset => player.reset_transport(pattern_count),
             Self::Launch(target) => player.launch(*target, pattern_count),
+            Self::SeekSong { at, carry } => { player.seek_song(patterns, *at, *carry); }
             Self::CueEntry { first, end } => { player.cue_entry(*first, *end, pattern_count); }
             Self::ReleaseSection => player.release_section(),
             Self::ObserverLaunch { from, target }
@@ -973,6 +975,14 @@ impl RtAudioWorker {
                     self.tel_divider = 255;
                 }
                 AudioCommand::RecordShaderTake(take) => self.shader.record(take),
+                AudioCommand::SeekSong { .. } => {
+                    if let Some(output) = &mut self.midi_output { output.discontinuity(); }
+                    self.cancel_capture();
+                    self.last_playing_beat = None;
+                    self.synth.reset_transport_clocks();
+                    self.shader.reset_transport();
+                    self.tel_divider = 255;
+                }
                 AudioCommand::ReleaseSection => {}
                 AudioCommand::FinishShaderTake
                 | AudioCommand::CueEntry { .. }
@@ -2787,6 +2797,35 @@ mod tests {
             rendered.push(worker.next_stereo());
         }
         rendered
+    }
+
+    #[test]
+    fn process_clips_survive_reload_and_match_chain_export() {
+        use crate::patch_studio_ui::{PatchLayoutMode, PatchSettings};
+        use leviathan_core::process::{Clip, Mode};
+        use leviathan_dsp::patchbay::PatchGraph;
+        let mut p = modular_test_project();
+        for lane in &mut p.patterns[0].lanes { lane.fill(Default::default()); }
+        p.instruments.patch_studio = PatchSettings::from_graph(&PatchGraph::preset_kinetic(), PatchLayoutMode::Off);
+        for mode in [Mode::Start, Mode::Freeze, Mode::Resume, Mode::Stop] {
+            let mut entry = leviathan_core::ChainOverrides::default();
+            entry.processes.kinetic = Some(Clip { node: 1, mode, seed: 22, ..Default::default() });
+            assert!(p.chain.push_with_overrides(0, entry));
+        }
+        let p = crate::project::decode(&crate::project::encode(p).unwrap()).unwrap();
+        let export = crate::export::gesture_test_render(&p);
+        assert!(export.iter().flatten().any(|v| v.abs() > 0.001));
+        let (tx, rx) = rtrb::RingBuffer::new(16);
+        let (tel_tx, _tel_rx) = rtrb::RingBuffer::new(16);
+        let mut audio = AudioControl::new(tx);
+        let mut worker = RtAudioWorker::new(&Pattern::default(), 48000., rx, tel_tx, None);
+        audio.send(AudioCommand::ReplaceProject(Arc::new(AudioProject::prepare(&p, 1))));
+        audio.send(AudioCommand::Launch(LaunchTarget::Chain));
+        audio.send(AudioCommand::SetPlaying { playing: true, request: 1 });
+        worker.drain_commands();
+        for (n, [l, r]) in export.into_iter().enumerate() {
+            assert_eq!(worker.next_stereo(), (l, r), "process frame {n}");
+        }
     }
 
     #[test]

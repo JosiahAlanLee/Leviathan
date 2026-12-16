@@ -205,6 +205,7 @@ impl ProjectUi {
 }
 
 pub enum ArrangementAction {
+    SeekSong(leviathan_core::process::Address, bool),
     Audition(usize, Option<usize>),
     ReleaseSection,
     Controls(usize),

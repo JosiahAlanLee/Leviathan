@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: BSD-3-Clause
 //! Score view. Only scheduled inputs are drawn, never inferred process output.
+mod clips;
 use super::Bank;
 use crate::{chain_edit::Edit, session_ui::ArrangementAction as Action};
 use eframe::egui::{self, pos2, vec2, Align2, Color32, FontId, Rect, Stroke};
@@ -24,6 +25,7 @@ pub(crate) struct State {
     zoom: u8,
     node: u16,
     drag: Option<usize>,
+    cursor: clips::Cursor,
 }
 const GOLD: Color32 = Color32::from_rgb(255, 193, 92);
 const AQUA: Color32 = Color32::from_rgb(83, 220, 202);
@@ -252,7 +254,15 @@ impl State {
                 }
             });
         }
-        let height = PROCESS + if node.is_some() { 32. } else { 0. };
+        let instrument = node.and_then(clips::instrument);
+        let height = PROCESS
+            + if instrument.is_some() {
+                56.
+            } else if node.is_some() {
+                32.
+            } else {
+                0.
+            };
         let width = (ui.available_width() - GUTTER).max(100.) * (1 << self.zoom) as f32;
         egui::ScrollArea::horizontal()
             .id_salt("song_score")
@@ -355,6 +365,9 @@ impl State {
                             ink,
                         );
                     }
+                    if let Some(c) = instrument.and_then(|kind| o.processes.get(kind, self.node)) {
+                        clips::paint(&clip, area(l, r, PROCESS + 32., height), c);
+                    }
                     let pass = w / f32::from(o.repeats);
                     for k in 0..o.repeats {
                         let a = l + pass * f32::from(k);
@@ -377,7 +390,7 @@ impl State {
                             PatchSource::AutomationRoll,
                         ] {
                             if routes.iter().any(|&(s, _)| s == source) {
-                                draw_input(&clip, p, source, a, pass, y + height - 2.);
+                                draw_input(&clip, p, source, a, pass, y + PROCESS + 30.);
                             }
                         }
                         let mut previous = [f32::NEG_INFINITY; NUM_LANES];
@@ -455,6 +468,12 @@ impl State {
                     Stroke::new(1.5_f32, GOLD),
                     egui::StrokeKind::Inside,
                 );
+                let repeats = chain.entry_overrides(i).unwrap().repeats as usize;
+                let mark = (self.cursor.pass.min(repeats - 1) as f32
+                    + patterns[id].row_fraction(self.cursor.row.min(patterns[id].length - 1)))
+                    / repeats as f32;
+                let mx = x(scale.at(i, mark));
+                painter.circle_filled(pos2(mx, y + 14.), 3., GOLD);
                 if let Some(t) = current {
                     line(pos2(x(t), y + 12.), pos2(x(t), y + height), Color32::WHITE);
                 }
@@ -483,11 +502,14 @@ impl State {
                 label(TAKE + 4., "Gestures");
                 if node.is_some() {
                     label(PROCESS + 7., "Inputs");
+                    if instrument.is_some() {
+                        label(PROCESS + 37., "Clip");
+                    }
                 }
                 if editable && response.drag_started() {
                     self.drag = ui
                         .input(|input| input.pointer.press_origin())
-                        .filter(|pos| pos.x >= gutter + GUTTER)
+                        .filter(|pos| pos.x >= gutter + GUTTER && pos.y >= y + 17.)
                         .map(hit);
                 }
                 if let Some(pos) = response
@@ -502,6 +524,17 @@ impl State {
                         } else {
                             self.selected = j;
                             self.through = j;
+                            self.cursor.pass = 0;
+                            self.cursor.row = 0;
+                            if pos.y < y + 17. {
+                                let phase =
+                                    (pos.x - x(scale.0[j])) / (x(scale.0[j + 1]) - x(scale.0[j]));
+                                self.cursor.pick(
+                                    &patterns[entries[j] as usize],
+                                    chain.entry_overrides(j).unwrap().repeats,
+                                    f64::from(phase),
+                                );
+                            }
                             if editable && (HEADER..SCENE).contains(&(pos.y - y)) {
                                 let mut o = chain.entry_overrides(j).unwrap();
                                 o.mute_mask ^= 1 << (((pos.y - y - HEADER) / ROW) as usize);
@@ -545,12 +578,44 @@ impl State {
                             clock(scale.0[j + 1]),
                             scenes.label(o.scene)
                         ));
+                        if let Some(c) =
+                            instrument.and_then(|kind| o.processes.get(kind, self.node))
+                        {
+                            ui.label(format!("{:?} · seed {}", c.mode, c.seed));
+                            if c.sweep != leviathan_core::process::Sweep::Off
+                                && matches!(
+                                    c.mode,
+                                    leviathan_core::process::Mode::Start
+                                        | leviathan_core::process::Mode::Resume
+                                )
+                            {
+                                ui.label(format!("{:?} {}% → {}%", c.sweep, c.from, c.to));
+                            }
+                        }
                     }
                 });
             });
         ui.small(
-            "Drag to move · Shift-click for range · Click lane to mute (red) · Gold marks fills",
+            "Ruler sets mark · Drag block to move · Shift-click for range · Click lane to mute",
         );
+        let origin = self.selected;
+        if let Some(change) = self
+            .cursor
+            .draw(ui, &mut self.selected, patterns, chain, editable)
+        {
+            action = Some(change);
+        }
+        if origin != self.selected {
+            self.through = self.selected;
+        }
+        if let Some(kind) = instrument {
+            if let Some(change) = ui
+                .add_enabled_ui(editable, |ui| clips::editor(ui, chain, self, kind))
+                .inner
+            {
+                action = Some(change);
+            }
+        }
         let o = chain.entry_overrides(self.selected).unwrap();
         if let Some(track) = o
             .gestures

@@ -151,6 +151,10 @@ pub(crate) struct Engine {
     pub id: u8,
 }
 impl Engine {
+    pub(crate) fn restart(&mut self, seed: u8) {
+        *self = Self { driver: seed, ..Self::default() };
+    }
+
     pub fn observe(&mut self, clk: Option<f32>, reset: Option<f32>) {
         self.clock.step(clk.unwrap_or_default());
         self.reset.step(reset.unwrap_or_default());

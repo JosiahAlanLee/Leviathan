@@ -2291,6 +2291,14 @@ impl LeviathanApp {
     fn apply_arrangement_action(&mut self, ctx: &egui::Context, action: ArrangementAction) {
         let index = self.selected_pattern;
         match action {
+            ArrangementAction::SeekSong(at, carry) => {
+                if !self.chain_editable() { return; }
+                let Some(entry) = self.chain.entry_overrides(at.entry) else { return; };
+                let pattern = self.chain.as_slice()[at.entry] as usize;
+                if at.pass >= usize::from(entry.repeats) || at.row >= self.patterns[pattern].length { return; }
+                self.send_audio(AudioCommand::SeekSong { at, carry });
+                self.perform(PerformanceSource::Manual, PerformanceAction::Play(true));
+            }
             ArrangementAction::Audition(first, end) => {
                 if !self.chain_editable() || first > end.unwrap_or(first)
                     || end.unwrap_or(first) >= self.chain.as_slice().len() { return; }
@@ -3469,7 +3477,7 @@ impl eframe::App for LeviathanApp {
                 let max = (workspace.height() - 245.).max(100.);
                 egui::TopBottomPanel::bottom("song_timeline_drawer")
                     .resizable(true)
-                    .default_height(535_f32.min(max))
+                    .default_height(635_f32.min(max))
                     .height_range(100.0..=max)
                     .show(ctx, draw_deck);
             } else if drawer {

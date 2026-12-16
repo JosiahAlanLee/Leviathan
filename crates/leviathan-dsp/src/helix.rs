@@ -136,6 +136,10 @@ pub(crate) struct Engine {
     pub tick: bool,
 }
 impl Engine {
+    pub(crate) fn restart(&mut self, seed: u8) {
+        *self = Self { cursor: seed, ..Self::default() };
+    }
+
     pub fn frame(&self) -> [[f32; 4]; 4] {
         [
             self.geom,
