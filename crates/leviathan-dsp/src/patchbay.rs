@@ -301,6 +301,7 @@ pub enum PatchModule {
     BbSigil { path: u8, reverse: bool },
     BbWatchtower { table: u8, offset: u8 },
     BbDream { auto: bool },
+    Kinetic { params: crate::kinetic::Params },
     DoubleHelix { params: crate::helix::Params },
     BbYarrow {
         seed: u32,
@@ -639,6 +640,7 @@ impl PatchModule {
             BbSigil { path, .. } => path < 8,
             BbWatchtower { table, offset } => table < 4 && offset < 156,
             BbDream { .. } => true,
+            Kinetic { params } => params.is_valid(),
             DoubleHelix { params } => params.is_valid(),
             BbYarrow { mode, .. } => mode <= 2,
             BbKamea {
@@ -758,6 +760,7 @@ impl PatchModule {
             Self::BbSigil { .. } => "SGIL",
             Self::BbWatchtower { .. } => "WTCH",
             Self::BbDream { .. } => "DREM",
+            Self::Kinetic { .. } => "KINE",
             Self::DoubleHelix { .. } => "HLIX",
             Self::BbYarrow { .. } => "YARR",
             Self::BbKamea { .. } => "KAMA",
@@ -826,6 +829,7 @@ impl PatchModule {
             Self::BbSigil { .. } => "Sigil Reader",
             Self::BbWatchtower { .. } => "Enochian Watchtower",
             Self::BbDream { .. } => "Namagiri Dream",
+            Self::Kinetic { .. } => "Kinetic Sculpture",
             Self::DoubleHelix { .. } => "Double Helix",
             Self::BbYarrow { .. } => "Yarrow (six lines)",
             Self::BbKamea { .. } => "Kamea (magic square)",
@@ -888,6 +892,7 @@ impl PatchModule {
                 | Self::BbSigil { .. }
                 | Self::BbWatchtower { .. }
                 | Self::BbDream { .. }
+                | Self::Kinetic { .. }
                 | Self::DoubleHelix { .. }
                 | Self::BbYarrow { .. }
                 | Self::BbKamea { .. }
@@ -1003,6 +1008,11 @@ impl PatchModule {
                 ("V/Oct", SignalKind::Cv), ("Clock", SignalKind::Gate),
                 ("Sleep", SignalKind::Gate), ("Recall", SignalKind::Gate),
                 ("Forget", SignalKind::Gate),
+            ],
+            Self::Kinetic { .. } => &[
+                ("Clock", SignalKind::Gate), ("Reset", SignalKind::Gate),
+                ("Drive", SignalKind::Cv), ("Coupling", SignalKind::Cv),
+                ("Damping", SignalKind::Cv), ("Transpose", SignalKind::Cv),
             ],
             Self::DoubleHelix { .. } => &[
                 ("Clock", SignalKind::Gate), ("Reset", SignalKind::Gate),
@@ -1280,6 +1290,11 @@ impl PatchModule {
             ],
             Self::BbDream { .. } => &[
                 ("Dream", SignalKind::Cv), ("Playing", SignalKind::Gate),
+            ],
+            Self::Kinetic { .. } => &[
+                ("Mix", SignalKind::Audio), ("Pitch", SignalKind::Cv),
+                ("Gate", SignalKind::Gate), ("Velocity", SignalKind::Cv),
+                ("Blade", SignalKind::ByteBus),
             ],
             Self::DoubleHelix { .. } => &[
                 ("Mix", SignalKind::Audio),
@@ -1631,6 +1646,7 @@ impl PatchGraph {
             (11, MAX_CHORUS_SLOTS),
             (12, MAX_DISORDER_SLOTS),
             (13, MAX_ION_FILTER_SLOTS),
+            (19, 1),
             (18, 1),
             (16, 1), (17, 1),
             (15, MAX_AGGREGATE_SLOTS),
@@ -1653,6 +1669,7 @@ impl PatchGraph {
                     11 => matches!(node.module, PatchModule::Mn3209Chorus { .. }),
                     12 => matches!(node.module, PatchModule::DisorderResonator { .. }),
                     13 => matches!(node.module, PatchModule::IonFilter { .. }),
+                    19 => matches!(node.module, PatchModule::Kinetic { .. }),
                     18 => matches!(node.module, PatchModule::Cathedral { .. }),
                     16 => matches!(node.module, PatchModule::Waveset { .. }),
                     17 => matches!(node.module, PatchModule::Tau { .. }),
@@ -2036,6 +2053,13 @@ impl PatchGraph {
             dest: PatchDest::LaneAudioReturn(4),
         };
         g.cable_count = 6;
+        g.compile();
+        g
+    }
+
+    pub fn preset_kinetic() -> Self {
+        let mut g = Self::preset_double_helix();
+        g.nodes[0].module = PatchModule::Kinetic { params: Default::default() };
         g.compile();
         g
     }

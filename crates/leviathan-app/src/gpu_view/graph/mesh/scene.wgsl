@@ -172,3 +172,48 @@ struct HelixState {
     let rgb = pigment * (0.42 + 0.28 * width + 0.52 * front) + vec3<f32>(2.5 * pulse + 0.6 * pickup);
     return project_mesh(p, p, rgb, vec2<f32>(0.38, 0.3), id);
 }
+
+// The same indexed cube builds a hinge rail, a blade and a weighted tip.
+// Each column of the audio lattice wraps around a horizontal ring.
+@group(0) @binding(6) var<uniform> sculpture: array<vec4<u32>, 17>;
+
+@vertex fn vs_kinetic(@builtin(vertex_index) corner: u32, @builtin(instance_index) part: u32) -> Surface {
+    let id = part % 256u;
+    let ring = f32(id / 32u);
+    let column = f32(id % 32u);
+    let word = sculpture[id / 16u][(id / 4u) % 4u];
+    let byte = (word >> (8u * (id % 4u))) & 255u;
+    let swing = select((f32(byte) - 128.0) / 127.0, 0.0, byte == 0u);
+    var flash = 0.0;
+    for (var i = 0u; i < 4u; i++) {
+        let strike = sculpture[16][i];
+        if (strike & 255u) == id {
+            flash = max(flash, f32(strike >> 8u) / 255.0);
+        }
+    }
+    let side = 2.0 * vec3<f32>(f32(corner & 1u), f32((corner >> 1u) & 1u), f32(corner >> 2u)) - 1.0;
+    let angle = (column + ring * 0.42) * 0.19634954;
+    let radial = vec3<f32>(cos(angle), 0.0, sin(angle));
+    let tangent = vec3<f32>(-radial.z, 0.0, radial.x);
+    let up = vec3<f32>(0.0, 1.0, 0.0);
+    let waist = sin(ring * 0.897598);
+    let radius = 0.31 + 0.28 * (0.5 + 0.5 * waist);
+    let pivot = radial * radius + up * (ring - 3.5) * 0.182;
+    let tilt_angle = 1.45 * swing + 0.12 * cos(ring * 1.7);
+    let axis = radial * cos(tilt_angle) + up * sin(tilt_angle);
+    let normal = up * cos(tilt_angle) - radial * sin(tilt_angle);
+    let span = 0.35 + 0.11 * sin(3.0 * angle + ring * 0.67);
+    var p = pivot + tangent * side.x * radius * 0.102 + radial * side.y * 0.016 + up * side.z * 0.014;
+    var rgb = vec3<f32>(0.72, 0.39, 0.14);
+    if part >= 256u && part < 512u {
+        p = pivot + axis * (side.x + 1.0) * span * 0.5 + tangent * side.y * 0.038 + normal * side.z * 0.013;
+        rgb = mix(vec3<f32>(0.14, 0.22, 0.57), vec3<f32>(0.31, 0.93, 0.76), ring / 7.0);
+        rgb += abs(swing) * vec3<f32>(0.55, 0.44, 0.24);
+    }
+    if part >= 512u {
+        p = pivot + axis * (span + 0.03 + side.x * 0.031) + tangent * side.y * 0.043 + normal * side.z * 0.038;
+        rgb = vec3<f32>(1.0, 0.48, 0.14);
+    }
+    rgb = mix(rgb, vec3<f32>(4.0, 2.6, 1.3), flash);
+    return project_mesh(p, p, rgb, vec2<f32>(0.43, 0.27), id);
+}

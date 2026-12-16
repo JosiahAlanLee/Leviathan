@@ -23,6 +23,7 @@ Leviathan is at version **0.1.0**. You build it from source.
 - Arrange stereo WAV loops and long takes on clip lanes and export them with the mix or as stems.
 - Mix with stereo meters, EQ, Drive and sends, or wire effects such as the standalone stereo chorus in Patch Studio.
 - Shape each track with a high-pass, sidechain compressor and stereo width with mono bass. [Lane dynamics](docs/LANE_DYNAMICS.md)
+- Play [Kinetic Sculpture](docs/kinetic-sculpture.md) with a clock and a single voltage. Spring-coupled blades generate notes and drive a live 3D mesh.
 - Play [Double Helix](docs/double-helix.md), a two-voice sequencer whose 512 plates set pitch, timing and timbre.
 - Use control columns to automate sound and visuals, including live WGSL shaders.
 - Save the session as one project file and export a WAV or individual stems.

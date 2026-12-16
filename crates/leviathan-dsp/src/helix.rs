@@ -39,14 +39,14 @@ impl Params {
 }
 
 #[derive(Clone, Debug, Default)]
-struct Mode {
+pub(crate) struct Mode {
     x: f32,
     y: f32,
     s: f32,
     c: f32,
 }
 impl Mode {
-    fn excite(&mut self, hz: f32, amp: f32, decay: f32, sr: f32) {
+    pub(crate) fn excite(&mut self, hz: f32, amp: f32, decay: f32, sr: f32) {
         if hz >= sr * 0.46 {
             *self = Self::default();
             return;
@@ -58,7 +58,7 @@ impl Mode {
         // Preserve instantaneous displacement across re-tuning.
         self.x = amp;
     }
-    fn sample(&mut self) -> f32 {
+    pub(crate) fn sample(&mut self) -> f32 {
         (self.x, self.y) = (
             self.c * self.x - self.s * self.y,
             self.s * self.x + self.c * self.y,

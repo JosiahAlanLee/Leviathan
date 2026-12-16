@@ -140,7 +140,7 @@ pub struct StoredNode {
 }
 
 /// The ByteBusLab modules as the Patch Studio palette adds them.
-fn bytebus_palette() -> [(&'static str, PatchModule); 21] {
+fn bytebus_palette() -> [(&'static str, PatchModule); 22] {
     [
         (
             "Clocked Register",
@@ -292,6 +292,7 @@ fn bytebus_palette() -> [(&'static str, PatchModule); 21] {
         (
             "Namagiri Dream", PatchModule::BbDream { auto: true },
         ),
+        ("Kinetic Sculpture", PatchModule::Kinetic { params: Default::default() }),
         ("Double Helix", PatchModule::DoubleHelix { params: Default::default() }),
         (
             "Yarrow",
@@ -471,7 +472,7 @@ fn palette_covers(module: &StoredModule) {
         StoredModule::BbParallelSum { .. } => {}
         StoredModule::BbWheel { .. } => {}
         StoredModule::BbRoulette { .. } => {}
-        StoredModule::DoubleHelix { .. } | StoredModule::BbSigil { .. } | StoredModule::BbWatchtower { .. } | StoredModule::BbDream { .. } | StoredModule::BbYarrow { .. } | StoredModule::BbKamea { .. } => {}
+        StoredModule::Kinetic { .. } | StoredModule::DoubleHelix { .. } | StoredModule::BbSigil { .. } | StoredModule::BbWatchtower { .. } | StoredModule::BbDream { .. } | StoredModule::BbYarrow { .. } | StoredModule::BbKamea { .. } => {}
         StoredModule::BbNamagiri { .. } => {}
         StoredModule::K2000Vast { .. } => {}
         StoredModule::Es5505Chip { .. } => {}
@@ -1040,6 +1041,10 @@ pub enum StoredModule {
     BbSigil { path: u8, reverse: bool },
     BbWatchtower { table: u8, offset: u8 },
     BbDream { auto: bool },
+    Kinetic {
+        drive: f32, coupling: f32, damping: f32, threshold: f32,
+        rate: u8, root: u8, gain: f32,
+    },
     DoubleHelix {
         turns: f32, rotation: f32, reach: f32, coupling: f32,
         stride: u8, rate: u8, root: u8, gain: f32,
@@ -1481,6 +1486,8 @@ impl From<PatchModule> for StoredModule {
             PatchModule::BbSigil { path, reverse } => Self::BbSigil { path, reverse },
             PatchModule::BbWatchtower { table, offset } => Self::BbWatchtower { table, offset },
             PatchModule::BbDream { auto } => Self::BbDream { auto },
+            PatchModule::Kinetic { params: leviathan_dsp::kinetic::Params { drive, coupling, damping, threshold, rate, root, gain } } =>
+                Self::Kinetic { drive, coupling, damping, threshold, rate, root, gain },
             PatchModule::DoubleHelix { params: leviathan_dsp::helix::Params { turns, rotation, reach, coupling, stride, rate, root, gain } } =>
                 Self::DoubleHelix { turns, rotation, reach, coupling, stride, rate, root, gain },
             PatchModule::BbYarrow { seed, mode, coins } => Self::BbYarrow { seed, mode, coins },
@@ -2005,6 +2012,8 @@ impl From<StoredModule> for PatchModule {
             StoredModule::BbSigil { path, reverse } => Self::BbSigil { path, reverse },
             StoredModule::BbWatchtower { table, offset } => Self::BbWatchtower { table, offset },
             StoredModule::BbDream { auto } => Self::BbDream { auto },
+            StoredModule::Kinetic { drive, coupling, damping, threshold, rate, root, gain } =>
+                Self::Kinetic { params: leviathan_dsp::kinetic::Params { drive, coupling, damping, threshold, rate, root, gain } },
             StoredModule::DoubleHelix { turns, rotation, reach, coupling, stride, rate, root, gain } =>
                 Self::DoubleHelix { params: leviathan_dsp::helix::Params { turns, rotation, reach, coupling, stride, rate, root, gain } },
             StoredModule::BbYarrow { seed, mode, coins } => Self::BbYarrow { seed, mode, coins },
@@ -3569,6 +3578,15 @@ impl PatchStudioUi {
                     .clicked()
                 {
                     if !self.load_preset(PatchGraph::preset_seance_spectral_feedback(), 1) { ui.close_menu(); return; }
+                    self.canvas_action = CanvasAction::Fit;
+                    actions.graph_changed = true;
+                    ui.close_menu();
+                }
+                if ui.button("Kinetic Sculpture").clicked() {
+                    if !self.load_preset(PatchGraph::preset_kinetic(), 1) {
+                        ui.close_menu();
+                        return;
+                    }
                     self.canvas_action = CanvasAction::Fit;
                     actions.graph_changed = true;
                     ui.close_menu();
@@ -5524,6 +5542,17 @@ impl PatchStudioUi {
             }
             PatchModule::BbDream { auto } => {
                 changed |= ui.checkbox(auto, "Auto · listen 16 / dream 16").changed();
+            }
+            PatchModule::Kinetic { params } => {
+                ui.small("One per patch. Clock overrides tempo. Lower Threshold for more strikes.");
+                ui.small("Patch Mix to Master Aux. Select Mesh → Kinetic Sculpture to see the blades.");
+                changed |= ui.add(egui::Slider::new(&mut params.drive, 0.0..=1.0).text("Drive")).changed();
+                changed |= ui.add(egui::Slider::new(&mut params.coupling, 0.0..=1.0).text("Coupling")).changed();
+                changed |= ui.add(egui::Slider::new(&mut params.damping, 0.0..=1.0).text("Damping")).changed();
+                changed |= ui.add(egui::Slider::new(&mut params.threshold, 0.0..=1.0).text("Threshold")).changed();
+                changed |= ui.add(egui::Slider::new(&mut params.rate, 1..=12).text("Ticks / beat")).changed();
+                changed |= ui.add(egui::Slider::new(&mut params.root, 24..=72).text("Root MIDI")).changed();
+                changed |= ui.add(egui::Slider::new(&mut params.gain, 0.0..=1.0).text("Mix gain")).changed();
             }
             PatchModule::DoubleHelix { params } => {
                 ui.small("Clock overrides tempo. Patch Mix to Master Aux. For visuals select Mesh → Double Helix.");

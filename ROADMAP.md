@@ -4,6 +4,10 @@ Read [AGENTS.md](AGENTS.md) before picking up a ticket for `#![no_std]`, lock-fr
 
 The [UI specification](docs/UI_SPEC.md) records the desktop workflow pass and the decisions to validate for future grid, sample, and performance controls.
 
+## Kinetic Sculpture
+
+Implemented in `39eb2910bd0e`. [Kinetic Sculpture](docs/kinetic-sculpture.md) sequences a bank of bells from 256 spring-coupled blades and shares the motion with live and exported meshes. No new shortcuts or `AudioCommand` variants.
+
 ## Prism Harp
 
 Implemented in `a23de76be1d6`. [Prism Harp](docs/prism-harp.md) couples seven resonating strings to a playable strip, a Scene shader and Mesh modulation in live playback and native movie export. No new shortcuts or `AudioCommand` variants.

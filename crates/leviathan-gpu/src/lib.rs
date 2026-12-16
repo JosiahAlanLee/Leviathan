@@ -21,6 +21,8 @@ pub const AUDIO_TEX_BYTES: usize = (AUDIO_TEX_WIDTH as usize) * (AUDIO_TEX_HEIGH
 pub struct AudioScopeSnapshot {
     /// Geometry, two strike histories and pickup state from the audio clock.
     pub helix: [[f32; 4]; 4],
+    /// Packed blade angles and four strike lights from the same audio sample.
+    pub kinetic: [[u32; 4]; 17],
     /// Left waveform mapped `[-1.0, +1.0] -> [0, 255]` (`128` = `0.0` silence).
     pub wave_l: [u8; 256],
     /// Right waveform mapped `[-1.0, +1.0] -> [0, 255]` (`128` = `0.0` silence).
@@ -32,6 +34,9 @@ pub struct AudioScopeSnapshot {
 }
 
 impl AudioScopeSnapshot {
+    pub fn kinetic_bytes(&self) -> &[u8] {
+        bytemuck::bytes_of(&self.kinetic)
+    }
     pub fn helix_bytes(&self) -> &[u8] {
         bytemuck::bytes_of(&self.helix)
     }
@@ -41,6 +46,7 @@ impl Default for AudioScopeSnapshot {
     fn default() -> Self {
         Self {
             helix: [[0.; 4]; 4],
+            kinetic: [[0; 4]; 17],
             wave_l: [128; 256],
             wave_r: [128; 256],
             bands: [0.0; 4],
@@ -295,6 +301,7 @@ impl AudioScopeTap {
         }
         AudioScopeSnapshot {
             helix: self.helix,
+            kinetic: [[0; 4]; 17],
             wave_l,
             wave_r,
             bands: self.bands,

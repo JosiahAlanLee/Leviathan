@@ -14,6 +14,7 @@ enum Model {
     Rose,
     Lamp,
     Helix,
+    Kinetic,
     Recipe,
 }
 
@@ -79,7 +80,7 @@ impl Params {
         }
         match self.model {
             // The vertex shader generates the eight corners from vertex_index.
-            Model::Helix => {
+            Model::Kinetic | Model::Helix => {
                 const TRIANGLES: [u8; 36] = [
                     0,2,3, 0,3,1, 4,5,7, 4,7,6, 0,1,5, 0,5,4,
                     2,6,7, 2,7,3, 0,4,6, 0,6,2, 1,3,7, 1,7,5,
@@ -143,6 +144,7 @@ impl Params {
             ui.label("Model");
             ui.selectable_value(&mut self.model, Model::Wing, "Leaded wing");
             ui.selectable_value(&mut self.model, Model::Rose, "Rose window");
+            ui.selectable_value(&mut self.model, Model::Kinetic, "Kinetic Sculpture");
             ui.selectable_value(&mut self.model, Model::Helix, "Double Helix");
             ui.selectable_value(&mut self.model, Model::Lamp, "Cage lamp");
             ui.selectable_value(&mut self.model, Model::Recipe, "Recipe");
@@ -285,7 +287,9 @@ impl Stage {
             layout: Some(layout),
             vertex: wgpu::VertexState {
                 module: &module,
-                entry_point: Some(if params.model == Model::Helix {
+                entry_point: Some(if params.model == Model::Kinetic {
+                    "vs_kinetic"
+                } else if params.model == Model::Helix {
                     "vs_helix"
                 } else if player.is_some() {
                     "vs_rig"
@@ -348,7 +352,7 @@ impl Stage {
             indices,
             count: i.len() as u32 / 4,
             player,
-            instances: match params.model { Model::Rose => 8, Model::Helix => 512, _ => 1 },
+            instances: match params.model { Model::Rose => 8, Model::Helix => 512, Model::Kinetic => 768, _ => 1 },
         })
     }
     pub(super) fn encode(
@@ -451,10 +455,14 @@ mod tests {
         render(gpu, &u, &AudioUniforms::default())
     }
     fn render(gpu: &mut GpuPingPong, u: &VisualUniforms, audio: &AudioUniforms) -> Vec<u8> {
+        render_scope(gpu, u, audio, &Default::default())
+    }
+    fn render_scope(gpu: &mut GpuPingPong, u: &VisualUniforms, audio: &AudioUniforms,
+        scope: &leviathan_gpu::AudioScopeSnapshot) -> Vec<u8> {
         gpu.step(
             u,
             audio,
-            &Default::default(),
+            scope,
             None,
             Some(Default::default()),
         );
@@ -466,6 +474,25 @@ mod tests {
         read.buffer.unmap();
         image
     }
+    #[test]
+    #[ignore = "requires a wgpu adapter"]
+    fn kinetic_snapshot_moves_blades_without_camera_or_clock_motion() {
+        let rs = crate::gpu_view::tests::headless_render_state();
+        let mut gpu = GpuPingPong::new(&rs, 320, 180);
+        let mut cfg = Settings { width: 320, height: 180, output: 0, ..Default::default() };
+        cfg.passes[0].effect = Effect::Mesh;
+        cfg.meshes[0].model = Model::Kinetic;
+        cfg.meshes[0].orbit = 0;
+        configure(&mut gpu, cfg);
+        let u = VisualUniforms { width: 320., height: 180., ..Default::default() };
+        let mut scope = leviathan_gpu::AudioScopeSnapshot::default();
+        let still = render_scope(&mut gpu, &u, &Default::default(), &scope);
+        scope.kinetic[8] = [0xf0f0f0f0; 4];
+        assert!(still != render_scope(&mut gpu, &u, &Default::default(), &scope));
+        scope.kinetic[8] = [0; 4];
+        assert!(still == render_scope(&mut gpu, &u, &Default::default(), &scope));
+    }
+
     #[test]
     #[ignore = "requires a wgpu adapter"]
     fn indexed_mesh_renders_through_bus_and_replays() {
@@ -489,6 +516,7 @@ mod tests {
                 (Model::Wing, Finish::Original),
                 (Model::Recipe, Finish::Original),
                 (Model::Rose, Finish::Bronze),
+                (Model::Kinetic, Finish::Original),
                 (Model::Helix, Finish::Original),
                 (Model::Lamp, Finish::Porcelain),
                 (Model::Lamp, Finish::Normals),

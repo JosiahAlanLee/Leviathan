@@ -1616,7 +1616,6 @@ impl RtAudioWorker {
                 (pair.1 + audition[1] + optical.1).clamp(-1.0, 1.0),
             )
         };
-        self.scope_tap.helix = self.patch_host.helix_frame();
         self.scope_tap.push_stereo(pair.0, pair.1);
         if self.audio_reactive {
             self.analysis_block[self.analysis_cursor] = [pair.0, pair.1];
@@ -1632,7 +1631,7 @@ impl RtAudioWorker {
         if let Some(stream) = &mut self.visual_stream {
             stream.observe(self.visual_mode, self.visual_epoch, cv.sample_position,
                 self.player.evaluator.config.sample_rate as u32, cv, || crate::visual_timeline::VisualInputs {
-                    scope: self.scope_tap.with_prism(self.synth.prism_snapshot()),
+                    scope: crate::patch_host::PatchHostBox::visual_scope(Some(&self.patch_host), self.scope_tap.with_prism(self.synth.prism_snapshot())),
                     morph: leviathan_gpu::visual_control::VisualMorphState::capture(&*self.compiled_morph, eff_morph),
                     audio: leviathan_gpu::AudioUniforms::from_analysis(
                         self.latest_analysis.level, self.latest_analysis.low, self.latest_analysis.mid,
@@ -1672,7 +1671,7 @@ impl RtAudioWorker {
                 more_gestures: self.pending_gestures.len() > 1,
                 master: self.synth.master_peaks(),
                 bus_peaks: self.synth.bus_peaks(),
-                scope: self.scope_tap.with_prism(self.synth.prism_snapshot()),
+                scope: crate::patch_host::PatchHostBox::visual_scope(Some(&self.patch_host), self.scope_tap.with_prism(self.synth.prism_snapshot())),
                 playing: self.player.evaluator.playing,
                 play_request: self.play_request,
                 capture_stage: self.recorder.as_ref().map_or(Stage::Idle, Recorder::stage),
