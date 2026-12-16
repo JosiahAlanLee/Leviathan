@@ -4,6 +4,12 @@ use leviathan_dsp::{MachineKind, MachineSpec, TwinLoopMode};
 
 mod units;
 
+pub(crate) fn macro_suffix(machine: MachineKind, slot: usize, value: f32) -> String {
+    units::read(machine, slot, value)
+        .map(|r| format!(" · {}", r.compact))
+        .unwrap_or_default()
+}
+
 pub(crate) fn describe_macro(machine: MachineKind, slot: usize, value: f32) -> String {
     match units::read(machine, slot, value) {
         Some(r) => format!("{} · {value:.3}", r.detail),

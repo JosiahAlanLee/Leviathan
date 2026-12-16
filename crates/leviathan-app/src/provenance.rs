@@ -225,11 +225,11 @@ impl LeviathanApp {
             "Lane base"
         };
         // An engine override can give the same slot a different meaning.
-        let display = |kind, value| {
+        let suffix = |kind, value| {
             if view.index < 8 {
-                crate::param_ui::describe_macro(kind, view.index, value)
+                crate::param_ui::macro_suffix(kind, view.index, value)
             } else {
-                format!("{value:.3}")
+                String::new()
             }
         };
         let title = if live { "Score target" } else { "Stored value" };
@@ -239,9 +239,9 @@ impl LeviathanApp {
             } else {
                 ui_style::ACCENT_CYAN
             },
-            format!("{title}  {}  ·  {owner}", display(machine, t.result)),
+            format!("{title}  {:.3}  ·  {owner}{}", t.result, suffix(machine, t.result)),
         );
-        ui.label(format!("Lane base  {}", display(patch.machine, t.base)));
+        ui.label(format!("Lane base  {:.3}{}", t.base, suffix(patch.machine, t.base)));
         if let Some((i, c)) = control {
             let clock = match c.source {
                 ControlSource::Rows => "rows".into(),
@@ -465,6 +465,7 @@ mod tests {
         let live = render(&app, true);
         assert!(
             live.contains("Score target  0.125  ·  Held lock")
+                && live.contains("Held lock · 146 ms")
                 && live.contains("After C2  0.250")
                 && live.contains("Row 0C"),
             "{live}"
@@ -472,6 +473,7 @@ mod tests {
         let selected = render(&app, false);
         assert!(
             selected.contains("Stored value  0.875  ·  Step lock")
+                && selected.contains("Step lock · 784 ms")
                 && !selected.contains("After C2"),
             "{selected}"
         );
