@@ -271,6 +271,8 @@ impl Studio {
                 Effect::Matte => cfg.mattes[i].routes(),
                 Effect::Flow => (flow::Params::route(*p), None),
                 Effect::Smear => (cfg.smears[i].route(), None),
+                Effect::Lookup => (cfg.lookups[i].route(), None),
+                Effect::Remap => (cfg.remaps[i].route(), None),
                 _ => (None, None),
             };
             // A matte edge runs just below the auxiliary one and is marked "m".

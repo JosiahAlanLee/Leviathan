@@ -3,6 +3,7 @@ mod audio;
 mod chladni;
 mod field;
 mod flow;
+mod lookup;
 mod matte;
 mod mesh;
 pub(crate) use mesh::modeler::Modeler;
@@ -24,6 +25,8 @@ enum Effect {
     Echo,
     Process,
     Matte,
+    Lookup,
+    Remap,
     Flow,
     Smear,
     Source(source::Kind),
@@ -65,6 +68,10 @@ pub(crate) struct Settings {
     flows: [flow::Params; BUSES],
     #[serde(default, skip_serializing_if = "flow::defaults")]
     smears: [flow::Smear; BUSES],
+    #[serde(default, skip_serializing_if = "lookup::defaults")]
+    lookups: [lookup::Lookup; BUSES],
+    #[serde(default, skip_serializing_if = "lookup::defaults")]
+    remaps: [lookup::Remap; BUSES],
     #[serde(default, skip_serializing_if = "studio::Transition::is_default")]
     transition: studio::Transition,
     output: usize,
@@ -84,6 +91,8 @@ impl Default for Settings {
             audio: Default::default(),
             flows: Default::default(),
             smears: Default::default(),
+            lookups: Default::default(),
+            remaps: Default::default(),
             textures: Default::default(),
             generators: Default::default(),
             processors: Default::default(),
@@ -168,6 +177,15 @@ impl Settings {
                 }
                 Effect::Flow => secondary[i] = flow::Params::route(self.passes[i]),
                 Effect::Smear => secondary[i] = smear.route(),
+                _ => {}
+            }
+        }
+        for (i, (lookup, remap)) in self.lookups.iter().zip(&self.remaps).enumerate() {
+            lookup.validate(i)?;
+            remap.validate(i)?;
+            match self.passes[i].effect {
+                Effect::Lookup => secondary[i] = lookup.route(),
+                Effect::Remap => secondary[i] = remap.route(),
                 _ => {}
             }
         }
@@ -264,7 +282,7 @@ impl FeedbackViewport {
                         .selected_text(p.effect.label())
                         .show_ui(ui, |ui| {
                             use Effect::*;
-                            for e in [Scene, Mobius, Chladni, Aquifer, Copy, Echo, Process, Matte] {
+                            for e in [Scene, Mobius, Chladni, Aquifer, Copy, Echo, Process, Matte, Lookup, Remap] {
                                 ui.selectable_value(&mut p.effect, e, e.label());
                             }
                             ui.separator();
@@ -334,6 +352,12 @@ impl FeedbackViewport {
                 }
                 if p.effect == Effect::Matte {
                     ui.push_id(("matte", i), |ui| cfg.mattes[i].edit(ui, i));
+                }
+                if p.effect == Effect::Lookup {
+                    ui.push_id(("lookup", i), |ui| cfg.lookups[i].edit(ui, i));
+                }
+                if p.effect == Effect::Remap {
+                    ui.push_id(("remap", i), |ui| cfg.remaps[i].edit(ui, i));
                 }
                 if p.effect == Effect::Flow {
                     ui.push_id(("flow", i), |ui| cfg.flows[i].edit(ui));
@@ -523,6 +547,8 @@ impl Graph {
                 Effect::Copy => compile(TRANSFER)?,
                 Effect::Process => compile(&cfg.processors[i].shader())?,
                 Effect::Matte => compile(&cfg.mattes[i].shader())?,
+                Effect::Lookup => compile(&cfg.lookups[i].shader())?,
+                Effect::Remap => compile(&cfg.remaps[i].shader())?,
                 Effect::Flow => compile(&cfg.flows[i].shader())?,
                 Effect::Smear => compile(&cfg.smears[i].shader())?,
                 Effect::Echo => compile(&TRANSFER.replace(
