@@ -73,6 +73,7 @@ mod cli_parity;
 #[cfg(not(target_os = "android"))]
 pub use cli_parity::CliOutcome;
 mod param_ui;
+mod provenance;
 mod prism_ui;
 mod pcm;
 mod project;
@@ -1289,6 +1290,7 @@ impl LeviathanApp {
             ui.selectable_value(&mut self.edit_lane_patch, true, "Lane Patch");
         });
         let (lane, row, pattern) = (self.cursor.lane, self.cursor.row, self.selected_pattern);
+        self.draw_provenance(ui, lane);
         if self.edit_lane_patch {
             self.draw_lane_sound(ui, lane);
         }
