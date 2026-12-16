@@ -213,6 +213,8 @@ pub enum ArrangementAction {
     ChainHistory(crate::editing_history::Action),
     SetEntryOverrides(usize, ChainOverrides),
     Select(usize),
+    MakeUnique(usize),
+    OpenSongPattern(usize),
     AddPattern { clone: bool },
     SetLength(usize),
     SetRate(PlaybackRate),
@@ -398,11 +400,14 @@ pub fn draw_song(
             editing_history::set_scope(ui.ctx(), Scope::Song);
         }
     });
-    ui.small(if editable {
-        "Chain edits cue entry 1 while paused. Each entry keeps its mute and transpose settings."
-    } else {
-        "Pause playback to edit the chain or use chain undo / redo."
-    });
+    if !editable {
+        ui.small("Pause playback to edit the chain or use chain undo / redo.");
+    }
+    if let Some(change) = crate::song_patterns::tools(
+        ui, patterns, chain, timeline.selected.min(entries.len().saturating_sub(1)), editable,
+    ) {
+        action = Some(change);
+    }
     if !edit_status.is_empty() { ui.small(edit_status); }
     ui.horizontal_wrapped(|ui| {
         let launch = if playing { "Queue Chain" } else { "Cue Chain" };

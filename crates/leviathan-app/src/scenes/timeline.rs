@@ -129,6 +129,11 @@ fn inputs(graph: &PatchGraph, node: &PatchNodeDef) -> Vec<(PatchSource, u8)> {
         .collect()
 }
 impl State {
+    pub(crate) fn focus_entry(&mut self, entry: usize) {
+        self.selected = entry;
+        self.through = entry;
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn draw(
         &mut self,
@@ -205,6 +210,7 @@ impl State {
                     editable && last + 1 < MAX_CHAIN_ENTRIES,
                     egui::Button::new("Duplicate"),
                 )
+                .on_hover_text("Add a linked entry and select it. Make unique lets you edit the copy separately.")
                 .clicked()
             {
                 action = Some(Action::EditChain(Edit::Duplicate(i)));
@@ -312,6 +318,10 @@ impl State {
                     let tint =
                         [AQUA, GOLD, PINK, Color32::from_rgb(143, 157, 250)][pid as usize % 4];
                     painter.rect_filled(area(l, r, 17., HEADER), 0., tint.gamma_multiply(0.35));
+                    // Mark other uses without adding them to the audition range.
+                    if j != i && pid == entries[i] {
+                        painter.rect_filled(area(l, r, 17., 20.), 0., GOLD);
+                    }
                     let clip = painter.with_clip_rect(block);
                     clip.text(
                         pos2(l + 2., y + 27.),

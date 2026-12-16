@@ -6,6 +6,7 @@ use leviathan_core::{ChainOverrides, PatternChain, MAX_CHAIN_ENTRIES};
 
 #[derive(Clone, Copy, Debug)]
 pub enum Edit {
+    Relink { at: usize, pattern: u8 },
     Insert { at: usize, pattern: u8 },
     Duplicate(usize),
     Remove(usize),
@@ -15,9 +16,20 @@ pub enum Edit {
     Overrides(usize, ChainOverrides),
 }
 
+/// A reorder changes at least two positions. Only a single reference change
+/// should move the tracker to the restored pattern during chain undo or redo.
+pub fn relinked_entry(before: &PatternChain, after: &PatternChain) -> Option<usize> {
+    let (a, b) = (before.as_slice(), after.as_slice());
+    if a.len() != b.len() { return None; }
+    let mut changed = a.iter().zip(b).enumerate().filter(|(_, (x, y))| x != y);
+    let (entry, _) = changed.next()?;
+    changed.next().is_none().then_some(entry)
+}
+
 impl Edit {
     pub fn label(self) -> String {
         match self {
+            Self::Relink { at, pattern } => format!("Link entry {} to P{pattern:02X}", at + 1),
             Self::Insert { at, pattern } => format!("Insert pattern {pattern:02X} at entry {}", at + 1),
             Self::Duplicate(at) => format!("Duplicate entry {}", at + 1),
             Self::Remove(at) => format!("Remove entry {}", at + 1),
@@ -32,6 +44,7 @@ impl Edit {
         let mut entries: Vec<_> = before.as_slice().iter().enumerate()
             .map(|(i, &pattern)| (pattern, before.entry_overrides(i).unwrap_or_default())).collect();
         match self {
+            Self::Relink { at, pattern } if at < entries.len() => entries[at].0 = pattern,
             Self::Insert { at, pattern } if at <= entries.len() && entries.len() < MAX_CHAIN_ENTRIES => {
                 entries.insert(at, (pattern, ChainOverrides::default()));
             }
