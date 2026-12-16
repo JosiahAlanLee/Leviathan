@@ -1,0 +1,2 @@
+# Embedded shaders must match the LF source stored in project JSON.
+*.wgsl text eol=lf

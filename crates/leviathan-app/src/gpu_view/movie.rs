@@ -157,6 +157,7 @@ mod desktop {
             frame: u32,
             mut cv: CvFrame,
             master: [f32; 2],
+            rack: &leviathan_dsp::SynthRack,
             bank: &leviathan_core::morph_compiled::CompiledMorph,
             m: f32,
             word: Option<u8>,
@@ -179,7 +180,7 @@ mod desktop {
                 self.rate,
                 cv,
                 || VisualInputs {
-                    scope: self.scope.snapshot(),
+                    scope: self.scope.with_prism(rack.prism_snapshot()),
                     morph: VisualMorphState::capture(bank, m),
                     audio: AudioUniforms::from_analysis(
                         self.analysis.level,

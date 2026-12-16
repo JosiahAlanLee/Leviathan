@@ -6,6 +6,7 @@ use leviathan_gpu::visual_control::VISUAL_PARAMETERS;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 enum Source {
     Lane(u16),
+    Prism(u8),
     Level,
     Low,
     Mid,
@@ -20,6 +21,18 @@ impl Source {
                 .iter()
                 .find(|p| p.id == id)
                 .map_or("Unknown lane", |p| p.label),
+            Self::Prism(i) => [
+                "Harp D · red",
+                "Harp E · orange",
+                "Harp F · yellow",
+                "Harp G · green",
+                "Harp A · blue",
+                "Harp B · indigo",
+                "Harp C · violet",
+            ]
+            .get(i as usize)
+            .copied()
+            .unwrap_or("Unknown string"),
             Self::Level => "Audio level",
             Self::Low => "Low band",
             Self::Mid => "Mid band",
@@ -40,6 +53,15 @@ impl Source {
             Self::Lane(9) => "u.pitches.y / 5.0",
             Self::Lane(10) => "f32(u.mask & 255u) / 255.0",
             Self::Lane(_) => unreachable!("validated visual parameter"),
+            Self::Prism(i) => [
+                "audio.prism[0].x",
+                "audio.prism[1].x",
+                "audio.prism[2].x",
+                "audio.prism[3].x",
+                "audio.prism[4].x",
+                "audio.prism[5].x",
+                "audio.prism[6].x",
+            ][i as usize],
             Self::Level => "audio.reactive * audio.level",
             Self::Low => "audio.reactive * audio.low",
             Self::Mid => "audio.reactive * audio.mid",
@@ -130,6 +152,9 @@ pub(super) fn defaults(routes: &Routes) -> bool {
 }
 pub(super) fn validate(routes: &Routes) -> Result<(), String> {
     for route in routes {
+        if matches!(route.source, Source::Prism(7..)) {
+            return Err("Unknown Prism Harp string".into());
+        }
         if let Source::Lane(id) = route.source {
             if !(1..=10).contains(&id) {
                 return Err("Unknown mesh control lane".into());
@@ -162,6 +187,11 @@ fn edit_row(ui: &mut egui::Ui, i: usize, r: &mut Route, lock: Option<&mut u16>) 
         .show_ui(ui, |ui| {
             for p in VISUAL_PARAMETERS {
                 ui.selectable_value(&mut r.source, Source::Lane(p.id), p.label);
+            }
+            ui.separator();
+            for i in 0..7 {
+                let source = Source::Prism(i);
+                ui.selectable_value(&mut r.source, source, source.label());
             }
             ui.separator();
             for s in Source::AUDIO {
@@ -219,4 +249,18 @@ pub(super) fn shader(routes: &Routes) -> String {
         code.push_str(", -1.0, 1.0); }\n");
     }
     code
+}
+
+#[test]
+fn prism_sources_compile_only_valid_string_indices() {
+    let mut routes = Routes::default();
+    routes[0] = Route {
+        source: Source::Prism(6),
+        target: Target::Twist,
+        depth: 75,
+    };
+    validate(&routes).unwrap();
+    assert!(shader(&routes).contains("audio.prism[6].x"));
+    routes[0].source = Source::Prism(7);
+    assert!(validate(&routes).is_err());
 }

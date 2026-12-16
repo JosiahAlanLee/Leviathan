@@ -4,6 +4,10 @@ Read [AGENTS.md](AGENTS.md) before picking up a ticket for `#![no_std]`, lock-fr
 
 The [UI specification](docs/UI_SPEC.md) records the desktop workflow pass and the decisions to validate for future grid, sample, and performance controls.
 
+## Prism Harp
+
+Implemented in `a23de76be1d6`. [Prism Harp](docs/prism-harp.md) couples seven resonating strings to a playable strip, a Scene shader and Mesh modulation in live playback and native movie export. No new shortcuts or `AudioCommand` variants.
+
 ## Armature Wave 6 — Model studio
 
 Implemented in `50d8d73a16d7`. [Model studio](docs/mesh.md#model-studio) adds interactive lathe, sweep and loft editing with a private rest-pose viewport, local undo and explicit staging into Visual Patch Studio. No new shortcuts or `AudioCommand` variants.

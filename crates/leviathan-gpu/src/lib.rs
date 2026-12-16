@@ -25,6 +25,8 @@ pub struct AudioScopeSnapshot {
     pub wave_r: [u8; 256],
     /// Smoothed `[sub, low_mid, high_mid, air]` energy envelopes in `[0.0, 1.0]`.
     pub bands: [f32; 4],
+    /// Prism modal energy and three signed displacements per string.
+    pub prism: [[f32; 4]; 7],
 }
 
 impl Default for AudioScopeSnapshot {
@@ -33,11 +35,16 @@ impl Default for AudioScopeSnapshot {
             wave_l: [128; 256],
             wave_r: [128; 256],
             bands: [0.0; 4],
+            prism: [[0.; 4]; 7],
         }
     }
 }
 
 impl AudioScopeSnapshot {
+    pub fn prism_bytes(&self) -> &[u8] {
+        bytemuck::bytes_of(&self.prism)
+    }
+
     /// Packs this snapshot into a `256x2` `Rgba8Unorm` buffer (`2,048` bytes) for `audio_tex`.
     ///
     /// - Row `0` (`uv.y = 0.25`): `.r` = L wave, `.g` = R wave, `.b` = Mono wave, `.a` = `255`.
@@ -264,6 +271,10 @@ impl AudioScopeTap {
     }
 
     pub fn snapshot(&self) -> AudioScopeSnapshot {
+        self.with_prism([[0.; 4]; 7])
+    }
+
+    pub fn with_prism(&self, prism: [[f32; 4]; 7]) -> AudioScopeSnapshot {
         let mut wave_l = [128u8; 256];
         let mut wave_r = [128u8; 256];
         for i in 0..256 {
@@ -275,6 +286,7 @@ impl AudioScopeTap {
             wave_l,
             wave_r,
             bands: self.bands,
+            prism,
         }
     }
 }

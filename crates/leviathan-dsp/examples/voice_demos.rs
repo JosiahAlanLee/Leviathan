@@ -59,7 +59,7 @@ fn trim(machine: MachineKind) -> f32 {
         // change to the instrument's normal lane level.
         DroidFoldedPhase | DroidFm | DroidInharmonic | DroidPhaseFeedback
         | DroidResonator | DroidCoupledPhase | DroidNeural | DroidRecurrent
-        | DroidGranular | DroidImprint | Esq1Hybrid | Ion | Gendyn => return 0.125,
+        | DroidGranular | DroidImprint | Esq1Hybrid | Ion | Gendyn | PrismHarp => return 0.125,
     };
     10f32.powf((-29.0 - rms_db) / 20.0)
 }
@@ -153,7 +153,7 @@ fn tour(e: usize) -> (Pattern, Scene) {
         DroidGranular => (0, 1), // Memory lookback against grain length.
         DroidImprint => (0, 1), // Analysis-window lookback against harmonic tilt.
         Esq1Hybrid => (0, 4), // Filter cutoff against sync/AM depth.
-        Gendyn => (0, 1),
+        Gendyn | PrismHarp => (0, 1),
         Ion => (1, 2), // Filter cutoff against resonance.
     };
     let drum = matches!(machine, KickDrum | ElectroPerc | NoiseWash | AnalogDrum | FmPercussion);

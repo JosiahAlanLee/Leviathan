@@ -63,6 +63,7 @@ pub mod esq1;
 pub mod ion;
 pub mod ion_lane;
 mod gendyn;
+mod prism;
 pub mod ion_patch;
 mod droid;
 mod droid_coupled;
@@ -137,7 +138,7 @@ pub use spec::{
     DEFAULT_LANE_PATCHES, MACHINE_SPECS,
 };
 
-pub const MACHINE_COUNT: usize = 37;
+pub const MACHINE_COUNT: usize = 38;
 pub const ALL_LANES_AUDIBLE: u8 = leviathan_core::LANE_MASK;
 const NOTE_RELEASE_SECONDS: f32 = 0.004;
 
@@ -250,6 +251,7 @@ pub enum MachineKind {
     Esq1Hybrid = 34,
     Ion = 35,
     Gendyn = 36,
+    PrismHarp = 37,
 }
 
 impl MachineKind {
@@ -303,6 +305,7 @@ impl MachineKind {
         Self::Esq1Hybrid,
         Self::Ion,
         Self::Gendyn,
+        Self::PrismHarp,
     ];
 
     pub const fn from_id(id: usize) -> Self {
@@ -350,6 +353,7 @@ impl MachineKind {
                 | Self::Esq1Hybrid
                 | Self::Ion
                 | Self::Gendyn
+                | Self::PrismHarp
         )
     }
 
@@ -542,20 +546,21 @@ enum ChipBackend {
     Tone(cz_env::CzChipVoice, ym2151::OpmChannelPatch),
     Opm(ym2151::FmChipVoice, Option<cz_env::CzTonePatch>, ym2151::OpmChannelPatch),
     Jungle(jungle_sampler::JungleVoice, Option<cz_env::CzTonePatch>, ym2151::OpmChannelPatch),
+    Prism(prism::Voice, Option<cz_env::CzTonePatch>, ym2151::OpmChannelPatch),
     Gendyn(gendyn::Voice, Option<cz_env::CzTonePatch>, ym2151::OpmChannelPatch),
     Opz(ym2414::Tx81zVoice, Option<cz_env::CzTonePatch>, ym2151::OpmChannelPatch),
 }
 impl ChipBackend {
     fn new() -> Self { Self::Macro(upd933::CzChipVoice::new(), ym2151::OpmChannelPatch::default()) }
     fn tone(&self) -> Option<cz_env::CzTonePatch> {
-        match self { Self::Tone(v, _) => v.custom_tone(), Self::Macro(..) => None, Self::Opm(_, tone, _) | Self::Jungle(_, tone, _) | Self::Gendyn(_, tone, _) | Self::Opz(_, tone, _) => *tone }
+        match self { Self::Tone(v, _) => v.custom_tone(), Self::Macro(..) => None, Self::Opm(_, tone, _) | Self::Jungle(_, tone, _) | Self::Gendyn(_, tone, _) | Self::Prism(_, tone, _) | Self::Opz(_, tone, _) => *tone }
     }
     fn opm_patch(&self) -> ym2151::OpmChannelPatch {
-        match self { Self::Macro(_, p) | Self::Tone(_, p) | Self::Jungle(_, _, p) | Self::Gendyn(_, _, p) | Self::Opz(_, _, p) => *p, Self::Opm(_, _, p) => *p }
+        match self { Self::Macro(_, p) | Self::Tone(_, p) | Self::Jungle(_, _, p) | Self::Gendyn(_, _, p) | Self::Prism(_, _, p) | Self::Opz(_, _, p) => *p, Self::Opm(_, _, p) => *p }
     }
     fn set_tone(&mut self, tone: Option<cz_env::CzTonePatch>) {
         if self.tone() == tone { return; }
-        if let Self::Opm(_, saved, _) | Self::Jungle(_, saved, _) | Self::Gendyn(_, saved, _) | Self::Opz(_, saved, _) = self { *saved = tone; return; }
+        if let Self::Opm(_, saved, _) | Self::Jungle(_, saved, _) | Self::Gendyn(_, saved, _) | Self::Prism(_, saved, _) | Self::Opz(_, saved, _) = self { *saved = tone; return; }
         let patch = self.opm_patch();
         *self = match tone {
             Some(t) => { let mut v = cz_env::CzChipVoice::new(); v.set_custom_tone(Some(t)); Self::Tone(v, patch) }
@@ -565,18 +570,18 @@ impl ChipBackend {
     fn set_opm_patch(&mut self, patch: ym2151::OpmChannelPatch) {
         if self.opm_patch() == patch { return; }
         match self {
-            Self::Macro(_, p) | Self::Tone(_, p) | Self::Jungle(_, _, p) | Self::Gendyn(_, _, p) | Self::Opz(_, _, p) => *p = patch,
+            Self::Macro(_, p) | Self::Tone(_, p) | Self::Jungle(_, _, p) | Self::Gendyn(_, _, p) | Self::Prism(_, _, p) | Self::Opz(_, _, p) => *p = patch,
             Self::Opm(v, _, base) => { *base = patch; v.set_patch(Some(patch)); v.reset(); }
         }
     }
     fn reset(&mut self) {
-        match self { Self::Tone(v, _) => v.reset(), Self::Macro(v, _) => v.reset(), Self::Opm(v, ..) => v.reset(), Self::Jungle(v, ..) => v.reset(), Self::Gendyn(v, ..) => *v = Default::default(), Self::Opz(v, ..) => v.reset() }
+        match self { Self::Tone(v, _) => v.reset(), Self::Macro(v, _) => v.reset(), Self::Opm(v, ..) => v.reset(), Self::Jungle(v, ..) => v.reset(), Self::Prism(v, ..) => *v = Default::default(), Self::Gendyn(v, ..) => *v = Default::default(), Self::Opz(v, ..) => v.reset() }
     }
     fn reset_cz(&mut self) {
-        match self { Self::Tone(v, _) => v.reset(), Self::Macro(v, _) => v.reset(), Self::Opm(..) | Self::Jungle(..) | Self::Gendyn(..) | Self::Opz(..) => {} }
+        match self { Self::Tone(v, _) => v.reset(), Self::Macro(v, _) => v.reset(), Self::Opm(..) | Self::Jungle(..) | Self::Gendyn(..) | Self::Prism(..) | Self::Opz(..) => {} }
     }
     fn step_cz(&mut self, hz:f32, rate:f32, gate:bool, trigger:Option<f32>, params:&[f32;8], rng:&mut u32, calibrated:bool, tone_override:Option<(cz_env::CzTonePatch,bool)>) -> f32 {
-        if matches!(self, Self::Opm(..) | Self::Jungle(..) | Self::Gendyn(..) | Self::Opz(..)) {
+        if matches!(self, Self::Opm(..) | Self::Jungle(..) | Self::Gendyn(..) | Self::Prism(..) | Self::Opz(..)) {
             let tone = self.tone();
             let patch = self.opm_patch();
             *self = Self::Macro(upd933::CzChipVoice::new(), patch);
@@ -588,8 +593,14 @@ impl ChipBackend {
                 None => v.step(hz,rate,gate,trigger,params,rng,calibrated),
             },
             Self::Macro(v, _) => v.step(hz,rate,gate,trigger,params,rng,calibrated),
-            Self::Opm(..) | Self::Jungle(..) | Self::Gendyn(..) | Self::Opz(..) => unreachable!(),
+            Self::Opm(..) | Self::Jungle(..) | Self::Gendyn(..) | Self::Prism(..) | Self::Opz(..) => unreachable!(),
         }
+    }
+    fn prism(&mut self) -> &mut prism::Voice {
+        if !matches!(self, Self::Prism(..)) {
+            *self = Self::Prism(Default::default(), self.tone(), self.opm_patch());
+        }
+        match self { Self::Prism(v, ..) => v, _ => unreachable!() }
     }
     fn gendyn(&mut self) -> &mut gendyn::Voice {
         if !matches!(self, Self::Gendyn(..)) {
@@ -1173,6 +1184,9 @@ impl VoiceState {
                 }
                 // Ion lanes render through the host's storage in render_capture.
                 MachineKind::Ion => 0.0,
+                MachineKind::PrismHarp => self.cz_chip_voice.prism().step(
+                    self.note_pitch, sample_rate, gate, trigger, &params,
+                ),
                 MachineKind::Gendyn => self.cz_chip_voice.gendyn().step(
                     hz, sample_rate, gate, trigger, &params, bus_word, false,
                 ).0,
@@ -2511,6 +2525,11 @@ impl SynthRack {
                 patched_cv.pitch_v[l] += pre_patch.pitch_add_voct[l];
                 if let Some(go) = pre_patch.gate_override[l] {
                     patched_cv.gate_v[l] = if go { 10.0 } else { 0.0 };
+                    // A patched gate can pluck a string on an empty tracker lane.
+                    if go && patched_cv.velocity_v[l] <= 0.0
+                        && MachineKind::from_patch_and_lock(&self.lane_patches[l], &patched_cv.locks[l]) == MachineKind::PrismHarp {
+                        patched_cv.velocity_v[l] = 10.0;
+                    }
                     // The override owns both gate state and retrigger events.
                     // Do not retain this destination's unrelated tracker rhythm.
                     let bit = 1 << l;
@@ -2578,7 +2597,8 @@ impl SynthRack {
                     if let Some(state) = cz_layers.as_deref_mut() {
                         state.retire(lane, v.active_machine == Some(MachineKind::CzPhaseDist));
                     }
-                    if v.active_machine.is_some_and(|machine| machine != MachineKind::OtisKit) {
+                    // Prism maintains its own polyphonic tails and bridge state.
+                    if v.active_machine.is_some_and(|machine| !matches!(machine, MachineKind::OtisKit | MachineKind::PrismHarp)) {
                         tail.voices[lane].clone_from(v);
                         tail.droid_parts[lane].clone_from(&self.droid_parts[lane]);
                         tail.cv.pitch_v[lane] = tail.primary_cv.pitch_v[lane];
@@ -3844,6 +3864,7 @@ mod tests {
             (MachineKind::DroidRecurrent, 31, "droid_recurrent", "DREC"),
             (MachineKind::DroidGranular, 32, "droid_granular", "DGRN"),
             (MachineKind::DroidImprint, 33, "droid_imprint", "DIMP"),
+            (MachineKind::PrismHarp, 37, "prism", "HARP"),
             (MachineKind::Gendyn, 36, "gendyn", "GEND"),
         ] {
             assert_eq!((kind.spec().id, kind.slug(), kind.short_name()), (id, slug, badge));
