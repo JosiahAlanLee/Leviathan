@@ -49,7 +49,7 @@ pub(super) enum Resolution {
 }
 
 impl Resolution {
-    fn divisor(self) -> u32 {
+    pub(super) fn divisor(self) -> u32 {
         match self {
             Resolution::Full => 1,
             Resolution::Half => 2,
