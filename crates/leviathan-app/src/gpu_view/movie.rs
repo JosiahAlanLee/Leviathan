@@ -152,16 +152,13 @@ mod desktop {
             })
         }
 
-        pub(crate) fn set_helix(&mut self, frame: [[f32; 4]; 4]) {
-            self.scope.helix = frame;
-        }
-
         pub(crate) fn sample(
             &mut self,
             frame: u32,
             mut cv: CvFrame,
             master: [f32; 2],
             rack: &leviathan_dsp::SynthRack,
+            patch: Option<&crate::patch_host::PatchHostBox>,
             bank: &leviathan_core::morph_compiled::CompiledMorph,
             m: f32,
             word: Option<u8>,
@@ -184,7 +181,7 @@ mod desktop {
                 self.rate,
                 cv,
                 || VisualInputs {
-                    scope: self.scope.with_prism(rack.prism_snapshot()),
+                    scope: crate::patch_host::PatchHostBox::visual_scope(patch, self.scope.with_prism(rack.prism_snapshot())),
                     morph: VisualMorphState::capture(bank, m),
                     audio: AudioUniforms::from_analysis(
                         self.analysis.level,

@@ -76,8 +76,16 @@ impl PatchHostBox {
         // Keep its diagnostic until a valid graph is explicitly installed.
         state.telemetry.runtime_error = error;
     }
-    pub(crate) fn helix_frame(&self) -> [[f32; 4]; 4] {
-        self.storage.borrow().state.helix_frame()
+    /// Sample both instruments only when a visual or telemetry frame is due.
+    pub(crate) fn visual_scope(host: Option<&Self>, mut scope: leviathan_gpu::AudioScopeSnapshot)
+        -> leviathan_gpu::AudioScopeSnapshot
+    {
+        if let Some(host) = host {
+            let storage = host.storage.borrow();
+            scope.helix = storage.state.helix_frame();
+            scope.kinetic = storage.state.kinetic_frame();
+        }
+        scope
     }
     pub(crate) fn telemetry(&self) -> PatchTelemetry {
         self.storage.borrow().state.telemetry_snapshot()

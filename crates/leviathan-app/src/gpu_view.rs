@@ -896,6 +896,7 @@ impl GpuPingPong {
                     label: Some("leviathan_feedback_step"),
                 });
         if let Some(graph) = &mut self.graph {
+            self.render_state.queue.write_buffer(&graph.kinetic, 0, scope.kinetic_bytes());
             self.render_state.queue.write_buffer(&graph.helix, 0, scope.helix_bytes());
             graph.encode(&mut encoder, &self.audio_bind_group, &self.views[dst], &self.render_state.queue, uniforms);
         } else {

@@ -537,6 +537,8 @@ pub struct PatchState {
     chorus_owner: [Option<u16>; MAX_CHORUS_SLOTS],
     disorder_owner: [Option<u16>; MAX_DISORDER_SLOTS],
     ion_filter_owner: [Option<u16>; MAX_ION_FILTER_SLOTS],
+    kinetic_owner: [Option<u16>; 1],
+    kinetic: crate::kinetic::Engine,
     cathedral_owner: [Option<u16>; 1],
     waveset_owner: [Option<u16>; 1],
     tau_owner: [Option<u16>; 1],
@@ -606,6 +608,15 @@ fn compatible_node_state(old: PatchNodeDef, next: PatchNodeDef) -> bool {
 }
 
 impl PatchState {
+    pub fn kinetic_frame(&self) -> [[u32; 4]; 17] {
+        if self.kinetic_owner[0].and_then(|id| self.graph.node_index(id))
+            .is_some_and(|i| !self.graph.nodes[i].bypassed) {
+            self.kinetic.frame()
+        } else {
+            [[0; 4]; 17]
+        }
+    }
+
     pub fn helix_frame(&self) -> [[f32; 4]; 4] {
         self.helix_index.map_or([[0.; 4]; 4], |i| self.nodes[i].helix.frame())
     }
@@ -687,6 +698,8 @@ impl PatchState {
             chorus_owner: [None; MAX_CHORUS_SLOTS],
             disorder_owner: [None; MAX_DISORDER_SLOTS],
             ion_filter_owner: [None; MAX_ION_FILTER_SLOTS],
+            kinetic_owner: [None],
+            kinetic: Default::default(),
             cathedral_owner: [None],
             waveset_owner: [None],
             tau_owner: [None],
@@ -748,6 +761,7 @@ impl PatchState {
             self.chorus_owner = [None; MAX_CHORUS_SLOTS];
             self.disorder_owner = [None; MAX_DISORDER_SLOTS];
             self.ion_filter_owner = [None; MAX_ION_FILTER_SLOTS];
+            self.kinetic_owner = [None];
             self.cathedral_owner = [None];
             self.waveset_owner = [None];
             self.tau_owner = [None];
@@ -973,6 +987,13 @@ impl PatchState {
                 old.nodes[index].bypassed != next.nodes[next.node_index(id).unwrap()].bypassed));
             if reassigned || bypass_changed { self.ion_filter_pool[slot].iter_mut().for_each(|f| f.reset()); }
         }
+        let [changed] = reconcile_owners(&mut self.kinetic_owner, &next, |m| matches!(m, PatchModule::Kinetic { .. }));
+        // Clear on entering bypass. Keep the observed clock level on exit.
+        if changed || self.kinetic_owner[0].is_some_and(|id|
+            next.node_index(id).is_some_and(|i| next.nodes[i].bypassed)
+            && old.node_index(id).is_some_and(|i| !old.nodes[i].bypassed)) {
+            self.kinetic = Default::default();
+        }
         let [reassigned] = reconcile_owners(&mut self.cathedral_owner, &next, |module| {
             matches!(module, PatchModule::Cathedral { .. })
         });
@@ -1104,6 +1125,7 @@ impl PatchState {
         for chorus in &mut self.chorus_pool { chorus.reset(); }
         for disorder in &mut self.disorder_pool { disorder.reset(); }
         for filter in self.ion_filter_pool.iter_mut().flatten() { filter.reset(); }
+        self.kinetic = Default::default();
         self.cathedral.reset();
         self.waveset.reset();
         self.tau.reset();
@@ -1156,6 +1178,7 @@ impl PatchState {
         if let Some(slot) = self.ion_filter_owner.iter().position(|&owner| owner == Some(id)) {
             self.ion_filter_pool[slot].iter_mut().for_each(|f| f.reset());
         }
+        if self.kinetic_owner[0] == Some(id) { self.kinetic = Default::default(); }
         if self.cathedral_owner[0] == Some(id) { self.cathedral.reset(); }
         if self.waveset_owner[0] == Some(id) { self.waveset.reset(); }
         if self.tau_owner[0] == Some(id) { self.tau.reset(); }
@@ -1506,9 +1529,13 @@ impl PatchState {
                     self.nodes[ni].coda_trig.step(strike.unwrap_or(0.0));
                     self.nodes[ni].coda_reset.step(reset.unwrap_or(0.0));
                 }
-                if matches!(def.module, PatchModule::DoubleHelix { .. }) {
+                if matches!(def.module, PatchModule::Kinetic { .. } | PatchModule::DoubleHelix { .. }) {
                     let [clk, rst] = [0, 1].map(|port| self.read_cv_input(ni, port, cv, transport_clk_high, lane_audio, kit_audio));
-                    self.nodes[ni].helix.observe(clk, rst);
+                    if matches!(def.module, PatchModule::Kinetic { .. }) {
+                        self.kinetic.observe(clk, rst);
+                    } else {
+                        self.nodes[ni].helix.observe(clk, rst);
+                    }
                 }
                 let rt = &mut self.nodes[ni];
                 rt.run_gain = (rt.run_gain - fade_step).max(0.0);
@@ -1599,6 +1626,8 @@ impl PatchState {
                 let rt = &mut self.nodes[ni];
                 if matches!(def.module, PatchModule::DoubleHelix { .. }) {
                     rt.helix.observe(cv0, cv1);
+                } else if matches!(def.module, PatchModule::Kinetic { .. }) {
+                    self.kinetic.observe(cv0, cv1);
                 }
                 if matches!(def.module, PatchModule::DisorderResonator { .. }) {
                     // Bypass is silent for this instrument. Observe edges while
@@ -2137,6 +2166,14 @@ impl PatchState {
                 PatchModule::BbDream { auto } => {
                     out.cv[0] = rt.dream.step(cv0.unwrap_or(0.), [cv1, cv2, cv3, cv4].map(|v| v.unwrap_or(0.)), auto);
                     out.gate[1] = rt.dream.playing;
+                }
+                PatchModule::Kinetic { params } => {
+                    let k = &mut self.kinetic;
+                    out.audio[0] = k.step(params, bpm, sr, [cv0, cv1, cv2, cv3, cv4, cv5]);
+                    out.cv[1] = k.pitch;
+                    out.gate[2] = k.gate;
+                    out.cv[3] = k.velocity;
+                    out.bus[4] = Some(crate::bytebus_lab::BusSignal::clocked(k.id, k.event));
                 }
                 PatchModule::DoubleHelix { params } => {
                     let h = &mut rt.helix;
@@ -3201,6 +3238,36 @@ mod runtime_tests {
             .unwrap()
             .join()
             .unwrap();
+    }
+
+    #[test]
+    fn kinetic_freezes_on_pause_and_consumes_clocks_while_bypassed() {
+        with_host(|state, rows| {
+            let mut graph = PatchGraph::preset_kinetic();
+            graph.cables[1] = PatchCable { source: PatchSource::LaneGate(0),
+                dest: PatchDest::NodeIn { node_id: 1, port: 0 } };
+            graph.cable_count = 2;
+            state.set_graph(graph, rows).unwrap();
+            let bank = SampleBank::new();
+            let step = |state: &mut PatchState, rows: &mut [SeanceRow], run, gate| {
+                let mut cv = CvFrame { run_v: run, ..Default::default() };
+                cv.gate_v[0] = gate;
+                state.step_frame(&cv, 120., 48000., &mut [[0.; 2]; NUM_LANES],
+                    [0.; 2], &bank, None, rows);
+                state.kinetic_frame()
+            };
+            let hit = step(state, rows, 5., 5.);
+            assert!(hit[16][0] > 0);
+            assert_eq!(hit, step(state, rows, 0., 0.));
+            graph.nodes[0].bypassed = true;
+            state.set_graph(graph, rows).unwrap();
+            assert_eq!(step(state, rows, 5., 5.), [[0; 4]; 17]);
+            graph.nodes[0].bypassed = false;
+            state.set_graph(graph, rows).unwrap();
+            assert_eq!(step(state, rows, 5., 5.)[16][0], 0);
+            step(state, rows, 5., 0.);
+            assert_eq!(step(state, rows, 5., 5.), hit);
+        });
     }
 
     #[test]

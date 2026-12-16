@@ -100,6 +100,7 @@ pub mod sigil;
 pub mod watchtower;
 pub mod dream;
 pub mod helix;
+pub mod kinetic;
 pub mod oracle;
 pub mod patch_delay;
 pub mod patchbay;
