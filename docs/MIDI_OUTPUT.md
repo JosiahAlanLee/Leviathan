@@ -4,6 +4,30 @@ Leviathan can send its sequenced notes and MIDI clock/transport to one explicitl
 
 This is live output from the audio transport. Standard MIDI File import/export and incoming MIDI note/CC handling remain separate features. Hardware timing accuracy has not been measured.
 
+## Monitor external MIDI
+
+Open **MIDI → Activity monitor**. The window can stay open while you change workspaces. Opening it leaves the port selections, clock, arming and recording settings alone. The MIDI button flashes green on the left for input and blue on the right for output. Active sensing alone does not light the toolbar.
+
+![MIDI activity window showing simulated jog-wheel CC values and separate LED feedback](media/midi-activity.png)
+
+Select a row to see its device, connection totals and last 16 data messages, newest first. Green means data, blue means timing clock, amber means active sensing and red marks a failed write. The indicators hold for 160 ms. Clock and sensing have separate counters so a steady clock cannot push a controller movement out of the history. A SysEx start is counted once and its payload is omitted. This is a short diagnostic history. It reconstructs status bytes for running status and provides no timing measurements.
+
+| Row | What it tells you |
+|---|---|
+| Notes / clock | Incoming messages before note audition, recording and clock following |
+| Performance | Controller input before pad mappings or action filtering |
+| Observer LOW / HIGH | Traffic on each USB input. Check the [Observer panel](BYTEBUS_OBSERVER.md) for frame validity and accepted cues. |
+| MIDI out | Successful backend writes including release and panic messages. Check the receiver separately. The last connection remains labelled after disconnection. |
+| MK1 LEDs | Writes to the Launchpad LED port, shown as pad coordinates and color codes |
+
+### Identify a jog wheel
+
+1. Use a scratch project. Turn off **MIDI REC** and **Follow MIDI clock**. Keep external output disabled. Select the controller as the ordinary MIDI input. Input can still audition notes and affect mapped controls.
+2. Select **Notes / clock** in the monitor. Turn the wheel slowly in one direction and check **Hold history**. This freezes the list while routing, counters and the latest message continue. Take a screenshot or write down the channel, message type, controller number and values.
+3. Release the hold and repeat in the other direction, then test faster turns, touch, release and Shift separately. In the simulated example, `B1 16 7F` means channel 2, controller 22, value 127. Repeated small values in one direction and values near 127 in the other suggest relative control. Check the device mode before assigning a meaning to the numbers.
+
+This procedure identifies the messages for a future mapping. It does not assign the wheel to transport.
+
 ## Connect and enable
 
 1. Start Leviathan with a working audio output and pause its transport. MIDI output cannot be enabled in the silent fallback or while playback is running.

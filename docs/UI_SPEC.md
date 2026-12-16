@@ -22,6 +22,10 @@ The desktop has three rows above the score. The first handles the project, playb
 
 **Patchbay** opens the modular editor in a split or a second window. **Controls** opens pattern automation. Both remain accessible across workspaces. The active workspace follows the editor, including when you switch between Step Lock and Lane Patch or use a function key. Re-selecting the active workspace keeps its current tool. Android retains its existing deck tabs.
 
+### Monitor external MIDI
+
+Open [MIDI → Activity monitor](MIDI_OUTPUT.md#monitor-external-midi) for incoming messages, clock and sensing counters, outgoing notes, transport and Launchpad LED writes. Select a row and use **Hold history** to inspect a controller gesture while the performance continues.
+
 ### Trace a signal
 
 Select a lane, then expand **Signal trace** in **Tracker → Step editor**, **Studio → Lane sound** or **Studio → Routing**. The view follows the selected lane and pattern even when another pattern is playing. You can inspect it with transport stopped.
