@@ -67,7 +67,7 @@ pub enum SignalKind {
 }
 
 /// Source endpoint on a patch cable (either from the Tracker Left Rail or a Patchbay Node).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Hash, Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PatchSource {
     LaneAudio(u8),
     LanePitch(u8),
@@ -87,7 +87,7 @@ pub enum PatchSource {
 }
 
 /// Destination endpoint on a patch cable (either a Patchbay Node input or Tracker/Mix Right Rail).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Hash, Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PatchDest {
     NodeIn { node_id: u16, port: u8 },
     LaneAudioReturn(u8),
@@ -97,7 +97,7 @@ pub enum PatchDest {
     MasterAuxReturn,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Hash, Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PatchCable {
     pub source: PatchSource,
     pub dest: PatchDest,
@@ -3351,4 +3351,4 @@ mod tests {
 
 #[path = "patch_runtime.rs"]
 mod runtime;
-pub use runtime::{validate_runtime, PatchHost, PatchState, PreVoiceOverrides, RuntimeError};
+pub use runtime::{CableActivity, validate_runtime, PatchHost, PatchState, PreVoiceOverrides, RuntimeError};

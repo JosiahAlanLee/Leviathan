@@ -125,8 +125,46 @@ struct InputRange {
     kind: Option<SignalKind>,
 }
 
+/// Cable indices are local to one installed graph. Accumulate until the
+/// host has space to publish, including events shorter than a UI frame.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct CableActivity {
+    pub read: u64,
+    pub active: u64,
+    pub clock: u64,
+}
+
+const _: () = assert!(MAX_PATCH_CABLES <= u64::BITS as usize);
+
+#[derive(Default)]
+struct CableMeter(core::cell::Cell<CableActivity>);
+
+impl CableMeter {
+    #[inline]
+    fn observe(&self, index: usize, active: bool, clock: bool) {
+        let bit = 1_u64 << index;
+        let mut window = self.0.get();
+        window.read |= bit;
+        if active { window.active |= bit; }
+        if clock { window.clock |= bit; }
+        self.0.set(window);
+    }
+
+    #[inline]
+    fn audio(&self, index: usize, pair: [f32; 2], gain: f32) {
+        self.observe(index, pair[0].abs().max(pair[1].abs()) * gain >= 0.0001, false);
+    }
+
+    #[inline]
+    fn bus(&self, index: usize, bus: Option<BusSignal>) {
+        self.observe(index, bus.is_some(), bus.is_some_and(|b| b.clocked && b.clk));
+    }
+}
+
 #[derive(Clone, Copy)]
 struct InputConnection {
+    cable: u8,
+    gate: bool,
     source: PatchSource,
     node_index: Option<u8>,
     delayed: bool,
@@ -134,7 +172,7 @@ struct InputConnection {
 
 impl Default for InputConnection {
     fn default() -> Self {
-        Self { source: PatchSource::LaneAudio(0), node_index: None, delayed: false }
+        Self { cable: 0, gate: false, source: PatchSource::LaneAudio(0), node_index: None, delayed: false }
     }
 }
 
@@ -145,7 +183,8 @@ impl InputConnection {
             PatchSource::NodeOut { node_id, .. } => graph.node_index(node_id).map(|index| index as u8),
             _ => None,
         };
-        Self { source, node_index, delayed: graph.delayed_cables[cable] }
+        let gate = graph.dest_kind(graph.cables[cable].dest) == Some(SignalKind::Gate);
+        Self { cable: cable as u8, gate, source, node_index, delayed: graph.delayed_cables[cable] }
     }
 }
 
@@ -511,6 +550,7 @@ pub struct PatchState {
     helix_index: Option<usize>,
     graph: PatchGraph,
     input_routing: InputRouting,
+    meters: CableMeter,
     sum_lane_returns: [bool; NUM_LANES],
     #[cfg(test)]
     scan_inputs_for_test: bool,
@@ -621,6 +661,11 @@ impl PatchState {
         self.helix_index.map_or([[0.; 4]; 4], |i| self.nodes[i].helix.frame())
     }
 
+    /// Drain the current interval on the render thread only.
+    pub fn take_cable_activity(&self) -> CableActivity {
+        self.meters.0.take()
+    }
+
     /// Build site telemetry only when the host has room to publish a snapshot.
     /// The audio sample loop does not copy the 32-site energy arrays.
     pub fn telemetry_snapshot(&self) -> PatchTelemetry {
@@ -670,6 +715,7 @@ impl PatchState {
             helix_index: None,
             graph: PatchGraph::default(),
             input_routing: InputRouting::default(),
+            meters: CableMeter::default(),
             sum_lane_returns: [false; NUM_LANES],
             #[cfg(test)]
             scan_inputs_for_test: false,
@@ -1069,6 +1115,7 @@ impl PatchState {
         self.helix_index = next.nodes[..usize::from(next.node_count)].iter()
             .position(|n| !n.bypassed && matches!(n.module, PatchModule::DoubleHelix { .. }));
         self.graph = next;
+        self.meters.0.set(CableActivity::default());
         self.telemetry = PatchTelemetry {
             sample_rate_hz: self.telemetry.sample_rate_hz,
             ..PatchTelemetry::default()
@@ -1082,6 +1129,7 @@ impl PatchState {
 
     pub fn reset_transport(&mut self, rows: &mut [SeanceRow]) {
         self.last_pre_voice = PreVoiceOverrides::default();
+        self.meters.0.set(CableActivity::default());
         self.telemetry = PatchTelemetry {
             sample_rate_hz: self.telemetry.sample_rate_hz,
             ..PatchTelemetry::default()
@@ -1248,6 +1296,7 @@ impl PatchState {
                 input.node_index.filter(|&source| self.graph.nodes[usize::from(source)].run_mode == RunMode::Composition)
                     .map_or(1.0, |source| self.nodes[usize::from(source)].run_gain)
             } else { 1.0 };
+            self.meters.audio(input.cable as usize, pair, gain);
             if gain == 1.0 {
                 sum[0] += pair[0];
                 sum[1] += pair[1];
@@ -1277,6 +1326,8 @@ impl PatchState {
                 PatchSource::KitAudio => 2.5 * (kit[0] + kit[1]),
                 other => Self::tracker_scalar(other, cv, clock_high),
             };
+            let active = if input.gate { value >= 1.0 } else { value.abs() >= 0.001 };
+            self.meters.observe(input.cable as usize, active, false);
             sum += value;
         }
         any.then_some(sum)
@@ -1289,7 +1340,7 @@ impl PatchState {
         // Bus inputs keep their first connected cable, including a present
         // zero word or an unclocked source; later connections cannot replace it.
         let input = self.input_connections(node, port, SignalKind::ByteBus)?.next()?;
-        match input.source {
+        let bus = match input.source {
             PatchSource::TrackerByteBus => tracker_bus,
             PatchSource::ShaderReturn => self.shader_return,
             PatchSource::NodeOut { port, .. } => self.input_node_values(input)
@@ -1298,7 +1349,9 @@ impl PatchState {
                 let value = Self::tracker_scalar(other, cv, clock_high);
                 Some(BusSignal::unclocked(u8::from(value >= 1.0)))
             }
-        }
+        };
+        self.meters.bus(input.cable as usize, bus);
+        bus
     }
 
     fn gate_retrigger(&self, node: usize, cv: &CvFrame) -> bool {
@@ -2942,7 +2995,7 @@ impl PatchState {
         let mut lane_return_active = [false; NUM_LANES];
         let mut aux_sum = [0.0_f32; 2];
 
-        for cab in &self.graph.cables[..n_cables] {
+        for (ci, cab) in self.graph.cables[..n_cables].iter().enumerate() {
             match cab.dest {
                 PatchDest::NodeIn { .. } => {}
                 PatchDest::LaneAudioReturn(l) if usize::from(l) < NUM_LANES => {
@@ -2955,6 +3008,7 @@ impl PatchState {
                         lane_audio,
                         kit_audio,
                     );
+                    self.meters.audio(ci, pair, 1.0);
                     lane_return_sum[li][0] += pair[0];
                     lane_return_sum[li][1] += pair[1];
                 }
@@ -2966,15 +3020,18 @@ impl PatchState {
                         lane_audio,
                         kit_audio,
                     );
+                    self.meters.audio(ci, pair, 1.0);
                     aux_sum[0] += pair[0];
                     aux_sum[1] += pair[1];
                 }
                 PatchDest::LanePitchMod(l) if usize::from(l) < NUM_LANES => {
-                    next_pre.pitch_add_voct[usize::from(l)] +=
-                        self.eval_cable_cv(cab.source, cv, transport_clk_high);
+                    let value = self.eval_cable_cv(cab.source, cv, transport_clk_high);
+                    self.meters.observe(ci, value.abs() >= 0.001, false);
+                    next_pre.pitch_add_voct[usize::from(l)] += value;
                 }
                 PatchDest::LaneGateOverride(l) if usize::from(l) < NUM_LANES => {
                     let g = self.eval_cable_cv(cab.source, cv, transport_clk_high) >= 1.0_f32;
+                    self.meters.observe(ci, g, false);
                     next_pre.gate_override[usize::from(l)] = Some(g);
                     if g && matches!(cab.source, PatchSource::LaneGate(source)
                         if cv.retrigger_mask & (1 << source) != 0)
@@ -2983,7 +3040,9 @@ impl PatchState {
                     }
                 }
                 PatchDest::LaneByteBus(l) if usize::from(l) < NUM_LANES => {
-                    if let Some(b) = self.eval_cable_bus(cab.source, tracker_bus) {
+                    let bus = self.eval_cable_bus(cab.source, tracker_bus);
+                    self.meters.bus(ci, bus);
+                    if let Some(b) = bus {
                         next_pre.lane_bytebus[usize::from(l)] = Some(b.word);
                     }
                 }
@@ -3683,6 +3742,48 @@ mod runtime_tests {
     }
 
     #[test]
+    fn cable_activity_holds_short_events_until_drain_and_clears_on_reset() {
+        with_host(|state, rows| {
+            let mut graph = shader_return_graph(true);
+            graph.cables[2] = PatchCable {
+                source: PatchSource::LaneGate(0), dest: PatchDest::LaneGateOverride(1),
+            };
+            graph.cables[3] = PatchCable {
+                source: PatchSource::LanePitch(1), dest: PatchDest::LanePitchMod(2),
+            };
+            graph.cables[4] = PatchCable {
+                source: PatchSource::LaneAudio(0), dest: PatchDest::MasterAuxReturn,
+            };
+            graph.cable_count = 5;
+            state.set_graph(graph, rows).unwrap();
+            let bank = SampleBank::new();
+            let step = |state: &mut PatchState, rows: &mut [SeanceRow], pulse: bool| {
+                let mut cv = CvFrame { run_v: 10., ..Default::default() };
+                let mut audio = [[0.; 2]; NUM_LANES];
+                if pulse {
+                    cv.gate_v[0] = 10.;
+                    cv.pitch_v[1] = -0.5;
+                    audio[0][1] = -0.25;
+                }
+                state.set_shader_return(pulse.then_some(BusSignal::clocked(0, true)));
+                state.step_frame(&cv, 120., 48000., &mut audio, [0.; 2], &bank, None, rows)
+            };
+            step(state, rows, false);
+            assert_eq!(state.take_cable_activity(), CableActivity { read: 31, active: 0, clock: 0 });
+            step(state, rows, true);
+            for _ in 0..255 { step(state, rows, false); }
+            assert_eq!(state.take_cable_activity(), CableActivity { read: 31, active: 31, clock: 3 });
+            assert_eq!(state.take_cable_activity(), CableActivity::default());
+            step(state, rows, true);
+            state.reset_transport(rows);
+            assert_eq!(state.take_cable_activity(), CableActivity::default());
+            step(state, rows, true);
+            state.set_graph(PatchGraph::default(), rows).unwrap();
+            assert_eq!(state.take_cable_activity(), CableActivity::default());
+        });
+    }
+
+    #[test]
     fn compiled_inputs_preserve_cable_order_stereo_and_connected_zero() {
         with_host(|state, rows| {
             let mut graph = PatchGraph::default();
@@ -3727,8 +3828,13 @@ mod runtime_tests {
                     assert_eq!(state.read_audio_input(0, 0, &cv, false, &lanes, [0.0; 2]), None);
                     assert_eq!(state.read_cv_input(0, 2, &cv, false, &lanes, [0.0; 2]), None);
                     assert_eq!(state.read_cv_input(0, 9, &cv, false, &lanes, [0.0; 2]), None);
+                    // Even a cancelling sum retains activity on each individual input.
+                    assert_eq!(state.take_cable_activity().active, 0b11_1111);
                     for carrier in [None, Some(BusSignal::clocked(0, false)), Some(BusSignal::unclocked(0xa5))] {
                         assert_eq!(state.read_bus_input(0, 0, &cv, false, carrier), carrier);
+                        let bits = state.take_cable_activity();
+                        assert_eq!(bits.active, if carrier.is_some() { 1 << 6 } else { 0 });
+                        assert_eq!(bits.clock, 0);
                     }
                 }
             }
