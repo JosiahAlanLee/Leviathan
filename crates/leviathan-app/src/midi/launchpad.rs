@@ -201,6 +201,7 @@ fn changes<'a>(prev: &'a Frame, next: &'a Frame) -> impl Iterator<Item = [u8; 3]
 // The UI never waits for a MIDI write. One outstanding frame bounds latency;
 // retry a skipped update from the current state on the next GUI tick.
 pub(super) struct Output {
+    pub(super) meter: std::sync::Arc<super::activity::Meter>,
     pub id: String,
     tx: Option<SyncSender<Frame>>,
     worker: Option<JoinHandle<Result<(), String>>>,
@@ -211,6 +212,8 @@ impl Output {
     pub fn open(id: String) -> Result<Self, String> {
         let (tx, rx) = mpsc::sync_channel::<Frame>(1);
         let target = id.clone();
+        let meter = std::sync::Arc::new(super::activity::Meter::default());
+        let writes = meter.clone();
         let worker = thread::Builder::new()
             .name("launchpad-leds".into())
             .spawn(move || {
@@ -221,18 +224,19 @@ impl Output {
                 let mut out = midi
                     .connect(&port, "Launchpad MK1 LEDs")
                     .map_err(|e| e.to_string())?;
-                out.send(&RESET).map_err(|e| e.to_string())?;
+                writes.sent(&RESET, out.send(&RESET)).map_err(|e| e.to_string())?;
                 let mut prev = [OFF; 72];
                 while let Ok(next) = rx.recv() {
                     for msg in changes(&prev, &next) {
-                        out.send(&msg).map_err(|e| e.to_string())?;
+                        writes.sent(&msg, out.send(&msg)).map_err(|e| e.to_string())?;
                     }
                     prev = next;
                 }
-                out.send(&RESET).map_err(|e| e.to_string())
+                writes.sent(&RESET, out.send(&RESET)).map_err(|e| e.to_string())
             })
             .map_err(|e| e.to_string())?;
         Ok(Self {
+            meter,
             id,
             tx: Some(tx),
             worker: Some(worker),

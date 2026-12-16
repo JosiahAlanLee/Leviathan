@@ -114,6 +114,7 @@ pub struct Port {
 
 #[derive(Clone, Debug, Default)]
 pub struct Status {
+    pub(crate) meter: Option<Arc<crate::midi::activity::Meter>>,
     pub ports: Vec<Port>,
     pub connected: Option<String>,
     pub armed: bool,
@@ -410,6 +411,18 @@ impl Sink for MidiOutputConnection {
     }
 }
 
+// Count at the backend boundary, including cleanup and panic writes.
+struct Monitored<S> {
+    sink: S,
+    meter: Arc<crate::midi::activity::Meter>,
+}
+
+impl<S: Sink> Sink for Monitored<S> {
+    fn send(&mut self, bytes: &[u8]) -> Result<(), String> {
+        self.meter.sent(bytes, self.sink.send(bytes))
+    }
+}
+
 struct Dispatch<S: Sink> {
     sink: S,
     notes: [[u8; 128]; 16],
@@ -612,7 +625,7 @@ fn deliver<S: Sink>(
 }
 
 fn run(mut queue: Consumer<Packet>, commands: mpsc::Receiver<Command>, shared: Arc<Shared>) {
-    let mut dispatch: Option<Dispatch<MidiOutputConnection>> = None;
+    let mut dispatch: Option<Dispatch<Monitored<MidiOutputConnection>>> = None;
     let mut pending: Option<Packet> = None;
     let mut generation = shared.generation.load(Ordering::Acquire);
     loop {
@@ -642,8 +655,10 @@ fn run(mut queue: Consumer<Packet>, commands: mpsc::Receiver<Command>, shared: A
                         });
                     match result {
                         Ok(connection) => {
-                            dispatch = Some(Dispatch::new(connection));
+                            let meter = Arc::new(crate::midi::activity::Meter::default());
+                            dispatch = Some(Dispatch::new(Monitored { sink: connection, meter: meter.clone() }));
                             if let Ok(mut status) = shared.status.lock() {
+                                status.meter = Some(meter);
                                 status.connected = Some(id); status.error = None;
                             }
                             shared.fault.store(0, Ordering::Release);

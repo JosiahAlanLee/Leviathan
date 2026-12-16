@@ -56,6 +56,7 @@ fn decode(mk1: bool, event: MidiEvent) -> Option<Press> {
 }
 
 struct Link {
+    meter: Arc<super::activity::Meter>,
     id: String,
     _connection: MidiInputConnection<()>,
     rx: Consumer<(Instant, Press)>,
@@ -71,12 +72,15 @@ impl Link {
         let (mut tx, rx) = RingBuffer::new(256);
         let lost = Arc::new(AtomicBool::new(false));
         let overflow = lost.clone();
+        let mut tap = super::activity::Tap::default();
+        let meter = tap.meter.clone();
         let connection = input
             .connect(
                 &port,
                 "Leviathan Performance",
                 move |_, bytes, _| {
                     let now = Instant::now();
+                    tap.feed(bytes);
                     parse_packet(bytes, |event| {
                         if let Some(action) = decode(mk1, event) {
                             if tx.push((now, action)).is_err() {
@@ -89,6 +93,7 @@ impl Link {
             )
             .map_err(|e| e.to_string())?;
         Ok(Self {
+            meter,
             id,
             _connection: connection,
             rx,
@@ -106,6 +111,14 @@ pub(super) struct Input {
     pub(super) error: Option<String>,
 }
 impl Input {
+    pub(super) fn input_meter(&self) -> Option<(&str, &super::activity::Meter)> {
+        self.link.as_ref().map(|l| (l.id.as_str(), l.meter.as_ref()))
+    }
+
+    pub(super) fn output_meter(&self) -> Option<(&str, &super::activity::Meter)> {
+        self.output.as_ref().map(|o| (o.id.as_str(), o.meter.as_ref()))
+    }
+
     pub(super) fn id(&self) -> Option<&str> {
         self.link.as_ref().map(|l| l.id.as_str())
     }

@@ -7,6 +7,7 @@ use leviathan_core::SongPlayer;
 use midir::{Ignore, MidiInput, MidiInputConnection};
 use rtrb::{Consumer, Producer, PushError, RingBuffer};
 
+pub(crate) mod activity;
 mod observer;
 mod performance_input;
 mod launchpad;
@@ -264,6 +265,7 @@ impl MidiSenders {
 // Transfer the permanent senders only after connect succeeds. A failed midir
 // connect consumes its callback data, while the idle senders stay with the UI.
 struct CallbackData {
+    tap: activity::Tap,
     port_epoch: u64,
     handoff: Consumer<MidiSenders>,
     senders: Option<MidiSenders>,
@@ -273,6 +275,7 @@ fn receive_message(_timestamp: u64, bytes: &[u8], data: &mut CallbackData) {
     // midir's timestamp has no shared epoch with the audio callback; the
     // arrival instant does, and the callback runs as the bytes arrive.
     let at = Some(Instant::now());
+    data.tap.feed(bytes);
     parse_packet(bytes, |event| {
         if data.senders.is_none() {
             data.senders = data.handoff.pop().ok();
@@ -293,11 +296,13 @@ struct Port {
 }
 
 struct ActivePort {
+    meter: Arc<activity::Meter>,
     id: String,
     connection: MidiInputConnection<CallbackData>,
 }
 
 pub struct MidiControls {
+    activity: activity::Panel,
     pub(crate) observer: observer::Observer,
     performance: performance_input::Input,
     ports: Vec<Port>,
@@ -320,6 +325,7 @@ impl MidiControls {
         let (ui, ui_events) = MidiReceiver::channel(&port_epoch);
         (
             Self {
+                activity: Default::default(),
                 observer: observer::Observer::default(),
                 performance: Default::default(),
                 ports: Vec::new(),
@@ -408,12 +414,15 @@ impl MidiControls {
             .ok_or_else(|| "MIDI port disappeared. Refresh the port list.".to_string())?;
         let epoch = self.port_epoch.load(Ordering::Relaxed).wrapping_add(1);
         let (mut handoff, receive) = RingBuffer::new(1);
+        let tap = activity::Tap::default();
+        let meter = tap.meter.clone();
         let connection = input
             .connect(
                 &port,
                 "Leviathan Input",
                 receive_message,
                 CallbackData {
+                    tap,
                     port_epoch: epoch,
                     handoff: receive,
                     senders: None,
@@ -431,7 +440,7 @@ impl MidiControls {
             self.idle = Some(senders);
             return Err("MIDI input queue could not be attached".to_string());
         }
-        self.active = Some(ActivePort { id, connection });
+        self.active = Some(ActivePort { id, connection, meter });
         Ok(())
     }
 
@@ -647,6 +656,7 @@ mod tests {
             })
             .unwrap();
         let mut cb_data = CallbackData {
+            tap: Default::default(),
             port_epoch: 7,
             handoff: handoff_rx,
             senders: None,
@@ -658,6 +668,7 @@ mod tests {
             &mut cb_data,
         );
 
+        assert_eq!(cb_data.tap.meter.recent().count(), 3);
         let (_, audio_n) = audio_rx.begin_batch();
         assert_eq!(audio_n, 3);
         assert_eq!(
