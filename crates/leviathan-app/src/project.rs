@@ -1963,13 +1963,15 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("leviathan-media-project-{}", std::process::id()));
         std::fs::create_dir_all(dir.join("media")).unwrap();
         let dir = crate::gpu_view::graph::media::canonical(&dir).unwrap();
+        // Absolute on every platform, and outside the project's folder.
+        let elsewhere = dir.parent().unwrap().join("elsewhere-sky.png");
         let graph_in = |dir: &std::path::Path| -> crate::gpu_view::graph::Settings {
             serde_json::from_value(serde_json::json!({
                 "width": 640, "height": 360, "half_float": true, "output": 0,
                 "passes": [{"effect": "Media", "source": 0, "delay": 1}],
                 "clips": [
                     {"path": dir.join("media/plate.png"), "width": 16, "height": 9},
-                    {"path": "/elsewhere/sky.png", "width": 16, "height": 9},
+                    {"path": elsewhere, "width": 16, "height": 9},
                 ],
             }))
             .unwrap()
@@ -1981,7 +1983,7 @@ mod tests {
         save(&path, project).unwrap();
         let json: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
         let clips = &json["instruments"]["visual_graph"]["clips"];
-        assert_eq!((clips[0]["path"].as_str(), clips[1]["path"].as_str()), (Some("media/plate.png"), Some("/elsewhere/sky.png")));
+        assert_eq!((clips[0]["path"].as_str(), clips[1]["path"].as_str()), (Some("media/plate.png"), elsewhere.to_str()));
         assert_eq!(load(&path).unwrap().instruments.visual_graph.as_deref(), Some(&graph));
         // Moving the folder keeps the media beside the project.
         let moved = dir.with_extension("moved");
