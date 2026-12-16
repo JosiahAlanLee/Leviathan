@@ -216,6 +216,7 @@ impl Effect {
             Effect::Field(kind) => kind.label().to_owned(),
             Effect::Audio(kind) => kind.label().to_owned(),
             Effect::Source(kind) => format!("{kind:?}"),
+            Effect::TimeMachine => "Time machine".to_owned(),
             other => format!("{other:?}"),
         }
     }
