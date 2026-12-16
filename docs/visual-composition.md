@@ -550,6 +550,67 @@ them. Flow's Colour and Speed views are as steady as the motion they measure.
 On busy, shimmering sources a very low Range can make patches pulse a few
 times a second, so check exports before publishing.
 
+## Lookup and remap
+
+**Lookup** recolours its input through a table, like TouchDesigner's Lookup
+TOP or Jitter's `jit.charmap`. **Remap** reads its input at coordinates taken
+from another bus, like the Remap TOP or `jit.repos`. Both are in the first
+group of the effect menu.
+
+![Lookup and Remap on a Chladni plate and Metaballs](media/visual-lookup.png)
+
+These are frames from movie exports of the Cistern Square patch, with the
+Chladni plate on A and the Metaballs source on B. D is Lookup or Remap.
+
+### Lookup
+
+| Setting | Effect |
+| --- | --- |
+| Index | What picks the place on the table: **Luma** (the default), **Red**, **Green**, **Blue**, **Alpha**, or **Per channel**, where red, green and blue each look up their own channel of the table. |
+| Table | **Gradient**: up to eight colour stops, with presets (Heat, Ice, Verdigris, Duotone, Grey, Invert and Cycle) and a preview strip. **Bus**: a row of another bus, chosen by Row, read from left to right. |
+| Low, High | The input range spread across the table. |
+| Steps | Bands the input into flat steps, like a posterise. |
+| Offset | Shifts the input along the table. |
+| Ends | Past the ends of the table: **Hold** the end colours, **Repeat** from the start, or **Mirror** back along it. |
+| Cycle | Palette cycling: moves along the table up to 25% of its length a second. |
+| Mix | How much of the looked-up colour covers the input. Alpha is kept. |
+
+Gradients mix stop colours as they are displayed (sRGB), as p5's `lerpColor`
+does. The **Cycle** preset keeps similar lightness all round and the same
+colour at both ends, so cycling it doesn't show a seam.
+
+Cycling is built so it can't flash:
+
+- It goes round a table whose ends are the same colour, and there and back
+  along any other, whatever Ends says. A black-to-white table never snaps
+  from white to black.
+- Steps band the input, not the table, so cycling moves each band's colour
+  smoothly instead of making whole bands jump.
+- Speed is capped at a quarter of the table a second. Even a table that
+  alternates light and dark three times then changes any pixel less than
+  twice a second.
+
+Large flat areas change colour together, so a high-contrast table still
+pulses gently. A narrow Low/High range acts like strong contrast: on a smooth
+source it's fine, but on a noisy one (grain, a shimmering texture) it can turn
+the noise into flicker.
+
+### Remap
+
+**Map bus** chooses the map and its delay; the main input is the picture moved.
+
+| Setting | Effect |
+| --- | --- |
+| Red/green as x/y | Each pixel reads the picture where the map's red and green say: 0 to 1 across and down. A ramp with red rising across and green down is the identity. |
+| Luma across, Luma down | The map's luma chooses the column (or row), and each pixel keeps its own row (or column), for slit-scan-like shears. |
+| Amount | 0% leaves the picture alone, 100% reads exactly where the map says, and values between blend the two places. Low amounts turn any image into a gentle warp. |
+| Edges | Where the map points outside the frame: **Mirror** (the default), **Repeat**, **Clamp** or **Transparent**. |
+| Nearest | Moves whole pixels without blending them, for a hard pixel shuffle. |
+
+Remap differs from Process **Displace**, which moves each pixel by an offset.
+Remap reads from absolute places, so a map can scramble, mirror or fold the
+picture anywhere.
+
 ## Texture and simulation
 
 Open **Scene → Multipass feedback**, enable four buses and open a bus's
