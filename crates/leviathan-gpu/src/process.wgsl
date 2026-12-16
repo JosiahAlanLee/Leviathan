@@ -56,3 +56,23 @@ fn over(top: vec4f, bottom: vec4f) -> vec4f {
 fn overlay(a: vec3f,b: vec3f) -> vec3f {
     return select(2.0*a*b,1.0-2.0*(1.0-a)*(1.0-b),a>vec3f(0.5));
 }
+// W3C compositing blend modes, as p5.js and the canvas use them. The backdrop is
+// the primary input, the source the auxiliary; both are clamped to 0-1 first.
+fn soft_light(backdrop: vec3f,source: vec3f) -> vec3f {
+    let b = clamp(backdrop,vec3f(0.0),vec3f(1.0));
+    let s = clamp(source,vec3f(0.0),vec3f(1.0));
+    let d = select(sqrt(b),((16.0*b-12.0)*b+4.0)*b,b<=vec3f(0.25));
+    return select(b+(2.0*s-1.0)*(d-b),b-(1.0-2.0*s)*b*(1.0-b),s<=vec3f(0.5));
+}
+fn colour_dodge(backdrop: vec3f,source: vec3f) -> vec3f {
+    let b = clamp(backdrop,vec3f(0.0),vec3f(1.0));
+    let s = clamp(source,vec3f(0.0),vec3f(1.0));
+    let lifted = select(min(vec3f(1.0),b/max(1.0-s,vec3f(0.00001))),vec3f(1.0),s>=vec3f(1.0));
+    return select(lifted,vec3f(0.0),b<=vec3f(0.0));
+}
+fn colour_burn(backdrop: vec3f,source: vec3f) -> vec3f {
+    let b = clamp(backdrop,vec3f(0.0),vec3f(1.0));
+    let s = clamp(source,vec3f(0.0),vec3f(1.0));
+    let sunk = select(1.0-min(vec3f(1.0),(1.0-b)/max(s,vec3f(0.00001))),vec3f(0.0),s<=vec3f(0.0));
+    return select(sunk,vec3f(1.0),b>=vec3f(1.0));
+}

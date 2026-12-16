@@ -344,9 +344,32 @@ Feedback lane. To hear the processed output, use the existing optical return.
 4. **Composite** combines the processed primary with the same auxiliary
    image. Over puts the primary in front. Under puts the auxiliary in
    front. Both use straight alpha. A [Mesh with Cutout](mesh.md#cut-a-model-out-of-its-background)
-   supplies that alpha from its geometry. Mask scales RGB by auxiliary luminance.
-   AlphaMask multiplies the two alpha channels. Mix interpolates from the
-   processed primary to the result. For Wipe and LumaWipe it sets progress.
+   or a [Matte](#matte) in Cutout mode supplies that alpha. Mask scales RGB by
+   auxiliary luminance. AlphaMask multiplies the two alpha channels, keeping
+   the primary where the auxiliary is opaque. Remove does the opposite: it
+   keeps the primary where the auxiliary is transparent, like p5.js REMOVE.
+   Mix interpolates from the processed primary to the result. For Wipe and
+   LumaWipe it sets progress.
+
+   The colour blends follow p5.js and the W3C canvas definitions, with the
+   primary as the backdrop and the auxiliary as the source:
+
+   | Leviathan | p5.js | Result |
+   | --- | --- | --- |
+   | Blend | REPLACE (at 100% Mix) | The auxiliary |
+   | Add, Subtract | ADD, SUBTRACT | Sum or difference, unclamped on half-float buses |
+   | Multiply, Screen | MULTIPLY, SCREEN | Darken or lighten by the other image |
+   | Lighten, Darken | LIGHTEST, DARKEST | Per-channel maximum or minimum |
+   | Difference, Exclusion | DIFFERENCE, EXCLUSION | Exclusion is the softer, lower-contrast difference |
+   | Overlay, HardLight | OVERLAY, HARD_LIGHT | Multiply or screen, chosen by the primary or the auxiliary |
+   | SoftLight | SOFT_LIGHT | A gentle HardLight |
+   | Dodge, Burn | DODGE, BURN | Brighten or darken the primary by the auxiliary |
+
+   SoftLight, Dodge and Burn read both inputs clamped to 0–1. **Aux alpha**,
+   shown for the colour blends, weights each blend by the auxiliary's alpha,
+   so its transparent pixels leave the primary untouched. Use it with a
+   cutout auxiliary. New processors turn it on. Processors saved before it
+   existed load with it off, so their projects look the same.
 
 Drive multiplies Amount, Depth and Tone. Mix lane multiplies Mix and clamps
 the result to 0–100%. Constant supplies 1. Roll and Field M/N are bipolar,
@@ -360,6 +383,49 @@ must read an earlier bus. Both delays contribute to the longest active
 history, so choosing a long delay may require reducing resolution. Turning
 off both auxiliary operations releases that delay requirement. Existing
 projects default to no processing.
+
+## Matte
+
+**Matte** cuts its main input out along a matte and lays it over a
+background, like TouchDesigner's Matte TOP. Choose it on a bus, and choose
+the foreground with that bus's own input selector.
+
+| Setting | Effect |
+| --- | --- |
+| Output | **Composite** lays the foreground over the background where the matte is white. **Cutout** keeps only the foreground, with the matte as its alpha, for a later Over, Under or AlphaMask. **Matte** shows the matte in grey, for checking the edge. |
+| Background | The bus and delay laid behind the foreground. Hidden when the output doesn't use it. |
+| Matte from | **Main** (the foreground), **Background** or **Bus**, which adds a third input with its own delay. |
+| Channel | Alpha (the default), Luma, Red, Green or Blue. |
+| Invert | Swaps what is kept and what is cut. |
+| Threshold, Softness | Where in the channel's range the edge sits, and how wide a range it ramps across. 50% and 100% use the channel as it is. Softness 0 is a hard key. |
+| Choke | Moves the edge inwards by up to 16 pixels. Negative values spread it outwards. |
+| Feather | Softens the edge this many pixels to each side, up to 16. |
+
+The defaults (Composite, Alpha, 50%, 100%, no choke or feather) pass an
+opaque foreground through unchanged, so start by choosing a channel.
+Feather alone blurs the keyed matte over a disc. Choke re-keys that blur
+at a shifted level, as After Effects' Matte Choker does, so it also rounds
+corners. A positive choke removes details narrower than twice the choke,
+and a negative one fills holes that narrow. A 1-pixel feather smooths the
+stepped edge of a hard key.
+
+### Key a sculpture's silhouette over a plate
+
+| Bus | Pass | Main input | Other inputs |
+| --- | --- | --- | --- |
+| A | Chladni | A, delay 1 | — |
+| B | Mesh, Cutout on | A, delay 0 | — |
+| C | Matte | B, delay 0 | Background A, delay 0 |
+
+Display C. With Alpha as the channel, the sculpture covers the plate.
+Choke 1 with Feather 2 trims the stepped rim that Over would show. Set
+Output to Matte to see the edge while adjusting it. The matte also scales the
+foreground's own alpha, so a negative Choke widens a key over an opaque
+foreground but cannot reach past a cutout's edge.
+
+Every input of a Matte bus follows the usual routing rules. A zero-delay
+input must read an earlier bus, and every delay counts toward the history
+limit.
 
 ## Texture and simulation
 

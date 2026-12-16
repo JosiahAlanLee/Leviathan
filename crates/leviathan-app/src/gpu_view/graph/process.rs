@@ -98,13 +98,29 @@ choices!(Composite {
     Darken => "vec4f(min(x,b.rgb),base.a)",
     Screen => "vec4f(1.0-(1.0-x)*(1.0-b.rgb),base.a)",
     Overlay => "vec4f(overlay(x,b.rgb),base.a)",
+    Exclusion => "vec4f(x+b.rgb-2.0*x*b.rgb,base.a)",
+    HardLight => "vec4f(overlay(b.rgb,x),base.a)",
+    SoftLight => "vec4f(soft_light(x,b.rgb),base.a)",
+    Dodge => "vec4f(colour_dodge(x,b.rgb),base.a)",
+    Burn => "vec4f(colour_burn(x,b.rgb),base.a)",
     Mask => "vec4f(x*light,base.a)",
     AlphaMask => "vec4f(x,base.a*b.a)",
+    Remove => "vec4f(x,base.a*(1.0-clamp(b.a,0.0,1.0)))",
     Over => "over(base,b)",
     Under => "over(b,base)",
     Wipe => "select(base,b,uv.x<weight)",
     LumaWipe => "select(base,b,weight>0.0 && light<=weight)",
 });
+
+impl Composite {
+    /// The colour blends, as opposed to the alpha operations and wipes.
+    pub(super) fn blends_colour(self) -> bool {
+        !matches!(
+            self,
+            Self::Off | Self::AlphaMask | Self::Remove | Self::Over | Self::Under | Self::Wipe | Self::LumaWipe
+        )
+    }
+}
 
 choices!(Control {
     Constant => "1.0",
@@ -136,6 +152,11 @@ pub(super) struct Params {
     delay: u8,
     drive: Control,
     blend: Control,
+    /// Weight colour blends by the auxiliary input's alpha, so its transparent pixels
+    /// leave the picture alone, as in p5.js and canvas blending. New processors turn it
+    /// on; processors saved before it existed load with it off and render as they did.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    aux_alpha: bool,
 }
 impl Default for Params {
     fn default() -> Self {
@@ -154,6 +175,7 @@ impl Default for Params {
             delay: 1,
             drive: Control::Constant,
             blend: Control::Constant,
+            aux_alpha: true,
         }
     }
 }
@@ -268,6 +290,12 @@ impl Params {
                 );
                 self.blend.edit(ui, "Mix lane");
             }
+            if self.composite.blends_colour() {
+                ui.checkbox(&mut self.aux_alpha, "Aux alpha").on_hover_text(
+                    "Blend only where the aux input is opaque. Off reproduces projects saved \
+                     before this option, which blended its transparent pixels too.",
+                );
+            }
         });
         if self.route().is_some() {
             ui.horizontal_wrapped(|ui| {
@@ -292,6 +320,11 @@ impl Params {
             "hue(a.rgb,signal*depth*TAU)"
         } else {
             "a.rgb"
+        };
+        let weighted = if self.aux_alpha && self.composite.blends_colour() {
+            "vec4f(mix(x,blended.rgb,clamp(b.a,0.0,1.0)),base.a)"
+        } else {
+            "blended"
         };
         let result = match self.composite {
             Composite::Wipe | Composite::LumaWipe => "combined",
@@ -323,7 +356,8 @@ impl Params {
     let y = luma(c);
     let base = {colour};
     let x = base.rgb;
-    let combined = {composite};
+    let blended = {composite};
+    let combined = {weighted};
     // Keep repeated HDR addition within finite half-float range.
     return clamp({result},vec4f(-65504.0),vec4f(65504.0));
 }}"#,
@@ -376,6 +410,113 @@ mod tests {
         cfg.processors[2].auxiliary = 1;
         cfg.processors[2].tone = i16::MIN;
         assert!(cfg.plan().is_err());
+    }
+
+    #[test]
+    fn aux_alpha_is_on_for_new_processors_and_off_for_saved_ones() {
+        let new = Params::default();
+        assert!(new.aux_alpha);
+        let saved = serde_json::to_value(new).unwrap();
+        assert_eq!(saved["aux_alpha"], true);
+        let mut legacy = saved.clone();
+        legacy.as_object_mut().unwrap().remove("aux_alpha");
+        let old: Params = serde_json::from_value(legacy).unwrap();
+        assert!(!old.aux_alpha);
+        assert!(!serde_json::to_string(&old).unwrap().contains("aux_alpha"));
+        let weighted = |p: Params| p.shader().contains("mix(x,blended.rgb");
+        let multiply = Params { composite: Composite::Multiply, ..new };
+        assert!(weighted(multiply));
+        assert!(!weighted(Params { aux_alpha: false, ..multiply }));
+        for composite in [Composite::Over, Composite::Remove, Composite::Wipe, Composite::Off] {
+            assert!(!weighted(Params { composite, ..new }), "{composite:?}");
+        }
+    }
+
+    // W3C blend functions, the reference for the shader versions.
+    fn w3c(mode: Composite, b: f32, s: f32) -> f32 {
+        match mode {
+            Composite::Multiply => b * s,
+            Composite::Screen => 1.0 - (1.0 - b) * (1.0 - s),
+            Composite::Overlay => w3c(Composite::HardLight, s, b),
+            Composite::Exclusion => b + s - 2.0 * b * s,
+            Composite::HardLight if s <= 0.5 => 2.0 * b * s,
+            Composite::HardLight => 1.0 - 2.0 * (1.0 - b) * (1.0 - s),
+            Composite::SoftLight if s <= 0.5 => b - (1.0 - 2.0 * s) * b * (1.0 - b),
+            Composite::SoftLight => {
+                let d = if b <= 0.25 { ((16.0 * b - 12.0) * b + 4.0) * b } else { b.sqrt() };
+                b + (2.0 * s - 1.0) * (d - b)
+            }
+            Composite::Dodge if b <= 0.0 => 0.0,
+            Composite::Dodge if s >= 1.0 => 1.0,
+            Composite::Dodge => (b / (1.0 - s)).min(1.0),
+            Composite::Burn if b >= 1.0 => 1.0,
+            Composite::Burn if s <= 0.0 => 0.0,
+            Composite::Burn => 1.0 - ((1.0 - b) / s).min(1.0),
+            _ => unreachable!(),
+        }
+    }
+
+    #[test]
+    #[ignore = "requires a wgpu adapter"]
+    fn blend_modes_match_the_w3c_formulas() {
+        let rs = crate::gpu_view::tests::headless_render_state();
+        let mut gpu = GpuPingPong::new(&rs, 64, 36);
+        let mut cfg = Settings { width: 64, height: 36, output: 2, ..Default::default() };
+        // Bus B rotates A's channels, so every channel pairs a different backdrop and source.
+        cfg.passes[1] = Pass { source: 0, delay: 0, effect: Effect::Process };
+        cfg.processors[1].colour = Colour::Shift;
+        cfg.passes[2] = Pass { source: 0, delay: 0, effect: Effect::Process };
+        let byte = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as i32;
+        for backdrop in [[0.8, 0.4, 0.2], [0.3, 0.9, 0.6]] {
+            // Half-transparent, so the aux alpha weighting shows.
+            let scene = TRANSFER.replace(
+                "return value;",
+                &format!("return vec4<f32>({:?},{:?},{:?},0.5);", backdrop[0], backdrop[1], backdrop[2]),
+            );
+            let source = [backdrop[1], backdrop[2], backdrop[0]];
+            for composite in [
+                Composite::Multiply,
+                Composite::Screen,
+                Composite::Overlay,
+                Composite::Exclusion,
+                Composite::HardLight,
+                Composite::SoftLight,
+                Composite::Dodge,
+                Composite::Burn,
+            ] {
+                for aux_alpha in [false, true] {
+                    cfg.processors[2] = Params {
+                        composite,
+                        auxiliary: 1,
+                        delay: 0,
+                        mix: 100,
+                        aux_alpha,
+                        ..Default::default()
+                    };
+                    gpu.graph = Some(Graph::new(&gpu, cfg.clone(), &scene).unwrap());
+                    let image = pixels(&mut gpu, 0.0);
+                    let weight = if aux_alpha { 128.0 / 255.0 } else { 1.0 };
+                    for c in 0..3 {
+                        let (b, s) = (backdrop[c], source[c]);
+                        let expected = byte(b + (w3c(composite, b, s) - b) * weight);
+                        assert!(
+                            (i32::from(image[c]) - expected).abs() <= 2,
+                            "{composite:?} aux_alpha {aux_alpha} channel {c}: {} vs {expected}",
+                            image[c]
+                        );
+                    }
+                    assert!(image[3].abs_diff(128) <= 1, "{composite:?} alpha {}", image[3]);
+                }
+            }
+            // Remove keeps the backdrop's colour and takes away the aux alpha.
+            cfg.processors[2] = Params { composite: Composite::Remove, auxiliary: 1, delay: 0, mix: 100, ..Default::default() };
+            gpu.graph = Some(Graph::new(&gpu, cfg.clone(), &scene).unwrap());
+            let image = pixels(&mut gpu, 0.0);
+            for c in 0..3 {
+                assert!((i32::from(image[c]) - byte(backdrop[c])).abs() <= 1, "Remove channel {c}");
+            }
+            assert!(image[3].abs_diff(64) <= 1, "Remove alpha {}", image[3]);
+        }
     }
 
     // The same geometry is used by the documentation contact sheet. Read
