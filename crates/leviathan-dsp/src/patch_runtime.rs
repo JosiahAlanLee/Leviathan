@@ -1508,6 +1508,68 @@ impl PatchState {
                     self.ans_pool[slot].trigger_scan();
                 }
             }
+            // A scored process follows transport even if the underlying patch
+            // normally runs free. No clip leaves the original patch untouched.
+            if !def.bypassed && !cv.processes.clips.empty() {
+                use leviathan_core::process::{Instrument, Mode, Sweep};
+                let clips = cv.processes.clips;
+                let clip = match def.module {
+                    PatchModule::Kinetic { .. } => clips.get(Instrument::Kinetic, def.id),
+                    PatchModule::DoubleHelix { .. } => clips.get(Instrument::Helix, def.id),
+                    _ => None,
+                };
+                if let Some(clip) = clip {
+                    def.run_mode = RunMode::Composition;
+                    let restart = cv.processes.restart(clip);
+                    let seed = if clip.mode == Mode::Stop { 0 } else { clip.seed };
+                    let value = clip.value(cv.scene_phase);
+                    match &mut def.module {
+                        PatchModule::Kinetic { params } => {
+                            if restart { self.kinetic.restart(seed); }
+                            match clip.sweep {
+                                Sweep::Drive => params.drive = value,
+                                Sweep::Coupling => params.coupling = value,
+                                Sweep::Damping => params.damping = value,
+                                _ => {}
+                            }
+                        }
+                        PatchModule::DoubleHelix { params } => {
+                            if restart { self.nodes[ni].helix.restart(seed); }
+                            match clip.sweep {
+                                Sweep::Reach => params.reach = value,
+                                Sweep::Rotation => params.rotation = value,
+                                Sweep::Coupling => params.coupling = value,
+                                _ => {}
+                            }
+                        }
+                        _ => {}
+                    }
+                    if restart { self.nodes[ni].held_output = PortValues::default(); }
+                    if matches!(clip.mode, Mode::Freeze | Mode::Stop) {
+                        // Keep continuous outputs on Freeze. Never sustain a DC
+                        // audio sample or replay a gate or ByteBus clock.
+                        let [clk, rst] = [0, 1].map(|port|
+                            self.read_cv_input(ni, port, cv, transport_clk_high, lane_audio, kit_audio));
+                        let rt = &mut self.nodes[ni];
+                        if matches!(def.module, PatchModule::Kinetic { .. }) {
+                            self.kinetic.observe(clk, rst);
+                        } else {
+                            rt.helix.observe(clk, rst);
+                        }
+                        let mut held = PortValues::default();
+                        if clip.mode == Mode::Freeze {
+                            held.cv = rt.held_output.cv;
+                            held.bus = rt.held_output.bus;
+                            for bus in held.bus.iter_mut().flatten() { bus.clk = false; }
+                        }
+                        rt.held_output = held;
+                        self.cur_out[ni] = held;
+                        self.telemetry.node_rms_peak[ni] = 0.;
+                        self.telemetry.node_bus_words[ni] = held.bus.iter().flatten().next().map(|b| b.word);
+                        continue;
+                    }
+                }
+            }
             let fade_step = 1.0 / (sr * 0.004).max(1.0);
             if def.run_mode == RunMode::Composition && cv.run_v <= 2.5 {
                 if matches!(def.module, PatchModule::DisorderResonator { .. })
@@ -3238,6 +3300,57 @@ mod runtime_tests {
             .unwrap()
             .join()
             .unwrap();
+    }
+
+    #[test]
+    fn process_clips_seed_freeze_and_clear_both_engines() {
+        use leviathan_core::process::{Clip, Edge, Mode, Sweep};
+        with_host(|state, rows| {
+            state.set_graph(PatchGraph::preset_double_helix(), rows).unwrap();
+            let bank = SampleBank::new();
+            let mut cv = CvFrame { run_v: 10., scene_phase: 0.5, ..Default::default() };
+            let step = |state: &mut PatchState, rows: &mut [SeanceRow], cv: &CvFrame| {
+                state.step_frame(cv, 120., 48000., &mut [[0.; 2]; NUM_LANES], [0.; 2], &bank, None, rows);
+            };
+            let clip = Clip { node: 1, seed: 63, sweep: Sweep::Reach, from: 10, to: 90, ..Default::default() };
+            cv.processes.clips.helix = Some(clip);
+            cv.processes.edge = Edge::Enter;
+            step(state, rows, &cv);
+            let start = state.helix_frame();
+            assert_eq!(start[0][2], 0.5);
+            assert_eq!(start[3][0], 63.);
+            cv.processes.clips.helix = Some(Clip { mode: Mode::Freeze, ..clip });
+            step(state, rows, &cv);
+            assert_eq!(state.helix_frame(), start);
+            assert_eq!(state.cur_out[0].audio[0], [0.; 2]);
+            assert!(!state.cur_out[0].gate[8]);
+            assert!(!state.cur_out[0].bus[7].unwrap().clk);
+            cv.processes.clips.helix = Some(Clip { seed: 100, ..clip });
+            cv.processes.edge = Edge::Carry;
+            step(state, rows, &cv);
+            assert_eq!(state.helix_frame()[3][0], 63.);
+            cv.processes.edge = Edge::Restart;
+            step(state, rows, &cv);
+            assert_eq!(state.helix_frame()[3][0], 100.);
+            cv.processes.clips.helix = Some(Clip { mode: Mode::Stop, ..clip });
+            step(state, rows, &cv);
+            assert_eq!(state.helix_frame(), [[0.; 4]; 4]);
+
+            state.set_graph(PatchGraph::preset_kinetic(), rows).unwrap();
+            let k = Clip { sweep: Sweep::Off, ..clip };
+            cv.processes.clips.kinetic = Some(k);
+            step(state, rows, &cv);
+            assert_eq!(state.kinetic.id, 63);
+            let before = state.kinetic_frame();
+            cv.processes.clips.kinetic = Some(Clip { mode: Mode::Freeze, ..k });
+            cv.processes.edge = Edge::Enter;
+            for _ in 0..480 { step(state, rows, &cv); }
+            assert_eq!(state.kinetic_frame(), before);
+            assert_eq!(state.cur_out[0].cv[1], state.kinetic.pitch);
+            cv.processes.clips.kinetic = Some(Clip { mode: Mode::Stop, ..k });
+            step(state, rows, &cv);
+            assert_eq!(state.kinetic_frame(), crate::kinetic::Engine::default().frame());
+        });
     }
 
     #[test]

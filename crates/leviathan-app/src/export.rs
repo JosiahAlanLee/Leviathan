@@ -1019,6 +1019,7 @@ mod tests {
         let mut p = project();
         let entry = leviathan_core::ChainOverrides {
             repeats: 4, fill_every: 2, fill_last: true, transpose: -3, mute_mask: 4, scene: 3, gestures: 0,
+            processes: leviathan_core::process::Clips { kinetic: Some(leviathan_core::process::Clip { node: 1, seed: 53, ..Default::default() }), helix: None },
         };
         p.chain.set_entry_overrides(0, entry);
         let bytes = crate::project::encode(p).unwrap();

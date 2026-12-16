@@ -14,6 +14,7 @@ pub mod morph_compiled;
 mod song;
 mod sound_link;
 
+pub mod process;
 pub use song::{ChainOverrides, LaunchTarget, PatternChain, SongPlayer, SongStatus, MAX_CHAIN_ENTRIES, MAX_PASSES};
 pub use sound_link::LEGACY_SOUND_LINK_BYTES;
 
@@ -418,6 +419,7 @@ pub struct CvFrame {
     pub score_pattern_start: f64,
     pub scene: u8,
     pub scene_phase: f32,
+    pub processes: process::Frame,
     pub chain_mute_mask: u8,
     pub velocity_v: [f32; NUM_LANES],
     pub locks: [SoundLock; NUM_LANES],
@@ -793,6 +795,7 @@ impl TrackerEvaluator {
             score_pattern_start: pattern_start_beat + cycle as f64 * timing.duration_beats(),
             scene: 0,
             scene_phase: 0.0,
+            processes: Default::default(),
             chain_mute_mask: overrides.mute_mask,
             velocity_v: self.held_vel_v,
             locks: self.held_locks,

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: BSD-3-Clause
 //! UI-side, bounded edits of a chain's pattern references and entry overrides.
 
+use leviathan_core::process::{Clip, Instrument, Mode};
 use leviathan_core::{ChainOverrides, PatternChain, MAX_CHAIN_ENTRIES};
 
 #[derive(Clone, Copy, Debug)]
@@ -10,6 +11,7 @@ pub enum Edit {
     Remove(usize),
     Move { from: usize, to: usize },
     Clear,
+    Process { first: usize, last: usize, kind: Instrument, clip: Option<Clip> },
     Overrides(usize, ChainOverrides),
 }
 
@@ -21,6 +23,7 @@ impl Edit {
             Self::Remove(at) => format!("Remove entry {}", at + 1),
             Self::Move { from, to } => format!("Move entry {} to {}", from + 1, to + 1),
             Self::Clear => "Clear chain".into(),
+            Self::Process { first, last, .. } => format!("Process clip {}–{}", first + 1, last + 1),
             Self::Overrides(at, _) => format!("Entry {} settings", at + 1),
         }
     }
@@ -41,6 +44,14 @@ impl Edit {
                 entries.insert(to, entry);
             }
             Self::Clear => entries.clear(),
+            Self::Process { first, last, kind, clip } if first <= last && last < entries.len() => {
+                for (offset, (_, settings)) in entries[first..=last].iter_mut().enumerate() {
+                    *settings.processes.slot(kind) = clip.map(|mut c| {
+                        if offset != 0 && c.mode == Mode::Start { c.mode = Mode::Resume; }
+                        c
+                    });
+                }
+            }
             Self::Overrides(at, overrides) if at < entries.len() && overrides.is_valid() => {
                 entries[at].1 = overrides;
             }
@@ -57,6 +68,23 @@ impl Edit {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn process_span_restarts_once_and_travels_with_entries() {
+        let mut chain = PatternChain::default();
+        for _ in 0..4 { chain.push(0); }
+        let clip = Clip { node: 1, seed: 19, ..Default::default() };
+        let edit = Edit::Process { first: 1, last: 2, kind: Instrument::Helix, clip: Some(clip) };
+        let after = edit.apply(chain).unwrap();
+        assert_eq!(after.entry_overrides(0), chain.entry_overrides(0));
+        assert_eq!(after.entry_overrides(3), chain.entry_overrides(3));
+        assert_eq!(after.entry_overrides(1).unwrap().processes.helix, Some(clip));
+        assert_eq!(after.entry_overrides(2).unwrap().processes.helix, Some(Clip { mode: Mode::Resume, ..clip }));
+        let moved = Edit::Move { from: 1, to: 3 }.apply(after).unwrap();
+        assert_eq!(moved.entry_overrides(3).unwrap().processes.helix, Some(clip));
+        let clear = Edit::Process { first: 1, last: 2, kind: Instrument::Helix, clip: None };
+        assert_eq!(clear.apply(after), Some(chain));
+    }
 
     #[test]
     fn moves_duplicates_and_removals_keep_entry_overrides() {

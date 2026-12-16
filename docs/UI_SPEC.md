@@ -50,6 +50,38 @@ Open **Song** (F7) and add a few patterns. Each block is a chain entry. Its widt
 
 A loop uses the original chain addresses. It changes neither the saved chain nor the export range. A new launch, reset or chain edit clears it. Cueing a section does not reconstruct earlier feedback, external signals or free-running process state.
 
+### Process clips and seeking
+
+A process clip tells a simulation what to do during a Song entry. The same pattern can start a new sculpture, hold the previous pose or let the springs keep moving. The **Inputs** lane shows the score feeding the node. The **Clip** lane shows the instruction and any parameter sweep.
+
+![A Kinetic Sculpture clip sweeping coupling from 12 to 92 percent alongside the Feedback input](media/process-clips.png)
+
+**Try a five-entry arrangement**
+
+1. Open [Kinetic Sculpture](../examples/kinetic-sculpture.leviathan.json), pause, open **Song** and duplicate its single entry four times. Choose **Kinetic Sculpture** under **Process**. Scroll below the timeline for clip controls.
+2. Click the first block header, then Shift-click the second. Click **Start**. Entry 1 starts fresh and entry 2 resumes the same simulation. This range edit takes one **Undo chain**. Click entry 1 alone, set **Seed** to 37 and sweep **Coupling** from 12% to 92%.
+3. Set entry 3 to **Freeze**, entry 4 to **Resume** and entry 5 to **Stop**. Use **Cue Chain** and play. Watch the mesh stop mid-motion, continue from the same pose and return to rest before the next cycle.
+
+| Clip | Short label | Behavior |
+| --- | --- | --- |
+| Start | Go | Reset once on entry and start at the seeded blade or plate. Repeats keep evolving. |
+| Resume | Run | Use the current process state, including any preceding freeze. |
+| Freeze | Hold | Keep geometry, continuous CV and bus words. Silence the process audio and suppress gates and clock pulses. |
+| Stop | Off | Clear state on entry and silence the process for the entry. |
+| Clear | Blank | Remove the instruction and use the underlying patch, which may run on its own. |
+
+Each entry can address one [Kinetic Sculpture](kinetic-sculpture.md) and one [Double Helix](double-helix.md) by node ID. Clips follow the transport. The global patch stays intact. Assigning a mode over a range copies the first entry's settings across it. Seed and sweep edits affect the first selected entry. A sweep spans all passes of that entry. It replaces the selected base parameter after morph and control overlays. Cabled modulation still applies. Kinetic offers Drive, Damping and Coupling. Helix offers Reach, Rotation and Coupling. The seed selects a starting index from 0 to 255.
+
+**Seek into a process**
+
+Click the time ruler to set the gold mark. **−1** and **+1** jog one tracker row, crossing repeats and entries. The mark stops at the song ends. Pass numbers start at 1 and row numbers at 0. Changing the mark leaves playback alone. Pause and select **Play at mark** to clear the audition loop and jump to the swung row. The score reads the scene, gestures and clip sweep at the destination.
+
+- **Restart** initializes the scored processes from the destination seeds at that row. A frozen destination starts at rest.
+- **Carry** keeps the current simulation state even inside a Start clip. Stop always clears. Both choices affect all scored processes at the destination.
+- **Hear lead-in** starts audible playback from the selected process's most recent Start, when available. It follows the chain through the marked passage at normal speed. Use this when the motion depends on earlier kicks or feedback.
+
+An immediate jump does not replay skipped events, reconstruct delay tails or recover past external inputs. Lead-in uses the inputs present during playback. For a full performance render, export the chain from its beginning. The jog mark and seek policy are local audition controls. The process clips are saved with the song.
+
 ### Walkthrough for a first session
 
 1. Select a lane and follow **Play a WAV directly** above. Check the result with **Hear C-4**.

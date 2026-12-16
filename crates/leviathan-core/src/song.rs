@@ -7,6 +7,8 @@ pub const MAX_PASSES: u8 = 16;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Deserialize, serde::Serialize), serde(default))]
 pub struct ChainOverrides {
+    #[cfg_attr(feature="serde",serde(skip_serializing_if="crate::process::Clips::empty"))]
+    pub processes: crate::process::Clips,
     /// One-based visual scene slot. Zero keeps the pattern's visual controls.
     #[cfg_attr(feature = "serde", serde(skip_serializing_if = "no_interval"))]
     pub scene: u8,
@@ -35,13 +37,13 @@ fn not_last(value: &bool) -> bool { !*value }
 
 impl Default for ChainOverrides {
     fn default() -> Self {
-        Self { gestures: 0, scene: 0, mute_mask: 0, transpose: 0, repeats: 1, fill_every: 0, fill_last: false }
+        Self { processes: Default::default(), gestures: 0, scene: 0, mute_mask: 0, transpose: 0, repeats: 1, fill_every: 0, fill_last: false }
     }
 }
 
 impl ChainOverrides {
     pub fn is_valid(self) -> bool {
-        self.scene <= 16 && (-48..=48).contains(&self.transpose)
+        self.processes.valid() && self.scene <= 16 && (-48..=48).contains(&self.transpose)
             && (1..=MAX_PASSES).contains(&self.repeats)
             && self.fill_every <= self.repeats
     }
@@ -147,6 +149,7 @@ pub struct SongPlayer {
     timing: Option<PatternTiming>,
     previous_plays: u32,
     needs_retrigger: bool,
+    seek_edge: Option<crate::process::Edge>,
 }
 
 impl SongPlayer {
@@ -162,6 +165,7 @@ impl SongPlayer {
             timing: None,
             previous_plays: 0,
             needs_retrigger: true,
+            seek_edge: None,
         }
     }
 
@@ -245,6 +249,36 @@ impl SongPlayer {
         true
     }
 
+    /// Seek while paused. The score clock jumps to the swung row. Simulation
+    /// history is explicitly restarted or carried, never replayed in the callback.
+    pub fn seek_song(&mut self, patterns: &[Pattern], at: crate::process::Address, carry: bool) -> bool {
+        let Some(entry) = self.chain.entry_overrides(at.entry) else { return false; };
+        if self.evaluator.playing || at.pass >= usize::from(entry.repeats) { return false; }
+        let mut start = 0.;
+        for (index, &id) in self.chain.as_slice()[..at.entry].iter().enumerate() {
+            let Some(p) = patterns.get(usize::from(id)) else { return false; };
+            start += p.duration_beats() * f64::from(self.chain.overrides[index].repeats);
+        }
+        let id = usize::from(self.chain.entries[at.entry]);
+        let Some(p) = patterns.get(id) else { return false; };
+        let timing = p.timing();
+        if at.row >= timing.rows { return false; }
+        start += timing.duration_beats() * at.pass as f64;
+        let beat = start + timing.row_start(at.row) / timing.rate.rows_per_beat();
+        self.evaluator.reset_transport();
+        self.evaluator.clock.anchor_beat = beat;
+        self.evaluator.cycle_start_beat = beat;
+        self.queued = None;
+        self.section = None;
+        self.select(id, Some(at.entry), start);
+        self.chain_pass = at.pass as u8 + 1;
+        self.previous_plays = at.pass as u32;
+        self.seek_edge = Some(if carry {
+            crate::process::Edge::Carry
+        } else { crate::process::Edge::Restart });
+        true
+    }
+
     pub fn release_section(&mut self) {
         self.section = None;
     }
@@ -255,6 +289,7 @@ impl SongPlayer {
         self.chain_pass = u8::from(entry.is_some());
         self.pattern_start_beat = beat;
         self.timing = None;
+        self.seek_edge = None;
         self.previous_plays = 0;
         self.needs_retrigger = true;
     }
@@ -368,6 +403,12 @@ impl SongPlayer {
             self.chain_pass,
         );
         if self.chain_entry.is_some() {
+            cv.processes.clips = overrides.processes;
+            if retrigger {
+                cv.processes.edge = self.seek_edge.take().unwrap_or(if self.chain_pass == 1 {
+                    crate::process::Edge::Enter
+                } else { crate::process::Edge::None });
+            }
             cv.scene = overrides.scene;
             let local = (beat - self.pattern_start_beat) / timing.duration_beats();
             cv.scene_phase = ((f64::from(self.chain_pass.saturating_sub(1)) + local)
@@ -803,6 +844,44 @@ mod tests {
         let (beat, row) = song.cursor_position(&patterns);
         assert!(beat.is_finite());
         assert_eq!(row, 0);
+    }
+
+    #[test]
+    fn process_seek_resolves_swung_row_and_only_enters_once_across_passes() {
+        use crate::process::{Address, Clip, Edge, Sweep};
+        let bank = [Pattern { length: 4, swing: 0.625, ..Default::default() }];
+        let mut chain = PatternChain::default();
+        let mut entry = ChainOverrides { repeats: 2, ..Default::default() };
+        entry.processes.kinetic = Some(Clip { node: 7, seed: 45, sweep: Sweep::Drive, to: 100, ..Default::default() });
+        assert!(chain.push_with_overrides(0, entry));
+        assert!(chain.push_with_overrides(0, entry));
+        entry.processes.kinetic.as_mut().unwrap().sweep = Sweep::Reach;
+        assert!(!chain.push_with_overrides(0, entry));
+        let mut song = groove_player();
+        song.evaluator.playing = false;
+        song.set_chain(chain);
+        let at = Address { entry: 1, pass: 1, row: 1 };
+        assert!(!song.seek_song(&bank, Address { row: 4, ..at }, false));
+        assert!(!song.seek_song(&bank, Address { pass: 2, ..at }, false));
+        assert!(song.seek_song(&bank, at, false));
+        assert_eq!(song.step_sample(&bank).0.processes.edge, Edge::None);
+        song.evaluator.playing = true;
+        let cv = song.step_sample(&bank).0;
+        assert_eq!((cv.row, cv.beat, song.status().chain_pass), (1, 3.3125, 2));
+        assert_eq!(cv.processes.edge, Edge::Restart);
+        assert_eq!(cv.scene_phase, 0.65625);
+        assert_eq!(cv.processes.clips.kinetic.unwrap().value(cv.scene_phase), 0.65625);
+        assert_eq!(song.step_sample(&bank).0.processes.edge, Edge::None);
+        assert!(!song.seek_song(&bank, at, true));
+        song.evaluator.playing = false;
+        assert!(song.seek_song(&bank, at, true));
+        song.evaluator.playing = true;
+        assert_eq!(song.step_sample(&bank).0.processes.edge, Edge::Carry);
+        song.reset_transport(1);
+        for sample in 0..=384 {
+            let edge = song.step_sample(&bank).0.processes.edge;
+            assert_eq!(edge, if sample % 384 == 0 { Edge::Enter } else { Edge::None });
+        }
     }
 
     #[test]
