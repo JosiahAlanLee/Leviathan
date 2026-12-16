@@ -273,6 +273,7 @@ struct LeviathanApp {
     chain: PatternChain,
     chain_history: editing_history::History<PatternChain>,
     chain_status: String,
+    timeline: scenes::timeline::State,
     project_ui: ProjectUi,
     menu_bar_ids: [Option<egui::Id>; 3],
     export_ui: ExportUi,
@@ -459,6 +460,7 @@ impl LeviathanApp {
             chain: PatternChain::default(),
             chain_history: editing_history::History::default(),
             chain_status: String::new(),
+            timeline: Default::default(),
             project_ui: ProjectUi::default(),
             menu_bar_ids: [None; 3],
             export_ui: ExportUi::default(),
@@ -2289,6 +2291,18 @@ impl LeviathanApp {
     fn apply_arrangement_action(&mut self, ctx: &egui::Context, action: ArrangementAction) {
         let index = self.selected_pattern;
         match action {
+            ArrangementAction::Audition(first, end) => {
+                if !self.chain_editable() || first > end.unwrap_or(first)
+                    || end.unwrap_or(first) >= self.chain.as_slice().len() { return; }
+                self.send_audio(AudioCommand::CueEntry { first, end });
+                self.perform(PerformanceSource::Manual, PerformanceAction::Play(true));
+            }
+            ArrangementAction::ReleaseSection => self.send_audio(AudioCommand::ReleaseSection),
+            ArrangementAction::Controls(id) => {
+                self.follow_playback = false;
+                self.select_pattern(id);
+                self.control_lanes_ui.open = true;
+            }
             ArrangementAction::EditChain(edit) => self.apply_chain_edit(ctx, edit),
             ArrangementAction::ChainHistory(action) => self.step_chain_history(action),
             ArrangementAction::Select(index) => {
@@ -2501,6 +2515,7 @@ impl LeviathanApp {
         self.chain = project.chain;
         self.chain_history = editing_history::History::default();
         self.chain_status.clear();
+        self.timeline = Default::default();
         self.sampler_ui
             .restore(project.samples, project.sample_regions, self.instruments.extended_sampler.clone(), self.instruments.sampler_window);
         self.viewport.restore_graph(self.instruments.visual_graph.as_deref().cloned());
@@ -3385,6 +3400,7 @@ impl eframe::App for LeviathanApp {
                 && (self.patch_studio_ui.layout == patch_studio_ui::PatchLayoutMode::RightSplit
                     || workspace.width() < 950.0);
             let mixer_deck = self.deck == Deck::Mixer;
+            let song_drawer = drawer && self.deck == Deck::Song;
             let draw_deck = |ui: &mut egui::Ui| {
                 if self.deck != Deck::Song {
                     editing_history::mark_interaction(ui, editing_history::Scope::Pattern);
@@ -3430,6 +3446,12 @@ impl eframe::App for LeviathanApp {
                                 &self.chain_status,
                                 &mut self.instruments.scenes,
                                 self.bpm, self.latest_cv.scene_phase,
+                                &mut self.timeline,
+                                scenes::timeline::Sources {
+                                    patches: &self.lane_patches,
+                                    graph: &self.patch_studio_ui.graph,
+                                    gestures: &self.instruments.gestures,
+                                },
                             );
                         }
                     });
@@ -3441,6 +3463,14 @@ impl eframe::App for LeviathanApp {
                 let height = (screen.height() * 0.24).clamp(100.0, 270.0).min(max_height);
                 egui::TopBottomPanel::bottom("portrait_workflow_deck")
                     .exact_height(height)
+                    .show(ctx, draw_deck);
+            } else if song_drawer {
+                // Leave enough room for the score and the selected process together.
+                let max = (workspace.height() - 245.).max(100.);
+                egui::TopBottomPanel::bottom("song_timeline_drawer")
+                    .resizable(true)
+                    .default_height(535_f32.min(max))
+                    .height_range(100.0..=max)
                     .show(ctx, draw_deck);
             } else if drawer {
                 // The patch panel already owns the right side. Keep context
@@ -5228,6 +5258,32 @@ mod tests {
         frame(&ctx, &mut app, tap(Key::Y, Modifiers::CTRL));
         assert!(!app.patch_studio_ui.graph.enabled);
         assert_eq!(app.viewport.custom_shader(), Some(&external));
+    }
+
+    #[test]
+    fn song_timeline_auditions_without_rewriting_the_chain() {
+        use chain_edit::Edit;
+        let ctx = egui::Context::default();
+        let mut app = offline_app(&ctx);
+        app.apply_chain_edit(&ctx, Edit::Insert { at: 0, pattern: 0 });
+        app.apply_chain_edit(&ctx, Edit::Duplicate(0));
+        let original = app.chain;
+        app.deck = Deck::Song;
+        app.timeline.selected = 1;
+        for _ in 0..3 { frame(&ctx, &mut app, Vec::new()); }
+        click_text(&ctx, &mut app, "Loop");
+        assert!(app.playing);
+        assert_eq!(app.latest_song.chain_entry, Some(1));
+        assert_eq!(app.latest_song.section, Some((1, 1)));
+        click_text(&ctx, &mut app, "Release loop 2–2");
+        assert!(app.playing);
+        assert_eq!(app.latest_song.section, None);
+        assert_eq!(app.chain, original);
+        app.set_playing(false);
+        click_text(&ctx, &mut app, "Duplicate");
+        assert_eq!(app.chain.as_slice().len(), 3);
+        click_text(&ctx, &mut app, "Undo chain");
+        assert_eq!(app.chain, original);
     }
 
     #[test]

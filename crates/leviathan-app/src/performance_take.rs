@@ -702,6 +702,7 @@ mod tests {
                     chain_pass: i,
                     auto_fill: i == 3,
                     queued: None,
+                    section: None,
                 },
                 253,
                 false,
