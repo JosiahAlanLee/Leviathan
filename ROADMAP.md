@@ -4,6 +4,10 @@ Read [AGENTS.md](AGENTS.md) before picking up a ticket for `#![no_std]`, lock-fr
 
 The [UI specification](docs/UI_SPEC.md) records the desktop workflow pass and the decisions to validate for future grid, sample, and performance controls.
 
+## Tracker indicators and step summaries
+
+Implemented in `023e29c9008f`. [Read a tracker step](docs/UI_SPEC.md#read-a-tracker-step) covers the grid marks, hover details, selected step summary and indicator key. No new shortcuts or `AudioCommand` variants.
+
 ## Kinetic Sculpture
 
 Implemented in `39eb2910bd0e`. [Kinetic Sculpture](docs/kinetic-sculpture.md) sequences a bank of bells from 256 spring-coupled blades and shares the motion with live and exported meshes. No new shortcuts or `AudioCommand` variants.
