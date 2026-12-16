@@ -42,6 +42,8 @@ Implemented in `c8f6d7b1948a`. [Mesh sources](docs/mesh.md) add depth-tested ind
 
 ## Unified performance actions
 
+Implemented in `5717d3d5d3e4`. [Take selection](docs/PERFORMANCE.md#keep-part-of-an-improvisation) lets performers mark passes and copy ranges to Song without losing the full take. Generic MIDI note 91 and the original Launchpad’s bottom-right pad toggle marks. No new keyboard shortcuts or `AudioCommand` variants.
+
 Implemented in e4dd81a0. [Performance](docs/PERFORMANCE.md) shares transport, launch, lane mix, Fill and morph actions between desktop controls and a dedicated generic MIDI input. Observer launches retain their guarded queue policy. Includes a hardware-free burst rehearsal. No new keyboard shortcuts or AudioCommand variants.
 
 Implemented in c16412ff. The original Launchpad profile adds eight pattern banks and optional LED feedback from performance state. No new keyboard shortcuts or AudioCommand variants. Physical hardware verification is pending.
