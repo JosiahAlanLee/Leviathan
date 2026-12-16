@@ -472,6 +472,84 @@ Every input of a Matte bus follows the usual routing rules. A zero-delay
 input must read an earlier bus, and every delay counts toward the history
 limit.
 
+## Optical flow and smear
+
+**Flow** measures how its input moved since the previous frame, like
+TouchDesigner's Optical Flow TOP. **Smear** carries its own previous output
+along that motion while the input refreshes it. Together they make the
+flow-feedback smear and datamosh looks. Both are under **Motion** in the
+effect menu. For a ready-made setup, open **Examples → Optical-flow smear**.
+It puts Flow on B and Smear on C, both reading A, and displays C, leaving A
+and D as they were.
+
+![Flow and Smear on Metaballs and a Chladni plate](media/visual-flow.png)
+
+These are frames from movie exports of the Cistern Square patch, with the
+Metaballs source on B, Flow measuring B on C, and Smear or Process on D. In
+the bottom row, the smears and the displacement act on the Chladni plate
+from A, driven by the blobs' motion. The last tile is Flow measuring the
+plate itself.
+
+### Flow
+
+Flow reads its input and that input's previous frame, so its delay can be at
+most 15.
+
+| Setting | Effect |
+| --- | --- |
+| Show | **Vectors** (the default) encode motion for Smear and Process Displace: red is rightward and green downward, around mid-grey, and blue is speed, so a still picture reads olive. **Colour** shows direction as hue and speed as brightness. Every hue has the same lightness (OKLab), so noisy flow that flips direction doesn't flicker. **Speed** is a grey motion matte. |
+| Levels | How large a motion it follows: about 2, 4, 8 or 16 pixels a frame for 1 to 4 levels. Each level costs more. |
+| Threshold | Ignores motion slower than this, from 0 to 5 pixels a frame (0.2 by default), to quieten noise and shimmer. |
+| Smoothing | Keeps this much of the last frame's result, to steady the field. |
+| Range | For Colour and Speed: the speed shown at full brightness, in percent of the frame height a frame. |
+
+It is Lucas–Kanade optical flow, refined from coarse to fine. Each level
+compares a 5×5 grid of points spaced 8, 4, 2 or 1 pixels apart, after
+warping the previous frame by the motion found so far. Flat, featureless
+areas report no motion, so a plain shape moves at its edges. Where warping
+the previous frame doesn't explain the change, the change isn't treated as
+motion and Flow reports none. That covers something appearing, a cut, a
+fade, shimmer, or the empty frame after **Apply and clear history**. Flow is the most expensive pass: at three levels it
+reads about 400 texels per pixel. At 1920×1080, use fewer levels if frames
+arrive late.
+
+Vectors are 0.5 + 4 × motion, measured in frame heights per frame. Process
+**Displace** reads them directly, and at 25% depth it moves a picture by
+exactly the measured motion. On an RGBA8 graph, motion beyond an eighth of
+the frame height per frame clips; RGBA16F does not.
+
+### Smear
+
+Smear's main input is the picture that refreshes it. **Flow from** picks a
+Flow bus showing Vectors.
+
+| Setting | Effect |
+| --- | --- |
+| Amount | How far the past moves along the motion. 100% carries it exactly with the moving parts, more throws it ahead, and negative runs it backwards. |
+| Persistence | How much of the carried past stays each frame (92% by default). The **Feedback lane** option scales it live. |
+| Moving parts / Everywhere | With Moving parts, still areas show the input and only moving ones keep their past, so motion blooms. Everywhere keeps the past across the whole frame, like Echo. |
+| Spread | Gathers motion from this many pixels around each point, weighted by speed, so the past streaks past moving edges into empty space. |
+| Blocks | Moves the past in square blocks, like a broken video codec. |
+
+At 100% with an accurate flow, the past simply travels with what moved. The
+smear comes from disagreement: an Amount other than 100%, Spread reaching past
+an edge, or a flow measured from a different picture.
+
+**Datamosh.** Measure one source and smear another. Put a Chladni plate on A
+and the Metaballs source on B. Put Flow on C reading B. Put Smear on D, reading
+A, with Flow from C, Everywhere, 97% persistence, Spread 10 and 16-pixel
+blocks. The plate is then dragged around by the blobs' motion. Raise
+Persistence for a longer hold and lower it for a quicker return to the clean
+picture.
+
+**Motion matte.** Flow showing Speed, used as the Luma matte of a Matte pass,
+reveals one picture wherever another moves.
+
+Smear and datamosh images change only as fast as the motion that drives
+them. Flow's Colour and Speed views are as steady as the motion they measure.
+On busy, shimmering sources a very low Range can make patches pulse a few
+times a second, so check exports before publishing.
+
 ## Texture and simulation
 
 Open **Scene → Multipass feedback**, enable four buses and open a bus's

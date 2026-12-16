@@ -269,6 +269,8 @@ impl Studio {
             let (aux, matte) = match p.effect {
                 Effect::Process => (cfg.processors[i].route(), None),
                 Effect::Matte => cfg.mattes[i].routes(),
+                Effect::Flow => (flow::Params::route(*p), None),
+                Effect::Smear => (cfg.smears[i].route(), None),
                 _ => (None, None),
             };
             // A matte edge runs just below the auxiliary one and is marked "m".

@@ -2,6 +2,7 @@ use super::*;
 mod audio;
 mod chladni;
 mod field;
+mod flow;
 mod matte;
 mod mesh;
 pub(crate) use mesh::modeler::Modeler;
@@ -23,6 +24,8 @@ enum Effect {
     Echo,
     Process,
     Matte,
+    Flow,
+    Smear,
     Source(source::Kind),
     Texture(texture::Kind),
     Field(field::Kind),
@@ -58,6 +61,10 @@ pub(crate) struct Settings {
     mattes: [matte::Params; BUSES],
     #[serde(default, skip_serializing_if = "audio::defaults")]
     audio: [audio::Params; BUSES],
+    #[serde(default, skip_serializing_if = "flow::defaults")]
+    flows: [flow::Params; BUSES],
+    #[serde(default, skip_serializing_if = "flow::defaults")]
+    smears: [flow::Smear; BUSES],
     #[serde(default, skip_serializing_if = "studio::Transition::is_default")]
     transition: studio::Transition,
     output: usize,
@@ -75,6 +82,8 @@ impl Default for Settings {
             chladni: Default::default(),
             mattes: Default::default(),
             audio: Default::default(),
+            flows: Default::default(),
+            smears: Default::default(),
             textures: Default::default(),
             generators: Default::default(),
             processors: Default::default(),
@@ -149,6 +158,19 @@ impl Settings {
                 (secondary[i], tertiary[i]) = settings.routes();
             }
         }
+        for (i, (flow, smear)) in self.flows.iter().zip(&self.smears).enumerate() {
+            flow.validate()?;
+            smear.validate(i)?;
+            match self.passes[i].effect {
+                // Flow also reads the frame before its input's.
+                Effect::Flow if self.passes[i].delay >= MAX_DELAY => {
+                    return Err(format!("Flow on bus {} needs a delay below {MAX_DELAY}", LABELS[i]));
+                }
+                Effect::Flow => secondary[i] = flow::Params::route(self.passes[i]),
+                Effect::Smear => secondary[i] = smear.route(),
+                _ => {}
+            }
+        }
         let plan = Plan::with_routes(
             self.width,
             self.height,
@@ -214,6 +236,16 @@ impl FeedbackViewport {
                     }
                 }
                 ui.checkbox(&mut cfg.half_float, "RGBA16F");
+                ui.menu_button("Examples", |ui| {
+                    if ui
+                        .button("Optical-flow smear")
+                        .on_hover_text("B measures how A moves; C drags A's past along that motion. Shows C.")
+                        .clicked()
+                    {
+                        flow::smear_example(cfg);
+                        ui.close_menu();
+                    }
+                });
             });
             ui.small(
                 "Delay in ticks. Zero reads an earlier bus this tick. Scene uses the active WGSL.",
@@ -233,6 +265,11 @@ impl FeedbackViewport {
                         .show_ui(ui, |ui| {
                             use Effect::*;
                             for e in [Scene, Mobius, Chladni, Aquifer, Copy, Echo, Process, Matte] {
+                                ui.selectable_value(&mut p.effect, e, e.label());
+                            }
+                            ui.separator();
+                            ui.strong("Motion");
+                            for e in [Flow, Smear] {
                                 ui.selectable_value(&mut p.effect, e, e.label());
                             }
                             ui.separator();
@@ -297,6 +334,12 @@ impl FeedbackViewport {
                 }
                 if p.effect == Effect::Matte {
                     ui.push_id(("matte", i), |ui| cfg.mattes[i].edit(ui, i));
+                }
+                if p.effect == Effect::Flow {
+                    ui.push_id(("flow", i), |ui| cfg.flows[i].edit(ui));
+                }
+                if p.effect == Effect::Smear {
+                    ui.push_id(("smear", i), |ui| cfg.smears[i].edit(ui, i));
                 }
                 if let Effect::Source(kind) = p.effect {
                     ui.push_id(("generator", i), |ui| cfg.generators[i].edit(ui, kind));
@@ -480,6 +523,8 @@ impl Graph {
                 Effect::Copy => compile(TRANSFER)?,
                 Effect::Process => compile(&cfg.processors[i].shader())?,
                 Effect::Matte => compile(&cfg.mattes[i].shader())?,
+                Effect::Flow => compile(&cfg.flows[i].shader())?,
+                Effect::Smear => compile(&cfg.smears[i].shader())?,
                 Effect::Echo => compile(&TRANSFER.replace(
                     "return value;",
                     "return mix(value,textureLoad(history,pixel,0),clamp(controls.w,0.0,1.0));",
