@@ -173,6 +173,10 @@ pub(super) struct Params {
     /// The fastest the shown frame chases the lane, in percent of the clip's rate, so a
     /// jumping lane scrubs instead of cutting. Zero jumps.
     glide: u16,
+    /// A movie's frames kept as YUV 4:2:0, about 2.7 times as many in the same memory:
+    /// colour at half the decoded size, and no transparency.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    compact: bool,
 }
 
 impl Default for Params {
@@ -189,6 +193,7 @@ impl Default for Params {
             ends: Ends::Loop,
             position_lane: None,
             glide: DEFAULT_GLIDE,
+            compact: false,
         }
     }
 }
@@ -273,15 +278,24 @@ pub(super) struct Decode {
     /// A movie's rate; none for a still.
     rate: Option<[u32; 2]>,
     sequence: bool,
+    /// Frames kept as YUV 4:2:0 planes rather than RGBA.
+    compact: bool,
 }
 
-fn frame_bytes([width, height]: [u32; 2]) -> u64 {
-    u64::from(width) * u64::from(height) * 4
+/// Bytes of one decoded frame: RGBA, or YUV 4:2:0 with chroma planes half the size,
+/// rounded up.
+fn frame_bytes([width, height]: [u32; 2], compact: bool) -> u64 {
+    let (width, height) = (u64::from(width), u64::from(height));
+    if compact {
+        width * height + 2 * width.div_ceil(2) * height.div_ceil(2)
+    } else {
+        width * height * 4
+    }
 }
 
 impl Decode {
     fn bytes(&self) -> u64 {
-        u64::from(self.count) * frame_bytes(self.size)
+        u64::from(self.count) * frame_bytes(self.size, self.compact)
     }
 }
 
@@ -319,7 +333,7 @@ pub(super) fn check_memory(
     let limit = u64::from(limit_mib) << 20;
     match found.iter().max_by_key(|(_, d)| d.bytes()) {
         Some((bus, largest)) if total > limit => Err(format!(
-            "Media needs {} of memory, more than the {} limit. Lower the Resolution or shorten In–Out: bus {} takes {} for {}.",
+            "Media needs {} of memory, more than the {} limit. Lower the Resolution, turn on Compact or shorten In–Out: bus {} takes {} for {}.",
             size_text(total),
             size_text(limit),
             LABELS[*bus],
@@ -397,12 +411,14 @@ impl Params {
             count,
             rate: (clip.frames > 1 || clip.sequence).then(|| clip.rate()),
             sequence: clip.sequence,
+            compact: self.compact && (clip.frames > 1 || clip.sequence),
         })
     }
 
     /// Bytes of one decoded frame on the GPU, counted against the graph's budget.
     pub(super) fn storage(self, clips: &[Clip], width: u32, height: u32) -> u64 {
-        self.decode(clips, width, height).map_or(0, |d| frame_bytes(d.size))
+        // The RGBA picture, and for compact frames the planes it's unpacked from.
+        self.decode(clips, width, height).map_or(0, |d| frame_bytes(d.size, false) + if d.compact { frame_bytes(d.size, true) } else { 0 })
     }
 
     /// Keeps In, Out and Start inside the clip shown, as the panel edits them.
@@ -553,7 +569,7 @@ const opaque = {opaque};
                     ui.label(text);
                 }
                 ui.add(egui::DragValue::new(&mut *editing.limit_mib).range(MEMORY_MIB).speed(16).suffix(" MiB"))
-                    .on_hover_text("Memory every clip's decoded frames share. Lower the Resolution or shorten In–Out to fit more.");
+                    .on_hover_text("Memory every clip's decoded frames share. Lower the Resolution, turn on Compact or shorten In–Out to fit more.");
             });
         }
         // A file dropped over this bus's settings opens here; shaders go to the shader loader.
@@ -612,6 +628,11 @@ const opaque = {opaque};
             ] {
                 ui.selectable_value(&mut self.resolution, resolution, format!("{resolution:?}")).on_hover_text(hint);
             }
+            ui.separator();
+            ui.checkbox(&mut self.compact, "Compact").on_hover_text(
+                "Keeps frames as YUV 4:2:0, as most video files do: about 2.7 times the frames in the same memory. \
+                 Colour detail is kept at half the decoded size, and transparency is dropped.",
+            );
         });
         ui.horizontal_wrapped(|ui| {
             ui.label("Position");
@@ -1085,11 +1106,11 @@ pub(super) fn probe(path: &Path) -> Result<Clip, String> {
 /// frame for a movie, resampled to its rate so frame numbers are times, or the one
 /// picture of a still. A movie seeks to just before In rather than reading from the
 /// start.
-fn decode(task: &Decode, going: &dyn Fn(u64) -> bool) -> Result<Vec<u8>, String> {
+fn decode(task: &Decode, going: &dyn Fn(u64) -> bool) -> Result<Frames, String> {
     decode_with(task, going, true)
 }
 
-fn decode_with(task: &Decode, going: &dyn Fn(u64) -> bool, seek: bool) -> Result<Vec<u8>, String> {
+fn decode_with(task: &Decode, going: &dyn Fn(u64) -> bool, seek: bool) -> Result<Frames, String> {
     let path = local_file(&task.path)?;
     let (_, source) = parse_probe(&ffprobe(&path)?, path.clone())?;
     let [width, height] = task.size;
@@ -1113,8 +1134,13 @@ fn decode_with(task: &Decode, going: &dyn Fn(u64) -> bool, seek: bool) -> Result
     if let Some(range) = source.range {
         scale += &format!(":in_range={range}");
     }
+    if task.compact {
+        // The file's own matrix at full range: FFmpeg doesn't convert between YUV
+        // matrices, and full range keeps every level.
+        scale += &format!(":out_color_matrix={}:out_range=pc", source.matrix);
+    }
     filters.push(scale);
-    filters.push("format=rgba".into());
+    filters.push(if task.compact { "format=yuv420p" } else { "format=rgba" }.into());
     if let (true, Some([num, den])) = (task.sequence, task.rate) {
         let (pattern, number) = sequence_pattern(&path)?;
         command.args(["-f", "image2", "-pattern_type", "sequence", "-framerate", &format!("{num}/{den}")]);
@@ -1126,19 +1152,45 @@ fn decode_with(task: &Decode, going: &dyn Fn(u64) -> bool, seek: bool) -> Result
         .args(["-map", "0:v:0", "-vf"])
         .arg(filters.join(","))
         .args(["-frames:v", &task.count.to_string(), "-f", "rawvideo", "pipe:1"]);
-    let frames = run(command, DECODE_TIME, task.bytes() + 1, going)?;
-    let got = frames.len() as u64;
-    if got == 0 || got % frame_bytes(task.size) != 0 || got > task.bytes() {
+    let bytes = run(command, DECODE_TIME, task.bytes() + 1, going)?;
+    let got = bytes.len() as u64;
+    if got == 0 || got % frame_bytes(task.size, task.compact) != 0 || got > task.bytes() {
         return Err(format!("FFmpeg returned {got} bytes for {width}×{height} frames"));
     }
-    Ok(frames)
+    Ok(Frames { bytes, weights: weights(source.matrix) })
+}
+
+/// A YUV matrix's red and blue weights.
+fn weights(matrix: &str) -> [f32; 2] {
+    match matrix {
+        "bt709" => [0.2126, 0.0722],
+        "bt2020" => [0.2627, 0.0593],
+        "smpte240m" => [0.212, 0.087],
+        "fcc" => [0.30, 0.11],
+        _ => [0.299, 0.114],
+    }
+}
+
+/// Decoded frames, one after another, and the matrix compact frames turn back into
+/// RGB with.
+#[derive(Debug, PartialEq)]
+pub(super) struct Frames {
+    bytes: Vec<u8>,
+    weights: [f32; 2],
+}
+
+impl std::ops::Deref for Frames {
+    type Target = [u8];
+    fn deref(&self) -> &[u8] {
+        &self.bytes
+    }
 }
 
 pub(super) enum Status {
     /// The part decoded so far.
     Loading(f32),
     /// Every frame, one after another.
-    Ready(Arc<Vec<u8>>),
+    Ready(Arc<Frames>),
     Failed(String),
 }
 
@@ -1150,7 +1202,7 @@ pub(super) struct Entry {
 }
 
 impl Entry {
-    fn finish(&self, result: Result<Vec<u8>, String>) {
+    fn finish(&self, result: Result<Frames, String>) {
         *self.status.lock().unwrap() = match result {
             Ok(frames) => Status::Ready(Arc::new(frames)),
             Err(e) => Status::Failed(e),
@@ -1221,10 +1273,147 @@ impl Library {
     }
 }
 
+/// Turns a compact frame back into RGBA: three planes in, the picture out.
+const UNPACK_WGSL: &str = r#"
+@group(0) @binding(0) var luma: texture_2d<f32>;
+@group(0) @binding(1) var blue: texture_2d<f32>;
+@group(0) @binding(2) var red: texture_2d<f32>;
+@group(0) @binding(3) var between: sampler;
+@group(0) @binding(4) var<uniform> weights: vec4<f32>;
+
+@vertex
+fn vs_main(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
+    let corner = vec2<f32>(f32((i << 1u) & 2u), f32(i & 2u));
+    return vec4<f32>(corner * 2.0 - 1.0, 0.0, 1.0);
+}
+
+@fragment
+fn fs_main(@builtin(position) pixel: vec4<f32>) -> @location(0) vec4<f32> {
+    // Luma at its own pixel; each chroma sample sits at the centre of two by two luma
+    // pixels, as FFmpeg writes them, and is interpolated between.
+    let y = textureLoad(luma, vec2<i32>(pixel.xy), 0).r;
+    let at = pixel.xy / (2.0 * vec2<f32>(textureDimensions(blue)));
+    let cb = textureSampleLevel(blue, between, at, 0.0).r - 128.0 / 255.0;
+    let cr = textureSampleLevel(red, between, at, 0.0).r - 128.0 / 255.0;
+    let kr = weights.x;
+    let kb = weights.y;
+    let r = y + 2.0 * (1.0 - kr) * cr;
+    let b = y + 2.0 * (1.0 - kb) * cb;
+    let g = (y - kr * r - kb * b) / (1.0 - kr - kb);
+    return vec4<f32>(clamp(vec3<f32>(r, g, b), vec3<f32>(0.0), vec3<f32>(1.0)), 1.0);
+}
+"#;
+
+/// The GPU side of compact frames: the planes, the matrix and the pass into the picture.
+struct Unpack {
+    planes: [wgpu::Texture; 3],
+    weights: wgpu::Buffer,
+    group: wgpu::BindGroup,
+    pipeline: wgpu::RenderPipeline,
+    target: wgpu::TextureView,
+}
+
+impl Unpack {
+    fn new(device: &wgpu::Device, picture: &wgpu::Texture, [width, height]: [u32; 2]) -> Self {
+        let plane = |label, width, height| {
+            device.create_texture(&wgpu::TextureDescriptor {
+                label: Some(label),
+                size: wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::R8Unorm,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+                view_formats: &[],
+            })
+        };
+        let (half_width, half_height) = (width.div_ceil(2), height.div_ceil(2));
+        let planes = [plane("media luma", width, height), plane("media blue", half_width, half_height), plane("media red", half_width, half_height)];
+        let weights = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("media matrix"),
+            size: 16,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("media unpack"),
+            source: wgpu::ShaderSource::Wgsl(UNPACK_WGSL.into()),
+        });
+        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("media unpack"),
+            layout: None,
+            vertex: wgpu::VertexState { module: &module, entry_point: Some("vs_main"), compilation_options: Default::default(), buffers: &[] },
+            primitive: Default::default(),
+            depth_stencil: None,
+            multisample: Default::default(),
+            fragment: Some(wgpu::FragmentState {
+                module: &module,
+                entry_point: Some("fs_main"),
+                compilation_options: Default::default(),
+                targets: &[Some(wgpu::TextureFormat::Rgba8Unorm.into())],
+            }),
+            multiview: None,
+            cache: None,
+        });
+        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("media chroma"),
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            ..Default::default()
+        });
+        let views = planes.each_ref().map(|plane| plane.create_view(&Default::default()));
+        let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("media unpack"),
+            layout: &pipeline.get_bind_group_layout(0),
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&views[0]) },
+                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&views[1]) },
+                wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(&views[2]) },
+                wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::Sampler(&sampler) },
+                wgpu::BindGroupEntry { binding: 4, resource: weights.as_entire_binding() },
+            ],
+        });
+        let target = picture.create_view(&Default::default());
+        Self { planes, weights, group, pipeline, target }
+    }
+
+    /// Uploads one frame's planes and draws them into the picture as RGBA.
+    fn upload(&self, encoder: &mut wgpu::CommandEncoder, queue: &wgpu::Queue, frame: &[u8]) {
+        let mut rest = frame;
+        for plane in &self.planes {
+            let size = plane.size();
+            let (data, after) = rest.split_at((size.width * size.height) as usize);
+            rest = after;
+            queue.write_texture(
+                wgpu::TexelCopyTextureInfo { texture: plane, mip_level: 0, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
+                data,
+                wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(size.width), rows_per_image: Some(size.height) },
+                size,
+            );
+        }
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("media unpack"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: &self.target,
+                resolve_target: None,
+                ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT), store: wgpu::StoreOp::Store },
+            })],
+            depth_stencil_attachment: None,
+            timestamp_writes: None,
+            occlusion_query_set: None,
+        });
+        pass.set_pipeline(&self.pipeline);
+        pass.set_bind_group(0, &self.group, &[]);
+        pass.draw(0..3, 0..1);
+    }
+}
+
 /// A Media bus: its clip's frames, the one on the GPU, and the pass that places it.
 pub(super) struct Stage {
     entry: Option<(Arc<Entry>, PathBuf)>,
-    frames: Option<Arc<Vec<u8>>>,
+    frames: Option<Arc<Frames>>,
+    /// For compact frames, what turns them into the picture.
+    unpack: Option<Unpack>,
     texture: wgpu::Texture,
     pub(super) picture: wgpu::TextureView,
     pipeline: wgpu::RenderPipeline,
@@ -1252,6 +1441,7 @@ impl Stage {
     ) -> Result<Self, String> {
         let task = params.decode(clips, width, height);
         let [w, h] = task.as_ref().map_or([1, 1], |task| task.size);
+        let compact = task.as_ref().is_some_and(|task| task.compact);
         let texture = rs.device.create_texture(&wgpu::TextureDescriptor {
             label: Some("media picture"),
             size: wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
@@ -1259,9 +1449,12 @@ impl Stage {
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
             format: wgpu::TextureFormat::Rgba8Unorm,
-            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING
+                | wgpu::TextureUsages::COPY_DST
+                | if compact { wgpu::TextureUsages::RENDER_ATTACHMENT } else { wgpu::TextureUsages::empty() },
             view_formats: &[],
         });
+        let unpack = compact.then(|| Unpack::new(&rs.device, &texture, [w, h]));
         let picture = texture.create_view(&wgpu::TextureViewDescriptor {
             dimension: Some(wgpu::TextureViewDimension::D2Array),
             ..Default::default()
@@ -1272,6 +1465,7 @@ impl Stage {
                 (library.request(task), path)
             }),
             frames: None,
+            unpack,
             texture,
             picture,
             pipeline: GpuPingPong::compile_pipeline(rs, layout, format, &params.shader(clips, width, height))?,
@@ -1304,13 +1498,18 @@ impl Stage {
         if self.frames.is_none() {
             if let Some((entry, _)) = &self.entry {
                 if let Status::Ready(frames) = &*entry.status.lock().unwrap() {
+                    if let Some(unpack) = &self.unpack {
+                        let [kr, kb] = frames.weights;
+                        let weights: Vec<u8> = [kr, kb, 0.0, 0.0].iter().flat_map(|w| w.to_le_bytes()).collect();
+                        queue.write_buffer(&unpack.weights, 0, &weights);
+                    }
                     self.frames = Some(frames.clone());
                 }
             }
         }
         if let Some(frames) = &self.frames {
             let size = self.texture.size();
-            let bytes = frame_bytes([size.width, size.height]) as usize;
+            let bytes = frame_bytes([size.width, size.height], self.unpack.is_some()) as usize;
             let count = (frames.len() / bytes) as u32;
             let p = self.params;
             let frame = match p.position_lane {
@@ -1323,21 +1522,25 @@ impl Stage {
                 None => frame_at(uniforms.frame_index, p.speed, self.rate, p.start, count, p.ends),
             };
             if self.shown != Some(frame) {
-                queue.write_texture(
-                    wgpu::TexelCopyTextureInfo {
-                        texture: &self.texture,
-                        mip_level: 0,
-                        origin: wgpu::Origin3d::ZERO,
-                        aspect: wgpu::TextureAspect::All,
-                    },
-                    &frames[frame as usize * bytes..][..bytes],
-                    wgpu::TexelCopyBufferLayout {
-                        offset: 0,
-                        bytes_per_row: Some(size.width * 4),
-                        rows_per_image: Some(size.height),
-                    },
-                    size,
-                );
+                let data = &frames[frame as usize * bytes..][..bytes];
+                match &self.unpack {
+                    Some(unpack) => unpack.upload(encoder, queue, data),
+                    None => queue.write_texture(
+                        wgpu::TexelCopyTextureInfo {
+                            texture: &self.texture,
+                            mip_level: 0,
+                            origin: wgpu::Origin3d::ZERO,
+                            aspect: wgpu::TextureAspect::All,
+                        },
+                        data,
+                        wgpu::TexelCopyBufferLayout {
+                            offset: 0,
+                            bytes_per_row: Some(size.width * 4),
+                            rows_per_image: Some(size.height),
+                        },
+                        size,
+                    ),
+                }
                 self.shown = Some(frame);
             }
         }
@@ -1717,7 +1920,25 @@ mod tests {
         cfg.media[0].last = Some(2399);
         cfg.media[1].last = Some(2399);
         let error = cfg.plan().unwrap_err();
-        assert!(error.contains("1.2 GiB"), "{error}");
+        assert!(error.contains("1.2 GiB") && error.contains("turn on Compact"), "{error}");
+        // Compact frames take 1.5 bytes a pixel rather than 4, so the same part fits.
+        cfg.media[0].compact = true;
+        cfg.media[1].compact = true;
+        let compact = 480 * 270 + 2 * 240 * 135;
+        assert_eq!(memory_used(cfg.media_shown(), &cfg.clips, cfg.width, cfg.height), 2400 * compact);
+        assert!(cfg.plan().is_ok());
+        // On the GPU: the picture, and the planes it's unpacked from.
+        assert_eq!(cfg.media[0].storage(&cfg.clips, cfg.width, cfg.height), 480 * 270 * 4 + compact);
+        let saved = serde_json::to_string(&cfg).unwrap();
+        assert!(saved.contains(r#""compact":true"#), "{saved}");
+        assert_eq!(serde_json::from_str::<Settings>(&saved).unwrap(), cfg);
+        assert!(!serde_json::to_string(&Params::default()).unwrap().contains("compact"));
+        // Odd sizes round the chroma planes up, as FFmpeg writes them; a still is never compact.
+        assert_eq!(frame_bytes([5, 3], true), 15 + 2 * 3 * 2);
+        let still = Params { clip: Some(0), compact: true, ..Default::default() }.decode(&[Clip::still("/a.png", 64, 36)], 64, 36);
+        assert!(!still.unwrap().compact);
+        cfg.media[0].compact = false;
+        cfg.media[1].compact = false;
         cfg.media_memory_mib = 2048;
         assert!(cfg.plan().is_ok());
         let saved = serde_json::to_string(&cfg).unwrap();
@@ -1981,6 +2202,10 @@ mod tests {
         assert_eq!(frames(&mut gpu, bounce, &[0, 1, 2, 3, 4, 5, 6, 7, 8]), [10, 11, 12, 13, 12, 11, 10, 11, 12]);
         assert_eq!(frames(&mut gpu, Params { speed: 0, start: 5, ..play }, &[0, 500]), [5, 5]);
         assert_eq!(frames(&mut gpu, Params { resolution: Resolution::Quarter, first: 20, ..play }, &[0, 3]), [20, 21]);
+        // Compact frames: a grey is luma alone, so every level comes back exactly.
+        let compact = Params { compact: true, ..play };
+        assert_eq!(frames(&mut gpu, compact, &[0, 1, 3, 75, 1000, 3]), [0, 0, 1, 0, 10, 1]);
+        assert_eq!(frames(&mut gpu, Params { speed: -100, ..compact }, &[0, 1, 3]), [0, 29, 28]);
         // A lane places the frame instead of the clock, whatever the tick: Grid X at 0
         // shows In, at full shows Out.
         apply(&mut gpu, &clip, Params { fit: Fit::Stretch, position_lane: Some(5), glide: 0, first: 10, last: Some(13), speed: 400, ..play });
@@ -2006,6 +2231,9 @@ mod tests {
         let task = Params { clip: Some(0), fit: Fit::Stretch, ..play }.decode(&[clip.clone()], W as u32, H as u32).unwrap();
         apply(&mut gpu, &clip, Params { fit: Fit::Stretch, ..play });
         assert!(matches!(gpu.media.status(&task), Some(Status::Ready(frames)) if frames.len() == 30 * 16 * 16 * 4));
+        let task = Params { clip: Some(0), fit: Fit::Stretch, compact: true, ..play }.decode(&[clip.clone()], W as u32, H as u32).unwrap();
+        apply(&mut gpu, &clip, Params { fit: Fit::Stretch, compact: true, ..play });
+        assert!(matches!(gpu.media.status(&task), Some(Status::Ready(frames)) if frames.len() == 30 * (16 * 16 + 2 * 8 * 8)));
 
         // Two renders of real footage, each decoded afresh, agree byte for byte.
         let street = make_movie(&dir.join("street.mp4"), "320x180", "24000/1001", "3", "", &["-c:v", "mpeg4", "-q:v", "4"]);
@@ -2038,11 +2266,14 @@ mod tests {
         ];
         for movie in movies {
             let clip = probe(&movie).unwrap();
-            for first in [0, 100, 250] {
-                let task = Decode { path: clip.path.clone(), size: [32, 18], first, count: 20, rate: clip.rate, sequence: false };
-                let read = decode_with(&task, &|_| true, false).unwrap();
-                assert_eq!(read.len() as u64, task.bytes(), "{} from {first}", movie.display());
-                assert!(decode_with(&task, &|_| true, true).unwrap() == read, "{} seeking to {first}", movie.display());
+            // Compact frames too, at an odd size whose chroma planes round up.
+            for (size, compact) in [([32, 18], false), ([31, 17], true)] {
+                for first in [0, 100, 250] {
+                    let task = Decode { path: clip.path.clone(), size, first, count: 20, rate: clip.rate, sequence: false, compact };
+                    let read = decode_with(&task, &|_| true, false).unwrap();
+                    assert_eq!(read.len() as u64, task.bytes(), "{} from {first}", movie.display());
+                    assert!(decode_with(&task, &|_| true, true).unwrap() == read, "{} seeking to {first}", movie.display());
+                }
             }
         }
         std::fs::remove_dir_all(&dir).unwrap();
@@ -2068,7 +2299,7 @@ mod tests {
         assert_eq!((clip.width, clip.height, clip.frames, clip.rate, clip.sequence), (16, 16, 40, Some([24, 1]), true));
         assert!(clip.validate().is_ok());
         for (rate, from) in [([24, 1], 0), ([24, 1], 30), ([12, 1], 30), ([30_000, 1001], 25)] {
-            let task = Decode { path: clip.path.clone(), size: [16, 16], first: from, count: 40 - from, rate: Some(rate), sequence: true };
+            let task = Decode { path: clip.path.clone(), size: [16, 16], first: from, count: 40 - from, rate: Some(rate), sequence: true, compact: false };
             let read = decode_with(&task, &|_| true, false).unwrap();
             let want: Vec<u8> = (from..40).map(|i| (5 * i) as u8).collect();
             assert_eq!(greys(&read), want, "every image once, in order, at {rate:?} from {from}");
@@ -2078,7 +2309,7 @@ mod tests {
         std::fs::remove_file(dir.join("take_0040.png")).unwrap();
         assert_eq!(sequence_around(&dir.join("take_0020.png")).map(|(_, n)| n), Some(33));
         assert_eq!(sequence_around(&dir.join("take_0045.png")).map(|(_, n)| n), Some(6));
-        let task = Decode { path: clip.path.clone(), size: [16, 16], first: 0, count: 40, rate: Some([24, 1]), sequence: true };
+        let task = Decode { path: clip.path.clone(), size: [16, 16], first: 0, count: 40, rate: Some([24, 1]), sequence: true, compact: false };
         assert_eq!(greys(&decode(&task, &|_| true).unwrap()).len(), 33);
 
         // Stills whose names look like patterns open as the one picture they are.
@@ -2086,9 +2317,60 @@ mod tests {
             std::fs::copy(dir.join("take_0010.png"), dir.join(name)).unwrap();
             let still = probe(&dir.join(name)).unwrap();
             assert_eq!((still.width, still.height, still.frames, still.rate), (16, 16, 1, None), "{name}");
-            let task = Decode { path: still.path.clone(), size: [16, 16], first: 0, count: 1, rate: None, sequence: false };
+            let task = Decode { path: still.path.clone(), size: [16, 16], first: 0, count: 1, rate: None, sequence: false, compact: false };
             assert_eq!(greys(&decode(&task, &|_| true).unwrap()), [15], "{name}");
         }
         std::fs::remove_dir_all(dir.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    #[ignore = "requires FFmpeg and a wgpu adapter"]
+    fn compact_frames_keep_the_colours_of_full_frames() {
+        let dir = std::env::temp_dir().join(format!("leviathan-compact-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        // Colour bars coded as 4:2:0: untagged SD, which plays as BT.601, and tagged
+        // BT.709 at full range. Shown at their own size, the graph sees the middle of the
+        // bars: mostly flat, saturated colour, where the wrong matrix would show.
+        let bars = |name: &str, filters: &str, codec: &[&str]| {
+            let path = dir.join(name);
+            let source = format!("smptebars=s=256x144:r=24:d=1{filters}");
+            let status = Command::new("ffmpeg").args(["-v", "error", "-y", "-f", "lavfi", "-i", &source]).args(codec).arg(&path).status().unwrap();
+            assert!(status.success());
+            path
+        };
+        let sd = bars("sd.mp4", "", &["-c:v", "mpeg4", "-q:v", "2", "-pix_fmt", "yuv420p"]);
+        let hd = bars(
+            "hd.mkv",
+            ",scale=out_color_matrix=bt709:out_range=pc,format=yuvj420p",
+            &["-c:v", "ffv1", "-colorspace", "bt709", "-color_range", "pc"],
+        );
+        let rs = crate::gpu_view::tests::headless_render_state();
+        let mut gpu = GpuPingPong::new(&rs, W as u32, H as u32);
+        for movie in [sd, hd] {
+            let clip = probe(&movie).unwrap();
+            let show = |gpu: &mut GpuPingPong, compact: bool| {
+                let mut cfg = Settings { width: W as u32, height: H as u32, half_float: false, output: 0, ..Default::default() };
+                cfg.passes = vec![Pass { effect: Effect::Media, source: 0, delay: 1 }];
+                cfg.clips = vec![clip.clone()];
+                cfg.media[0] = Params { clip: Some(0), fit: Fit::Original, compact, ..Default::default() };
+                let mut graph = Graph::new(gpu, cfg, FEEDBACK_SHADER_WGSL).unwrap();
+                graph.clear(&rs);
+                graph.wait_for_media(Duration::from_secs(60)).unwrap();
+                gpu.graph = Some(graph);
+                show_tick(&rs, gpu, 30)
+            };
+            let full = show(&mut gpu, false);
+            let compact = show(&mut gpu, true);
+            assert!(compact.chunks_exact(4).all(|p| p[3] == 255), "compact frames are opaque");
+            let diffs: Vec<i32> = full.chunks_exact(4).zip(compact.chunks_exact(4)).flat_map(|(a, b)| (0..3).map(move |i| (i32::from(a[i]) - i32::from(b[i])).abs())).collect();
+            let mean = diffs.iter().sum::<i32>() as f64 / diffs.len() as f64;
+            let mut sorted = diffs.clone();
+            sorted.sort_unstable();
+            let median = sorted[sorted.len() / 2];
+            // Chroma at half size differs only along the edges between bars. The wrong
+            // matrix would give a mean of 10 to 13 here, and a median of 3 to 12.
+            assert!(mean < 3.0 && median <= 1, "{}: mean {mean:.2}, median {median}", movie.display());
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }
