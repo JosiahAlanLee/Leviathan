@@ -47,6 +47,7 @@ mod heavy;
 mod heavy_ui;
 mod gen_ui;
 mod gpu_view;
+mod spectrum_tap;
 mod inspector_ui;
 mod instrument_browser;
 mod kit;

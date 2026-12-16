@@ -1,4 +1,5 @@
 use super::*;
+mod audio;
 mod chladni;
 mod field;
 mod matte;
@@ -25,6 +26,7 @@ enum Effect {
     Source(source::Kind),
     Texture(texture::Kind),
     Field(field::Kind),
+    Audio(audio::Kind),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -54,6 +56,8 @@ pub(crate) struct Settings {
     chladni: [chladni::Params; BUSES],
     #[serde(default, skip_serializing_if = "matte::defaults")]
     mattes: [matte::Params; BUSES],
+    #[serde(default, skip_serializing_if = "audio::defaults")]
+    audio: [audio::Params; BUSES],
     #[serde(default, skip_serializing_if = "studio::Transition::is_default")]
     transition: studio::Transition,
     output: usize,
@@ -70,6 +74,7 @@ impl Default for Settings {
             meshes: Default::default(),
             chladni: Default::default(),
             mattes: Default::default(),
+            audio: Default::default(),
             textures: Default::default(),
             generators: Default::default(),
             processors: Default::default(),
@@ -103,7 +108,7 @@ impl Default for Settings {
 
 fn uses_input(effect: Effect, settings: texture::Params, field: field::Params, mesh: &mesh::Params) -> bool {
     match effect {
-        Effect::Source(_) => false,
+        Effect::Source(_) | Effect::Audio(_) => false,
         Effect::Mesh => mesh.uses_input(),
         Effect::Field(k) => field.uses_input(k),
         Effect::Texture(kind) => settings.uses_input(kind),
@@ -118,6 +123,9 @@ impl Settings {
             params.validate()?;
         }
         for params in self.generators {
+            params.validate()?;
+        }
+        for params in self.audio {
             params.validate()?;
         }
         for (i, p) in self.passes.iter().enumerate() {
@@ -239,6 +247,11 @@ impl FeedbackViewport {
                                 ui.selectable_value(&mut p.effect, Texture(kind), kind.label());
                             }
                             ui.separator();
+                            ui.strong("Audio");
+                            for kind in audio::ALL {
+                                ui.selectable_value(&mut p.effect, Audio(kind), kind.label());
+                            }
+                            ui.separator();
                             ui.strong("Sources");
                             for kind in source::ALL {
                                 ui.selectable_value(
@@ -287,6 +300,9 @@ impl FeedbackViewport {
                 }
                 if let Effect::Source(kind) = p.effect {
                     ui.push_id(("generator", i), |ui| cfg.generators[i].edit(ui, kind));
+                }
+                if let Effect::Audio(kind) = p.effect {
+                    ui.push_id(("audio", i), |ui| cfg.audio[i].edit(ui, kind));
                 }
             }
             ui.horizontal(|ui| {
@@ -457,6 +473,7 @@ impl Graph {
                 Effect::Field(kind) => compile(&cfg.fields[i].shader(kind))?,
                 Effect::Texture(kind) => compile(&cfg.textures[i].shader(kind))?,
                 Effect::Source(kind) => compile(&cfg.generators[i].shader(kind))?,
+                Effect::Audio(kind) => compile(&cfg.audio[i].shader(kind))?,
                 Effect::Mobius => compile(FEEDBACK_SHADER_WGSL)?,
                 Effect::Chladni => compile(&cfg.chladni[i].shader())?,
                 Effect::Aquifer => compile(AQUIFER_SWARM_SHADER_WGSL)?,

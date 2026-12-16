@@ -208,16 +208,17 @@ const threshold = {threshold_pct}.0/100.0;
 
 impl Effect {
     pub(super) fn vertices(self) -> u32 {
-        if self == Effect::Source(Harmonograph) {
-            STROKE_VERTICES
-        } else {
-            3
+        match self {
+            Effect::Source(Harmonograph) => STROKE_VERTICES,
+            Effect::Audio(kind) => kind.vertices(),
+            _ => 3,
         }
     }
     pub(super) fn label(self) -> String {
         match self {
             Effect::Texture(kind) => kind.label().to_owned(),
             Effect::Field(kind) => kind.label().to_owned(),
+            Effect::Audio(kind) => kind.label().to_owned(),
             Effect::Source(kind) => format!("{kind:?}"),
             other => format!("{other:?}"),
         }

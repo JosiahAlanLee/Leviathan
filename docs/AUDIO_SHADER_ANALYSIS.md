@@ -66,3 +66,79 @@ zeroed (`reactive = 0.0`) and the analyzer is skipped.
   non-finite safety.
 - ABI: `VisualUniforms` stays 64 bytes; `AudioUniforms` is 32 bytes (16-byte
   aligned); existing custom WGSL shaders still validate untouched.
+
+## Spectrum, trace and spectrogram (`audio_spectra`)
+
+The 256×2 `audio_tex` shows only four band levels. `audio_spectra` adds a real
+spectrum, a steadier waveform and their recent history. Any shader may declare
+it, and the built-in [Audio passes](visual-composition.md#audio-passes) draw it:
+
+```wgsl
+@group(1) @binding(2) var audio_spectra: texture_2d<f32>;   // 512×258 Rgba16Float
+```
+
+| Row | R | G | B | A |
+| --- | --- | --- | --- | --- |
+| 0, spectrum | left | right | mid | mid peak |
+| 1, trace | left | right | mid | `head` |
+| 2–257, history | left | right | mid | mid peak |
+
+The history is a ring of row 0 from the last 256 visual frames. `head` is a
+whole number from 0 to 255. The frame `k` frames ago is in row
+`2 + (head + 256 - k) % 256`, so this frame is in row `2 + head`:
+
+```wgsl
+let head = u32(textureLoad(audio_spectra, vec2i(0, 1), 0).a + 0.5);
+let row = 2u + (head + 256u - k) % 256u;
+```
+
+Sample a history row at its centre, `y = (row + 0.5) / 258`, so linear
+filtering never blends the newest row with the oldest.
+
+- **Spectrum levels** run from 0 to 1 for −100 to 0 dBFS. Texel x from 0 to 1
+  spans 20 Hz to 20 kHz logarithmically: band `b` starts at
+  20 Hz × 1000^(b/512).
+  - Sample with `x = log2(hz / 20) / log2(1000)`.
+  - Use linear filtering, at `y = 0.5 / 66` for row 0.
+- **The trace** holds 512 points of the latest 1024 samples, with 1.0 at full
+  scale. It starts at a rising zero crossing of mid when there is one, so a
+  steady tone holds still.
+- **History** gains one row per visual frame, about four seconds at 60 frames
+  a second, and starts empty after a reset. Each frame uploads only rows 0 and
+  1 and the newest history row, 12 KB.
+
+### How it is measured
+
+The audio worker, and the movie exporter with the same code, feed
+`SpectrumTap` with the master pair it also sends to `audio_tex`.
+- **Schedule.** Every 512 samples, the tap runs one 4096-point FFT over the
+  latest 85 ms (at 48 kHz) with a Hann window. Left is the real input and
+  right the imaginary, and the two spectra are separated afterwards. Mid is
+  the spectrum of (L + R) / 2.
+- **Narrow bands.** Below about 780 Hz at 48 kHz a band is narrower than an FFT bin.
+  These bands interpolate the decibels of the four nearest bins
+  (Catmull-Rom), so a tone peaks on its own band.
+- **Wide bands** take their loudest bin.
+- **Smoothing.** Each band rises with a 10 ms time constant and falls with
+  250 ms, like a spectrum analyser, so the picture doesn't flicker frame to
+  frame. The peak falls at 20 dB a second.
+- **Cost.** About 90 µs per analysis on a desktop CPU, under 1% of one core.
+  It runs whether or not Audio reactive is on.
+
+Every buffer is allocated when the worker is built. Resets clear the buffers
+in place, so the audio callback never allocates. A new Composition epoch
+resets the tap with the scope, so renders repeat exactly.
+
+**Verification:**
+- **Tap:** a full-scale sine reads within 1.6 dB of 0 dBFS on its own band at
+  55 Hz, 440 Hz, 3 kHz and 12 kHz.
+  - Two octaves away it is below −60 dB.
+  - Left, right and opposite-polarity mid separate.
+  - Rise, fall and peak timing hold.
+  - White noise has no step where narrow bands meet wide ones.
+  - The trace triggers on a rising crossing.
+  - Bands above Nyquist stay silent.
+- **Texture:** half-float packing and history order are covered by tests in
+  `leviathan-gpu`.
+- **Contract:** the WGSL contract accepts `@group(1) @binding(2)` as
+  `texture_2d<f32>` and still rejects other group 1 bindings.
