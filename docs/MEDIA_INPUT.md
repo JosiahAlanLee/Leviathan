@@ -88,6 +88,13 @@ Version 1 decodes a clip **once, into memory**:
   a decode from the start, including Matroska's millisecond timestamps and
   streams that don't start at zero. On a 60-second 1080p H.264 clip, In at
   50 s loads in 0.26 s instead of 0.99 s.
+- **Image sequences:** FFmpeg's `image2` reader plays a numbered run from its
+  first file, with `-start_number` and a `%0Nd` pattern built from that
+  name. Any `%` elsewhere in the path is doubled. The run is found by
+  listing the folder once, when the image is opened. The frame grid starts
+  at zero at the chosen rate, so image N is frame N, and seeking works as
+  for movies. A still whose name contains `%` or a glob character is opened
+  with `-pattern_type none`, so FFmpeg doesn't read it as a pattern.
 - **Loading:** decoding happens in the background. Until a clip has loaded, its
   bus is transparent black and the progress bar moves. Export waits for every
   clip before rendering tick zero, so renders stay repeatable.
@@ -141,9 +148,9 @@ Android's `BitmapFactory`, and movies through `MediaCodec`.
    number as a grey level. Tests check exact frames at several speeds, for
    every End, after a seek, and in two identical renders.
 3. **Later.** Position from a lane, to scrub a movie with a control: done,
-   with a Glide limit so a jumping lane scrubs instead of cutting. Image
-   sequences. Streaming for clips over the cap. YUV storage, for about 2.7×
-   the frames.
+   with a Glide limit so a jumping lane scrubs instead of cutting. Seeking to
+   just before In: done. Image sequences: done. Streaming for clips over the
+   cap. YUV storage, for about 2.7× the frames.
 
 ## Open questions, with recommendations
 
