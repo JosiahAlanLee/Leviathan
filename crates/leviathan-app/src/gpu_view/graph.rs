@@ -11,6 +11,7 @@ mod process;
 mod source;
 pub(crate) mod studio;
 mod texture;
+mod time;
 use leviathan_gpu::render_graph::{Plan, Route, MAX_BUSES, MAX_DELAY};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
@@ -86,6 +87,7 @@ enum Effect {
     Remap,
     Flow,
     Smear,
+    TimeMachine,
     Source(source::Kind),
     Texture(texture::Kind),
     Field(field::Kind),
@@ -130,6 +132,8 @@ pub(crate) struct Settings {
     lookups: PerBus<lookup::Lookup>,
     #[serde(default, skip_serializing_if = "PerBus::is_default")]
     remaps: PerBus<lookup::Remap>,
+    #[serde(default, skip_serializing_if = "PerBus::is_default")]
+    times: PerBus<time::Params>,
     #[serde(default, skip_serializing_if = "studio::Transition::is_default")]
     transition: studio::Transition,
     output: usize,
@@ -151,6 +155,7 @@ impl Default for Settings {
             smears: Default::default(),
             lookups: Default::default(),
             remaps: Default::default(),
+            times: Default::default(),
             textures: Default::default(),
             generators: Default::default(),
             processors: Default::default(),
@@ -251,6 +256,12 @@ impl Settings {
                 _ => {}
             }
         }
+        for (i, params) in self.times.iter().enumerate().take(n) {
+            params.validate(i)?;
+            if self.passes[i].effect == Effect::TimeMachine {
+                secondary[i] = params.route();
+            }
+        }
         let inputs: Vec<Route> = (0..n)
             .map(|i| {
                 let p = self.passes[i];
@@ -287,6 +298,11 @@ impl Settings {
                 storage += params.storage(self.width, self.height);
             }
         }
+        for (i, params) in self.times.iter().enumerate().take(n) {
+            if self.passes[i].effect == Effect::TimeMachine {
+                storage += params.storage(self.width, self.height);
+            }
+        }
         plan.reserve(storage)
     }
 
@@ -316,6 +332,7 @@ impl Settings {
         self.smears[gone] = Default::default();
         self.lookups[gone] = Default::default();
         self.remaps[gone] = Default::default();
+        self.times[gone] = Default::default();
         self.output = self.output.min(gone - 1);
         self.transition.fit(gone);
     }
@@ -383,8 +400,8 @@ impl FeedbackViewport {
                                 ui.selectable_value(&mut p.effect, e, e.label());
                             }
                             ui.separator();
-                            ui.strong("Motion");
-                            for e in [Flow, Smear] {
+                            ui.strong("Motion and time");
+                            for e in [Flow, Smear, TimeMachine] {
                                 ui.selectable_value(&mut p.effect, e, e.label());
                             }
                             ui.separator();
@@ -461,6 +478,9 @@ impl FeedbackViewport {
                 }
                 if p.effect == Effect::Smear {
                     ui.push_id(("smear", i), |ui| cfg.smears[i].edit(ui, i, buses));
+                }
+                if p.effect == Effect::TimeMachine {
+                    ui.push_id(("time", i), |ui| cfg.times[i].edit(ui, i, buses));
                 }
                 if let Effect::Source(kind) = p.effect {
                     ui.push_id(("generator", i), |ui| cfg.generators[i].edit(ui, kind));
@@ -595,6 +615,7 @@ pub(super) struct Graph {
     stages: Vec<Option<wgpu::RenderPipeline>>,
     colonies: Vec<Option<Box<field::Colony>>>,
     meshes: Vec<Option<Box<mesh::Stage>>>,
+    times: Vec<Option<Box<time::Stage>>>,
     present: wgpu::RenderPipeline,
     /// Each bus's history ring, as long as Plan::ring says.
     views: Vec<Vec<wgpu::TextureView>>,
@@ -631,11 +652,23 @@ impl Graph {
             binding: 7,
             ..input
         };
+        // A Time Machine's stored frames and their place; other buses bind stand-ins.
+        let frames = wgpu::BindGroupLayoutEntry {
+            binding: 8,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: wgpu::BindingType::Texture {
+                sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                view_dimension: wgpu::TextureViewDimension::D2Array,
+                multisampled: false,
+            },
+            count: None,
+        };
         let bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("feedback bus layout"),
             entries: &[uniform, input, sampling, history, secondary,
                 wgpu::BindGroupLayoutEntry { binding: 5, ..uniform },
-                wgpu::BindGroupLayoutEntry { binding: 6, ..uniform }, third],
+                wgpu::BindGroupLayoutEntry { binding: 6, ..uniform }, third, frames,
+                wgpu::BindGroupLayoutEntry { binding: 9, ..uniform }],
         });
         let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("feedback graph"),
@@ -648,11 +681,16 @@ impl Graph {
             GpuPingPong::compile_pipeline(rs, &layout, gpu.tex_format, &cfg.transition.shader())?;
         let n = cfg.passes.len();
         let mut meshes: Vec<_> = (0..n).map(|_| None).collect();
+        let mut times: Vec<Option<Box<time::Stage>>> = (0..n).map(|_| None).collect();
         let mut stages: Vec<_> = (0..n).map(|_| None).collect();
         for (i, p) in cfg.passes.iter().enumerate() {
             stages[i] = Some(match p.effect {
                 Effect::Mesh => {
                     meshes[i] = Some(Box::new(mesh::Stage::new(rs, &layout, format, cfg.width, cfg.height, &cfg.meshes[i])?));
+                    continue;
+                }
+                Effect::TimeMachine => {
+                    times[i] = Some(Box::new(time::Stage::new(rs, &layout, format, cfg.times[i], cfg.width, cfg.height)?));
                     continue;
                 }
                 Effect::Scene | Effect::Field(field::Kind::Physarum) => continue,
@@ -731,10 +769,33 @@ impl Graph {
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        let bind = |source: &wgpu::TextureView,
-                    previous: &wgpu::TextureView,
-                    auxiliary: &wgpu::TextureView,
-                    third: &wgpu::TextureView| {
+        let no_frames = device
+            .create_texture(&wgpu::TextureDescriptor {
+                label: Some("no time machine frames"),
+                size: wgpu::Extent3d { width: 1, height: 1, depth_or_array_layers: 1 },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: time::STORE_FORMAT,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+            })
+            .create_view(&wgpu::TextureViewDescriptor {
+                dimension: Some(wgpu::TextureViewDimension::D2Array),
+                ..Default::default()
+            });
+        let no_store = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("no time machine store"),
+            size: 16,
+            usage: wgpu::BufferUsages::UNIFORM,
+            mapped_at_creation: false,
+        });
+        let bind_all = |source: &wgpu::TextureView,
+                        previous: &wgpu::TextureView,
+                        auxiliary: &wgpu::TextureView,
+                        third: &wgpu::TextureView,
+                        frames: &wgpu::TextureView,
+                        store: &wgpu::Buffer| {
             device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("visual bus inputs"),
                 layout: &bgl,
@@ -771,8 +832,22 @@ impl Graph {
                         binding: 7,
                         resource: wgpu::BindingResource::TextureView(third),
                     },
+                    wgpu::BindGroupEntry {
+                        binding: 8,
+                        resource: wgpu::BindingResource::TextureView(frames),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 9,
+                        resource: store.as_entire_binding(),
+                    },
                 ],
             })
+        };
+        let bind = |source: &wgpu::TextureView,
+                    previous: &wgpu::TextureView,
+                    auxiliary: &wgpu::TextureView,
+                    third: &wgpu::TextureView| {
+            bind_all(source, previous, auxiliary, third, &no_frames, &no_store)
         };
         let inputs = (0..n).map(|bus| {
             (0..plan.period())
@@ -789,6 +864,27 @@ impl Graph {
                 })
                 .collect()
         }).collect();
+        // A Time Machine draws twice a tick: it stores its input with the bus's usual
+        // inputs, then shows the stored frames through these.
+        for (bus, time) in times.iter_mut().enumerate() {
+            if let Some(time) = time {
+                time.groups = (0..plan.period())
+                    .map(|w| {
+                        let (source, slot, previous) = plan.reads(bus, w);
+                        let (aux, tap) = plan.second_read(bus, w);
+                        let (matte, matte_tap) = plan.third_read(bus, w);
+                        bind_all(
+                            &views[source][slot],
+                            &views[bus][previous],
+                            &views[aux][tap],
+                            &views[matte][matte_tap],
+                            &time.frames,
+                            &time.uniform,
+                        )
+                    })
+                    .collect();
+            }
+        }
         let target = cfg.transition.target(cfg.output);
         let outputs = (0..plan.period())
             .map(|w| {
@@ -806,6 +902,7 @@ impl Graph {
             stages,
             colonies,
             meshes,
+            times,
             present,
             views,
             inputs,
@@ -822,6 +919,9 @@ impl Graph {
     pub(super) fn clear(&mut self, rs: &egui_wgpu::RenderState) {
         for colony in self.colonies.iter_mut().flatten() {
             colony.clear();
+        }
+        for time in self.times.iter_mut().flatten() {
+            time.clear();
         }
         // A cleared simulation has alpha zero. Its first step seeds even
         // when a score reset occurs at a nonzero transport tick.
@@ -858,6 +958,10 @@ impl Graph {
             }
             if let Some(colony) = &mut self.colonies[i] {
                 colony.encode(encoder, w, view, audio);
+                continue;
+            }
+            if let Some(time) = &mut self.times[i] {
+                time.encode(encoder, queue, view, &self.inputs[i][w], w, audio);
                 continue;
             }
             draw(
