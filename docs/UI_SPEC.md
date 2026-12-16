@@ -22,6 +22,19 @@ The desktop has three rows above the score. The first handles the project, playb
 
 **Patchbay** opens the modular editor in a split or a second window. **Controls** opens pattern automation. Both remain accessible across workspaces. The active workspace follows the editor, including when you switch between Step Lock and Lane Patch or use a function key. Re-selecting the active workspace keeps its current tool. Android retains its existing deck tabs.
 
+### Trace a parameter
+
+Open **Tracker → Step editor** or **Studio → Lane sound**, expand **Parameter provenance**, then choose a voice macro (P0–P7) or mixer level, pan, delay send or FX send. The parameter picker follows the same slot when you change lanes. Check the engine name when a step overrides the lane instrument.
+
+- **Selected step** shows the stored value at the cursor. Look for a step lock or kit default that replaces the lane base. An assigned control lane shows its clock and the event written at this row. A blank event can leave earlier automation running. Listed snapshot assignments and control events do not change this stored number.
+- **Playback** follows the playing pattern and row on the selected lane. Read down from the lane base through the score control and the A/B blend to the lock. The result appears at the top. A held lock may come from an earlier note. Moving the cursor to another row in the lane leaves playback alone.
+
+![Playback at row 04 showing C1 and the morph contribution while row 00 remains selected](media/parameter-provenance.png)
+
+Here the kick's decay starts at **0.500**. C1 sets it to **0.250**. Morph is at **0%**, fully on A, so snapshot S1 at full depth brings it to **0.600**. B has no assignment. Moving fully to B would restore the control value until another event changes it. The amber lock in the editor belongs to row 00. Playback has reached row 04.
+
+The playback number is a score target reconstructed from the latest frame and current project settings. It can lag edits. The offline clock can show it without an audio device. Gate state, internal instrument modulation, voice latching, MIDI audition, patchbay overrides and mixer smoothing can all affect what you hear. For a listening test, see the [physical checklist](PHYSICAL_TESTING.md).
+
 ### Read a tracker step
 
 Select a note or velocity in **Tracker**. The line above the lane headers describes the selected step. Hover another note, velocity or group of marks to inspect it without moving the cursor. The grid keeps hexadecimal velocity values. The summary shows the decimal MIDI value, so `5E` reads as **Velocity 94**.
