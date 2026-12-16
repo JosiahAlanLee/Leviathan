@@ -355,6 +355,7 @@ The same patch with a 1024×1024 still from the `mandelbrot` source.
 | Keep alpha, Opaque | Keep the file's transparency (PNG, GIF, ProRes 4444, VP9 with alpha), or show it as opaque. |
 | Resolution | Movies. The decoded size against the shown size: **Full**, **Half** or **Quarter**. Half holds four times the frames in the same memory, Quarter sixteen. |
 | Compact | Movies. Keeps frames as YUV 4:2:0, as most video files do: 1.5 bytes a pixel instead of 4, so about 2.7 times the frames fit. Colour detail is kept at half the decoded size, and the picture is opaque. See [Compact storage](#compact-storage). |
+| Stream | Movies. Reads the movie from disk two seconds at a time as it plays, instead of holding all of In–Out, so any length fits. See [Streaming](#streaming). |
 | In, Out | Movies. The first and last frames used. Only this part is decoded and kept. |
 | Position | Movies. **Song clock** plays the movie at Speed from Start. A visual parameter instead places the frame: 0 shows In, and full shows Out. |
 | Glide | Movies placed by a lane. The fastest the frame may chase the lane, as a playing speed from 0% to 1,600%; 400% by default. A jumping lane, such as a gate, then scrubs through the footage instead of cutting. 0% jumps straight to the frame, which cuts and can flash. |
@@ -420,8 +421,8 @@ each jump cuts across the whole zoom.
 
 **Memory.** Media that doesn't fit the limit can't be applied, so nothing is
 decoded. The graph panel gives the total and the bus that takes the most.
-Lower that bus's Resolution, turn on Compact, shorten its In–Out, or raise
-the limit. At 24 fps, 1 GiB holds:
+Lower that bus's Resolution, turn on Compact or Stream, shorten its In–Out,
+or raise the limit. At 24 fps, 1 GiB holds:
 
 | 1280×720 | Full colour | Compact |
 | --- | --- | --- |
@@ -430,6 +431,44 @@ the limit. At 24 fps, 1 GiB holds:
 
 Each Media bus's current frame also counts toward the graph's 256 MiB on the
 GPU, with the planes it's unpacked from when Compact is on.
+
+### Streaming
+
+**Stream** plays a movie of any length. The bus reads two seconds of frames at
+a time and keeps only two blocks in memory: the one it shows, and the one it
+will need next.
+
+- **Which block is next.** The next block comes from the same timing as
+  playback, so a loop loads its start before it wraps, and Ping-pong loads the
+  way back before it turns. A lane loads the block in the direction it's
+  moving.
+- **Exact frames.** Each block is decoded like any other part of the movie,
+  seeking just before it. A streamed frame is the same, byte for byte, as the
+  frame a bus holding all of In–Out shows.
+- **Live.** If the next block isn't ready, the bus keeps showing its last
+  frame until it is. This can happen after a jump, a fast scrub or a high
+  Speed on a large movie. It never shows a wrong frame.
+- **Exports.** An export waits for each block, so a streamed render is
+  identical to one held in memory.
+- **Memory.** The limit counts four seconds of frames for each streamed bus,
+  whatever the movie's length: about 354 MB at 1280×720, or 133 MB with
+  Compact. Two buses streaming the same file each count their own blocks.
+
+![Two minutes of 1280×720 test pattern, streamed from 60 seconds in, at 400% and backwards](media/visual-stream.png)
+
+The demo uses two minutes of FFmpeg's `testsrc` at 1280×720, 2,880 frames,
+on Cistern Square. Held in memory, the whole clip would need about 10 GiB.
+Even from In at 60 seconds it needs 4.9 GiB, so without Stream the project
+is refused. The counter shows the second of footage on screen:
+
+- **A** streams from In at 60 seconds, and reads 61, 65 and 69 at 1, 5 and
+  9 seconds.
+- **B** streams at Speed 400%, crossing a block every half second, and reads
+  4, 20 and 36.
+- **C** streams backwards from 100 seconds, and reads 99, 95 and 91.
+
+The eight-second zoom rendered held and rendered streamed gives identical
+frames. All five renders pass the flash check.
 
 ### Compact storage
 

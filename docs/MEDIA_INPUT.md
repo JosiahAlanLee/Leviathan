@@ -108,6 +108,20 @@ Version 1 decodes a clip **once, into memory**:
     two luma pixels. Against FFmpeg's own RGB on the zoom movie, that gave a
     mean error of 1.1 levels at its own size and 2.8 at Half. Left siting gave
     1.6 and 3.3.
+- **Streaming:** with Stream on, a movie's In–Out part is split into blocks
+  of two seconds of frames. Each block is an ordinary decode of a shorter
+  part, so it seeks and gives the same bytes as the whole decode. It goes
+  through the same shared library, so buses streaming the same block in step
+  share it. A bus holds the block it shows and the one it needs next:
+  - **On the clock,** the next block is the one `frame_at` gives half a block
+    of playing time ahead. That handles Loop, Ping-pong, Hold and reverse
+    with the playback formula itself.
+  - **On a lane,** it's the neighbour in the direction the lane moves.
+  - **Letting go.** Dropping a block stops its FFmpeg.
+  - **Late blocks.** Live, a block that isn't ready leaves the last frame
+    up. Once an export has waited for media, every frame waits for its
+    block.
+  - **Memory.** Memory counts two blocks for each streamed bus, never shared.
 - **Loading:** decoding happens in the background. Until a clip has loaded, its
   bus is transparent black and the progress bar moves. Export waits for every
   clip before rendering tick zero, so renders stay repeatable.
@@ -163,7 +177,7 @@ Android's `BitmapFactory`, and movies through `MediaCodec`.
 3. **Later.** Position from a lane, to scrub a movie with a control: done,
    with a Glide limit so a jumping lane scrubs instead of cutting. Seeking to
    just before In: done. Image sequences: done. Compact (YUV 4:2:0) storage,
-   for about 2.7× the frames: done. Streaming for clips over the cap.
+   for about 2.7× the frames: done. Streaming for clips over the cap: done.
 
 ## Open questions, with recommendations
 
@@ -172,7 +186,8 @@ Android's `BitmapFactory`, and movies through `MediaCodec`.
    would bring Android closer, but its native dependencies are the same
    libraries.
 2. **Memory cap?** 1 GiB, adjustable. Decoding everything first is what makes
-   renders exact and reversal free. Long-form footage waits for streaming in
-   step 3.
+   renders exact and reversal free. Long-form footage streams (step 3). A
+   streamed bus holds two blocks, and exports wait for them, so renders
+   stay exact.
 3. **Frame blending for 24 or 30 fps on the 60 Hz clock?** Not in version 1. Hold
    frames, and add a Blend option later if the 3:2 cadence shows.

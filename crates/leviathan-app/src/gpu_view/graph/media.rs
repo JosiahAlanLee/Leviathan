@@ -13,7 +13,7 @@ use std::collections::HashMap;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, Weak};
 use std::time::{Duration, Instant};
 
@@ -177,6 +177,10 @@ pub(super) struct Params {
     /// colour at half the decoded size, and no transparency.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     compact: bool,
+    /// A movie read from disk two seconds at a time as it plays, rather than decoded
+    /// into memory first, so any length fits.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    stream: bool,
 }
 
 impl Default for Params {
@@ -194,6 +198,7 @@ impl Default for Params {
             position_lane: None,
             glide: DEFAULT_GLIDE,
             compact: false,
+            stream: false,
         }
     }
 }
@@ -282,6 +287,22 @@ pub(super) struct Decode {
     compact: bool,
 }
 
+/// A streamed movie is decoded in blocks of this many seconds of its frames.
+const BLOCK_SECONDS: u64 = 2;
+
+/// Frames in one block of a streamed movie at `rate`.
+fn block_frames(rate: Option<[u32; 2]>) -> u32 {
+    let [num, den] = rate.unwrap_or([1, 1]);
+    u32::try_from((BLOCK_SECONDS * u64::from(num)).div_ceil(u64::from(den.max(1)))).unwrap_or(u32::MAX).max(1)
+}
+
+/// Block `k` of a streamed movie's In–Out part: the same decode, for fewer frames.
+fn block(whole: &Decode, k: u32) -> Decode {
+    let size = block_frames(whole.rate);
+    let first = k * size;
+    Decode { first: whole.first + first, count: size.min(whole.count - first), ..whole.clone() }
+}
+
 /// Bytes of one decoded frame: RGBA, or YUV 4:2:0 with chroma planes half the size,
 /// rounded up.
 fn frame_bytes([width, height]: [u32; 2], compact: bool) -> u64 {
@@ -302,13 +323,17 @@ impl Decode {
 /// The distinct decodes the shown Media buses need, each with the first bus that needs it.
 fn decodes(shown: impl IntoIterator<Item = (usize, Params)>, clips: &[Clip], width: u32, height: u32) -> Vec<(usize, Decode)> {
     let mut found: Vec<(usize, Decode)> = Vec::new();
+    let mut streams = Vec::new();
     for (bus, params) in shown {
-        if let Some(decode) = params.decode(clips, width, height) {
-            if !found.iter().any(|(_, seen)| *seen == decode) {
-                found.push((bus, decode));
-            }
+        let Some(held) = params.held(clips, width, height) else { continue };
+        if params.streams(clips) {
+            // A stream's blocks follow its own frame, so they aren't shared.
+            streams.push((bus, held));
+        } else if !found.iter().any(|(_, seen)| *seen == held) {
+            found.push((bus, held));
         }
     }
+    found.extend(streams);
     found
 }
 
@@ -333,7 +358,7 @@ pub(super) fn check_memory(
     let limit = u64::from(limit_mib) << 20;
     match found.iter().max_by_key(|(_, d)| d.bytes()) {
         Some((bus, largest)) if total > limit => Err(format!(
-            "Media needs {} of memory, more than the {} limit. Lower the Resolution, turn on Compact or shorten In–Out: bus {} takes {} for {}.",
+            "Media needs {} of memory, more than the {} limit. Lower the Resolution, turn on Compact or Stream, or shorten In–Out: bus {} takes {} for {}.",
             size_text(total),
             size_text(limit),
             LABELS[*bus],
@@ -398,6 +423,20 @@ impl Params {
         let first = self.first.min(end);
         let last = self.last.unwrap_or(end).clamp(first, end);
         (first, last - first + 1)
+    }
+
+    /// Whether this bus streams a movie rather than holding all of In–Out.
+    fn streams(self, clips: &[Clip]) -> bool {
+        self.stream && self.clip(clips).is_some_and(|clip| clip.frames > 1 || clip.sequence)
+    }
+
+    /// What this bus keeps in memory: its In–Out part, or a stream's two blocks.
+    fn held(self, clips: &[Clip], width: u32, height: u32) -> Option<Decode> {
+        let whole = self.decode(clips, width, height)?;
+        if !self.streams(clips) {
+            return Some(whole);
+        }
+        Some(Decode { count: whole.count.min(2 * block_frames(whole.rate)), ..whole })
     }
 
     pub(super) fn decode(self, clips: &[Clip], width: u32, height: u32) -> Option<Decode> {
@@ -484,7 +523,9 @@ const opaque = {opaque};
         if let Some(clip) = self.clip(clips).cloned() {
             ui.horizontal_wrapped(|ui| {
                 ui.label(clip.describe()).on_hover_text(clip.path.display().to_string());
-                let status = self.decode(clips, editing.size[0], editing.size[1]).and_then(|d| library.status(&d));
+                let task = self.decode(clips, editing.size[0], editing.size[1]);
+                let task = if self.streams(clips) { task.map(|whole| block(&whole, 0)) } else { task };
+                let status = task.and_then(|d| library.status(&d));
                 match status {
                     Some(Status::Loading(done)) => {
                         ui.add(egui::ProgressBar::new(done).desired_width(120.0).show_percentage());
@@ -560,7 +601,7 @@ const opaque = {opaque};
         }
         if self.clip.is_some() {
             ui.horizontal_wrapped(|ui| {
-                let mine = self.decode(clips, editing.size[0], editing.size[1]).map_or(0, |d| d.bytes());
+                let mine = self.held(clips, editing.size[0], editing.size[1]).map_or(0, |d| d.bytes());
                 let over = editing.used > u64::from(*editing.limit_mib) << 20;
                 let text = format!("Memory: {} here, {} for all media, of", size_text(mine), size_text(editing.used));
                 if over {
@@ -569,7 +610,7 @@ const opaque = {opaque};
                     ui.label(text);
                 }
                 ui.add(egui::DragValue::new(&mut *editing.limit_mib).range(MEMORY_MIB).speed(16).suffix(" MiB"))
-                    .on_hover_text("Memory every clip's decoded frames share. Lower the Resolution, turn on Compact or shorten In–Out to fit more.");
+                    .on_hover_text("Memory every clip's decoded frames share. Lower the Resolution, turn on Compact or Stream, or shorten In–Out to fit more.");
             });
         }
         // A file dropped over this bus's settings opens here; shaders go to the shader loader.
@@ -632,6 +673,11 @@ const opaque = {opaque};
             ui.checkbox(&mut self.compact, "Compact").on_hover_text(
                 "Keeps frames as YUV 4:2:0, as most video files do: about 2.7 times the frames in the same memory. \
                  Colour detail is kept at half the decoded size, and transparency is dropped.",
+            );
+            ui.checkbox(&mut self.stream, "Stream").on_hover_text(
+                "Reads the movie from disk two seconds at a time as it plays, instead of decoding In–Out into memory \
+                 first, so any length fits. Live, a jump or a fast scrub may hold the last frame while the next part \
+                 loads. Exports wait for it, so they stay exact.",
             );
         });
         ui.horizontal_wrapped(|ui| {
@@ -1273,6 +1319,58 @@ impl Library {
     }
 }
 
+/// The frame a clock-driven bus will show half a block from now, so that block can load
+/// before it's needed: past Out with Loop, back from it with Ping-pong.
+fn ahead(tick: u32, params: Params, rate: [u32; 2], count: u32, block: u32) -> u32 {
+    let [num, den] = rate;
+    let speed = u64::from(params.speed.unsigned_abs()).max(1);
+    let ticks = (u64::from(block) * 100 * crate::visual_timeline::TICKS_PER_SECOND * u64::from(den)).div_ceil(2 * u64::from(num.max(1)) * speed);
+    let later = tick.saturating_add(u32::try_from(ticks).unwrap_or(u32::MAX));
+    frame_at(later, params.speed, rate, params.start, count, params.ends)
+}
+
+/// A streamed movie: the blocks of its In–Out part around the frame shown.
+struct Stream {
+    library: Library,
+    whole: Decode,
+    /// The block shown and the one it will need next, by number.
+    held: Vec<(u32, Arc<Entry>)>,
+    /// Set when an export waits for media: from then on each frame waits for its block.
+    exact: AtomicBool,
+    /// The last frame asked for, which tells a lane's direction.
+    last: Option<u32>,
+}
+
+impl Stream {
+    fn new(library: &Library, whole: Decode) -> Self {
+        let mut stream = Self { library: library.clone(), whole, held: Vec::new(), exact: AtomicBool::new(false), last: None };
+        stream.keep(&[0]);
+        stream
+    }
+
+    /// Keeps these blocks, loading any not yet held, and lets the others go.
+    fn keep(&mut self, blocks: &[u32]) {
+        self.held.retain(|(k, _)| blocks.contains(k));
+        for &k in blocks {
+            if !self.held.iter().any(|(held, _)| *held == k) {
+                self.held.push((k, self.library.request(block(&self.whole, k))));
+            }
+        }
+    }
+
+    /// Block `k`'s frames if loaded; an export waits for them.
+    fn frames(&self, k: u32) -> Option<Arc<Frames>> {
+        let (_, entry) = self.held.iter().find(|(held, _)| *held == k)?;
+        if self.exact.load(Ordering::Relaxed) {
+            let _ = entry.wait(Instant::now() + DECODE_TIME);
+        }
+        match &*entry.status.lock().unwrap() {
+            Status::Ready(frames) => Some(frames.clone()),
+            _ => None,
+        }
+    }
+}
+
 /// Turns a compact frame back into RGBA: three planes in, the picture out.
 const UNPACK_WGSL: &str = r#"
 @group(0) @binding(0) var luma: texture_2d<f32>;
@@ -1378,7 +1476,9 @@ impl Unpack {
     }
 
     /// Uploads one frame's planes and draws them into the picture as RGBA.
-    fn upload(&self, encoder: &mut wgpu::CommandEncoder, queue: &wgpu::Queue, frame: &[u8]) {
+    fn upload(&self, encoder: &mut wgpu::CommandEncoder, queue: &wgpu::Queue, frame: &[u8], [kr, kb]: [f32; 2]) {
+        let weights: Vec<u8> = [kr, kb, 0.0, 0.0].iter().flat_map(|w| w.to_le_bytes()).collect();
+        queue.write_buffer(&self.weights, 0, &weights);
         let mut rest = frame;
         for plane in &self.planes {
             let size = plane.size();
@@ -1412,6 +1512,8 @@ impl Unpack {
 pub(super) struct Stage {
     entry: Option<(Arc<Entry>, PathBuf)>,
     frames: Option<Arc<Frames>>,
+    /// A streamed movie's blocks, in place of `entry` and `frames`.
+    stream: Option<Stream>,
     /// For compact frames, what turns them into the picture.
     unpack: Option<Unpack>,
     texture: wgpu::Texture,
@@ -1455,6 +1557,9 @@ impl Stage {
             view_formats: &[],
         });
         let unpack = compact.then(|| Unpack::new(&rs.device, &texture, [w, h]));
+        let streams = params.streams(clips);
+        let stream = task.clone().filter(|_| streams).map(|whole| Stream::new(library, whole));
+        let task = task.filter(|_| !streams);
         let picture = texture.create_view(&wgpu::TextureViewDescriptor {
             dimension: Some(wgpu::TextureViewDimension::D2Array),
             ..Default::default()
@@ -1465,6 +1570,7 @@ impl Stage {
                 (library.request(task), path)
             }),
             frames: None,
+            stream,
             unpack,
             texture,
             picture,
@@ -1478,10 +1584,22 @@ impl Stage {
     }
 
     /// Waits for this bus's clip; the file and the error if it can't be read.
+    /// For a stream, the blocks it holds, and from now on it waits for every block, as an
+    /// export needs.
     pub(super) fn wait(&self, until: Instant) -> Result<(), String> {
-        let Some((entry, path)) = &self.entry else { return Ok(()) };
+        let (entries, path): (Vec<&Arc<Entry>>, &Path) = match (&self.stream, &self.entry) {
+            (Some(stream), _) => {
+                stream.exact.store(true, Ordering::Relaxed);
+                (stream.held.iter().map(|(_, entry)| entry).collect(), &stream.whole.path)
+            }
+            (None, Some((entry, path))) => (vec![entry], path),
+            (None, None) => return Ok(()),
+        };
         let name = path.display().to_string();
-        entry.wait(until).map_err(|e| if e.contains(&name) { e } else { format!("{name}: {e}") })
+        for entry in entries {
+            entry.wait(until).map_err(|e| if e.contains(&name) { e } else { format!("{name}: {e}") })?;
+        }
+        Ok(())
     }
 
     /// Draws the frame for this tick, uploading it when it changes: from the clock
@@ -1498,19 +1616,19 @@ impl Stage {
         if self.frames.is_none() {
             if let Some((entry, _)) = &self.entry {
                 if let Status::Ready(frames) = &*entry.status.lock().unwrap() {
-                    if let Some(unpack) = &self.unpack {
-                        let [kr, kb] = frames.weights;
-                        let weights: Vec<u8> = [kr, kb, 0.0, 0.0].iter().flat_map(|w| w.to_le_bytes()).collect();
-                        queue.write_buffer(&unpack.weights, 0, &weights);
-                    }
                     self.frames = Some(frames.clone());
                 }
             }
         }
-        if let Some(frames) = &self.frames {
-            let size = self.texture.size();
-            let bytes = frame_bytes([size.width, size.height], self.unpack.is_some()) as usize;
-            let count = (frames.len() / bytes) as u32;
+        let size = self.texture.size();
+        let bytes = frame_bytes([size.width, size.height], self.unpack.is_some()) as usize;
+        // The frames to choose from: the whole In–Out part, decoded or streamed.
+        let count = match (&self.stream, &self.frames) {
+            (Some(stream), _) => stream.whole.count,
+            (None, Some(frames)) => (frames.len() / bytes) as u32,
+            (None, None) => 0,
+        };
+        if count > 0 {
             let p = self.params;
             let frame = match p.position_lane {
                 Some(id) => {
@@ -1521,27 +1639,50 @@ impl Stage {
                 }
                 None => frame_at(uniforms.frame_index, p.speed, self.rate, p.start, count, p.ends),
             };
-            if self.shown != Some(frame) {
-                let data = &frames[frame as usize * bytes..][..bytes];
-                match &self.unpack {
-                    Some(unpack) => unpack.upload(encoder, queue, data),
-                    None => queue.write_texture(
-                        wgpu::TexelCopyTextureInfo {
-                            texture: &self.texture,
-                            mip_level: 0,
-                            origin: wgpu::Origin3d::ZERO,
-                            aspect: wgpu::TextureAspect::All,
-                        },
-                        data,
-                        wgpu::TexelCopyBufferLayout {
-                            offset: 0,
-                            bytes_per_row: Some(size.width * 4),
-                            rows_per_image: Some(size.height),
-                        },
-                        size,
-                    ),
+            // The frames holding it, and where it is in them.
+            let found = match &mut self.stream {
+                Some(stream) => {
+                    let size = block_frames(stream.whole.rate);
+                    let k = frame / size;
+                    let next = match p.position_lane {
+                        Some(_) if stream.last.is_some_and(|last| frame < last) => k.checked_sub(1),
+                        Some(_) => Some(k + 1),
+                        None => Some(ahead(uniforms.frame_index, p, self.rate, count, size) / size),
+                    };
+                    stream.last = Some(frame);
+                    match next.filter(|&next| next != k && next < count.div_ceil(size)) {
+                        Some(next) => stream.keep(&[k, next]),
+                        None => stream.keep(&[k]),
+                    }
+                    stream.frames(k).map(|frames| (frames, frame - k * size))
                 }
-                self.shown = Some(frame);
+                None => self.frames.clone().map(|frames| (frames, frame)),
+            };
+            // Live, a block still loading leaves the last frame up.
+            if let Some((frames, at)) = found {
+                let available = (frames.len() / bytes) as u32;
+                if self.shown != Some(frame) && available > 0 {
+                    let data = &frames[at.min(available - 1) as usize * bytes..][..bytes];
+                    match &self.unpack {
+                        Some(unpack) => unpack.upload(encoder, queue, data, frames.weights),
+                        None => queue.write_texture(
+                            wgpu::TexelCopyTextureInfo {
+                                texture: &self.texture,
+                                mip_level: 0,
+                                origin: wgpu::Origin3d::ZERO,
+                                aspect: wgpu::TextureAspect::All,
+                            },
+                            data,
+                            wgpu::TexelCopyBufferLayout {
+                                offset: 0,
+                                bytes_per_row: Some(size.width * 4),
+                                rows_per_image: Some(size.height),
+                            },
+                            size,
+                        ),
+                    }
+                    self.shown = Some(frame);
+                }
             }
         }
         draw(encoder, view, &self.pipeline, &self.groups[slot], audio, 3);
@@ -1947,6 +2088,47 @@ mod tests {
         cfg.media_memory_mib = 10;
         assert!(cfg.plan().unwrap_err().contains("memory limit"));
         assert!(!serde_json::to_string(&Settings::default()).unwrap().contains("media_memory"));
+    }
+
+    #[test]
+    fn streams_hold_two_blocks_and_load_the_next_ahead() {
+        assert_eq!([block_frames(Some([24, 1])), block_frames(Some([24_000, 1001])), block_frames(Some([60, 1]))], [48, 48, 120]);
+        let whole = Decode { path: "/m/a.mov".into(), size: [4, 4], first: 10, count: 100, rate: Some([24, 1]), sequence: false, compact: false };
+        assert_eq!((block(&whole, 0).first, block(&whole, 0).count), (10, 48));
+        assert_eq!((block(&whole, 2).first, block(&whole, 2).count), (106, 4), "the last block is what's left");
+
+        // Five minutes of 1080p can't be held, but streamed it holds two blocks: four seconds.
+        let mut cfg = Settings { width: 1920, height: 1080, output: 0, ..Default::default() };
+        cfg.passes = vec![Pass { effect: Effect::Media, source: 0, delay: 1 }; 2];
+        cfg.clips = vec![Clip { frames: 7200, rate: Some([24, 1]), ..Clip::still("/m/long.mov", 1920, 1080) }];
+        cfg.media[0] = Params { clip: Some(0), ..Default::default() };
+        assert!(cfg.plan().unwrap_err().contains("turn on Compact or Stream"));
+        cfg.media[0].stream = true;
+        let frame = 1920 * 1080 * 4;
+        assert_eq!(memory_used(cfg.media_shown(), &cfg.clips, cfg.width, cfg.height), 96 * frame);
+        assert!(cfg.plan().is_ok());
+        // Two streams of one file each hold their own blocks.
+        cfg.media[1] = cfg.media[0];
+        assert_eq!(memory_used(cfg.media_shown(), &cfg.clips, cfg.width, cfg.height), 2 * 96 * frame);
+        assert!(cfg.plan().is_err());
+        cfg.media[0].compact = true;
+        cfg.media[1].compact = true;
+        assert!(cfg.plan().is_ok());
+        let saved = serde_json::to_string(&cfg).unwrap();
+        assert!(saved.contains(r#""stream":true"#), "{saved}");
+        assert_eq!(serde_json::from_str::<Settings>(&saved).unwrap(), cfg);
+        assert!(!serde_json::to_string(&Params::default()).unwrap().contains("stream"));
+
+        // Half a block ahead on the clock: 24 frames at 24 fps, whatever the speed.
+        let play = Params::default();
+        let at = |params: Params, tick: u32, count: u32| ahead(tick, params, [24, 1], count, 48);
+        assert_eq!([at(play, 0, 240), at(play, 100, 240), at(Params { speed: 400, ..play }, 0, 240)], [24, 64, 24]);
+        // Past Out a loop comes round to the first block, and Ping-pong turns back.
+        assert_eq!(at(play, 225, 100), 14);
+        assert_eq!(at(Params { ends: Ends::PingPong, ..play }, 225, 100), 84);
+        assert_eq!(at(Params { ends: Ends::Hold, ..play }, 225, 100), 99);
+        assert_eq!(at(Params { speed: -100, start: 50, ..play }, 0, 100), 26);
+        assert_eq!(at(Params { speed: 0, start: 50, ..play }, 0, 100), 50);
     }
 
     const W: usize = 64;
@@ -2371,6 +2553,85 @@ mod tests {
             // matrix would give a mean of 10 to 13 here, and a median of 3 to 12.
             assert!(mean < 3.0 && median <= 1, "{}: mean {mean:.2}, median {median}", movie.display());
         }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    #[ignore = "requires FFmpeg and a wgpu adapter"]
+    fn streamed_movies_show_the_frames_of_held_ones() {
+        let dir = std::env::temp_dir().join(format!("leviathan-stream-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        // 240 frames at 24 fps, five blocks; frame N is red (N mod 32) × 8 and green (N / 32) × 8.
+        let coded = make_movie(
+            &dir.join("coded.mkv"),
+            "16x16",
+            "24",
+            "10",
+            ",format=rgb24,geq=r='mod(N,32)*8':g='floor(N/32)*8':b=0",
+            &["-c:v", "ffv1"],
+        );
+        let clip = probe(&coded).unwrap();
+        assert_eq!(clip.frames, 240);
+        let rs = crate::gpu_view::tests::headless_render_state();
+        let mut gpu = GpuPingPong::new(&rs, W as u32, H as u32);
+        let apply = |gpu: &mut GpuPingPong, params: Params, export: bool| {
+            let mut cfg = Settings { width: W as u32, height: H as u32, half_float: false, output: 0, ..Default::default() };
+            cfg.passes = vec![Pass { effect: Effect::Media, source: 0, delay: 1 }];
+            cfg.clips = vec![clip.clone()];
+            cfg.media[0] = Params { clip: Some(0), fit: Fit::Stretch, ..params };
+            let mut graph = Graph::new(gpu, cfg, FEEDBACK_SHADER_WGSL).unwrap();
+            graph.clear(&rs);
+            if export {
+                graph.wait_for_media(Duration::from_secs(60)).unwrap();
+            }
+            gpu.graph = Some(graph);
+        };
+        let id = |image: &[u8]| -> Option<u32> {
+            let first = &image[..4];
+            assert!(image.chunks_exact(4).all(|p| p == first), "one flat colour");
+            (first[3] == 255).then(|| u32::from(first[0]) / 8 + 32 * (u32::from(first[1]) / 8))
+        };
+        // The frames a bus shows over these uniforms, held in memory and streamed: the same
+        // pictures, byte for byte, as an export sees them.
+        let mut both = |params: Params, steps: &[VisualUniforms]| -> Vec<u32> {
+            let mut shown = Vec::new();
+            for stream in [false, true] {
+                apply(&mut gpu, Params { stream, ..params }, true);
+                shown.push(steps.iter().map(|u| show_with(&rs, &mut gpu, u)).collect::<Vec<_>>());
+            }
+            assert!(shown[0] == shown[1], "streamed frames differ from held ones");
+            shown[1].iter().map(|image| id(image).unwrap()).collect()
+        };
+        let ticks = |ticks: &[u32]| ticks.iter().map(|&t| VisualUniforms { frame_index: t, ..Default::default() }).collect::<Vec<_>>();
+        let play = Params::default();
+        assert_eq!(both(play, &ticks(&[0, 100, 119, 120, 121, 300, 599, 600])), [0, 40, 47, 48, 48, 120, 239, 0]);
+        // One frame a tick from In 30 to Out 149, across block edges and round the loop.
+        let span = Params { speed: 250, first: 30, last: Some(149), ..play };
+        assert_eq!(both(span, &ticks(&[0, 47, 48, 95, 96, 119, 120, 121])), [30, 77, 78, 125, 126, 149, 30, 31]);
+        assert_eq!(both(Params { speed: -100, start: 200, ..play }, &ticks(&[0, 60, 120, 600])), [200, 176, 152, 200]);
+        assert_eq!(both(Params { speed: 250, ends: Ends::PingPong, last: Some(99), ..play }, &ticks(&[0, 99, 100, 150, 197, 198])), [0, 99, 98, 48, 1, 0]);
+        // A lane jumping across the clip, block to block.
+        let lane = |unit: f32| VisualUniforms { gate_energy: [0.0, unit, 0.0, 0.0], ..Default::default() };
+        let jumps: Vec<VisualUniforms> = [0.0, 1.0, 0.5, 0.2, 1.0].map(lane).to_vec();
+        assert_eq!(both(Params { position_lane: Some(5), glide: 0, ..play }, &jumps), [0, 239, 120, 48, 239]);
+
+        // Live, a jump to a block not yet loaded keeps the last frame up until it arrives,
+        // and never shows another.
+        apply(&mut gpu, Params { stream: true, ..play }, false);
+        let until = |gpu: &mut GpuPingPong, tick: u32, want: u32, before: Option<u32>| {
+            let deadline = Instant::now() + Duration::from_secs(20);
+            loop {
+                let got = id(&show_tick(&rs, gpu, tick));
+                if got == Some(want) {
+                    return;
+                }
+                assert_eq!(got, before, "while block {} loads", want / 48);
+                assert!(Instant::now() < deadline, "frame {want} never arrived");
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        };
+        until(&mut gpu, 0, 0, None);
+        until(&mut gpu, 500, 200, Some(0));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }
