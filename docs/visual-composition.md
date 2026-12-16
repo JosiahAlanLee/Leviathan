@@ -349,7 +349,8 @@ The same patch with a 1024×1024 still from the `mandelbrot` source.
 
 | Setting | Effect |
 | --- | --- |
-| File | The image or movie shown. FFmpeg reads stills such as PNG, JPEG, TIFF, WebP and BMP, animated GIFs, and movies such as MP4, MOV, MKV and WebM, up to 8,192 pixels a side. The panel shows the size, and for a movie its frame rate and length. **Clear** shows nothing. When the project lists more than one file, a menu picks between them. |
+| File | The image or movie shown. FFmpeg reads stills such as PNG, JPEG, TIFF, WebP and BMP, animated GIFs, and movies such as MP4, MOV, MKV and WebM, up to 8,192 pixels a side. The panel shows the size, and for a movie its frame rate and length. **Clear** shows nothing. When the project lists more than one file, a menu picks between them. A numbered image can also play its whole run as a movie: see [Image sequences](#image-sequences). |
+| Rate | Image sequences. The frames per second the images play at: 12, 15, 23.976, 24, 25, 29.97, 30, 50, 59.94 or 60. It belongs to the file, so every bus showing the sequence plays at it. |
 | Fit | **Fit** shows the whole picture with transparent bars. **Fill** covers the frame and crops the overhang. **Stretch** fills the frame and ignores the picture's shape. **Original** centres it, one picture pixel to each graph pixel. |
 | Keep alpha, Opaque | Keep the file's transparency (PNG, GIF, ProRes 4444, VP9 with alpha), or show it as opaque. |
 | Resolution | Movies. The decoded size against the shown size: **Full**, **Half** or **Quarter**. Half holds four times the frames in the same memory, Quarter sixteen. |
@@ -441,6 +442,44 @@ pipes. It runs without a shell, with 5 seconds to read a file's details and
 through the sampler. Footage can hold flashes and hard cuts that no setting
 here removes, so check exports that use it. Android has no FFmpeg, so Media
 buses there stay transparent.
+
+### Image sequences
+
+A folder of numbered images, such as `take_0001.png` to `take_0240.png`
+from a render or a stop-motion shoot, plays as a movie. Open or drop any one
+of them. If it's part of a run, the panel offers **Play the N numbered images
+as a movie**. That plays the whole run from its first image at 24 fps, and
+**Rate** changes the speed. From then on it is a movie: In, Out, Speed,
+Start, Ends, Position and Resolution work the same, and each image is one
+frame.
+
+- **Numbering.** The number is the last run of digits in the name, so
+  `shot_v2_0001_final.exr` counts by its `0001`. Padded and unpadded numbers
+  both work, from any start. A run ends at the first gap or at an image with
+  another extension.
+- **Rendering into the folder.** **Rescan folder** counts the images again,
+  for a folder still being written to. Opening an image again also counts
+  them again.
+- **Saved.** The project saves the first image, the count and the rate. A
+  sequence inside the project's folder moves with it, as other media do. If
+  images go missing, the sequence stops at the first gap.
+- **Names that look like patterns.** A still whose name contains `%` or
+  `[`, such as `frame%d.png` or `100%.png`, is read as the one file it is.
+
+![The Life sequence at 12 fps, double speed, half speed ping-pong, and placed by Grid Y](media/visual-sequence.png)
+
+The demo is ninety-six numbered PNGs of FFmpeg's `life` source on Cistern
+Square, at 2.5 seconds:
+
+- **A** plays them at 12 fps.
+- **B** plays them at Speed 200%.
+- **C** plays them at 50% with Ping-pong.
+- **D** is placed by the Grid Y lane, which is near zero here, so it shows
+  the first image.
+
+All four renders pass the flash check. Rendered frames match their source
+images: A shows image 30 at 2.5 s, and B shows image 72 at 7 s, after
+wrapping.
 
 ### Smear a still along motion
 

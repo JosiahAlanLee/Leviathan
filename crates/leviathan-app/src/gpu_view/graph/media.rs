@@ -50,6 +50,9 @@ pub(crate) struct Clip {
     /// A movie's frames per second as a fraction, so 24000/1001 stays exact.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     rate: Option<[u32; 2]>,
+    /// The path is the first of a run of numbered images, played as a movie.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    sequence: bool,
 }
 
 fn one() -> u32 {
@@ -68,7 +71,7 @@ fn usable_rate([num, den]: [u32; 2]) -> bool {
 impl Clip {
     #[cfg(test)]
     pub(super) fn still(path: impl Into<PathBuf>, width: u32, height: u32) -> Self {
-        Self { path: path.into(), width, height, frames: 1, rate: None }
+        Self { path: path.into(), width, height, frames: 1, rate: None, sequence: false }
     }
 
     pub(super) fn validate(&self) -> Result<(), String> {
@@ -76,14 +79,20 @@ impl Clip {
             || !(1..=MAX_SIDE).contains(&self.width)
             || !(1..=MAX_SIDE).contains(&self.height)
             || !(1..=MAX_FRAMES).contains(&self.frames)
-            || (self.frames > 1 && !self.rate.is_some_and(usable_rate))
+            || ((self.frames > 1 || self.sequence) && !self.rate.is_some_and(usable_rate))
+            || (self.sequence && numbered(&self.path).is_none())
         {
             return Err(format!("Invalid media entry {}", self.path.display()));
         }
         Ok(())
     }
 
+    /// The file's name; for a sequence, its first and last numbers.
     fn name(&self) -> String {
+        if let Some(n) = self.sequence.then(|| numbered(&self.path)).flatten() {
+            let last = n.number + u64::from(self.frames.max(1)) - 1;
+            return format!("{}{}–{last:0width$}{}", n.prefix, n.digits(n.number), n.suffix, width = n.width);
+        }
         self.path.file_name().map_or_else(|| self.path.display().to_string(), |n| n.to_string_lossy().into_owned())
     }
 
@@ -99,7 +108,8 @@ impl Clip {
             let fps = f64::from(num) / f64::from(den);
             let fps_text = format!("{fps:.3}");
             let fps_text = fps_text.trim_end_matches('0').trim_end_matches('.');
-            text += &format!(" · {fps_text} fps · {} frames ({:.1} s)", self.frames, f64::from(self.frames) / fps);
+            let unit = if self.sequence { "images" } else { "frames" };
+            text += &format!(" · {fps_text} fps · {} {unit} ({:.1} s)", self.frames, f64::from(self.frames) / fps);
         }
         text
     }
@@ -262,6 +272,7 @@ pub(super) struct Decode {
     count: u32,
     /// A movie's rate; none for a still.
     rate: Option<[u32; 2]>,
+    sequence: bool,
 }
 
 fn frame_bytes([width, height]: [u32; 2]) -> u64 {
@@ -384,7 +395,8 @@ impl Params {
             size: shown.map(|side| (side / self.resolution.divisor()).max(1)),
             first,
             count,
-            rate: (clip.frames > 1).then(|| clip.rate()),
+            rate: (clip.frames > 1 || clip.sequence).then(|| clip.rate()),
+            sequence: clip.sequence,
         })
     }
 
@@ -470,6 +482,36 @@ const opaque = {opaque};
                     self.clip = None;
                 }
             });
+            if clip.frames == 1 && !clip.sequence {
+                // The folder is listed once per opening of the file, not once per repaint.
+                let key = id.with(("sequence", &clip.path));
+                let run = ui.data(|d| d.get_temp::<Option<(PathBuf, u32)>>(key)).unwrap_or_else(|| {
+                    let run = sequence_around(&clip.path);
+                    ui.data_mut(|d| d.insert_temp(key, run.clone()));
+                    run
+                });
+                if let Some((first, count)) = run {
+                    let play = ui.button(format!("Play the {count} numbered images as a movie"));
+                    if play.on_hover_text("From the first image in the run, at 24 fps; change the rate below.").clicked() {
+                        match as_sequence(&first, count).and_then(|clip| add(clips, clip)) {
+                            Ok(index) => self.clip = Some(index),
+                            Err(e) => ui.data_mut(|d| d.insert_temp(id.with("error"), e)),
+                        }
+                    }
+                }
+            } else if clip.sequence {
+                let rescan = ui.small_button("Rescan folder");
+                if rescan.on_hover_text("Count the numbered images again, for a folder still being rendered into.").clicked() {
+                    match sequence_around(&clip.path) {
+                        Some((first, count)) if first == clip.path => {
+                            if let Some(entry) = self.clip.and_then(|i| clips.get_mut(usize::from(i))) {
+                                entry.frames = count;
+                            }
+                        }
+                        _ => ui.data_mut(|d| d.insert_temp(id.with("error"), format!("{} no longer starts a run of numbered images", clip.name()))),
+                    }
+                }
+            }
         }
         if clips.len() > 1 {
             let current = self.clip(clips).map_or("No file".into(), Clip::name);
@@ -494,7 +536,11 @@ const opaque = {opaque};
             ui.selectable_value(&mut self.alpha, Alpha::Opaque, "Opaque");
         });
         if let Some(clip) = self.clip(clips).filter(|clip| clip.frames > 1).cloned() {
-            self.edit_movie(ui, &clip);
+            if let Some(rate) = self.edit_movie(ui, &clip) {
+                if let Some(entry) = self.clip.and_then(|i| clips.get_mut(usize::from(i))) {
+                    entry.rate = Some(rate);
+                }
+            }
         }
         if self.clip.is_some() {
             ui.horizontal_wrapped(|ui| {
@@ -523,6 +569,9 @@ const opaque = {opaque};
         if let Some(path) = opened.or(dropped) {
             match probe(&path).and_then(|clip| add(clips, clip)) {
                 Ok(index) => {
+                    // Opening a file again looks for its numbered run again.
+                    let key = id.with(("sequence", &clips[usize::from(index)].path));
+                    ui.data_mut(|d| d.remove::<Option<(PathBuf, u32)>>(key));
                     self.clip = Some(index);
                     typed.clear();
                     ui.data_mut(|d| d.remove::<String>(id.with("error")));
@@ -534,8 +583,26 @@ const opaque = {opaque};
         ui.data_mut(|d| d.insert_temp(id, typed));
     }
 
-    fn edit_movie(&mut self, ui: &mut egui::Ui, clip: &Clip) {
+    /// The movie settings; a new rate for an image sequence's entry.
+    fn edit_movie(&mut self, ui: &mut egui::Ui, clip: &Clip) -> Option<[u32; 2]> {
         let end = clip.frames - 1;
+        let mut rate = None;
+        if clip.sequence {
+            ui.horizontal_wrapped(|ui| {
+                ui.label("Rate");
+                let text = |[num, den]: [u32; 2]| {
+                    let fps = format!("{:.3}", f64::from(num) / f64::from(den));
+                    format!("{} fps", fps.trim_end_matches('0').trim_end_matches('.'))
+                };
+                egui::ComboBox::from_id_salt("sequence rate").selected_text(text(clip.rate())).show_ui(ui, |ui| {
+                    for choice in SEQUENCE_RATES {
+                        if ui.selectable_label(clip.rate() == choice, text(choice)).clicked() {
+                            rate = Some(choice);
+                        }
+                    }
+                });
+            });
+        }
         ui.horizontal_wrapped(|ui| {
             ui.label("Resolution");
             for (resolution, hint) in [
@@ -600,12 +667,13 @@ const opaque = {opaque};
                 ui.selectable_value(&mut self.ends, ends, label).on_hover_text(hint);
             }
         }));
+        rate
     }
 }
 
 /// Adds a clip to the media list, or finds the same file already there.
 fn add(clips: &mut Vec<Clip>, clip: Clip) -> Result<u8, String> {
-    if let Some(i) = clips.iter().position(|c| c.path == clip.path) {
+    if let Some(i) = clips.iter().position(|c| c.path == clip.path && c.sequence == clip.sequence) {
         clips[i] = clip;
         return Ok(i as u8);
     }
@@ -675,6 +743,120 @@ pub(crate) fn resolve_in(clips: &mut [Clip], dir: &Path) {
             clip.path = canonical(&joined).unwrap_or(joined);
         }
     }
+}
+
+/// The rates an image sequence can play at.
+const SEQUENCE_RATES: [[u32; 2]; 10] =
+    [[12, 1], [15, 1], [24_000, 1001], [24, 1], [25, 1], [30_000, 1001], [30, 1], [50, 1], [60_000, 1001], [60, 1]];
+
+/// A file name's last run of digits, as an image sequence numbers it.
+#[derive(Debug, PartialEq, Eq)]
+struct Numbered {
+    prefix: String,
+    number: u64,
+    /// Zero-padded to this many digits; 0 when not padded.
+    width: usize,
+    suffix: String,
+}
+
+impl Numbered {
+    fn digits(&self, number: u64) -> String {
+        format!("{number:0width$}", width = self.width)
+    }
+
+    fn name(&self, number: u64) -> String {
+        format!("{}{}{}", self.prefix, self.digits(number), self.suffix)
+    }
+}
+
+/// The number in a file's name: its last run of digits before the extension.
+fn numbered(path: &Path) -> Option<Numbered> {
+    let name = path.file_name()?.to_str()?;
+    let stem = name.rfind('.').map_or(name, |dot| &name[..dot]);
+    let before = stem.trim_end_matches(|c: char| !c.is_ascii_digit());
+    let start = before.trim_end_matches(|c: char| c.is_ascii_digit()).len();
+    let digits = &before[start..];
+    if digits.is_empty() || digits.len() > 9 {
+        return None;
+    }
+    Some(Numbered {
+        prefix: name[..start].to_owned(),
+        number: digits.parse().ok()?,
+        width: if digits.len() > 1 && digits.starts_with('0') { digits.len() } else { 0 },
+        suffix: name[before.len()..].to_owned(),
+    })
+}
+
+/// The run of numbered images that `path` is part of: its first file and how many follow
+/// without a gap. None unless there are at least two.
+fn sequence_around(path: &Path) -> Option<(PathBuf, u32)> {
+    let opened = numbered(path)?;
+    let dir = path.parent()?;
+    let names: std::collections::HashSet<String> = std::fs::read_dir(dir)
+        .ok()?
+        .filter_map(|entry| entry.ok()?.file_name().into_string().ok())
+        .filter(|name| name.starts_with(&opened.prefix) && name.ends_with(&opened.suffix))
+        .collect();
+    // "frame10.png" may be one of frame1…frame99 or of frame10…frame99 padded to two.
+    let digits = opened.digits(opened.number).len();
+    let widths = if opened.width == 0 && digits > 1 { vec![0, digits] } else { vec![opened.width] };
+    let mut best: Option<(Numbered, u64, u64)> = None;
+    for width in widths {
+        let n = Numbered { prefix: opened.prefix.clone(), number: opened.number, width, suffix: opened.suffix.clone() };
+        if !names.contains(&n.name(n.number)) {
+            continue;
+        }
+        let mut first = n.number;
+        while first > 0 && names.contains(&n.name(first - 1)) {
+            first -= 1;
+        }
+        let mut last = n.number;
+        while last - first + 1 < u64::from(MAX_FRAMES) && names.contains(&n.name(last + 1)) {
+            last += 1;
+        }
+        if best.as_ref().is_none_or(|(_, a, b)| last - first > b - a) {
+            best = Some((n, first, last));
+        }
+    }
+    let (n, first, last) = best?;
+    (last > first).then(|| (dir.join(n.name(first)), (last - first + 1) as u32))
+}
+
+/// A media entry playing the numbered images from `first`, at 24 fps.
+fn as_sequence(first: &Path, count: u32) -> Result<Clip, String> {
+    let still = probe(first)?;
+    Ok(Clip { frames: count, rate: Some([24, 1]), sequence: true, ..still })
+}
+
+/// FFmpeg's pattern for a sequence from its first file, with any % in the path doubled,
+/// and the first number.
+fn sequence_pattern(first: &Path) -> Result<(String, u64), String> {
+    let n = numbered(first).ok_or_else(|| format!("{} isn't numbered", first.display()))?;
+    let dir = first.parent().and_then(Path::to_str).ok_or_else(|| format!("{} isn't a path FFmpeg can read", first.display()))?;
+    let escape = |text: &str| text.replace('%', "%%");
+    let number = if n.width > 0 { format!("%0{}d", n.width) } else { "%d".to_owned() };
+    let name = format!("{}{number}{}", escape(&n.prefix), escape(&n.suffix));
+    Ok((Path::new(&escape(dir)).join(name).to_string_lossy().into_owned(), n.number))
+}
+
+/// FFmpeg's image reader treats % and glob characters in a path as a pattern, so a still
+/// whose path has them is read literally.
+fn literal_image(path: &Path) -> bool {
+    const IMAGES: [&str; 18] =
+        ["png", "jpg", "jpeg", "bmp", "tif", "tiff", "webp", "tga", "exr", "dpx", "ppm", "pgm", "pbm", "pam", "jp2", "avif", "jxl", "sgi"];
+    let image = path.extension().and_then(|e| e.to_str()).is_some_and(|e| IMAGES.contains(&e.to_ascii_lowercase().as_str()));
+    image && path.to_string_lossy().contains(['%', '*', '?', '[', ']', '{', '}'])
+}
+
+/// The input arguments that make FFmpeg read `path` as one picture or one movie.
+fn input(path: &Path) -> Vec<std::ffi::OsString> {
+    let mut args: Vec<std::ffi::OsString> = Vec::new();
+    if literal_image(path) {
+        args.extend(["-f", "image2", "-pattern_type", "none"].map(Into::into));
+    }
+    args.push("-i".into());
+    args.push(file_url(path));
+    args
 }
 
 /// A clip path FFmpeg may open: an existing regular local file, made absolute.
@@ -762,8 +944,10 @@ fn ffprobe(path: &Path) -> Result<Vec<u8>, String> {
     let mut command = Command::new("ffprobe");
     command
         .args(["-v", "error", "-protocol_whitelist", "file", "-select_streams", "v:0"])
-        .args(["-show_streams", "-show_format", "-of", "json"])
-        .arg(file_url(path));
+        .args(["-show_streams", "-show_format", "-of", "json"]);
+    let mut input = input(path);
+    input.retain(|arg| arg != "-i");
+    command.args(input);
     run(command, PROBE_TIME, 1 << 20, &|_| true)
 }
 
@@ -887,7 +1071,7 @@ fn parse_probe(json: &[u8], path: PathBuf) -> Result<(Clip, Source), String> {
         .flatten()
         .find_map(|t| t.trim().parse::<f64>().ok().filter(|t| t.is_finite()))
         .unwrap_or(0.0);
-    let clip = Clip { path, width: width as u32, height: height as u32, frames: frames as u32, rate };
+    let clip = Clip { path, width: width as u32, height: height as u32, frames: frames as u32, rate, sequence: false };
     Ok((clip, Source { matrix, range, start }))
 }
 
@@ -920,7 +1104,9 @@ fn decode_with(task: &Decode, going: &dyn Fn(u64) -> bool, seek: bool) -> Result
         if seek && seconds > 0.0 {
             command.args(["-ss", &format!("{seconds:.6}")]);
         }
-        filters.push(format!("fps={num}/{den}:start_time={:.6}", source.start));
+        // A sequence's images are its frames, numbered from zero at the rate chosen.
+        let start = if task.sequence { 0.0 } else { source.start };
+        filters.push(format!("fps={num}/{den}:start_time={start:.6}"));
         filters.push(format!("trim=start_frame={}:end_frame={}", task.first, u64::from(task.first) + u64::from(task.count)));
     }
     let mut scale = format!("scale={width}:{height}:flags=lanczos+accurate_rnd+full_chroma_int:in_color_matrix={}", source.matrix);
@@ -929,9 +1115,14 @@ fn decode_with(task: &Decode, going: &dyn Fn(u64) -> bool, seek: bool) -> Result
     }
     filters.push(scale);
     filters.push("format=rgba".into());
+    if let (true, Some([num, den])) = (task.sequence, task.rate) {
+        let (pattern, number) = sequence_pattern(&path)?;
+        command.args(["-f", "image2", "-pattern_type", "sequence", "-framerate", &format!("{num}/{den}")]);
+        command.args(["-start_number", &number.to_string(), "-i"]).arg(format!("file:{pattern}"));
+    } else {
+        command.args(input(&path));
+    }
     command
-        .arg("-i")
-        .arg(file_url(&path))
         .args(["-map", "0:v:0", "-vf"])
         .arg(filters.join(","))
         .args(["-frames:v", &task.count.to_string(), "-f", "rawvideo", "pipe:1"]);
@@ -1199,12 +1390,67 @@ mod tests {
             Clip { frames: 0, ..Clip::still("a.png", 1, 1) },
             Clip { frames: 2, ..Clip::still("a.mp4", 1, 1) },
             Clip { frames: 2, rate: Some([1, 11]), ..Clip::still("a.mp4", 1, 1) },
+            // A sequence needs a rate and a numbered first file.
+            Clip { frames: 3, sequence: true, ..Clip::still("take_0007.png", 1, 1) },
+            Clip { frames: 3, rate: Some([24, 1]), sequence: true, ..Clip::still("plate.png", 1, 1) },
         ] {
             cfg.clips[0] = bad;
             assert!(cfg.plan().is_err());
         }
+        cfg.clips[0] = Clip { frames: 24, rate: Some([12, 1]), sequence: true, ..Clip::still("/shots/take_0007.png", 64, 36) };
+        let saved = serde_json::to_string(&cfg).unwrap();
+        assert!(saved.contains(r#""sequence":true"#), "{saved}");
+        assert_eq!(serde_json::from_str::<Settings>(&saved).unwrap(), cfg);
+        assert!(cfg.plan().is_ok());
+        assert_eq!(cfg.clips[0].name(), "take_0007–0030.png");
         cfg.clips = vec![Clip::still("a.png", 4, 4); MAX_CLIPS + 1];
         assert!(cfg.plan().is_err());
+    }
+
+    #[test]
+    fn numbered_images_make_sequences() {
+        let n = |name: &str| numbered(Path::new(name)).map(|n| (n.prefix, n.number, n.width, n.suffix));
+        assert_eq!(n("take_0007.png"), Some(("take_".into(), 7, 4, ".png".into())));
+        assert_eq!(n("frame10.png"), Some(("frame".into(), 10, 0, ".png".into())));
+        assert_eq!(n("shot_v2_0001_final.exr"), Some(("shot_v2_".into(), 1, 4, "_final.exr".into())));
+        assert_eq!(n("100%.png"), Some(("".into(), 100, 0, "%.png".into())));
+        assert_eq!([n("plate.png"), n("1234567890.png")], [None, None]);
+
+        // The run around the opened file: gaps, other extensions and other names end it.
+        let dir = std::env::temp_dir().join(format!("leviathan-runs-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let touch = |name: String| std::fs::write(dir.join(name), b"").unwrap();
+        (7..=30).chain([32]).for_each(|i| touch(format!("take_{i:04}.png")));
+        touch("take_0031.jpg".into());
+        (1..=12).for_each(|i| touch(format!("f{i}.png")));
+        (1..=19).for_each(|i| touch(format!("p{i:02}.png")));
+        (10..=14).for_each(|i| touch(format!("p{i}.png")));
+        touch("lone_5.png".into());
+        let run = |name: &str| sequence_around(&dir.join(name)).map(|(first, count)| (first.file_name().unwrap().to_string_lossy().into_owned(), count));
+        assert_eq!(run("take_0015.png"), Some(("take_0007.png".into(), 24)));
+        assert_eq!(run("take_0032.png"), None);
+        assert_eq!(run("f10.png"), Some(("f1.png".into(), 12)));
+        // "p10.png" is in an unpadded run p10…p14 and a padded one p01…p19: the longer wins.
+        assert_eq!(run("p10.png"), Some(("p01.png".into(), 19)));
+        assert_eq!([run("lone_5.png"), run("plate.png")], [None, None]);
+        std::fs::remove_dir_all(&dir).unwrap();
+
+        // FFmpeg's pattern doubles % anywhere in the path.
+        let first = Path::new("shots 100%").join("take_0007.png");
+        assert_eq!(sequence_pattern(&first), Ok((Path::new("shots 100%%").join("take_%04d.png").to_string_lossy().into_owned(), 7)));
+        assert_eq!(sequence_pattern(Path::new("10%_f3.png")), Ok(("10%%_f%d.png".into(), 3)));
+        assert!(sequence_pattern(Path::new("plate.png")).is_err());
+        // Image names FFmpeg would read as a pattern are read as they are.
+        assert!(literal_image(Path::new("frame%d.png")) && literal_image(Path::new("[draft].JPG")));
+        assert!(!literal_image(Path::new("plate.png")) && !literal_image(Path::new("50%.mp4")));
+
+        // A still and the sequence starting from it are separate entries.
+        let still = Clip::still("/shots/take_0007.png", 4, 4);
+        let sequence = Clip { frames: 24, rate: Some([24, 1]), sequence: true, ..still.clone() };
+        let mut clips = vec![still];
+        assert_eq!(add(&mut clips, sequence.clone()), Ok(1));
+        assert_eq!(add(&mut clips, Clip { frames: 30, ..sequence }), Ok(1));
+        assert_eq!((clips.len(), clips[1].frames), (2, 30));
     }
 
     #[test]
@@ -1520,12 +1766,33 @@ mod tests {
         let (mut params, mut clips, library) = (Params::default(), Vec::new(), Library::default());
         let ctx = egui::Context::default();
         let drop = |path: &Path| egui::DroppedFile { path: Some(path.to_path_buf()), ..Default::default() };
-        let frame = |files: Vec<egui::DroppedFile>, only: bool, params: &mut Params, clips: &mut Vec<Clip>| {
-            let _ = ctx.run(egui::RawInput { dropped_files: files, ..Default::default() }, |ctx| {
+        let run = |input: egui::RawInput, only: bool, params: &mut Params, clips: &mut Vec<Clip>| {
+            ctx.run(input, |ctx| {
                 let mut limit = DEFAULT_MEMORY_MIB;
                 let mut editing = Editing { clips, library: &library, only, limit_mib: &mut limit, used: 0, size: [64, 36] };
                 egui::CentralPanel::default().show(ctx, |ui| params.edit(ui, 0, &mut editing));
-            });
+            })
+        };
+        let frame = |files: Vec<egui::DroppedFile>, only: bool, params: &mut Params, clips: &mut Vec<Clip>| {
+            run(egui::RawInput { dropped_files: files, ..Default::default() }, only, params, clips);
+        };
+        // Clicks the text `label` as last painted.
+        let click = |output: &egui::FullOutput, label: &str, params: &mut Params, clips: &mut Vec<Clip>| {
+            fn find(shape: &egui::Shape, label: &str) -> Option<egui::Pos2> {
+                match shape {
+                    egui::Shape::Text(text) if text.galley.job.text == label => Some(text.pos + text.galley.rect.center().to_vec2()),
+                    egui::Shape::Vec(shapes) => shapes.iter().find_map(|s| find(s, label)),
+                    _ => None,
+                }
+            }
+            let at = output.shapes.iter().find_map(|s| find(&s.shape, label)).unwrap_or_else(|| panic!("no {label:?} on screen"));
+            let button = |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+            let events = [vec![egui::Event::PointerMoved(at), button(true)], vec![button(false)], vec![]];
+            let mut last = None;
+            for events in events {
+                last = Some(run(egui::RawInput { events, ..Default::default() }, true, params, clips));
+            }
+            last.unwrap()
         };
         // With other Media buses and the pointer elsewhere, a drop isn't this bus's.
         frame(vec![drop(&png)], false, &mut params, &mut clips);
@@ -1549,6 +1816,27 @@ mod tests {
         params.glide = 5000;
         frame(vec![], true, &mut params, &mut clips);
         assert_eq!((params.position_lane, params.glide), (Some(5), MAX_GLIDE));
+        // A numbered image among others offers its run as a movie.
+        params = Params::default();
+        for i in 1..=12 {
+            std::fs::copy(&png, dir.join(format!("shot_{i:03}.png"))).unwrap();
+        }
+        frame(vec![drop(&dir.join("shot_005.png"))], true, &mut params, &mut clips);
+        let shown = run(Default::default(), true, &mut params, &mut clips);
+        assert_eq!((params.clip, clips[2].sequence), (Some(2), false));
+        let shown = click(&shown, "Play the 12 numbered images as a movie", &mut params, &mut clips);
+        assert_eq!(params.clip, Some(3));
+        assert_eq!((clips[3].path.file_name().unwrap().to_str(), clips[3].frames, clips[3].rate), (Some("shot_001.png"), 12, Some([24, 1])));
+        // Its rate is the entry's, chosen from the list.
+        let shown = click(&shown, "24 fps", &mut params, &mut clips);
+        let shown = click(&shown, "12 fps", &mut params, &mut clips);
+        assert_eq!(clips[3].rate, Some([12, 1]));
+        // More images rendered into the folder join on a rescan.
+        for i in 13..=20 {
+            std::fs::copy(&png, dir.join(format!("shot_{i:03}.png"))).unwrap();
+        }
+        click(&shown, "Rescan folder", &mut params, &mut clips);
+        assert_eq!((clips[3].frames, clips[3].rate), (20, Some([12, 1])));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -1751,12 +2039,56 @@ mod tests {
         for movie in movies {
             let clip = probe(&movie).unwrap();
             for first in [0, 100, 250] {
-                let task = Decode { path: clip.path.clone(), size: [32, 18], first, count: 20, rate: clip.rate };
+                let task = Decode { path: clip.path.clone(), size: [32, 18], first, count: 20, rate: clip.rate, sequence: false };
                 let read = decode_with(&task, &|_| true, false).unwrap();
                 assert_eq!(read.len() as u64, task.bytes(), "{} from {first}", movie.display());
                 assert!(decode_with(&task, &|_| true, true).unwrap() == read, "{} seeking to {first}", movie.display());
             }
         }
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    #[ignore = "requires FFmpeg"]
+    fn image_sequences_play_frame_for_frame_and_odd_names_open_as_stills() {
+        let dir = std::env::temp_dir().join(format!("leviathan-sequence-{}", std::process::id())).join("shots 100%");
+        std::fs::create_dir_all(&dir).unwrap();
+        // Forty images numbered from 7, image N a grey of 5N.
+        let pattern = dir.join("take_%04d.png").to_string_lossy().replace("100%", "100%%");
+        let status = Command::new("ffmpeg")
+            .args(["-v", "error", "-y", "-f", "lavfi", "-i", "color=black:s=16x16:r=24:d=2,format=rgb24,geq=r='N*5':g='N*5':b='N*5'"])
+            .args(["-frames:v", "40", "-start_number", "7", &pattern])
+            .status()
+            .unwrap();
+        assert!(status.success());
+        let greys = |frames: &[u8]| frames.chunks(16 * 16 * 4).map(|f| f[0]).collect::<Vec<_>>();
+        let (first, count) = sequence_around(&dir.join("take_0020.png")).unwrap();
+        assert_eq!((first.file_name().unwrap().to_str(), count), (Some("take_0007.png"), 40));
+        let clip = as_sequence(&first, count).unwrap();
+        assert_eq!((clip.width, clip.height, clip.frames, clip.rate, clip.sequence), (16, 16, 40, Some([24, 1]), true));
+        assert!(clip.validate().is_ok());
+        for (rate, from) in [([24, 1], 0), ([24, 1], 30), ([12, 1], 30), ([30_000, 1001], 25)] {
+            let task = Decode { path: clip.path.clone(), size: [16, 16], first: from, count: 40 - from, rate: Some(rate), sequence: true };
+            let read = decode_with(&task, &|_| true, false).unwrap();
+            let want: Vec<u8> = (from..40).map(|i| (5 * i) as u8).collect();
+            assert_eq!(greys(&read), want, "every image once, in order, at {rate:?} from {from}");
+            assert!(decode_with(&task, &|_| true, true).unwrap() == read, "seeking at {rate:?} to {from}");
+        }
+        // A gap ends the run, and a decode that reaches it stops there.
+        std::fs::remove_file(dir.join("take_0040.png")).unwrap();
+        assert_eq!(sequence_around(&dir.join("take_0020.png")).map(|(_, n)| n), Some(33));
+        assert_eq!(sequence_around(&dir.join("take_0045.png")).map(|(_, n)| n), Some(6));
+        let task = Decode { path: clip.path.clone(), size: [16, 16], first: 0, count: 40, rate: Some([24, 1]), sequence: true };
+        assert_eq!(greys(&decode(&task, &|_| true).unwrap()).len(), 33);
+
+        // Stills whose names look like patterns open as the one picture they are.
+        for name in ["frame%d.png", "[draft].png", "100%.png"] {
+            std::fs::copy(dir.join("take_0010.png"), dir.join(name)).unwrap();
+            let still = probe(&dir.join(name)).unwrap();
+            assert_eq!((still.width, still.height, still.frames, still.rate), (16, 16, 1, None), "{name}");
+            let task = Decode { path: still.path.clone(), size: [16, 16], first: 0, count: 1, rate: None, sequence: false };
+            assert_eq!(greys(&decode(&task, &|_| true).unwrap()), [15], "{name}");
+        }
+        std::fs::remove_dir_all(dir.parent().unwrap()).unwrap();
     }
 }
