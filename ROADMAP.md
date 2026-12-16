@@ -4,6 +4,10 @@ Read [AGENTS.md](AGENTS.md) before picking up a ticket for `#![no_std]`, lock-fr
 
 The [UI specification](docs/UI_SPEC.md) records the desktop workflow pass and the decisions to validate for future grid, sample, and performance controls.
 
+## Signal tracing
+
+Implemented in `4e114195ae46`. [Trace a signal](docs/UI_SPEC.md#trace-a-signal) shows the selected lane’s configured routes and highlights patch cables for a lane or module. No new shortcuts or `AudioCommand` variants.
+
 ## Parameter provenance
 
 Implemented in `d8765b7e5418`. [Trace a parameter](docs/UI_SPEC.md#trace-a-parameter) compares the selected step with playback for voice macros and lane mixer targets. [Physical testing checklist](docs/PHYSICAL_TESTING.md) tracks device and rehearsal checks. No new shortcuts or `AudioCommand` variants.

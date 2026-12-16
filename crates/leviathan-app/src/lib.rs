@@ -75,6 +75,7 @@ mod cli_parity;
 pub use cli_parity::CliOutcome;
 mod param_ui;
 mod provenance;
+mod signal_trace;
 mod prism_ui;
 mod pcm;
 mod project;
@@ -1292,6 +1293,7 @@ impl LeviathanApp {
         });
         let (lane, row, pattern) = (self.cursor.lane, self.cursor.row, self.selected_pattern);
         self.draw_provenance(ui, lane);
+        self.draw_signal_trace(ui, lane);
         if self.edit_lane_patch {
             self.draw_lane_sound(ui, lane);
         }
@@ -1548,10 +1550,11 @@ impl LeviathanApp {
 
     fn draw_routing_deck(&mut self, ui: &mut egui::Ui) {
         let (lane, row, pattern) = (self.cursor.lane, self.cursor.row, self.selected_pattern);
+        ui.heading(format!("Lane {} routing", lane + 1));
+        self.draw_signal_trace(ui, lane);
         let patch = &self.lane_patches[lane];
         let lock = &self.patterns[pattern].lanes[lane][row].lock;
         let step_machine = MachineKind::from_patch_and_lock(patch, lock);
-        ui.heading(format!("Lane {} routing", lane + 1));
         ui.label(format!(
             "Patch {} · Step {pattern:02X}/{row:02X} {}",
             patch.machine.short_name(),

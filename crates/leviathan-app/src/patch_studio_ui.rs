@@ -2473,6 +2473,7 @@ pub struct AvPatchState {
 
 pub struct PatchStudioUi {
     pub tracker_lane: usize,
+    pub(super) trace_mode: crate::signal_trace::Mode,
     pub graph: PatchGraph,
     /// Deliberately not part of undo: IDs must never be reassigned to another node.
     next_node_id: u32,
@@ -2502,6 +2503,7 @@ impl Default for PatchStudioUi {
         Self {
             graph: PatchGraph::default(),
             tracker_lane: 0,
+            trace_mode: Default::default(),
             next_node_id: 1,
             layout: PatchLayoutMode::Off,
             selected_node: None,
@@ -3213,6 +3215,7 @@ impl PatchStudioUi {
                 }
                 ui.monospace(format!("{bpm:.1} BPM"));
             }
+            self.trace_menu(ui);
             if ui.checkbox(&mut self.graph.enabled, "Active").changed() {
                 actions.graph_changed = true;
             }
@@ -3944,6 +3947,35 @@ impl PatchStudioUi {
         painter.circle_filled(pos, r_bore, egui::Color32::from_rgb(10, 12, 16));
     }
 
+    fn trace_menu(&mut self, ui: &mut egui::Ui) {
+        use crate::signal_trace::{Mode, Trace};
+        let lane = format!("Lane {}", self.tracker_lane + 1);
+        let module = self.selected_node.map_or_else(|| "Select module".into(), |id| format!("Module #{id}"));
+        let label = match self.trace_mode {
+            Mode::Off => "Trace".into(),
+            Mode::Lane => format!("Trace · {lane}"),
+            Mode::Module => format!("Trace · {module}"),
+        };
+        ui.menu_button(label, |ui| {
+            ui.set_max_width(340.);
+            ui.horizontal_wrapped(|ui| {
+                ui.selectable_value(&mut self.trace_mode, Mode::Off, "Off");
+                ui.selectable_value(&mut self.trace_mode, Mode::Lane, lane);
+                ui.add_enabled_ui(self.selected_node.is_some(), |ui| {
+                    ui.selectable_value(&mut self.trace_mode, Mode::Module, module);
+                });
+            });
+            if let Some(root) = self.trace_mode.root(self.tracker_lane, self.selected_node) {
+                ui.small("Bright cables follow the selection. Dim cables are outside the trace.");
+                egui::ScrollArea::vertical().max_height(300.).show(ui, |ui| {
+                    Trace::new(&self.graph, root).list(ui, &self.graph);
+                });
+            } else {
+                ui.small("Follow the tracker lane or select a module on the canvas.");
+            }
+        });
+    }
+
     fn draw_patch_canvas(
         &mut self,
         ui: &mut egui::Ui,
@@ -4192,6 +4224,8 @@ impl PatchStudioUi {
             ry += 6.0;
         }
 
+        let trace = self.trace_mode.root(self.tracker_lane, self.selected_node)
+            .map(|root| crate::signal_trace::Trace::new(&self.graph, root));
         // --- Center Field: Module Rack Cards ---
         let mut to_delete: Option<u16> = None;
         let rate_label = module_rate_label(telemetry.sample_rate_hz);
@@ -4213,6 +4247,8 @@ impl PatchStudioUi {
             };
             let border = if is_sel {
                 crate::ui_style::ACCENT_CYAN
+            } else if trace.as_ref().is_some_and(|t| t.includes_node(&self.graph, def.id)) {
+                crate::ui_style::ACCENT_AMBER
             } else {
                 egui::Color32::from_rgb(76, 88, 104)
             };
@@ -4393,7 +4429,11 @@ impl PatchStudioUi {
                 dest_positions.get(&dst_key(cab.dest)),
             ) {
                 let col = Self::signal_color(k0);
-                Self::paint_bezier_cable(&painter, p0, p1, col, 2.3);
+                match &trace {
+                    Some(t) if t.contains(ci) => Self::paint_bezier_cable(&painter, p0, p1, col, 4.0),
+                    Some(_) => Self::paint_bezier_cable(&painter, p0, p1, col.gamma_multiply(0.22), 1.0),
+                    None => Self::paint_bezier_cable(&painter, p0, p1, col, 2.3),
+                }
             }
         }
 

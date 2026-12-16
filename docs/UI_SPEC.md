@@ -22,6 +22,22 @@ The desktop has three rows above the score. The first handles the project, playb
 
 **Patchbay** opens the modular editor in a split or a second window. **Controls** opens pattern automation. Both remain accessible across workspaces. The active workspace follows the editor, including when you switch between Step Lock and Lane Patch or use a function key. Re-selecting the active workspace keeps its current tool. Android retains its existing deck tabs.
 
+### Trace a signal
+
+Select a lane, then expand **Signal trace** in **Tracker → Step editor**, **Studio → Lane sound** or **Studio → Routing**. The view follows the selected lane and pattern even when another pattern is playing. You can inspect it with transport stopped.
+
+Start with the base input and lane mixer. Check any lane-to-lane VAST feeds, control lanes and shader return. A line such as **Lane 5 notes → C1 → Visual · Zoom** means that notes on lane 5 clock the zoom control. It does not tell you whether the last note fired. The first four lane gates and first two pitches also supply visual base values. A scene or control overlay can change how they appear.
+
+![Lane 5 showing a note-linked zoom control and the six cables in a Séance feedback patch](media/signal-trace.png)
+
+In this example, **Out** carries lane 5 audio into Séance. **Loop** marks paths reachable in both directions through the modules. **In** brings ByteBus and audio back to lane 5. A **delayed feedback** label means the graph reads that cable from the previous frame. The arrow always runs from the source port to its destination.
+
+Select **Highlight lane in Patch Studio**. The traced cables thicken and keep their signal colors. Other patch cables dim. In the screenshot, the extra cable from lane 2 to master aux stays dim. Open **Trace** in the patch toolbar to see the cable list. Select a module card and choose **Module** in that menu to follow the module instead. Choose **Off** to restore normal cable widths.
+
+![Patch Studio with the lane 5 path highlighted and a separate lane 2 cable dimmed](media/patch-trace.png)
+
+Tracing follows configured cables through whole modules and stops at the tracker and mixer endpoints. It includes bypassed modules and disabled patches so you can inspect the wiring before enabling them. A highlighted cable can be silent. Use [parameter provenance](#trace-a-parameter) to check what sets a score value during playback.
+
 ### Trace a parameter
 
 Open **Tracker → Step editor** or **Studio → Lane sound**, expand **Parameter provenance**, then choose a voice macro (P0–P7) or mixer level, pan, delay send or FX send. The parameter picker follows the same slot when you change lanes. Check the engine name when a step overrides the lane instrument.
