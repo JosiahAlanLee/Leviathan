@@ -92,6 +92,7 @@ mod pvx;
 pub mod rework;
 pub mod sampler;
 pub mod spec;
+pub mod macro_units;
 mod vast;
 mod vast_k26;
 pub mod seance;
@@ -1241,14 +1242,13 @@ impl VoiceState {
             self.sampler.trigger(sample_bank, &lock);
         }
         let dt = 1.0 / sample_rate;
-        let decay_lock = lock_param(&lock, 0, 0.35).clamp(0.03, 0.98);
         // The sampler owns its loop/release policy. The original synths
         // keep their timbral decay during the note and fade after gate-off.
         let releasing = release_on_gate_off && !gate && machine != MachineKind::VarSampler;
         let decay_seconds = if releasing {
             NOTE_RELEASE_SECONDS
         } else {
-            0.04 + 0.85 * decay_lock
+            macro_units::legacy_decay(lock_param(&lock, 0, 0.35))
         };
         let decay_rate = 1.0 - (dt / decay_seconds);
         self.env *= decay_rate;
@@ -1268,7 +1268,7 @@ impl VoiceState {
         let base_hz = v_oct_to_hz(pitch);
         let freq = match machine {
             MachineKind::KickDrum => {
-                48.0 + (175.0 + (lock.values[4] - 0.5) * 160.0) * self.pitch_env
+                48.0 + macro_units::kick_sweep_hz(lock.values[4]) * self.pitch_env
             }
             MachineKind::SubBass => base_hz * 0.5,
             _ => base_hz,

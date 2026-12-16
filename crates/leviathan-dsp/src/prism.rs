@@ -40,11 +40,11 @@ pub(super) struct Voice {
 
 impl Voice {
     fn pluck(&mut self, index: usize, v: f32, rate: f32, p: &[f32; 8]) {
-        let pick = 0.065 + 0.87 * p[0];
-        let register = crate::voice::choice(p[5], 3);
+        let pick = crate::macro_units::prism_pick(p[0]);
+        let register = crate::macro_units::prism_register(p[5]);
         let root = ROOT * REGISTERS[register];
         self.rate = rate;
-        let life = 0.14 + 3.2 * p[1] * p[1];
+        let life = crate::macro_units::prism_life(p[1]);
         let mut impulse = [0.; MODES];
         for (k, x) in impulse.iter_mut().enumerate() {
             let n = (k + 1) as f32;

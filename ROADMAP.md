@@ -4,6 +4,10 @@ Read [AGENTS.md](AGENTS.md) before picking up a ticket for `#![no_std]`, lock-fr
 
 The [UI specification](docs/UI_SPEC.md) records the desktop workflow pass and the decisions to validate for future grid, sample, and performance controls.
 
+## Unit-aware macro displays
+
+Implemented in `148edf6952de`. [Read macro units](docs/UI_SPEC.md#read-macro-units) covers selected controls across 17 engines in the lane editor, step locks, summaries and provenance. No new keyboard shortcuts or `AudioCommand` variants.
+
 ## External MIDI activity
 
 Implemented in `92f7ce916954`. [Monitor external MIDI](docs/MIDI_OUTPUT.md#monitor-external-midi) shows the six device paths, clock and sensing counts and per-port message history. No new shortcuts or `AudioCommand` variants.

@@ -171,12 +171,12 @@ impl Params {
         };
         match source {
             Source::Resonator | Source::CoupledPhase => {
-                out.attack = 0.001 + 0.3 * p[6] * p[6];
-                out.release = 0.005 + 2.0 * p[7] * p[7];
+                out.attack = crate::macro_units::droid_attack(p[6]);
+                out.release = crate::macro_units::droid_release(p[7]);
             }
             Source::Neural => {
                 out.neural_mix = p[6];
-                out.release = 0.005 + 2.0 * p[7] * p[7];
+                out.release = crate::macro_units::droid_release(p[7]);
             }
             Source::Recurrent => {
                 out.neural_mix = p[6];
@@ -189,7 +189,7 @@ impl Params {
                 if source == Source::Granular {
                     out.reverse = p[7] >= 0.5;
                 } else {
-                    out.release = 0.005 + 2.0 * p[7] * p[7];
+                    out.release = crate::macro_units::droid_release(p[7]);
                 }
             }
         }
