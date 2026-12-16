@@ -1160,7 +1160,7 @@ impl LeviathanApp {
             ui.toggle_value(&mut self.viewport.projector, "Projector")
                 .on_hover_text("Move to a second display and double-click for fullscreen.");
             let width = ui.available_width().min(480.0);
-            ui.image((id, egui::vec2(width, width * 9.0 / 16.0)));
+            ui.add(crate::gpu_view::picture(id, egui::vec2(width, width * 9.0 / 16.0)));
         } else {
             ui.label("Projection needs the GPU preview.");
         }
@@ -1937,7 +1937,7 @@ impl LeviathanApp {
     ) {
         ui.heading("Feedback");
         let width = ui.available_width();
-        let field = ui.image((preview, egui::vec2(width, width * 9.0 / 16.0)));
+        let field = ui.add(crate::gpu_view::picture(preview, egui::vec2(width, width * 9.0 / 16.0)));
         let field_rect = field.rect;
         if self.instruments.shader_bus.route.lane.is_some() {
             let accepted = self.latest_shader.latched;

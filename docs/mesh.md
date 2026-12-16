@@ -42,13 +42,29 @@ Use **Import Armature recipe** for a local [supported JSON recipe](#supported-in
 | --- | --- |
 | Yaw and Tilt | Starting angle around the vertical axis and elevation in degrees |
 | Orbit | Signed degrees per second at 60 simulation ticks per second. Zero holds the angle. |
+| Follow Roll | On by default: the Roll lane turns the model with the other passes. Off keeps it upright. |
+| Cutout | Clears the bus to transparent instead of black, so [Over, Under and AlphaMask](visual-composition.md#signal-order) cut the model out. |
 | Size | Perspective magnification from 10% to 250%. Leave room for the Zoom and Roll lanes. |
 | Light and Power | Key light azimuth and overall brightness. Audio reactivity adds level and onset accents when enabled. |
 | Original | Baked face color, metal and roughness with faceted shading |
 | Bronze and Porcelain | Uniform material overrides |
 | Normals | View-space surface directions as RGB, independent of lighting |
 
-Use [Composition mode](visual-composition.md) for transport-synchronized motion. The desktop preview and movie exporter use the same wgpu pass. The software fallback retains the saved graph but cannot render it. All surfaces are opaque.
+Use [Composition mode](visual-composition.md) for transport-synchronized motion. The desktop preview and movie exporter use the same wgpu pass. The software fallback retains the saved graph but cannot render it. All surfaces are opaque. Only Cutout makes the background transparent.
+
+A picture that turns around its subject makes many viewers motion sick. For a steady view, set Orbit to 0 and turn Follow Roll off. The model then moves only by its own animation, routes and the Zoom lane. Using Roll as an audio control would otherwise turn the whole model.
+
+### Cut a model out of its background
+
+A Mesh bus normally clears to opaque black, so blending it with another bus either hides that bus or lets it show through the model. Cutout gives the model a real edge:
+
+| Bus | Pass | Main input | Aux input |
+| --- | --- | --- | --- |
+| A | Chladni (or any background) | A, delay 1 | — |
+| C | Mesh, Cutout on | A, delay 0 for a bus texture | — |
+| D | Process, Composite Over | C, delay 0 | A, delay 0 |
+
+Display D. Over puts the model in front of A. Mix below 100% dims only the background, because a transparent pixel contributes nothing of its own. If a cutout bus is displayed directly, its transparent pixels are black in the desktop preview and in movies.
 
 ## Live shader materials
 
@@ -133,7 +149,7 @@ Open [Coil Motion](../examples/coil-motion.leviathan.json) and play the chain. T
 3. Click **Use lane** next to the route. This selects Grid Y in the studio row editor. On an empty pattern set row 00 to 0 with **Set**. On row 04 enter 1, choose two beats and click **Ramp**. On row 0C use **Return** to release control to the underlying signal.
 4. For live playing, click **Morph A/B** in the row editor and assign Grid Y to the two snapshots with different values. Use the performance morph fader to move between them. Changing the input value needs no graph rebuild.
 
-A visual lane is shared across the patch. A Byte pattern lock also overrides the incoming word for other consumers of that visual parameter. To try live ByteBus control in Coil Motion, release the Byte pattern locks or disable that control lane for the pattern. Zoom and Roll always retain their normal camera effects.
+A visual lane is shared across the patch. A Byte pattern lock also overrides the incoming word for other consumers of that visual parameter. To try live ByteBus control in Coil Motion, release the Byte pattern locks or disable that control lane for the pattern. Zoom always keeps its normal camera effect, and so does Roll unless Follow Roll is off.
 
 ### Depth and range
 

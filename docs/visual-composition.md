@@ -224,6 +224,10 @@ in the optional instruments.visual_graph field. History pixels are transient.
 reload. All Scene passes share that shader. The existing group 0 binding 1
 receives the routed image. Choose the same bus with delay 1 for ordinary
 feedback. **Mobius**, **Chladni** and **Aquifer** select fixed built-ins.
+Chladni's **Sway** (0–200%, default 100%) scales its automatic rotation: the
+rock with the beat, the turn with the Byte high nibble and the swirl of its
+trail. At 0% the plate holds still except for the Roll lane, which suits
+audiences prone to motion sickness.
 **Copy** passes texels through. **Echo** mixes the input with the bus's own
 previous output using the existing Feedback control as the history weight.
 For example, to let a tracker ramp change the decay, set D to Echo and
@@ -339,7 +343,8 @@ Feedback lane. To hear the processed output, use the existing optical return.
    Posterize, Dither, Contours and SineFold.
 4. **Composite** combines the processed primary with the same auxiliary
    image. Over puts the primary in front. Under puts the auxiliary in
-   front. Both use straight alpha. Mask scales RGB by auxiliary luminance.
+   front. Both use straight alpha. A [Mesh with Cutout](mesh.md#cut-a-model-out-of-its-background)
+   supplies that alpha from its geometry. Mask scales RGB by auxiliary luminance.
    AlphaMask multiplies the two alpha channels. Mix interpolates from the
    processed primary to the result. For Wipe and LumaWipe it sets progress.
 

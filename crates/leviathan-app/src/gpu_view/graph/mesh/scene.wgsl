@@ -55,7 +55,7 @@ fn project_mesh(vertex: vec3<f32>, rest: vec3<f32>, rgb: vec3<f32>, material: ve
     let turn = radians(yaw + 180.0 * drive_Yaw() + orbit * f32(u.tick % 21600u) / 60.0);
     let xz = rotate(p.xz, turn);
     p = vec3<f32>(xz.x, rotate(vec2<f32>(p.y, xz.y), radians(tilt + 90.0 * drive_Tilt())));
-    p = vec3<f32>(rotate(p.xy, u.roll), p.z);
+    p = vec3<f32>(rotate(p.xy, select(0.0, u.roll, follow_roll)), p.z);
     let distance_z = 3.4 - p.z;
     let focal = 2.92 * (1.0 + 0.75 * drive_Size()) * (size_pct / 100.0) * (0.92 + u.zoom * 0.38);
     let xy = p.xy * focal * vec2<f32>(u.height / u.width, 1.0);

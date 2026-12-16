@@ -1,4 +1,5 @@
 use super::*;
+mod chladni;
 mod field;
 mod mesh;
 pub(crate) use mesh::modeler::Modeler;
@@ -47,6 +48,8 @@ pub(crate) struct Settings {
     fields: [field::Params; BUSES],
     #[serde(default, skip_serializing_if = "mesh::defaults")]
     meshes: [mesh::Params; BUSES],
+    #[serde(default, skip_serializing_if = "chladni::defaults")]
+    chladni: [chladni::Params; BUSES],
     #[serde(default, skip_serializing_if = "studio::Transition::is_default")]
     transition: studio::Transition,
     output: usize,
@@ -61,6 +64,7 @@ impl Default for Settings {
             half_float: true,
             fields: Default::default(),
             meshes: Default::default(),
+            chladni: Default::default(),
             textures: Default::default(),
             generators: Default::default(),
             processors: Default::default(),
@@ -146,6 +150,9 @@ impl Settings {
             if self.passes[i].effect == Effect::Field(field::Kind::Physarum) {
                 storage += params.storage(self.width, self.height);
             }
+        }
+        for params in self.chladni {
+            params.validate()?;
         }
         for (i, params) in self.meshes.iter().enumerate() {
             params.validate()?;
@@ -249,6 +256,9 @@ impl FeedbackViewport {
                     }
                     let lock = studio.then_some(&mut self.studio.parameter);
                     ui.push_id(("mesh", i), |ui| cfg.meshes[i].edit(ui, lock));
+                }
+                if p.effect == Effect::Chladni {
+                    ui.push_id(("chladni", i), |ui| cfg.chladni[i].edit(ui));
                 }
                 if let Effect::Field(kind) = p.effect {
                     ui.push_id(("field", i), |ui| cfg.fields[i].edit(ui, kind));
@@ -428,7 +438,7 @@ impl Graph {
                 Effect::Texture(kind) => compile(&cfg.textures[i].shader(kind))?,
                 Effect::Source(kind) => compile(&cfg.generators[i].shader(kind))?,
                 Effect::Mobius => compile(FEEDBACK_SHADER_WGSL)?,
-                Effect::Chladni => compile(CHLADNI_FEEDBACK_SHADER_WGSL)?,
+                Effect::Chladni => compile(&cfg.chladni[i].shader())?,
                 Effect::Aquifer => compile(AQUIFER_SWARM_SHADER_WGSL)?,
                 Effect::Copy => compile(TRANSFER)?,
                 Effect::Process => compile(&cfg.processors[i].shader())?,
