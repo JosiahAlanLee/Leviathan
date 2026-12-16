@@ -5,6 +5,7 @@ mod field;
 mod flow;
 mod lookup;
 mod matte;
+pub(crate) mod media;
 mod mesh;
 pub(crate) use mesh::modeler::Modeler;
 mod process;
@@ -88,6 +89,7 @@ enum Effect {
     Flow,
     Smear,
     TimeMachine,
+    Media,
     Source(source::Kind),
     Texture(texture::Kind),
     Field(field::Kind),
@@ -134,6 +136,11 @@ pub(crate) struct Settings {
     remaps: PerBus<lookup::Remap>,
     #[serde(default, skip_serializing_if = "PerBus::is_default")]
     times: PerBus<time::Params>,
+    /// The project's media list: files that Media buses show.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    clips: Vec<media::Clip>,
+    #[serde(default, skip_serializing_if = "PerBus::is_default")]
+    media: PerBus<media::Params>,
     #[serde(default, skip_serializing_if = "studio::Transition::is_default")]
     transition: studio::Transition,
     output: usize,
@@ -156,6 +163,8 @@ impl Default for Settings {
             lookups: Default::default(),
             remaps: Default::default(),
             times: Default::default(),
+            clips: Vec::new(),
+            media: Default::default(),
             textures: Default::default(),
             generators: Default::default(),
             processors: Default::default(),
@@ -189,7 +198,7 @@ impl Default for Settings {
 
 fn uses_input(effect: Effect, settings: texture::Params, field: field::Params, mesh: &mesh::Params) -> bool {
     match effect {
-        Effect::Source(_) | Effect::Audio(_) => false,
+        Effect::Source(_) | Effect::Audio(_) | Effect::Media => false,
         Effect::Mesh => mesh.uses_input(),
         Effect::Field(k) => field.uses_input(k),
         Effect::Texture(kind) => settings.uses_input(kind),
@@ -256,6 +265,15 @@ impl Settings {
                 _ => {}
             }
         }
+        if self.clips.len() > media::MAX_CLIPS {
+            return Err(format!("A project lists at most {} media files", media::MAX_CLIPS));
+        }
+        for clip in &self.clips {
+            clip.validate()?;
+        }
+        for (i, params) in self.media.iter().enumerate().take(n) {
+            params.validate(i, &self.clips)?;
+        }
         for (i, params) in self.times.iter().enumerate().take(n) {
             params.validate(i)?;
             if self.passes[i].effect == Effect::TimeMachine {
@@ -303,7 +321,28 @@ impl Settings {
                 storage += params.storage(self.width, self.height);
             }
         }
+        for (i, params) in self.media.iter().enumerate().take(n) {
+            if self.passes[i].effect == Effect::Media {
+                storage += params.storage(&self.clips, self.width, self.height);
+            }
+        }
         plan.reserve(storage)
+    }
+
+    /// Forget media files no Media bus shows.
+    fn tidy_media(&mut self) {
+        let shown = self.passes.iter().map(|p| p.effect == Effect::Media);
+        media::tidy(&mut self.clips, &mut self.media, shown);
+    }
+
+    /// Relative media paths in a project file are relative to its folder.
+    pub(crate) fn resolve_media(&mut self, project: &std::path::Path) {
+        media::resolve_in(&mut self.clips, &project_dir(project));
+    }
+
+    /// Media inside the project's folder is saved relative to it, so the folder can move.
+    pub(crate) fn relative_media(&mut self, project: &std::path::Path) {
+        media::relative_to(&mut self.clips, &project_dir(project));
     }
 
     /// A new last bus, copying the one before it this tick.
@@ -333,9 +372,16 @@ impl Settings {
         self.lookups[gone] = Default::default();
         self.remaps[gone] = Default::default();
         self.times[gone] = Default::default();
+        self.media[gone] = Default::default();
+        self.tidy_media();
         self.output = self.output.min(gone - 1);
         self.transition.fit(gone);
     }
+}
+
+fn project_dir(project: &std::path::Path) -> std::path::PathBuf {
+    let dir = project.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(std::path::Path::new("."));
+    dir.canonicalize().unwrap_or_else(|_| dir.to_path_buf())
 }
 
 const LABELS: [&str; MAX_BUSES] = ["A", "B", "C", "D", "E", "F", "G", "H", "I", "J", "K", "L", "M", "N", "O", "P"];
@@ -353,6 +399,10 @@ impl FeedbackViewport {
             ui.label("Multipass requires wgpu. Saved routing is retained.");
             return;
         }
+        let library = match &self.backend {
+            Backend::Hardware(gpu) => gpu.media.clone(),
+            _ => Default::default(),
+        };
         let draft = &mut self.graph_draft;
         ui.checkbox(&mut draft.0, "Enable multipass buses");
         let cfg = &mut draft.1;
@@ -385,6 +435,7 @@ impl FeedbackViewport {
                 self.studio.diagram(ui, cfg);
             }
             let buses = cfg.passes.len();
+            let only_media = cfg.passes.iter().filter(|p| p.effect == Effect::Media).count() == 1;
             for (i, p) in cfg.passes.iter_mut().enumerate() {
                 if studio && self.studio.selected != i {
                     continue;
@@ -422,6 +473,7 @@ impl FeedbackViewport {
                             }
                             ui.separator();
                             ui.strong("Sources");
+                            ui.selectable_value(&mut p.effect, Media, "Media");
                             for kind in source::ALL {
                                 ui.selectable_value(
                                     &mut p.effect,
@@ -482,6 +534,9 @@ impl FeedbackViewport {
                 if p.effect == Effect::TimeMachine {
                     ui.push_id(("time", i), |ui| cfg.times[i].edit(ui, i, buses));
                 }
+                if p.effect == Effect::Media {
+                    ui.push_id(("media", i), |ui| cfg.media[i].edit(ui, i, only_media, &mut cfg.clips, &library));
+                }
                 if let Effect::Source(kind) = p.effect {
                     ui.push_id(("generator", i), |ui| cfg.generators[i].edit(ui, kind));
                 }
@@ -528,8 +583,18 @@ impl FeedbackViewport {
             }
         }
         if ui.button("Apply and clear history").clicked() {
+            cfg.tidy_media();
             *saved = draft.0.then(|| Box::new(cfg.clone()));
             self.graph_dirty = true;
+        }
+    }
+
+    /// Waits up to two minutes for the applied graph's media, for a render.
+    #[cfg_attr(target_os = "android", allow(dead_code))]
+    pub(crate) fn wait_for_media(&self) -> Result<(), String> {
+        match &self.backend {
+            Backend::Hardware(gpu) => gpu.graph.as_ref().map_or(Ok(()), |g| g.wait_for_media(std::time::Duration::from_secs(120))),
+            _ => Ok(()),
         }
     }
 
@@ -557,6 +622,7 @@ impl FeedbackViewport {
         device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
         device.push_error_scope(wgpu::ErrorFilter::Validation);
         let mut next = GpuPingPong::new(&gpu.render_state, w, h);
+        next.media = gpu.media.clone();
         let shader = self
             .active_shader
             .as_ref()
@@ -616,6 +682,7 @@ pub(super) struct Graph {
     colonies: Vec<Option<Box<field::Colony>>>,
     meshes: Vec<Option<Box<mesh::Stage>>>,
     times: Vec<Option<Box<time::Stage>>>,
+    media: Vec<Option<Box<media::Stage>>>,
     present: wgpu::RenderPipeline,
     /// Each bus's history ring, as long as Plan::ring says.
     views: Vec<Vec<wgpu::TextureView>>,
@@ -682,11 +749,18 @@ impl Graph {
         let n = cfg.passes.len();
         let mut meshes: Vec<_> = (0..n).map(|_| None).collect();
         let mut times: Vec<Option<Box<time::Stage>>> = (0..n).map(|_| None).collect();
+        let mut media: Vec<Option<Box<media::Stage>>> = (0..n).map(|_| None).collect();
         let mut stages: Vec<_> = (0..n).map(|_| None).collect();
         for (i, p) in cfg.passes.iter().enumerate() {
             stages[i] = Some(match p.effect {
                 Effect::Mesh => {
                     meshes[i] = Some(Box::new(mesh::Stage::new(rs, &layout, format, cfg.width, cfg.height, &cfg.meshes[i])?));
+                    continue;
+                }
+                Effect::Media => {
+                    media[i] = Some(Box::new(media::Stage::new(
+                        rs, &layout, format, &gpu.media, cfg.media[i], &cfg.clips, cfg.width, cfg.height,
+                    )?));
                     continue;
                 }
                 Effect::TimeMachine => {
@@ -885,6 +959,25 @@ impl Graph {
                     .collect();
             }
         }
+        for (bus, stage) in media.iter_mut().enumerate() {
+            if let Some(stage) = stage {
+                stage.groups = (0..plan.period())
+                    .map(|w| {
+                        let (source, slot, previous) = plan.reads(bus, w);
+                        let (aux, tap) = plan.second_read(bus, w);
+                        let (matte, matte_tap) = plan.third_read(bus, w);
+                        bind_all(
+                            &views[source][slot],
+                            &views[bus][previous],
+                            &views[aux][tap],
+                            &views[matte][matte_tap],
+                            &stage.picture,
+                            &no_store,
+                        )
+                    })
+                    .collect();
+            }
+        }
         let target = cfg.transition.target(cfg.output);
         let outputs = (0..plan.period())
             .map(|w| {
@@ -903,12 +996,28 @@ impl Graph {
             colonies,
             meshes,
             times,
+            media,
             present,
             views,
             inputs,
             outputs,
             write: 0,
         })
+    }
+
+    /// Waits for every Media bus's picture to decode, so a render starts with them; the
+    /// files that are missing or unreadable.
+    pub(super) fn wait_for_media(&self, timeout: std::time::Duration) -> Result<(), String> {
+        let until = std::time::Instant::now() + timeout;
+        let mut errors: Vec<String> = self.media.iter().flatten().filter_map(|stage| stage.wait(until).err()).collect();
+        // Buses showing the same file report it once.
+        errors.sort();
+        errors.dedup();
+        if errors.is_empty() {
+            Ok(())
+        } else {
+            Err(format!("Media can't be read: {}", errors.join("; ")))
+        }
     }
 
     pub(super) fn replace(&mut self, rs: &egui_wgpu::RenderState, src: &str) -> Result<(), String> {
@@ -958,6 +1067,10 @@ impl Graph {
             }
             if let Some(colony) = &mut self.colonies[i] {
                 colony.encode(encoder, w, view, audio);
+                continue;
+            }
+            if let Some(stage) = &mut self.media[i] {
+                stage.encode(encoder, queue, view, w, audio);
                 continue;
             }
             if let Some(time) = &mut self.times[i] {

@@ -96,6 +96,8 @@ mod desktop {
             if let Some(e) = viewport.graph_error.take() {
                 return Err(io::Error::other(e));
             }
+            // Every picture is decoded before tick zero, and a missing file stops the render.
+            viewport.wait_for_media().map_err(io::Error::other)?;
             let Backend::Hardware(gpu) = &viewport.backend else {
                 unreachable!()
             };
