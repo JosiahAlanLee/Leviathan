@@ -112,18 +112,14 @@ impl Default for Lookup {
     }
 }
 
-pub(super) fn defaults<T: Default + PartialEq>(params: &[T; BUSES]) -> bool {
-    params.iter().all(|p| *p == T::default())
-}
-
 fn valid_route(bus: usize, source: u8, delay: u8) -> bool {
-    usize::from(source) < BUSES && delay <= MAX_DELAY && (delay > 0 || usize::from(source) < bus)
+    usize::from(source) < MAX_BUSES && delay <= MAX_DELAY && (delay > 0 || usize::from(source) < bus)
 }
 
-fn route_editor(ui: &mut egui::Ui, bus: usize, label: &str, source: &mut u8, delay: &mut u8) {
+fn route_editor(ui: &mut egui::Ui, bus: usize, buses: usize, label: &str, source: &mut u8, delay: &mut u8) {
     ui.horizontal_wrapped(|ui| {
         ui.label(label);
-        for (i, name) in LABELS.iter().enumerate() {
+        for (i, name) in LABELS.iter().enumerate().take(buses) {
             ui.selectable_value(source, i as u8, *name);
         }
         let min = u8::from(usize::from(*source) >= bus);
@@ -200,7 +196,7 @@ impl Lookup {
         srgb(stops[stops.len() - 1].rgb)
     }
 
-    pub(super) fn edit(&mut self, ui: &mut egui::Ui, bus: usize) {
+    pub(super) fn edit(&mut self, ui: &mut egui::Ui, bus: usize, buses: usize) {
         ui.horizontal_wrapped(|ui| {
             ui.label("Index");
             egui::ComboBox::from_id_salt("lookup index")
@@ -223,7 +219,7 @@ impl Lookup {
             ui.selectable_value(&mut self.table, Table::Bus, "Bus");
         });
         if self.table == Table::Bus {
-            route_editor(ui, bus, "Table bus", &mut self.table_bus, &mut self.table_delay);
+            route_editor(ui, bus, buses, "Table bus", &mut self.table_bus, &mut self.table_delay);
             ui.add(egui::DragValue::new(&mut self.row).range(0..=100).prefix("Row ").suffix("%"))
                 .on_hover_text("The row of the table bus read, from the top.");
         } else {
@@ -452,8 +448,8 @@ impl Remap {
         Some((usize::from(self.map_bus), self.map_delay))
     }
 
-    pub(super) fn edit(&mut self, ui: &mut egui::Ui, bus: usize) {
-        route_editor(ui, bus, "Map bus", &mut self.map_bus, &mut self.map_delay);
+    pub(super) fn edit(&mut self, ui: &mut egui::Ui, bus: usize, buses: usize) {
+        route_editor(ui, bus, buses, "Map bus", &mut self.map_bus, &mut self.map_delay);
         ui.horizontal_wrapped(|ui| {
             for (choice, label) in [
                 (Coords::RedGreen, "Red/green as x/y"),

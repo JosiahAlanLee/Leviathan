@@ -76,18 +76,14 @@ impl Default for Params {
     }
 }
 
-pub(super) fn defaults(params: &[Params; BUSES]) -> bool {
-    *params == [Params::default(); BUSES]
-}
-
 fn valid_route(bus: usize, source: u8, delay: u8) -> bool {
-    usize::from(source) < BUSES && delay <= MAX_DELAY && (delay > 0 || usize::from(source) < bus)
+    usize::from(source) < MAX_BUSES && delay <= MAX_DELAY && (delay > 0 || usize::from(source) < bus)
 }
 
-fn route_editor(ui: &mut egui::Ui, bus: usize, label: &str, source: &mut u8, delay: &mut u8) {
+fn route_editor(ui: &mut egui::Ui, bus: usize, buses: usize, label: &str, source: &mut u8, delay: &mut u8) {
     ui.horizontal_wrapped(|ui| {
         ui.label(label);
-        for (i, name) in LABELS.iter().enumerate() {
+        for (i, name) in LABELS.iter().enumerate().take(buses) {
             ui.selectable_value(source, i as u8, *name);
         }
         let min = u8::from(usize::from(*source) >= bus);
@@ -123,7 +119,7 @@ impl Params {
         (needs_background.then_some(background), matte)
     }
 
-    pub(super) fn edit(&mut self, ui: &mut egui::Ui, bus: usize) {
+    pub(super) fn edit(&mut self, ui: &mut egui::Ui, bus: usize, buses: usize) {
         ui.horizontal_wrapped(|ui| {
             ui.label("Output");
             for (choice, label) in [
@@ -140,7 +136,7 @@ impl Params {
              Cutout keeps only the main input, with the matte as its alpha. Matte shows the matte.",
         );
         if self.output == Output::Composite || self.from == MatteFrom::Background {
-            route_editor(ui, bus, "Background", &mut self.background, &mut self.background_delay);
+            route_editor(ui, bus, buses, "Background", &mut self.background, &mut self.background_delay);
         }
         ui.horizontal_wrapped(|ui| {
             ui.label("Matte from");
@@ -162,7 +158,7 @@ impl Params {
             ui.checkbox(&mut self.invert, "Invert");
         });
         if self.from == MatteFrom::Bus {
-            route_editor(ui, bus, "Matte bus", &mut self.matte_bus, &mut self.matte_delay);
+            route_editor(ui, bus, buses, "Matte bus", &mut self.matte_bus, &mut self.matte_delay);
         }
         ui.horizontal_wrapped(|ui| {
             ui.add(egui::DragValue::new(&mut self.threshold).range(0..=100).prefix("Threshold ").suffix("%"));
@@ -268,7 +264,7 @@ mod tests {
         let legacy = serde_json::to_string(&cfg).unwrap();
         assert!(!legacy.contains("mattes"));
         cfg.passes[2].effect = Effect::Matte;
-        assert_eq!(cfg.plan().unwrap().slots(), 3);
+        assert_eq!(cfg.plan().unwrap().ring(3), 2);
         cfg.mattes[2] = Params {
             from: MatteFrom::Bus,
             matte_bus: 3,
@@ -279,7 +275,7 @@ mod tests {
             feather: 3,
             ..Default::default()
         };
-        assert_eq!(cfg.plan().unwrap().slots(), 6);
+        assert!(cfg.plan().unwrap().ring(3) > 5);
         let saved = serde_json::to_string(&cfg).unwrap();
         assert!(saved.contains(r#""matte_bus":3"#) && saved.contains(r#""channel":"Luma""#));
         assert_eq!(serde_json::from_str::<Settings>(&saved).unwrap(), cfg);
@@ -287,7 +283,7 @@ mod tests {
         assert_eq!(partial, Params { output: Output::Cutout, ..Default::default() });
         assert!(serde_json::from_str::<Params>(r#"{"shader":"x"}"#).is_err());
         for bad in [
-            Params { background: 4, ..Default::default() },
+            Params { background: MAX_BUSES as u8, ..Default::default() },
             Params { background: 2, background_delay: 0, ..Default::default() },
             Params { matte_delay: MAX_DELAY + 1, ..Default::default() },
             Params { threshold: 101, ..Default::default() },

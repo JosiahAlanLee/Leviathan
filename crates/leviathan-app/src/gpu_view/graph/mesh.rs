@@ -80,10 +80,6 @@ impl Default for Params {
     }
 }
 
-pub(super) fn defaults(v: &[Params; BUSES]) -> bool {
-    v.iter().all(|p| p == &Params::default())
-}
-
 impl Params {
     pub(super) fn uses_input(&self) -> bool {
         self.finish != Finish::Normals && self.material.active()
@@ -769,7 +765,7 @@ mod tests {
     #[test]
     fn material_routes_validate_and_budget_history_only_when_used() {
         let mut cfg = textured("Paint", "Object");
-        assert_eq!(cfg.plan().unwrap().reads(1, 0), (0, 0, 2));
+        assert_eq!(cfg.plan().unwrap().reads(1, 0), (0, 0, 1));
         let encoded = serde_json::to_value(&cfg).unwrap();
         assert_eq!(
             serde_json::from_value::<Settings>(encoded.clone()).unwrap(),
@@ -795,7 +791,10 @@ mod tests {
         assert!(cfg.plan().is_err());
         cfg.passes[1].delay = 6;
         let delayed = cfg.plan().unwrap();
-        assert_eq!(delayed.reads(1, 0), (3, 1, 6));
+        // D keeps eight textures (period 8, against 4 × 7 shared), so six ticks before
+        // tick 0 is slot 2; B's own ring is two long.
+        assert_eq!(delayed.ring(3), 8);
+        assert_eq!(delayed.reads(1, 0), (3, 2, 1));
         cfg.meshes[1].finish = Finish::Normals;
         assert!(!cfg.meshes[1].uses_input());
         let bypass = cfg.plan().unwrap().target_bytes;

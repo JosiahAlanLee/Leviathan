@@ -11,8 +11,65 @@ mod process;
 mod source;
 pub(crate) mod studio;
 mod texture;
-use leviathan_gpu::render_graph::{Plan, BUSES, MAX_DELAY};
-use serde::{Deserialize, Serialize};
+use leviathan_gpu::render_graph::{Plan, Route, MAX_BUSES, MAX_DELAY};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+/// One setting for each possible bus, on the heap. Saved projects list values up to
+/// the last that differs from its default, and four-bus projects load unchanged.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct PerBus<T>(Vec<T>);
+
+impl<T: Default> Default for PerBus<T> {
+    fn default() -> Self {
+        Self((0..MAX_BUSES).map(|_| T::default()).collect())
+    }
+}
+
+impl<T> std::ops::Deref for PerBus<T> {
+    type Target = [T];
+    fn deref(&self) -> &[T] {
+        &self.0
+    }
+}
+
+impl<T> std::ops::DerefMut for PerBus<T> {
+    fn deref_mut(&mut self) -> &mut [T] {
+        &mut self.0
+    }
+}
+
+impl<'a, T> IntoIterator for &'a PerBus<T> {
+    type Item = &'a T;
+    type IntoIter = std::slice::Iter<'a, T>;
+    fn into_iter(self) -> Self::IntoIter {
+        self.0.iter()
+    }
+}
+
+impl<T: Default + PartialEq> PerBus<T> {
+    pub(super) fn is_default(&self) -> bool {
+        self.0.iter().all(|v| *v == T::default())
+    }
+}
+
+impl<T: Serialize + Default + PartialEq> Serialize for PerBus<T> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let default = T::default();
+        let used = self.0.iter().rposition(|v| *v != default).map_or(0, |i| i + 1);
+        self.0[..used].serialize(serializer)
+    }
+}
+
+impl<'de, T: Deserialize<'de> + Default> Deserialize<'de> for PerBus<T> {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let mut values = Vec::<T>::deserialize(deserializer)?;
+        if values.len() > MAX_BUSES {
+            return Err(serde::de::Error::custom(format!("more than {MAX_BUSES} visual buses")));
+        }
+        values.resize_with(MAX_BUSES, T::default);
+        Ok(Self(values))
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 enum Effect {
@@ -47,31 +104,32 @@ pub(crate) struct Settings {
     width: u32,
     height: u32,
     half_float: bool,
-    passes: [Pass; BUSES],
-    #[serde(default, skip_serializing_if = "source::defaults")]
-    generators: [source::Params; BUSES],
-    #[serde(default, skip_serializing_if = "process::defaults")]
-    processors: [process::Params; BUSES],
-    #[serde(default, skip_serializing_if = "texture::defaults")]
-    textures: [texture::Params; BUSES],
-    #[serde(default, skip_serializing_if = "field::defaults")]
-    fields: [field::Params; BUSES],
-    #[serde(default, skip_serializing_if = "mesh::defaults")]
-    meshes: [mesh::Params; BUSES],
-    #[serde(default, skip_serializing_if = "chladni::defaults")]
-    chladni: [chladni::Params; BUSES],
-    #[serde(default, skip_serializing_if = "matte::defaults")]
-    mattes: [matte::Params; BUSES],
-    #[serde(default, skip_serializing_if = "audio::defaults")]
-    audio: [audio::Params; BUSES],
-    #[serde(default, skip_serializing_if = "flow::defaults")]
-    flows: [flow::Params; BUSES],
-    #[serde(default, skip_serializing_if = "flow::defaults")]
-    smears: [flow::Smear; BUSES],
-    #[serde(default, skip_serializing_if = "lookup::defaults")]
-    lookups: [lookup::Lookup; BUSES],
-    #[serde(default, skip_serializing_if = "lookup::defaults")]
-    remaps: [lookup::Remap; BUSES],
+    /// One pass per bus: the bus count.
+    passes: Vec<Pass>,
+    #[serde(default, skip_serializing_if = "PerBus::is_default")]
+    generators: PerBus<source::Params>,
+    #[serde(default, skip_serializing_if = "PerBus::is_default")]
+    processors: PerBus<process::Params>,
+    #[serde(default, skip_serializing_if = "PerBus::is_default")]
+    textures: PerBus<texture::Params>,
+    #[serde(default, skip_serializing_if = "PerBus::is_default")]
+    fields: PerBus<field::Params>,
+    #[serde(default, skip_serializing_if = "PerBus::is_default")]
+    meshes: PerBus<mesh::Params>,
+    #[serde(default, skip_serializing_if = "PerBus::is_default")]
+    chladni: PerBus<chladni::Params>,
+    #[serde(default, skip_serializing_if = "PerBus::is_default")]
+    mattes: PerBus<matte::Params>,
+    #[serde(default, skip_serializing_if = "PerBus::is_default")]
+    audio: PerBus<audio::Params>,
+    #[serde(default, skip_serializing_if = "PerBus::is_default")]
+    flows: PerBus<flow::Params>,
+    #[serde(default, skip_serializing_if = "PerBus::is_default")]
+    smears: PerBus<flow::Smear>,
+    #[serde(default, skip_serializing_if = "PerBus::is_default")]
+    lookups: PerBus<lookup::Lookup>,
+    #[serde(default, skip_serializing_if = "PerBus::is_default")]
+    remaps: PerBus<lookup::Remap>,
     #[serde(default, skip_serializing_if = "studio::Transition::is_default")]
     transition: studio::Transition,
     output: usize,
@@ -96,7 +154,7 @@ impl Default for Settings {
             textures: Default::default(),
             generators: Default::default(),
             processors: Default::default(),
-            passes: [
+            passes: vec![
                 Pass {
                     effect: Scene,
                     source: 0,
@@ -136,38 +194,42 @@ fn uses_input(effect: Effect, settings: texture::Params, field: field::Params, m
 
 impl Settings {
     pub(crate) fn plan(&self) -> Result<Plan, String> {
-        self.transition.validate()?;
-        for params in self.textures {
+        let n = self.passes.len();
+        if !(1..=MAX_BUSES).contains(&n) {
+            return Err(format!("A visual graph has 1 to {MAX_BUSES} buses"));
+        }
+        self.transition.validate(n)?;
+        for params in self.textures.iter().take(n) {
             params.validate()?;
         }
-        for params in self.generators {
+        for params in self.generators.iter().take(n) {
             params.validate()?;
         }
-        for params in self.audio {
+        for params in self.audio.iter().take(n) {
             params.validate()?;
         }
         for (i, p) in self.passes.iter().enumerate() {
             if !uses_input(p.effect, self.textures[i], self.fields[i], &self.meshes[i])
-                && (p.source >= BUSES || p.delay > MAX_DELAY || (p.delay == 0 && p.source >= i))
+                && (p.source >= n || p.delay > MAX_DELAY || (p.delay == 0 && p.source >= i))
             {
                 return Err("Invalid stored route for procedural source".into());
             }
         }
-        let mut secondary = [None; BUSES];
-        let mut tertiary = [None; BUSES];
-        for (i, settings) in self.processors.iter().enumerate() {
+        let mut secondary = vec![None; n];
+        let mut tertiary = vec![None; n];
+        for (i, settings) in self.processors.iter().enumerate().take(n) {
             settings.validate(i)?;
             if self.passes[i].effect == Effect::Process {
                 secondary[i] = settings.route();
             }
         }
-        for (i, settings) in self.mattes.iter().enumerate() {
+        for (i, settings) in self.mattes.iter().enumerate().take(n) {
             settings.validate(i)?;
             if self.passes[i].effect == Effect::Matte {
                 (secondary[i], tertiary[i]) = settings.routes();
             }
         }
-        for (i, (flow, smear)) in self.flows.iter().zip(&self.smears).enumerate() {
+        for (i, (flow, smear)) in self.flows.iter().zip(&self.smears).enumerate().take(n) {
             flow.validate()?;
             smear.validate(i)?;
             match self.passes[i].effect {
@@ -180,7 +242,7 @@ impl Settings {
                 _ => {}
             }
         }
-        for (i, (lookup, remap)) in self.lookups.iter().zip(&self.remaps).enumerate() {
+        for (i, (lookup, remap)) in self.lookups.iter().zip(&self.remaps).enumerate().take(n) {
             lookup.validate(i)?;
             remap.validate(i)?;
             match self.passes[i].effect {
@@ -189,33 +251,37 @@ impl Settings {
                 _ => {}
             }
         }
-        let plan = Plan::with_routes(
-            self.width,
-            self.height,
-            self.half_float,
-            std::array::from_fn(|i| {
+        let inputs: Vec<Route> = (0..n)
+            .map(|i| {
                 let p = self.passes[i];
                 if uses_input(p.effect, self.textures[i], self.fields[i], &self.meshes[i]) {
                     (p.source, p.delay)
                 } else {
                     (0, 1)
                 }
-            }),
-            secondary,
-            tertiary,
-            self.output,
-        )?;
+            })
+            .collect();
+        // Name both buses when a route points past the last one, after a bus is removed.
+        for i in 0..n {
+            for (source, _) in std::iter::once(inputs[i]).chain(secondary[i]).chain(tertiary[i]) {
+                if source >= n {
+                    let missing = LABELS.get(source).copied().unwrap_or("?");
+                    return Err(format!("Bus {} reads bus {missing}, which isn't in the graph", LABELS[i]));
+                }
+            }
+        }
+        let plan = Plan::with_routes(self.width, self.height, self.half_float, &inputs, &secondary, &tertiary, self.output)?;
         let mut storage = 0;
-        for (i, params) in self.fields.iter().enumerate() {
+        for (i, params) in self.fields.iter().enumerate().take(n) {
             params.validate()?;
             if self.passes[i].effect == Effect::Field(field::Kind::Physarum) {
                 storage += params.storage(self.width, self.height);
             }
         }
-        for params in self.chladni {
+        for params in self.chladni.iter().take(n) {
             params.validate()?;
         }
-        for (i, params) in self.meshes.iter().enumerate() {
+        for (i, params) in self.meshes.iter().enumerate().take(n) {
             params.validate()?;
             if self.passes[i].effect == Effect::Mesh {
                 storage += params.storage(self.width, self.height);
@@ -223,9 +289,39 @@ impl Settings {
         }
         plan.reserve(storage)
     }
+
+    /// A new last bus, copying the one before it this tick.
+    fn add_bus(&mut self) {
+        let last = self.passes.len() - 1;
+        self.passes.push(Pass { effect: Effect::Copy, source: last, delay: 0 });
+    }
+
+    /// Remove the last bus and forget its settings. Routes that read it are left for
+    /// plan() to name, rather than silently rewired.
+    fn remove_bus(&mut self) {
+        if self.passes.len() < 2 {
+            return;
+        }
+        self.passes.pop();
+        let gone = self.passes.len();
+        self.generators[gone] = Default::default();
+        self.processors[gone] = Default::default();
+        self.textures[gone] = Default::default();
+        self.fields[gone] = Default::default();
+        self.meshes[gone] = Default::default();
+        self.chladni[gone] = Default::default();
+        self.mattes[gone] = Default::default();
+        self.audio[gone] = Default::default();
+        self.flows[gone] = Default::default();
+        self.smears[gone] = Default::default();
+        self.lookups[gone] = Default::default();
+        self.remaps[gone] = Default::default();
+        self.output = self.output.min(gone - 1);
+        self.transition.fit(gone);
+    }
 }
 
-const LABELS: [&str; 4] = ["A", "B", "C", "D"];
+const LABELS: [&str; MAX_BUSES] = ["A", "B", "C", "D", "E", "F", "G", "H", "I", "J", "K", "L", "M", "N", "O", "P"];
 
 impl FeedbackViewport {
     pub(crate) fn graph_controls(&mut self, ui: &mut egui::Ui, saved: &mut Option<Box<Settings>>) {
@@ -241,7 +337,7 @@ impl FeedbackViewport {
             return;
         }
         let draft = &mut self.graph_draft;
-        ui.checkbox(&mut draft.0, "Enable four buses");
+        ui.checkbox(&mut draft.0, "Enable multipass buses");
         let cfg = &mut draft.1;
         if draft.0 {
             ui.horizontal_wrapped(|ui| {
@@ -271,6 +367,7 @@ impl FeedbackViewport {
             if studio {
                 self.studio.diagram(ui, cfg);
             }
+            let buses = cfg.passes.len();
             for (i, p) in cfg.passes.iter_mut().enumerate() {
                 if studio && self.studio.selected != i {
                     continue;
@@ -320,7 +417,7 @@ impl FeedbackViewport {
                         return;
                     }
                     ui.label(if p.effect == Effect::Mesh { "Texture from" } else { "from" });
-                    for (j, label) in LABELS.iter().enumerate() {
+                    for (j, label) in LABELS.iter().enumerate().take(buses) {
                         ui.selectable_value(&mut p.source, j, *label);
                     }
                     let min = u8::from(p.source >= i);
@@ -348,22 +445,22 @@ impl FeedbackViewport {
                     ui.push_id(("texture", i), |ui| cfg.textures[i].edit(ui, kind));
                 }
                 if p.effect == Effect::Process {
-                    ui.push_id(("process", i), |ui| cfg.processors[i].edit(ui, i));
+                    ui.push_id(("process", i), |ui| cfg.processors[i].edit(ui, i, buses));
                 }
                 if p.effect == Effect::Matte {
-                    ui.push_id(("matte", i), |ui| cfg.mattes[i].edit(ui, i));
+                    ui.push_id(("matte", i), |ui| cfg.mattes[i].edit(ui, i, buses));
                 }
                 if p.effect == Effect::Lookup {
-                    ui.push_id(("lookup", i), |ui| cfg.lookups[i].edit(ui, i));
+                    ui.push_id(("lookup", i), |ui| cfg.lookups[i].edit(ui, i, buses));
                 }
                 if p.effect == Effect::Remap {
-                    ui.push_id(("remap", i), |ui| cfg.remaps[i].edit(ui, i));
+                    ui.push_id(("remap", i), |ui| cfg.remaps[i].edit(ui, i, buses));
                 }
                 if p.effect == Effect::Flow {
                     ui.push_id(("flow", i), |ui| cfg.flows[i].edit(ui));
                 }
                 if p.effect == Effect::Smear {
-                    ui.push_id(("smear", i), |ui| cfg.smears[i].edit(ui, i));
+                    ui.push_id(("smear", i), |ui| cfg.smears[i].edit(ui, i, buses));
                 }
                 if let Effect::Source(kind) = p.effect {
                     ui.push_id(("generator", i), |ui| cfg.generators[i].edit(ui, kind));
@@ -373,12 +470,30 @@ impl FeedbackViewport {
                 }
             }
             ui.horizontal(|ui| {
+                if ui
+                    .add_enabled(buses < MAX_BUSES, egui::Button::new("Add bus"))
+                    .on_hover_text(format!("A new bus after {}, copying it. Up to {MAX_BUSES}.", LABELS[buses - 1]))
+                    .clicked()
+                {
+                    cfg.add_bus();
+                }
+                if ui
+                    .add_enabled(buses > 1, egui::Button::new(format!("Remove {}", LABELS[buses - 1])))
+                    .on_hover_text("Removes the last bus and its settings.")
+                    .clicked()
+                {
+                    cfg.remove_bus();
+                    self.studio.selected = self.studio.selected.min(cfg.passes.len() - 1);
+                }
+            });
+            let buses = cfg.passes.len();
+            ui.horizontal_wrapped(|ui| {
                 ui.label("Display and scan");
-                for (i, label) in LABELS.iter().enumerate() {
+                for (i, label) in LABELS.iter().enumerate().take(buses) {
                     ui.selectable_value(&mut cfg.output, i, *label);
                 }
             });
-            cfg.transition.edit(ui, cfg.output);
+            cfg.transition.edit(ui, cfg.output, buses);
             match cfg.plan() {
                 Ok(p) => {
                     ui.small(format!(
@@ -477,13 +592,16 @@ pub(super) struct Graph {
     layout: wgpu::PipelineLayout,
     format: wgpu::TextureFormat,
     scene: wgpu::RenderPipeline,
-    stages: [Option<wgpu::RenderPipeline>; BUSES],
-    colonies: [Option<Box<field::Colony>>; BUSES],
-    meshes: [Option<Box<mesh::Stage>>; BUSES],
+    stages: Vec<Option<wgpu::RenderPipeline>>,
+    colonies: Vec<Option<Box<field::Colony>>>,
+    meshes: Vec<Option<Box<mesh::Stage>>>,
     present: wgpu::RenderPipeline,
-    views: [Vec<wgpu::TextureView>; BUSES],
-    inputs: [Vec<wgpu::BindGroup>; BUSES],
+    /// Each bus's history ring, as long as Plan::ring says.
+    views: Vec<Vec<wgpu::TextureView>>,
+    /// Each bus's bind groups, one per tick of the plan's period.
+    inputs: Vec<Vec<wgpu::BindGroup>>,
     outputs: Vec<wgpu::BindGroup>,
+    /// The tick, modulo the plan's period.
     write: usize,
 }
 
@@ -528,8 +646,9 @@ impl Graph {
         let scene = compile(shader)?;
         let present =
             GpuPingPong::compile_pipeline(rs, &layout, gpu.tex_format, &cfg.transition.shader())?;
-        let mut meshes = std::array::from_fn(|_| None);
-        let mut stages = std::array::from_fn(|_| None);
+        let n = cfg.passes.len();
+        let mut meshes: Vec<_> = (0..n).map(|_| None).collect();
+        let mut stages: Vec<_> = (0..n).map(|_| None).collect();
         for (i, p) in cfg.passes.iter().enumerate() {
             stages[i] = Some(match p.effect {
                 Effect::Mesh => {
@@ -564,8 +683,8 @@ impl Graph {
             min_filter: wgpu::FilterMode::Linear,
             ..Default::default()
         });
-        let views: [Vec<_>; BUSES] = std::array::from_fn(|_| {
-            (0..plan.slots())
+        let views: Vec<Vec<_>> = (0..n).map(|bus| {
+            (0..plan.ring(bus))
                 .map(|_| {
                     device
                         .create_texture(&wgpu::TextureDescriptor {
@@ -586,8 +705,8 @@ impl Graph {
                         .create_view(&Default::default())
                 })
                 .collect()
-        });
-        let mut colonies = std::array::from_fn(|_| None);
+        }).collect();
+        let mut colonies: Vec<_> = (0..n).map(|_| None).collect();
         for (i, pass) in cfg.passes.iter().enumerate() {
             if pass.effect == Effect::Field(field::Kind::Physarum) {
                 colonies[i] = Some(Box::new(field::Colony::new(
@@ -655,8 +774,8 @@ impl Graph {
                 ],
             })
         };
-        let inputs = std::array::from_fn(|bus| {
-            (0..plan.slots())
+        let inputs = (0..n).map(|bus| {
+            (0..plan.period())
                 .map(|w| {
                     let (source, slot, previous) = plan.reads(bus, w);
                     let (aux, tap) = plan.second_read(bus, w);
@@ -669,11 +788,13 @@ impl Graph {
                     )
                 })
                 .collect()
-        });
-        let outputs = views[cfg.output]
-            .iter()
-            .enumerate()
-            .map(|(w, v)| bind(v, v, &views[cfg.transition.target(cfg.output)][w], v))
+        }).collect();
+        let target = cfg.transition.target(cfg.output);
+        let outputs = (0..plan.period())
+            .map(|w| {
+                let v = &views[cfg.output][plan.slot(cfg.output, w)];
+                bind(v, v, &views[target][plan.slot(target, w)], v)
+            })
             .collect();
         Ok(Self {
             kinetic,
@@ -729,18 +850,19 @@ impl Graph {
         uniforms: &VisualUniforms,
     ) {
         let w = self.write;
-        for i in 0..BUSES {
+        for i in 0..self.views.len() {
+            let view = &self.views[i][w % self.views[i].len()];
             if let Some(mesh) = &self.meshes[i] {
-                mesh.encode(encoder, &self.views[i][w], &self.inputs[i][w], audio, queue, uniforms);
+                mesh.encode(encoder, view, &self.inputs[i][w], audio, queue, uniforms);
                 continue;
             }
             if let Some(colony) = &mut self.colonies[i] {
-                colony.encode(encoder, w, &self.views[i][w], audio);
+                colony.encode(encoder, w, view, audio);
                 continue;
             }
             draw(
                 encoder,
-                &self.views[i][w],
+                view,
                 self.stages[i].as_ref().unwrap_or(&self.scene),
                 &self.inputs[i][w],
                 audio,
@@ -809,5 +931,125 @@ fn graph_reads_current_then_delayed_frames_and_resets() {
                 );
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod bus_tests {
+    use super::*;
+
+    #[test]
+    fn four_bus_projects_load_and_graphs_grow_to_sixteen() {
+        // A project saved before more buses: every per-bus list has four entries.
+        let mut legacy = serde_json::to_value(Settings::default()).unwrap();
+        let mut slow = serde_json::to_value(Settings::default().processors[0]).unwrap();
+        slow["delay"] = 3.into();
+        let default = serde_json::to_value(Settings::default().processors[0]).unwrap();
+        legacy["processors"] = serde_json::json!([default, default, slow, default]);
+        let cfg: Settings = serde_json::from_value(legacy).unwrap();
+        assert_eq!(cfg.passes.len(), 4);
+        assert_eq!(serde_json::to_value(cfg.processors[2]).unwrap()["delay"], 3);
+        assert!(cfg.processors[3..].iter().all(|p| *p == Default::default()));
+        // Saved again, the list stops at the last bus that differs from its default.
+        let saved = serde_json::to_value(&cfg).unwrap();
+        assert_eq!(saved["processors"].as_array().unwrap().len(), 3);
+        assert_eq!(serde_json::from_value::<Settings>(saved).unwrap(), cfg);
+
+        let mut cfg = Settings::default();
+        while cfg.passes.len() < MAX_BUSES {
+            cfg.add_bus();
+        }
+        cfg.output = MAX_BUSES - 1;
+        cfg.lookups[15] = serde_json::from_value(serde_json::json!({"table": "Bus", "table_bus": 0, "table_delay": 4})).unwrap();
+        cfg.passes[15].effect = Effect::Lookup;
+        let plan = cfg.plan().unwrap();
+        assert_eq!(plan.buses(), MAX_BUSES);
+        // Each added bus copies the one before it this tick.
+        assert_eq!(cfg.passes[9], Pass { effect: Effect::Copy, source: 8, delay: 0 });
+        let saved = serde_json::to_string(&cfg).unwrap();
+        assert_eq!(serde_json::from_str::<Settings>(&saved).unwrap(), cfg);
+        cfg.add_bus();
+        assert!(cfg.plan().is_err());
+        let mut too_many = serde_json::to_value(Settings::default()).unwrap();
+        too_many["mattes"] = serde_json::json!(vec![serde_json::Value::Null; MAX_BUSES + 1]);
+        assert!(serde_json::from_value::<Settings>(too_many).is_err());
+    }
+
+    #[test]
+    fn removing_a_bus_forgets_it_and_names_routes_left_behind() {
+        let mut cfg = Settings::default();
+        cfg.add_bus();
+        cfg.passes[4] = Pass { effect: Effect::Lookup, source: 3, delay: 0 };
+        cfg.lookups[4] = serde_json::from_value(serde_json::json!({"steps": 4})).unwrap();
+        cfg.output = 4;
+        assert!(cfg.plan().is_ok());
+        cfg.remove_bus();
+        assert_eq!((cfg.passes.len(), cfg.output), (4, 3));
+        assert!(cfg.lookups.is_default());
+        // A route to the removed bus is named rather than rewired.
+        cfg.add_bus();
+        cfg.passes[1].source = 4;
+        cfg.passes[1].delay = 1;
+        cfg.remove_bus();
+        assert_eq!(cfg.plan().unwrap_err(), "Bus B reads bus E, which isn't in the graph");
+        // One bus is the floor, and a transition that is off ignores its destination.
+        let mut one = Settings { passes: vec![Pass { effect: Effect::Scene, source: 0, delay: 1 }], output: 0, ..Default::default() };
+        assert!(one.plan().is_ok());
+        one.remove_bus();
+        assert_eq!(one.passes.len(), 1);
+    }
+
+    #[test]
+    #[ignore = "requires a wgpu adapter"]
+    fn sixteen_buses_deliver_every_delay_exactly() {
+        let rs = super::super::tests::headless_render_state();
+        let mut gpu = GpuPingPong::new(&rs, 64, 36);
+        // A writes this tick's number; the rest copy down the chain with delays 3, 1, 5
+        // and 2, so the rings differ in length (A 4, E 6, J 3, the rest 2).
+        let mut cfg = Settings { width: 64, height: 36, ..Default::default() };
+        cfg.passes = vec![Pass { effect: Effect::Scene, source: 0, delay: 1 }];
+        for bus in 1..MAX_BUSES {
+            let delay = match bus {
+                1 => 3,
+                3 => 1,
+                5 => 5,
+                10 => 2,
+                _ => 0,
+            };
+            cfg.passes.push(Pass { effect: Effect::Copy, source: bus - 1, delay });
+        }
+        cfg.output = MAX_BUSES - 1;
+        let tick = TRANSFER.replace("return value;", "return vec4<f32>(controls.xxx, 1.0);");
+        let run = |gpu: &mut GpuPingPong, cfg: &Settings, lag: u32| {
+            let mut graph = Graph::new(gpu, cfg.clone(), &tick).unwrap();
+            graph.clear(&rs);
+            gpu.graph = Some(graph);
+            for t in 0..40_u32 {
+                gpu.step(
+                    &VisualUniforms { beat: t as f32 / 255.0, ..Default::default() },
+                    &Default::default(),
+                    &Default::default(),
+                    None,
+                    Some(Default::default()),
+                );
+                let _ = rs.device.poll(wgpu::Maintain::Wait);
+                let read = gpu.optical_readback.as_mut().unwrap();
+                let (_, rx) = read.pending.take().unwrap();
+                rx.recv().unwrap().unwrap();
+                let pixel = read.buffer.slice(..).get_mapped_range()[0];
+                read.buffer.unmap();
+                assert_eq!(u32::from(pixel), t.saturating_sub(lag), "tick {t}, lag {lag}");
+            }
+        };
+        let plan = cfg.plan().unwrap();
+        assert_eq!((0..MAX_BUSES).map(|b| plan.ring(b)).filter(|&r| r > 2).collect::<Vec<_>>(), [4, 6, 3]);
+        for half_float in [false, true] {
+            cfg.half_float = half_float;
+            run(&mut gpu, &cfg, 11);
+        }
+        // L looks its table up in A nine ticks back: an auxiliary read from a deep ring.
+        cfg.passes[11].effect = Effect::Lookup;
+        cfg.lookups[11] = serde_json::from_value(serde_json::json!({"table": "Bus", "table_bus": 0, "table_delay": 9})).unwrap();
+        run(&mut gpu, &cfg, 9);
     }
 }

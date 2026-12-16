@@ -179,13 +179,9 @@ impl Default for Params {
         }
     }
 }
-pub(super) fn defaults(params: &[Params; BUSES]) -> bool {
-    *params == [Params::default(); BUSES]
-}
-
 impl Params {
     pub(super) fn validate(self, bus: usize) -> Result<(), String> {
-        if usize::from(self.auxiliary) >= BUSES
+        if usize::from(self.auxiliary) >= MAX_BUSES
             || self.delay > MAX_DELAY
             || (self.delay == 0 && usize::from(self.auxiliary) >= bus)
             || [self.amount, self.depth, self.tone]
@@ -205,7 +201,7 @@ impl Params {
             .then_some((usize::from(self.auxiliary), self.delay))
     }
 
-    pub(super) fn edit(&mut self, ui: &mut egui::Ui, bus: usize) {
+    pub(super) fn edit(&mut self, ui: &mut egui::Ui, bus: usize, buses: usize) {
         let signed = |ui: &mut egui::Ui, n: &mut i16, label: &str| {
             ui.add(
                 egui::DragValue::new(n)
@@ -300,7 +296,7 @@ impl Params {
         if self.route().is_some() {
             ui.horizontal_wrapped(|ui| {
                 ui.label("Aux input");
-                for (i, name) in LABELS.iter().enumerate() {
+                for (i, name) in LABELS.iter().enumerate().take(buses) {
                     ui.selectable_value(&mut self.auxiliary, i as u8, *name);
                 }
                 let min = u8::from(usize::from(self.auxiliary) >= bus);
@@ -395,15 +391,15 @@ mod tests {
             drive: Control::FieldN,
             ..Default::default()
         };
-        assert_eq!(cfg.plan().unwrap().slots(), 3);
+        assert_eq!(cfg.plan().unwrap().ring(1), 2);
         cfg.passes[2].effect = Effect::Process;
-        assert_eq!(cfg.plan().unwrap().slots(), 9);
+        assert!(cfg.plan().unwrap().ring(1) > 8);
         let bytes = serde_json::to_vec(&cfg).unwrap();
         assert_eq!(serde_json::from_slice::<Settings>(&bytes).unwrap(), cfg);
         cfg.processors[2].modulation = Modulation::Off;
-        assert_eq!(cfg.plan().unwrap().slots(), 3);
+        assert_eq!(cfg.plan().unwrap().ring(1), 2);
         cfg.processors[2].composite = Composite::Blend;
-        assert_eq!(cfg.plan().unwrap().slots(), 9);
+        assert!(cfg.plan().unwrap().ring(1) > 8);
         cfg.processors[2].delay = 0;
         cfg.processors[2].auxiliary = 2;
         assert!(cfg.plan().is_err());

@@ -17,10 +17,6 @@ impl Default for Params {
     }
 }
 
-pub(super) fn defaults(v: &[Params; BUSES]) -> bool {
-    v.iter().all(|p| *p == Params::default())
-}
-
 impl Params {
     pub(super) fn validate(self) -> Result<(), String> {
         if self.sway > 200 {
@@ -59,7 +55,8 @@ mod tests {
         assert_eq!(cfg.chladni[2].shader(), leviathan_gpu::CHLADNI_FEEDBACK_SHADER_WGSL);
         cfg.chladni[2].sway = 0;
         let saved = serde_json::to_string(&cfg).unwrap();
-        assert!(saved.contains(r#""chladni":[{"sway":100},{"sway":100},{"sway":0},{"sway":100}]"#));
+        // Saved up to the last bus that differs from its default.
+        assert!(saved.contains(r#""chladni":[{"sway":100},{"sway":100},{"sway":0}]"#));
         assert_eq!(serde_json::from_str::<Settings>(&saved).unwrap(), cfg);
         assert!(cfg.chladni[2].shader().contains("const CHLADNI_SWAY: f32 = 0.0;"));
         assert!(cfg.plan().is_ok());
