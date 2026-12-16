@@ -1962,7 +1962,7 @@ mod tests {
     fn media_paths_are_saved_relative_to_the_project_and_resolved_on_load() {
         let dir = std::env::temp_dir().join(format!("leviathan-media-project-{}", std::process::id()));
         std::fs::create_dir_all(dir.join("media")).unwrap();
-        let dir = dir.canonicalize().unwrap();
+        let dir = crate::gpu_view::graph::media::canonical(&dir).unwrap();
         let graph_in = |dir: &std::path::Path| -> crate::gpu_view::graph::Settings {
             serde_json::from_value(serde_json::json!({
                 "width": 640, "height": 360, "half_float": true, "output": 0,

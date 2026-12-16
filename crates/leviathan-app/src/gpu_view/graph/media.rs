@@ -272,13 +272,28 @@ pub(super) fn tidy(clips: &mut Vec<Clip>, params: &mut [Params], effects: impl I
     }
 }
 
-/// A clip path inside `dir` is saved relative to it; others stay absolute.
+/// A clip path inside `dir` is saved relative to it; others stay absolute. Relative
+/// paths use forward slashes, so a project saved on Windows finds its media elsewhere.
 pub(crate) fn relative_to(clips: &mut [Clip], dir: &Path) {
     for clip in clips {
         if let Ok(inside) = clip.path.strip_prefix(dir) {
-            clip.path = inside.to_path_buf();
+            let parts: Vec<String> = inside.components().map(|c| c.as_os_str().to_string_lossy().into_owned()).collect();
+            clip.path = PathBuf::from(parts.join("/"));
         }
     }
+}
+
+/// `canonicalize` without Windows' `\\?\` prefix on a plain drive path, so saved
+/// projects and FFmpeg see ordinary paths.
+pub(crate) fn canonical(path: &Path) -> std::io::Result<PathBuf> {
+    let path = path.canonicalize()?;
+    #[cfg(windows)]
+    if let Some(plain) = path.to_str().and_then(|s| s.strip_prefix(r"\\?\")) {
+        if plain.as_bytes().get(1) == Some(&b':') {
+            return Ok(PathBuf::from(plain));
+        }
+    }
+    Ok(path)
 }
 
 /// Relative clip paths in a loaded project are relative to its folder. A file that
@@ -287,14 +302,14 @@ pub(crate) fn resolve_in(clips: &mut [Clip], dir: &Path) {
     for clip in clips {
         if clip.path.is_relative() {
             let joined = dir.join(&clip.path);
-            clip.path = joined.canonicalize().unwrap_or(joined);
+            clip.path = canonical(&joined).unwrap_or(joined);
         }
     }
 }
 
 /// A clip path FFmpeg may open: an existing regular local file, made absolute.
 fn local_file(path: &Path) -> Result<PathBuf, String> {
-    let absolute = path.canonicalize().map_err(|e| format!("{}: {e}", path.display()))?;
+    let absolute = canonical(path).map_err(|e| format!("{}: {e}", path.display()))?;
     if !absolute.metadata().map_err(|e| format!("{}: {e}", path.display()))?.is_file() {
         return Err(format!("{} is not a file", path.display()));
     }
@@ -634,7 +649,7 @@ mod tests {
             Clip { path: "/elsewhere/sky.png".into(), width: 4, height: 4 },
         ];
         relative_to(&mut clips, Path::new("/work/song"));
-        assert_eq!(clips[0].path, Path::new("media/plate.png"));
+        assert_eq!(clips[0].path.to_str(), Some("media/plate.png"));
         assert_eq!(clips[1].path, Path::new("/elsewhere/sky.png"));
         resolve_in(&mut clips, Path::new("/moved/song"));
         assert_eq!(clips[0].path, Path::new("/moved/song/media/plate.png"));

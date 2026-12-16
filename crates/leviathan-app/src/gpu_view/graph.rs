@@ -381,7 +381,7 @@ impl Settings {
 
 fn project_dir(project: &std::path::Path) -> std::path::PathBuf {
     let dir = project.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(std::path::Path::new("."));
-    dir.canonicalize().unwrap_or_else(|_| dir.to_path_buf())
+    media::canonical(dir).unwrap_or_else(|_| dir.to_path_buf())
 }
 
 const LABELS: [&str; MAX_BUSES] = ["A", "B", "C", "D", "E", "F", "G", "H", "I", "J", "K", "L", "M", "N", "O", "P"];
