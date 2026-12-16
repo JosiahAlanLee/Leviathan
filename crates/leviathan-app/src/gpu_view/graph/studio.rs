@@ -266,16 +266,17 @@ impl Studio {
         for (i, p) in cfg.passes.iter().enumerate() {
             let main =
                 uses_input(p.effect, cfg.textures[i], cfg.fields[i], &cfg.meshes[i]).then_some((p.source, p.delay));
-            let aux = if p.effect == Effect::Process {
-                cfg.processors[i].route()
-            } else {
-                None
+            let (aux, matte) = match p.effect {
+                Effect::Process => (cfg.processors[i].route(), None),
+                Effect::Matte => cfg.mattes[i].routes(),
+                _ => (None, None),
             };
-            for (route, sign) in [(main, -1.0), (aux, 1.0)] {
+            // A matte edge runs just below the auxiliary one and is marked "m".
+            for (route, sign, lane) in [(main, -1.0, 0.0), (aux, 1.0, 0.0), (matte, 1.0, 5.0)] {
                 let Some((j, delay)) = route else { continue };
-                let start = nodes[j].center() + egui::vec2(16.0, 26.0 * sign);
-                let end = nodes[i].center() + egui::vec2(-16.0, 26.0 * sign);
-                let y = start.y + sign * (12.0 + 11.0 * i as f32);
+                let start = nodes[j].center() + egui::vec2(16.0 + lane, 26.0 * sign);
+                let end = nodes[i].center() + egui::vec2(-16.0 + lane, 26.0 * sign);
+                let y = start.y + sign * (12.0 + 11.0 * i as f32 + lane);
                 let colour = if delay > 0 {
                     egui::Color32::from_rgb(244, 177, 85)
                 } else {
@@ -286,11 +287,13 @@ impl Studio {
                 painter.line_segment([egui::pos2(start.x, y), egui::pos2(end.x, y)], stroke);
                 let tip = egui::pos2(end.x, y);
                 painter.arrow(tip, end - tip, stroke);
-                if delay > 0 {
+                let mark = if lane > 0.0 { "m" } else { "" };
+                if delay > 0 || lane > 0.0 {
+                    let delay = if delay > 0 { format!("−{delay}") } else { String::new() };
                     painter.text(
                         tip + egui::vec2(3.0, sign * 5.0),
                         egui::Align2::LEFT_CENTER,
-                        format!("−{delay}"),
+                        format!("{mark}{delay}"),
                         egui::FontId::monospace(10.0),
                         colour,
                     );
@@ -311,7 +314,7 @@ impl Studio {
                 self.selected = i;
             }
         }
-        ui.small("Select a bus to edit its wiring. Main above, auxiliary below. Amber paths read previous ticks.");
+        ui.small("Select a bus to edit its wiring. Main above, auxiliary and matte (m) below. Amber paths read previous ticks.");
     }
 }
 

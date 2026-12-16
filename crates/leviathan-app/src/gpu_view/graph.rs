@@ -1,6 +1,7 @@
 use super::*;
 mod chladni;
 mod field;
+mod matte;
 mod mesh;
 pub(crate) use mesh::modeler::Modeler;
 mod process;
@@ -20,6 +21,7 @@ enum Effect {
     Copy,
     Echo,
     Process,
+    Matte,
     Source(source::Kind),
     Texture(texture::Kind),
     Field(field::Kind),
@@ -50,6 +52,8 @@ pub(crate) struct Settings {
     meshes: [mesh::Params; BUSES],
     #[serde(default, skip_serializing_if = "chladni::defaults")]
     chladni: [chladni::Params; BUSES],
+    #[serde(default, skip_serializing_if = "matte::defaults")]
+    mattes: [matte::Params; BUSES],
     #[serde(default, skip_serializing_if = "studio::Transition::is_default")]
     transition: studio::Transition,
     output: usize,
@@ -65,6 +69,7 @@ impl Default for Settings {
             fields: Default::default(),
             meshes: Default::default(),
             chladni: Default::default(),
+            mattes: Default::default(),
             textures: Default::default(),
             generators: Default::default(),
             processors: Default::default(),
@@ -123,13 +128,20 @@ impl Settings {
             }
         }
         let mut secondary = [None; BUSES];
+        let mut tertiary = [None; BUSES];
         for (i, settings) in self.processors.iter().enumerate() {
             settings.validate(i)?;
             if self.passes[i].effect == Effect::Process {
                 secondary[i] = settings.route();
             }
         }
-        let plan = Plan::with_secondary(
+        for (i, settings) in self.mattes.iter().enumerate() {
+            settings.validate(i)?;
+            if self.passes[i].effect == Effect::Matte {
+                (secondary[i], tertiary[i]) = settings.routes();
+            }
+        }
+        let plan = Plan::with_routes(
             self.width,
             self.height,
             self.half_float,
@@ -142,6 +154,7 @@ impl Settings {
                 }
             }),
             secondary,
+            tertiary,
             self.output,
         )?;
         let mut storage = 0;
@@ -211,7 +224,7 @@ impl FeedbackViewport {
                         .selected_text(p.effect.label())
                         .show_ui(ui, |ui| {
                             use Effect::*;
-                            for e in [Scene, Mobius, Chladni, Aquifer, Copy, Echo, Process] {
+                            for e in [Scene, Mobius, Chladni, Aquifer, Copy, Echo, Process, Matte] {
                                 ui.selectable_value(&mut p.effect, e, e.label());
                             }
                             ui.separator();
@@ -268,6 +281,9 @@ impl FeedbackViewport {
                 }
                 if p.effect == Effect::Process {
                     ui.push_id(("process", i), |ui| cfg.processors[i].edit(ui, i));
+                }
+                if p.effect == Effect::Matte {
+                    ui.push_id(("matte", i), |ui| cfg.mattes[i].edit(ui, i));
                 }
                 if let Effect::Source(kind) = p.effect {
                     ui.push_id(("generator", i), |ui| cfg.generators[i].edit(ui, kind));
@@ -410,11 +426,15 @@ impl Graph {
             binding: 4,
             ..input
         };
+        let third = wgpu::BindGroupLayoutEntry {
+            binding: 7,
+            ..input
+        };
         let bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("feedback bus layout"),
             entries: &[uniform, input, sampling, history, secondary,
                 wgpu::BindGroupLayoutEntry { binding: 5, ..uniform },
-                wgpu::BindGroupLayoutEntry { binding: 6, ..uniform }],
+                wgpu::BindGroupLayoutEntry { binding: 6, ..uniform }, third],
         });
         let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("feedback graph"),
@@ -442,6 +462,7 @@ impl Graph {
                 Effect::Aquifer => compile(AQUIFER_SWARM_SHADER_WGSL)?,
                 Effect::Copy => compile(TRANSFER)?,
                 Effect::Process => compile(&cfg.processors[i].shader())?,
+                Effect::Matte => compile(&cfg.mattes[i].shader())?,
                 Effect::Echo => compile(&TRANSFER.replace(
                     "return value;",
                     "return mix(value,textureLoad(history,pixel,0),clamp(controls.w,0.0,1.0));",
@@ -505,7 +526,8 @@ impl Graph {
         });
         let bind = |source: &wgpu::TextureView,
                     previous: &wgpu::TextureView,
-                    auxiliary: &wgpu::TextureView| {
+                    auxiliary: &wgpu::TextureView,
+                    third: &wgpu::TextureView| {
             device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("visual bus inputs"),
                 layout: &bgl,
@@ -538,6 +560,10 @@ impl Graph {
                         binding: 4,
                         resource: wgpu::BindingResource::TextureView(auxiliary),
                     },
+                    wgpu::BindGroupEntry {
+                        binding: 7,
+                        resource: wgpu::BindingResource::TextureView(third),
+                    },
                 ],
             })
         };
@@ -546,10 +572,12 @@ impl Graph {
                 .map(|w| {
                     let (source, slot, previous) = plan.reads(bus, w);
                     let (aux, tap) = plan.second_read(bus, w);
+                    let (matte, matte_tap) = plan.third_read(bus, w);
                     bind(
                         &views[source][slot],
                         &views[bus][previous],
                         &views[aux][tap],
+                        &views[matte][matte_tap],
                     )
                 })
                 .collect()
@@ -557,7 +585,7 @@ impl Graph {
         let outputs = views[cfg.output]
             .iter()
             .enumerate()
-            .map(|(w, v)| bind(v, v, &views[cfg.transition.target(cfg.output)][w]))
+            .map(|(w, v)| bind(v, v, &views[cfg.transition.target(cfg.output)][w], v))
             .collect();
         Ok(Self {
             kinetic,
