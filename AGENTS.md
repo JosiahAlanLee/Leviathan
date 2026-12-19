@@ -6,7 +6,7 @@ This guide defines architectural invariants, clean-room licensing rules, pinned 
 
 - **License**: Everything in this repository is licensed under `BSD-3-Clause` (see [LICENSE](LICENSE) and [CLEANROOM.md](CLEANROOM.md)).
 - **Strict Clean-Room Boundary**:
-  - **Allowed**: Public `BSD-3-Clause` normative specifications from `Gorgon/spec` (Score v3 timing, `lowbias32` constant math, `1V/oct` CV conventions, 9-channel `0V`/`10V` ByteBus semantics, and the 336-byte `#[repr(C)]` `SoundLinkPacket` wire layout).
+  - **Allowed**: Public `BSD-3-Clause` normative specifications from `Gorgon/spec` (Score v3 timing, `lowbias32` constant math, `1V/oct` CV conventions, 9-channel `0V`/`10V` ByteBus semantics, and the 432-byte, eight-lane `#[repr(C)]` `SoundLinkPacket` wire layout; the 336-byte six-lane layout is still accepted on input).
   - **ES5505**: [CLEANROOM.md](CLEANROOM.md) lists the datasheet and the two BSD-3-Clause MAME files permitted for the ES5505 chip core and documents the attribution.
   - **YM2151 / YM2164**: [CLEANROOM.md](CLEANROOM.md) identifies the five pinned BSD-3-Clause ymfm source files permitted for the OPM/OPP core; retain attribution and do not import GPL code.
   - **Strictly Forbidden**: Never copy, translate, or adapt source code from `AGPL-3.0` (`hydrapy`) or `GPL-3.0` (`VCV Rack` or `vcv/adapter`) codebases.
@@ -17,7 +17,7 @@ This guide defines architectural invariants, clean-room licensing rules, pinned 
 | :--- | :--- | :--- | :--- |
 | `crates/leviathan-core` | **Yes** (mandatory) | Optional `serde` (`default-features = false`) | Deterministic Score v3 model, `TrackerEvaluator`, `CvFrame`, `ByteBus`, `SoundLinkPacket`. Zero heap allocations in `step_sample`. |
 | `crates/leviathan-dsp` | **Yes** (mandatory) | `leviathan-core` only | Zero-allocation synthesis (`SynthRack`, 4-bank `UQ16.16` `VarSampler`, 4-op `FourOpFm`, TPT SVF). No `std` and no `alloc` on the audio path. |
-| `crates/leviathan-gpu` | No | `bytemuck` (plus `wgpu` if headless-safe) | `VisualUniforms` (`#[repr(C)]`, `Pod`, `Zeroable`), `FEEDBACK_SHADER_WGSL`, and software `FeedbackSurface` fallback. Keep testable without a window. |
+| `crates/leviathan-gpu` | No | `bytemuck`, `leviathan-core` (`wgpu` allowed if headless-safe; currently unused, rendering lives in `leviathan-app`) | `VisualUniforms` (`#[repr(C)]`, `Pod`, `Zeroable`), `FEEDBACK_SHADER_WGSL`, and software `FeedbackSurface` fallback. Keep testable without a window. |
 | `crates/leviathan-app` | No | `leviathan-core`, `leviathan-dsp`, `leviathan-gpu`, `cpal`, `midir`, `rtrb`, `eframe`, `serde`, `serde_json` | Native desktop shell: `cpal` RT callback (`RtAudioWorker`), `rtrb` lock-free rings, WAV loader, and `egui` tracker UI. |
 
 ## 3. Real-Time Audio & Pinned Crate Gotchas
@@ -35,7 +35,7 @@ This guide defines architectural invariants, clean-room licensing rules, pinned 
    - `cpal = "0.17"`:
      - `cpal::StreamConfig.sample_rate` is a plain `u32` (not `SampleRate(u32)`), and `build_output_stream` takes `&StreamConfig`.
 3. **Zero Dead-Code Warnings in `leviathan-app`**:
-   - Because `leviathan-app` is a binary crate (`main.rs`) with private submodules (`wav`, `sampler_ui`, `tracker_edit`, `tracker_keys`), any unused `pub` item, struct field, or helper method triggers a compiler warning. Either wire new methods into the UI/toolbar or gate test-only helpers with `#[cfg(test)]`.
+   - Because `leviathan-app` is a library (`lib.rs`, with a thin `main.rs`) whose submodules are private (`wav`, `sampler_ui`, `tracker_edit`, `tracker_keys`), any unused `pub` item, struct field, or helper method triggers a compiler warning. Either wire new methods into the UI/toolbar or gate test-only helpers with `#[cfg(test)]`.
 
 ## 4. Mandatory Verification Gate (Zero Warnings)
 
@@ -52,8 +52,8 @@ Target: **0 compiler warnings** and all workspace unit tests green.
 
 ## 5. Coordinating Work Across Assistants (`ROADMAP.md`)
 
-1. Read [ROADMAP.md](ROADMAP.md) to pick an unclaimed ticket (`T1` through `T6`).
-2. Each ticket owns specific files/crates so assistants can work sequentially on `main` or in parallel on feature branches (`feat/t1-wgpu-feedback`, `feat/t2-project-io`, etc.) with minimal merge friction in `main.rs`.
+1. Read [ROADMAP.md](ROADMAP.md) and check each entry's **Status** line before starting. Numbered tickets currently run from `T1` to `T35`; newer work is recorded as dated entries with the implementing commit. Read [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the code map.
+2. Each ticket owns specific files/crates so assistants can work sequentially on `main` or in parallel on feature branches (`feat/t1-wgpu-feedback`, `feat/t2-project-io`, etc.) with minimal merge friction in `lib.rs`.
 3. When completing a ticket:
    - Add unit tests covering the new logic.
    - Verify **0 compiler warnings** locally or in GitHub Actions CI.

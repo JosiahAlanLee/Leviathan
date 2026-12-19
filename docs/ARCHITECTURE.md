@@ -361,15 +361,3 @@ Tests sit beside the code in `mod tests`. The wider ones are
 | `android/` | The Java activity for the Android preview. |
 | `tests/fixtures/` | The SoundLink UDP golden packet. |
 | `CLEANROOM.md` | Which outside sources each chip core may draw on. Read it before touching `ym2151.rs`, `ym2414.rs`, `es5505.rs` or `upd933.rs`. |
-
-## Where AGENTS.md is behind the code
-
-[AGENTS.md](../AGENTS.md) is still the rulebook. Four of its details were
-overtaken by later work:
-
-| AGENTS.md says | The code now has |
-| --- | --- |
-| A 336-byte `SoundLinkPacket` | 432 bytes for eight lanes. 336 is `LEGACY_SOUND_LINK_BYTES`, the six-lane size still accepted on input. |
-| `leviathan-app` is a binary crate with private submodules | A library with a thin `main.rs`. The dead-code rule still applies because the modules are private. |
-| Tickets `T1` through `T6` | [ROADMAP.md](../ROADMAP.md) runs to T35 and now records most work as dated entries with a commit. |
-| `leviathan-gpu` may depend on `wgpu` | It depends only on `bytemuck` and `leviathan-core`. |
