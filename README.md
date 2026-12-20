@@ -28,6 +28,7 @@ Leviathan is at version **0.1.0**. You build it from source.
 - Use control columns to automate sound and visuals, including live WGSL shaders.
 - Save the session as one project file and export a WAV or individual stems.
 - Master finished stereo WAVs from a JSON spec and render a loudness-matched comparison. [Mastering guide](docs/MASTERING.md)
+- Queue exported WAVs into an album and publish it to your AT Protocol account through Imprint, with an offline preview first. [Album publishing](docs/ALBUM_PUBLISH.md)
 
 ## A look around
 

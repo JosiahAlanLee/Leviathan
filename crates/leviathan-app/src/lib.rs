@@ -40,6 +40,10 @@ mod dual_av_osc_ui;
 mod eq_file;
 mod drive_file;
 mod drive_ui;
+#[cfg(not(target_os = "android"))]
+mod album;
+#[cfg(not(target_os = "android"))]
+mod album_ui;
 mod export;
 mod export_ui;
 mod editing_history;
@@ -285,6 +289,8 @@ struct LeviathanApp {
     heavy_ui: HeavyExportUi,
     #[cfg(not(target_os = "android"))]
     mastering_ui: mastering::MasteringUi,
+    #[cfg(not(target_os = "android"))]
+    album_ui: album_ui::AlbumUi,
     gen_ui: GenUi,
     project_generation: u64,
     voice_calibration: bool,
@@ -472,6 +478,8 @@ impl LeviathanApp {
             heavy_ui: HeavyExportUi::default(),
             #[cfg(not(target_os = "android"))]
             mastering_ui: mastering::MasteringUi::default(),
+            #[cfg(not(target_os = "android"))]
+            album_ui: album_ui::AlbumUi::default(),
             gen_ui: GenUi::default(),
             project_generation: 0,
             // New sessions use calibrated voicing; saved projects keep theirs.
@@ -1191,6 +1199,12 @@ impl LeviathanApp {
         }
         ui.label("Choose WAV, stems, a movie or a release folder in Export.");
         self.export_ui.toolbar(ui, ready);
+        ui.separator();
+        ui.heading("Album");
+        ui.label("Queue exported WAVs and publish them as an album through Imprint.");
+        if ui.add_enabled(ready, egui::Button::new("Album…")).clicked() {
+            self.album_ui.open = true;
+        }
         ui.separator();
         ui.heading("Game audio");
         ui.label("Create a Heavy score for UZDoom.");
@@ -2581,7 +2595,7 @@ impl LeviathanApp {
             || self.heavy_ui.dialog_open()
             || (cfg!(not(target_os = "android")) && {
                 #[cfg(not(target_os = "android"))]
-                { self.mastering_ui.open }
+                { self.mastering_ui.open || self.album_ui.open }
                 #[cfg(target_os = "android")]
                 { false }
             })
@@ -2632,6 +2646,8 @@ impl eframe::App for LeviathanApp {
         self.heavy_ui.poll(ctx);
         #[cfg(not(target_os = "android"))]
         self.mastering_ui.poll(ctx);
+        #[cfg(not(target_os = "android"))]
+        self.album_ui.poll(ctx);
         #[cfg(target_os = "android")]
         if self.android_files.as_ref().is_some_and(|files| !files.pending() && !files.recovering()) {
             if let Some(stage) = self.export_ui.take_rendered() {
@@ -3234,6 +3250,8 @@ impl eframe::App for LeviathanApp {
             let snapshot = self.project_snapshot();
             self.heavy_ui.start(ctx, snapshot, self.fill_active, request);
         }
+        #[cfg(not(target_os = "android"))]
+        self.album_ui.draw(ctx, self.export_ui.last_wav());
         #[cfg(not(target_os = "android"))]
         match self.mastering_ui.draw(ctx, &mut self.instruments.mastering, self.project_ui.current_path()) {
             Some(mastering::Playback::Play(request)) => {
