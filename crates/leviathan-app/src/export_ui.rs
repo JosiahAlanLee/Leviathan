@@ -103,6 +103,15 @@ impl ExportUi {
         self.dialog
     }
 
+    /// The master of the most recent finished export, when it was a single WAV.
+    #[cfg(not(target_os = "android"))]
+    pub fn last_wav(&self) -> Option<&std::path::Path> {
+        match &self.result {
+            Some(Ok(path)) if path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("wav")) => Some(path),
+            _ => None,
+        }
+    }
+
     pub fn show_dialog(
         &mut self,
         ctx: &egui::Context,

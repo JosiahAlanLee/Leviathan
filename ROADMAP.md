@@ -787,6 +787,21 @@ listening demos, allocation/timing probes and measured limits are documented in
 New control message: `AudioCommand::SetPerc`. No new keyboard shortcuts; existing
 Voice / Trig and F8 / Shift+F8 workflows apply.
 
+### Album publishing through Imprint
+
+**Status: IN REVIEW**, based on `5d36943`, branch `claude/album-publish`.
+Add a desktop **Output → Album…** window that queues exported WAVs into an album
+folder and publishes it as plyr.fm records by running the separate Imprint CLI
+(`--json`, `import --meta`, `plan`, `publish`). Leviathan gains no dependencies and
+no network code. Publishing needs an offline preview and a second confirmation, and
+an edit after review withdraws the preview. Seven unit tests cover the queue,
+staging, event handling, a stand-in Imprint and the window; one opt-in test runs a
+real Imprint and FFmpeg offline. Not exercised against a live server, and the window
+has not been checked on screen. Needs Imprint PR #5.
+[Album publishing](docs/ALBUM_PUBLISH.md).
+
+No new `AudioCommand` variants or keyboard shortcuts.
+
 ## External Elektron Engines
 
 Keep Machinemodule and Monomodule in their external AGPL Rack plugins with user-supplied OS images. DrumLab is retired. [Adapter license boundary](https://github.com/JosiahAlanLee/DSP_Emulation/blob/a369a4a16898068be769622231241722dc674e0f/vcv/adapter/README.md#the-license-boundary) · [Gorgon preview manifest](https://github.com/JosiahAlanLee/Gorgon/blob/22b8d4f0d61e5955deae42f726d57a763b0d8968/docs/PREVIEW_RELEASE.md)
