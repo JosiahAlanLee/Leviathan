@@ -7,7 +7,10 @@ use std::fs;
 use std::io::{self, BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::mpsc::{self, Receiver};
+use std::sync::{
+    atomic::{AtomicU64, Ordering},
+    mpsc::{self, Receiver},
+};
 use std::thread::{self, JoinHandle};
 
 use serde::{Deserialize, Serialize};
@@ -46,8 +49,88 @@ pub struct Staged {
     pub plan: PathBuf,
 }
 
+static NEXT_STAGING: AtomicU64 = AtomicU64::new(0);
+
+/// Remove an incomplete staging directory unless it was promoted successfully.
+struct StagingGuard {
+    path: PathBuf,
+    armed: bool,
+}
+
+impl StagingGuard {
+    fn new(folder: &Path) -> io::Result<Self> {
+        for _ in 0..100 {
+            let id = NEXT_STAGING.fetch_add(1, Ordering::Relaxed);
+            let path = folder.join(format!(".release-staging-{}-{id}", std::process::id()));
+            match fs::create_dir(&path) {
+                Ok(()) => return Ok(Self { path, armed: true }),
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+                Err(error) => return Err(error),
+            }
+        }
+        Err(io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            "could not allocate a unique album staging directory",
+        ))
+    }
+
+    fn persist(mut self, destination: &Path) -> io::Result<()> {
+        if destination.exists() {
+            return Err(io::Error::new(
+                io::ErrorKind::AlreadyExists,
+                format!("release directory already exists: {}", destination.display()),
+            ));
+        }
+        fs::rename(&self.path, destination)?;
+        self.armed = false;
+        Ok(())
+    }
+}
+
+impl Drop for StagingGuard {
+    fn drop(&mut self) {
+        if self.armed {
+            let _ = fs::remove_dir_all(&self.path);
+        }
+    }
+}
+
 fn invalid(message: impl Into<String>) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidInput, message.into())
+}
+
+fn copy_is_safe_after_hard_link(error: &io::Error) -> bool {
+    matches!(
+        error.kind(),
+        io::ErrorKind::CrossesDevices | io::ErrorKind::Unsupported
+    )
+}
+
+fn hard_link_or_copy(from: &Path, to: &Path) -> io::Result<()> {
+    let error = match fs::hard_link(from, to) {
+        Ok(()) => return Ok(()),
+        Err(error) => error,
+    };
+    if !copy_is_safe_after_hard_link(&error) {
+        return Err(io::Error::new(
+            error.kind(),
+            format!(
+                "could not hard-link {} to {}: {error}",
+                from.display(),
+                to.display()
+            ),
+        ));
+    }
+    fs::copy(from, to).map(|_| ()).map_err(|copy_error| {
+        io::Error::new(
+            copy_error.kind(),
+            format!(
+                "could not hard-link {} to {} ({error}); copy also failed: {copy_error}",
+                from.display(),
+                to.display()
+            ),
+        )
+    })
 }
 
 impl Album {
@@ -100,13 +183,18 @@ impl Album {
         }
     }
 
-    /// Imprint's `--meta` file. Empty optional fields are left out.
+    /// Imprint's `--meta` file. Track text is keyed by the staged filename;
+    /// empty optional fields are left out.
     fn meta(&self, cover: Option<&str>) -> Value {
         let tracks: Vec<Value> = self
             .tracks
             .iter()
-            .map(|track| {
-                let mut entry = json!({ "title": track.title.trim() });
+            .enumerate()
+            .map(|(index, track)| {
+                let mut entry = json!({
+                    "file": format!("{:03}.wav", index + 1),
+                    "title": track.title.trim(),
+                });
                 if !track.description.trim().is_empty() {
                     entry["description"] = json!(track.description.trim());
                 }
@@ -132,29 +220,19 @@ impl Album {
     }
 
     /// Lay out the next free `release-NN` folder: masters numbered in play
-    /// order, the cover, and the text for Imprint to import with them.
+    /// order, the cover, and the text for Imprint to import with them. Build
+    /// everything in a temporary directory so a failed preview leaves no
+    /// partial release behind and does not consume a release number.
     pub fn stage(&self, folder: &Path) -> io::Result<Staged> {
         if let Some(problem) = self.problem() {
             return Err(invalid(problem));
         }
-        let root = (1..1000)
-            .map(|number| folder.join(format!("release-{number:02}")))
-            .find(|path| !path.exists())
-            .ok_or_else(|| invalid("This album folder already holds 999 releases"))?;
-        let masters = root.join("masters");
-        fs::create_dir_all(&masters)?;
-        for (index, track) in self.tracks.iter().enumerate() {
+        for track in &self.tracks {
             if Path::new(&track.file).file_name() != Some(OsStr::new(&track.file)) {
                 return Err(invalid(format!("Track file name is not plain: {}", track.file)));
             }
-            let from = folder.join(TRACKS).join(&track.file);
-            // Imprint imports in file-name order.
-            let to = masters.join(format!("{:03}.wav", index + 1));
-            if fs::hard_link(&from, &to).is_err() {
-                fs::copy(&from, &to)?;
-            }
         }
-        let cover = match self.cover.trim() {
+        let cover_name = match self.cover.trim() {
             "" => None,
             path => {
                 let extension = Path::new(path)
@@ -163,14 +241,38 @@ impl Album {
                     .map(str::to_ascii_lowercase)
                     .filter(|ext| matches!(ext.as_str(), "png" | "jpg" | "jpeg"))
                     .ok_or_else(|| invalid("Cover must be a PNG or JPEG file"))?;
-                let name = format!("cover.{extension}");
-                fs::copy(path, masters.join(&name))?;
-                Some(name)
+                Some(format!("cover.{extension}"))
             }
         };
-        let meta = root.join("meta.json");
-        fs::write(&meta, serde_json::to_vec_pretty(&self.meta(cover.as_deref())).map_err(io::Error::other)?)?;
-        Ok(Staged { masters, meta, plan: root.join("plan") })
+
+        let staging = StagingGuard::new(folder)?;
+        let staged_masters = staging.path.join("masters");
+        fs::create_dir(&staged_masters)?;
+        for (index, track) in self.tracks.iter().enumerate() {
+            let from = folder.join(TRACKS).join(&track.file);
+            // Imprint imports in file-name order.
+            let to = staged_masters.join(format!("{:03}.wav", index + 1));
+            hard_link_or_copy(&from, &to)?;
+        }
+        if let Some(name) = &cover_name {
+            fs::copy(self.cover.trim(), staged_masters.join(name))?;
+        }
+        let staged_meta = staging.path.join("meta.json");
+        fs::write(
+            &staged_meta,
+            serde_json::to_vec_pretty(&self.meta(cover_name.as_deref())).map_err(io::Error::other)?,
+        )?;
+
+        let root = (1..1000)
+            .map(|number| folder.join(format!("release-{number:02}")))
+            .find(|path| !path.exists())
+            .ok_or_else(|| invalid("This album folder already holds 999 releases"))?;
+        staging.persist(&root)?;
+        Ok(Staged {
+            masters: root.join("masters"),
+            meta: root.join("meta.json"),
+            plan: root.join("plan"),
+        })
     }
 }
 
@@ -417,18 +519,51 @@ mod tests {
                 "artist": "Pattern Loading",
                 "tags": ["ambient", "drone"],
                 "cover": "cover.png",
-                "tracks": [{"title": "Second", "description": "Later take."}, {"title": "song"}],
+                "tracks": [
+                    {"file": "001.wav", "title": "Second", "description": "Later take."},
+                    {"file": "002.wav", "title": "song"},
+                ],
             })
         );
         // A second preview never reuses a folder Imprint has already written to.
         assert_eq!(album.stage(&folder).unwrap().masters, folder.join("release-02/masters"));
 
+        let first_file = album.tracks[0].file.clone();
         album.cover = "cover.gif".into();
         assert!(album.stage(&folder).is_err());
         album.cover.clear();
         album.tracks[0].file = "../escape.wav".into();
         assert!(album.stage(&folder).is_err());
+
+        // Fail after staging has started. Neither a partial release nor a
+        // temporary directory may survive, and the next attempt reuses 03.
+        album.tracks[0].file = "missing.wav".into();
+        assert_eq!(album.stage(&folder).unwrap_err().kind(), io::ErrorKind::NotFound);
+        assert!(!folder.join("release-03").exists());
+        assert!(!fs::read_dir(&folder).unwrap().any(|entry| {
+            entry.unwrap().file_name().to_string_lossy().starts_with(".release-staging-")
+        }));
+        album.tracks[0].file = first_file;
+        assert_eq!(album.stage(&folder).unwrap().masters, folder.join("release-03/masters"));
         fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn hard_link_fallback_is_limited_to_unsupported_filesystems() {
+        assert!(copy_is_safe_after_hard_link(&io::Error::from(
+            io::ErrorKind::CrossesDevices
+        )));
+        assert!(copy_is_safe_after_hard_link(&io::Error::from(
+            io::ErrorKind::Unsupported
+        )));
+        for kind in [
+            io::ErrorKind::PermissionDenied,
+            io::ErrorKind::NotFound,
+            io::ErrorKind::AlreadyExists,
+            io::ErrorKind::Other,
+        ] {
+            assert!(!copy_is_safe_after_hard_link(&io::Error::from(kind)));
+        }
     }
 
     #[test]
