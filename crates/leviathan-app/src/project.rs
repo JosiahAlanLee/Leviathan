@@ -1695,3 +1695,1376 @@ fn encode_at(mut project: Project, path: Option<&Path>) -> Result<Vec<u8>, Strin
             }
         }).collect(),
         sample_banks: core::array::from_fn(|bank| {
+            project.samples[bank].as_ref().map(SampleFile::from)
+        }),
+        sample_regions: project.sample_regions.map(StoredSampleRegion),
+        custom_shader: project.custom_shader,
+        voice_calibration: project.voice_calibration,
+        mastering: project.instruments.mastering,
+        instruments: Box::new(InstrumentFile {
+            scenes: project.instruments.scenes,
+            visual_mode: project.instruments.visual_mode,
+            visual_graph: project.instruments.visual_graph.map(|mut graph| {
+                if let Some(path) = path {
+                    graph.relative_media(path);
+                }
+                graph
+            }),
+            clip_lanes: project.instruments.clip_lanes.as_deref()
+                .map(|clips| clips.file_for(path)).transpose()?,
+            routing: project.instruments.routing,
+            impulse: project.instruments.impulse.as_deref().map(|take| CaptureFile::Compact {
+                rate: take.rate,
+                frame_count: take.frames.len(),
+                pcm_s16le: pcm::encode(&take.frames),
+            }),
+            take: project.instruments.take.as_deref().map(|take| CaptureFile::Compact {
+                rate: take.rate,
+                frame_count: take.frames.len(),
+                pcm_s16le: pcm::encode(&take.frames),
+            }),
+            kit: KitFile::from_kit(&project.instruments.kit),
+            echo: project.instruments.echo,
+            note_gates: project.instruments.note_gates,
+            bbus: project.instruments.bbus,
+            otis: project.instruments.otis,
+            oversample: project.instruments.oversample,
+            cz: Box::new(project.instruments.cz),
+            opm: Box::new(project.instruments.opm),
+            esq1: project.instruments.esq1,
+            ion: project.instruments.ion.to_file(),
+            jungle: project.instruments.jungle,
+            splice: project.instruments.splice,
+            perc: Box::new(project.instruments.perc),
+            patch_studio: project.instruments.patch_studio,
+            droid_memory: project.instruments.droid_memory,
+            shader_bus: project.instruments.shader_bus,
+            optical_reader: project.instruments.optical_reader,
+            extended_sampler: project.instruments.extended_sampler.as_deref().map(ExtendedSamplerFile::from),
+            sampler_window: project.instruments.sampler_window,
+            lane_sweeps: project.instruments.lane_sweeps.map(|slot| slot.map(StoredLaneSweep)),
+            lane_inserts: project.instruments.lane_inserts.map(StoredLaneInsert),
+            mixer_eq: Box::new(project.instruments.mixer_eq.into()),
+            mixer_drive: project.instruments.mixer_drive.into(),
+            gestures,
+            performance_morph: Box::new(project.instruments.performance_morph),
+            audio_reactive: project.instruments.audio_reactive,
+            release_spillover: project.instruments.release_spillover,
+            heavy_calibration: project.instruments.heavy_calibration,
+        }),
+    };
+    let mut bytes = serde_json::to_vec(&project).map_err(|error| error.to_string())?;
+    bytes.push(b'\n');
+    let size_limit = project_bytes(project.patterns.len(), project.instruments.extended_sampler.is_some(), project.instruments.impulse.is_some()) + gesture_bytes(&project.instruments.gestures);
+    if bytes.len() as u64 > size_limit {
+        return Err("Project exceeds its size limit".into());
+    }
+    Ok(bytes)
+}
+
+fn atomic_write(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    static NEXT_TEMP: AtomicU64 = AtomicU64::new(0);
+    let parent = path.parent().unwrap_or_else(|| Path::new(""));
+    let (temporary, mut file) = loop {
+        let id = NEXT_TEMP.fetch_add(1, Ordering::Relaxed);
+        let temporary = parent.join(format!(".leviathan-{}-{id}.tmp", std::process::id()));
+        match OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&temporary)
+        {
+            Ok(file) => break (temporary, file),
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(error),
+        }
+    };
+    let written = file.write_all(bytes).and_then(|_| file.sync_all());
+    drop(file);
+    let result = written.and_then(|_| fs::rename(&temporary, path));
+    if result.is_err() {
+        let _ = fs::remove_file(temporary);
+    }
+    result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use leviathan_core::{AutomationRow, FillCondition, NoteCell, PlaybackRate, SoundLock};
+
+    fn control_project() -> Project {
+        Project { bpm: 120.0, master_send: 0.0, delay_mode: Default::default(),
+            bender_params: Default::default(), lane_mix: Default::default(),
+            lane_patches: default_lane_patches(), patterns: vec![Pattern::default()],
+            selected_pattern: 0, chain: Default::default(), samples: Default::default(),
+            sample_regions: Default::default(), custom_shader: None, voice_calibration: false,
+            instruments: Default::default() }
+    }
+
+    #[test]
+    fn kinetic_project_keeps_the_drive_cable_and_mesh() {
+        let bytes = include_bytes!("../../../examples/kinetic-sculpture.leviathan.json");
+        let demo = decode(bytes).unwrap();
+        let patch = demo.instruments.patch_studio.clone();
+        let restored = decode(&encode(demo).unwrap()).unwrap();
+        assert_eq!(restored.instruments.patch_studio, patch);
+        let graph = patch.to_graph();
+        assert_eq!(graph.cable_count, 2);
+        assert!(graph.compile_error.is_none());
+        let json: serde_json::Value = serde_json::from_slice(&encode(restored).unwrap()).unwrap();
+        assert_eq!(json["instruments"]["visual_graph"]["meshes"][0]["model"], "Kinetic");
+        let mut invalid = json;
+        invalid["instruments"]["patch_studio"]["nodes"][0]["module"]["rate"] = 0.into();
+        assert!(decode(&serde_json::to_vec(&invalid).unwrap()).is_err());
+    }
+
+    #[test]
+    fn double_helix_project_keeps_the_rotation_cable_and_mesh() {
+        let bytes = include_bytes!("../../../examples/double-helix.leviathan.json");
+        let demo = decode(bytes).unwrap();
+        let patch = demo.instruments.patch_studio.clone();
+        let restored = decode(&encode(demo).unwrap()).unwrap();
+        assert_eq!(restored.instruments.patch_studio, patch);
+        let graph = patch.to_graph();
+        assert_eq!(graph.cable_count, 2);
+        assert!(graph.compile_error.is_none());
+        let json: serde_json::Value = serde_json::from_slice(&encode(restored).unwrap()).unwrap();
+        assert_eq!(json["instruments"]["visual_graph"]["meshes"][0]["model"], "Helix");
+        let mut invalid = json;
+        invalid["instruments"]["patch_studio"]["nodes"][0]["module"]["stride"] = 0.into();
+        assert!(decode(&serde_json::to_vec(&invalid).unwrap()).is_err());
+    }
+
+    #[test]
+    fn lane_dynamics_loads_and_saves_only_zero_based_sidechain_keys() {
+        use serde_json::{json, Value};
+
+        let mut project = control_project();
+        project.lane_mix.lane_dynamics[1].0.sidechain_from_lane = Some(0);
+        let bytes = encode(project).unwrap();
+        let mut json: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(json["lane_dynamics"][1]["sidechain_from_lane"], 0);
+        assert!(json["lane_dynamics"][1].get("sidechain_lane").is_none());
+        assert_eq!(decode(&bytes).unwrap().lane_mix.lane_dynamics[1].0.sidechain_from_lane, Some(0));
+
+        for old in [json!({"sidechain_lane": 2}), json!({"sidechain_lane": null, "sidechain_from_lane": 0})] {
+            json["lane_dynamics"][1] = old;
+            let error = decode(&serde_json::to_vec(&json).unwrap()).err().unwrap();
+            assert!(error.contains("`sidechain_lane` is obsolete"), "{error}");
+            assert!(error.contains("Use zero-based `sidechain_from_lane`"), "{error}");
+        }
+
+        for (settings, field) in [
+            (json!({"sidechain_from_lane": 1}), "sidechain_from_lane"),
+            (json!({"sidechain_from_lane": NUM_LANES}), "sidechain_from_lane"),
+            (json!({"high_pass": {"slope_db_per_octave": 18}}), "high_pass.slope_db_per_octave"),
+            (json!({"compressor": {"ratio": 0.5}}), "compressor.ratio"),
+            (json!({"width": {"crossover_hz": 0}}), "width.crossover_hz"),
+        ] {
+            json["lane_dynamics"][1] = settings;
+            let error = decode(&serde_json::to_vec(&json).unwrap()).err().unwrap();
+            assert_eq!(error, format!("Invalid lane dynamics setting at lane_dynamics[1].{field}"));
+        }
+    }
+
+    #[test]
+    fn unicode_snapshot_names_save_and_reopen_at_the_ui_character_limit() {
+        let path = std::env::temp_dir().join(format!(
+            "leviathan-unicode-snapshot-{}.json", std::process::id()
+        ));
+        for name in ["é".repeat(17), "é".repeat(MAX_SNAPSHOT_NAME_CHARS),
+            "🎛".repeat(MAX_SNAPSHOT_NAME_CHARS)]
+        {
+            let mut project = control_project();
+            project.patterns[0].lanes[2][7].active = true;
+            project.patterns[0].lanes[2][7].midi = 73;
+            project.instruments.performance_morph.snapshots[1].name = name.clone();
+            save(&path, project).unwrap();
+            let restored = load(&path).unwrap();
+            assert_eq!(restored.instruments.performance_morph.snapshots[1].name, name);
+            assert_eq!(restored.patterns[0].lanes[2][7].midi, 73);
+            assert!(restored.patterns[0].lanes[2][7].active);
+        }
+        let previous = fs::read(&path).unwrap();
+        let mut too_long = control_project();
+        too_long.instruments.performance_morph.snapshots[1].name =
+            "é".repeat(MAX_SNAPSHOT_NAME_CHARS + 1);
+        assert!(save(&path, too_long).unwrap_err().contains("morph"));
+        assert_eq!(fs::read(&path).unwrap(), previous);
+        assert!(load(&path).is_ok());
+        fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn invalid_session_saves_preserve_the_previous_loadable_file() {
+        let path = std::env::temp_dir().join(format!(
+            "leviathan-safe-save-{}.json", std::process::id()
+        ));
+        save(&path, control_project()).unwrap();
+        let previous = fs::read(&path).unwrap();
+        // These states used to bypass encode's partial validation. Check the
+        // externally important contract: failed Save leaves the good file intact.
+        let cases: &[(&str, fn(&mut Project))] = &[
+            ("tempo", |p| p.bpm = f64::NAN),
+            ("master send", |p| p.master_send = 1.1),
+            ("BEND", |p| p.bender_params.feedback = f32::INFINITY),
+            ("mixer", |p| p.lane_mix.channels[0].0.pan = 2.0),
+            ("base patch", |p| p.lane_patches[0].params[0] = f32::NAN),
+            ("selection", |p| p.selected_pattern = 1),
+            ("empty bank", |p| p.patterns.clear()),
+            ("chain reference", |p| { assert!(p.chain.push(1)); }),
+            ("patch settings", |p| p.instruments.patch_studio.aux_gain = f32::NAN),
+            ("Droid memory", |p| p.instruments.droid_memory.banks[0].retention = f32::NAN),
+            ("CZ-5000 layer", |p| p.instruments.cz.extensions[0].tone_b_mix = f32::NAN),
+            ("MN3209 chorus", |p| p.instruments.cz.extensions[0].chorus.0.depth = 1.1),
+            ("ESQ-1 patch", |p| p.instruments.esq1.patch.oscs[0].wave = 32),
+            ("ESQ-1 performance", |p| p.instruments.esq1.performance[1] = f32::NAN),
+            ("lane insert", |p| p.instruments.lane_inserts[0].mix = 1.1),
+            ("morph", |p| p.instruments.performance_morph.live_morph = f32::NAN),
+            ("optical", |p| p.instruments.optical_reader.scan_hz = 1.0),
+            ("sample metadata", |p| {
+                p.samples[0] = Some(DecodedWav {
+                    name: "test.wav".into(), samples: Arc::from([0i16, 1]),
+                    c4_rate_hz: 48_000.0, original_frames: 2, original_sr: 0,
+                    peaks: [0.0; 64],
+                });
+            }),
+            ("extended sample metadata", |p| {
+                let mut sampler = ExtendedSampler::default();
+                sampler.banks[0] = Some(DecodedWav {
+                    name: "test.wav".into(), samples: Arc::from([0i16, 1]),
+                    c4_rate_hz: f32::NAN, original_frames: 2, original_sr: 48_000,
+                    peaks: [0.0; 64],
+                });
+                p.instruments.extended_sampler = Some(Arc::new(sampler));
+            }),
+            ("capture metadata", |p| {
+                let mut take = Take::new(48_000, vec![[0, 0]; 2]).unwrap();
+                Arc::get_mut(&mut take).unwrap().rate = 0;
+                p.instruments.take = Some(take);
+            }),
+            ("kit metadata", |p| {
+                let mut sample = KitSample::new("test.wav".into(), 48_000, vec![0; 2]).unwrap();
+                Arc::get_mut(&mut sample).unwrap().name.clear();
+                p.instruments.kit.samples[0] = Some(sample);
+            }),
+            ("shader contract", |p| {
+                p.custom_shader = Some(CustomShader { name: "bad.wgsl".into(), wgsl: "invalid".into() });
+            }),
+        ];
+        for &(label, corrupt) in cases {
+            let mut project = control_project();
+            corrupt(&mut project);
+            assert!(save(&path, project).is_err(), "invalid {label} saved");
+            assert_eq!(fs::read(&path).unwrap(), previous, "{label} replaced the valid save");
+            assert!(load(&path).is_ok(), "previous save must still open after {label}");
+        }
+        fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn media_paths_are_saved_relative_to_the_project_and_resolved_on_load() {
+        let dir = std::env::temp_dir().join(format!("leviathan-media-project-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("media")).unwrap();
+        let dir = crate::gpu_view::graph::media::canonical(&dir).unwrap();
+        // Absolute on every platform, and outside the project's folder.
+        let elsewhere = dir.parent().unwrap().join("elsewhere-sky.png");
+        let graph_in = |dir: &std::path::Path| -> crate::gpu_view::graph::Settings {
+            serde_json::from_value(serde_json::json!({
+                "width": 640, "height": 360, "half_float": true, "output": 0,
+                "passes": [{"effect": "Media", "source": 0, "delay": 1}],
+                "clips": [
+                    {"path": dir.join("media/plate.png"), "width": 16, "height": 9},
+                    {"path": elsewhere, "width": 16, "height": 9},
+                ],
+            }))
+            .unwrap()
+        };
+        let graph = graph_in(&dir);
+        let mut project = control_project();
+        project.instruments.visual_graph = Some(Box::new(graph.clone()));
+        let path = dir.join("song.leviathan.json");
+        save(&path, project).unwrap();
+        let json: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        let clips = &json["instruments"]["visual_graph"]["clips"];
+        assert_eq!((clips[0]["path"].as_str(), clips[1]["path"].as_str()), (Some("media/plate.png"), elsewhere.to_str()));
+        assert_eq!(load(&path).unwrap().instruments.visual_graph.as_deref(), Some(&graph));
+        // Moving the folder keeps the media beside the project.
+        let moved = dir.with_extension("moved");
+        std::fs::rename(&dir, &moved).unwrap();
+        let loaded = load(&moved.join("song.leviathan.json")).unwrap();
+        assert_eq!(loaded.instruments.visual_graph.as_deref(), Some(&graph_in(&moved)));
+        std::fs::remove_dir_all(&moved).unwrap();
+    }
+
+    #[test]
+    fn visual_graph_round_trip_and_validation() {
+        let mut project = control_project();
+        let legacy = encode(control_project()).unwrap();
+        assert!(!String::from_utf8(legacy.clone()).unwrap().contains("visual_graph"));
+        assert!(decode(&legacy).unwrap().instruments.visual_graph.is_none());
+        project.instruments.visual_graph = Some(Default::default());
+        let bytes = encode(project).unwrap();
+        assert_eq!(decode(&bytes).unwrap().instruments.visual_graph, Some(Default::default()));
+        let mut bad: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        bad["instruments"]["visual_graph"]["passes"][0]["delay"] = 0.into();
+        assert!(decode(&serde_json::to_vec(&bad).unwrap()).is_err());
+    }
+
+    #[test]
+    fn control_scores_round_trip_with_version_guard_and_preserve_orphan_targets() {
+        use leviathan_core::control::{ControlCell, ControlSource};
+        let legacy = encode(control_project()).unwrap();
+        assert_eq!(serde_json::from_slice::<serde_json::Value>(&legacy).unwrap()["version"], PROJECT_VERSION);
+        let mut project = decode(&legacy).unwrap();
+        assert_eq!(project.instruments.visual_mode, RunMode::Free);
+        assert!(project.patterns[0].controls.is_empty());
+        project.instruments.visual_mode = RunMode::Composition;
+        let lane = &mut project.patterns[0].controls.lanes[0];
+        lane.enabled = true;
+        lane.target = ControlTarget::Patch { node: 42, parameter: 0x109 };
+        lane.source = ControlSource::Notes(2);
+        lane.cells[3] = ControlCell { op: ControlOp::Ramp, value: 0.65, beats: 2.0, ..Default::default() };
+        lane.cells[4] = ControlCell {
+            op: ControlOp::Lfo, beats: 0.75, shape: leviathan_core::modulation::ModulationShape::Sine,
+            centre: 0.5, depth: 0.4, phase: 0.25, ..Default::default()
+        };
+        lane.cells[6].op = ControlOp::Return;
+        let expected = project.patterns[0].controls;
+        let bytes = encode(project).unwrap();
+        assert_eq!(serde_json::from_slice::<serde_json::Value>(&bytes).unwrap()["version"], PROJECT_VERSION);
+        let loaded = decode(&bytes).unwrap();
+        assert_eq!(loaded.instruments.visual_mode, RunMode::Composition);
+        assert_eq!(loaded.patterns[0].controls, expected);
+        assert!(loaded.instruments.patch_studio.nodes.is_empty());
+        let mut without_visual_clock = loaded;
+        without_visual_clock.instruments.visual_mode = RunMode::Free;
+        assert_eq!(serde_json::from_slice::<serde_json::Value>(&encode(without_visual_clock).unwrap()).unwrap()["version"], PROJECT_VERSION);
+    }
+
+    #[test]
+    fn control_validation_rejects_unknown_parameters_bad_values_and_visual_triggers() {
+        let mut project = control_project();
+        let lane = &mut project.patterns[0].controls.lanes[0];
+        lane.enabled = true;
+        lane.target = ControlTarget::Visual { parameter: 250 };
+        assert!(validate_pattern(&project.patterns[0]).unwrap_err().contains("Unknown"));
+        let lane = &mut project.patterns[0].controls.lanes[0];
+        lane.target = ControlTarget::Visual { parameter: 1 };
+        lane.cells[0].op = ControlOp::Set;
+        lane.cells[0].value = 2.0;
+        assert!(validate_pattern(&project.patterns[0]).unwrap_err().contains("range"));
+        let lane = &mut project.patterns[0].controls.lanes[0];
+        lane.cells[0].value = 0.5;
+        lane.cells[0].op = ControlOp::Trigger;
+        assert!(validate_pattern(&project.patterns[0]).unwrap_err().contains("Trigger"));
+        project.patterns[0].controls.lanes[0].cells[0].op = ControlOp::Reset;
+        assert!(validate_pattern(&project.patterns[0]).is_ok());
+    }
+
+    #[test]
+    fn visual_reset_round_trips_with_a_free_visual_clock() {
+        let mut project = control_project();
+        let lane = &mut project.patterns[0].controls.lanes[0];
+        lane.enabled = true;
+        lane.target = ControlTarget::Visual { parameter: 0 };
+        lane.cells[0].op = ControlOp::Reset;
+        let bytes = encode(project).unwrap();
+        assert_eq!(serde_json::from_slice::<serde_json::Value>(&bytes).unwrap()["version"], PROJECT_VERSION);
+        let loaded = decode(&bytes).unwrap();
+        assert_eq!(loaded.instruments.visual_mode, RunMode::Free);
+        assert_eq!(loaded.patterns[0].controls.lanes[0].cells[0].op, ControlOp::Reset);
+    }
+
+    #[test]
+    fn project_replaces_saved_file_and_round_trips_patterns_and_embedded_samples() {
+        let path =
+            std::env::temp_dir().join(format!("leviathan-round-trip-{}.json", std::process::id()));
+        let mut patterns: Vec<_> = std::iter::repeat_with(Pattern::default).take(2).collect();
+        patterns[0].lanes[1][0].lock.machine = MachineKind::OtisTwin as i16;
+        patterns[1].rate = PlaybackRate::Half;
+        patterns[1].swing = 0.625;
+        patterns[1].lanes[4][63] = NoteCell {
+            active: true,
+            air: true,
+            fill: FillCondition::WhenNoFill,
+            probability: 37,
+            micro_offset: -9,
+            retrig: 3,
+            lock: SoundLock {
+                machine: 4,
+                mask: 0x11,
+                values: [0.123_456_79; 8],
+            },
+            ..NoteCell::default()
+        };
+        patterns[1].automation[0] = AutomationRow {
+            z: 0.75,
+            roll: -0.0,
+            feedback: 0.42,
+            byte_word: 0x98,
+            byte_override: false,
+        };
+        patterns[1].automation[1].byte_override = true;
+        let mut chain = PatternChain::default();
+        for id in [0, 1, 1] {
+            assert!(chain.push(id));
+        }
+        let pcm = Arc::<[i16]>::from([0, 1000, -2000, 3000]);
+        let mut samples = core::array::from_fn(|_| None);
+        samples[2] = Some(DecodedWav {
+            name: "memory-only.wav".to_string(),
+            c4_rate_hz: 22_049.998,
+            original_frames: 4,
+            original_sr: 22_050,
+            peaks: sample_peaks(&pcm),
+            samples: Arc::clone(&pcm),
+        });
+        let mut sample_regions = [SampleRegion::default(); NUM_BANKS];
+        sample_regions[0].trim_end = 0.125;
+        sample_regions[2] = SampleRegion {
+            trim_start: 0.25,
+            trim_end: 0.75,
+            loop_enabled: true,
+        };
+        let bender_params = BenderParams {
+            shift_norm: 0.16,
+            feedback: 0.8,
+            decay: 0.7,
+            freeze: true,
+        };
+        let mut lane_patches = default_lane_patches();
+        lane_patches[0] = LanePatch::for_machine(MachineKind::OtisTwin);
+        let snapshot = |bpm, master_send, selected_pattern, lane_mix| Project {
+            bpm,
+            master_send,
+            delay_mode: DelayMode::LongPingPong,
+            bender_params,
+            lane_patches,
+            lane_mix,
+            selected_pattern,
+            chain,
+            patterns: patterns.clone(),
+            samples: samples.clone(),
+            sample_regions,
+            custom_shader: None,
+            voice_calibration: true,
+            instruments: Default::default(),
+        };
+        save(&path, snapshot(120.0, 0.0, 0, LaneMix::default())).unwrap();
+        let bpm = f64::from_bits(120.0_f64.to_bits() + 1);
+        let send = 0.37_f32;
+        let mut mix = LaneMix {
+            mute_mask: 0b10,
+            solo_mask: 0b1010,
+            ..LaneMix::default()
+        };
+        mix.channels[4].0.level = 1.25;
+        mix.channels[4].0.pan = -0.5;
+        mix.channels[4].0.delay_send = 0.75;
+        mix.channels[4].0.fx_send = 0.61;
+        save(&path, snapshot(bpm, send, 1, mix.clone())).unwrap();
+        let stored = fs::read_to_string(&path).unwrap();
+        assert!(stored.contains(r#""machine":"otis2""#));
+        assert!(stored.contains(r#""machine":14"#));
+        let project = load(&path).unwrap();
+        let mut legacy_json: serde_json::Value = serde_json::from_str(&stored).unwrap();
+        legacy_json.as_object_mut().unwrap().remove("voice_calibration");
+        fs::write(&path, serde_json::to_vec(&legacy_json).unwrap()).unwrap();
+        let legacy = load(&path).unwrap();
+        assert!(!legacy.voice_calibration);
+        assert_eq!(legacy.lane_patches, lane_patches);
+        fs::remove_file(path).unwrap();
+        assert_eq!(project.bpm.to_bits(), bpm.to_bits());
+        assert_eq!(project.master_send.to_bits(), send.to_bits());
+        assert_eq!(project.delay_mode, DelayMode::LongPingPong);
+        assert_eq!(project.bender_params, bender_params);
+        assert!(project.voice_calibration);
+        assert_eq!(project.lane_patches, lane_patches);
+        assert_eq!(project.lane_mix, mix);
+        assert_eq!(project.sample_regions, sample_regions);
+        assert_eq!(project.sample_bank().regions, sample_regions);
+        assert_eq!(project.selected_pattern, 1);
+        assert_eq!(project.chain, chain);
+        assert_eq!(project.patterns[1].automation[1].fixed_byte(), Some(0x00));
+        for (original, loaded) in patterns.iter().zip(&project.patterns) {
+            assert_eq!(original.rate, loaded.rate);
+            assert_eq!(original.swing, loaded.swing);
+            assert_eq!(original.lanes, loaded.lanes);
+            assert_eq!(original.automation, loaded.automation);
+        }
+        assert_eq!(
+            project.patterns[1].automation[0].roll.to_bits(),
+            (-0.0_f32).to_bits()
+        );
+        let restored = project.samples[2].as_ref().unwrap();
+        assert_eq!(restored.samples, pcm);
+        assert_eq!(restored.peaks, samples[2].as_ref().unwrap().peaks);
+        assert_eq!(
+            restored.c4_rate_hz.to_bits(),
+            samples[2].as_ref().unwrap().c4_rate_hz.to_bits()
+        );
+    }
+
+    #[test]
+    fn legacy_inverted_trims_reopen_and_invalid_saves_leave_the_file_intact() {
+        let path = std::env::temp_dir()
+            .join(format!("leviathan-trim-rt-{}.json", std::process::id()));
+        let inverted = SampleRegion {
+            trim_start: 0.8,
+            trim_end: 0.2,
+            loop_enabled: true,
+        };
+        let equal = SampleRegion {
+            trim_start: 1.0,
+            trim_end: 1.0,
+            loop_enabled: false,
+        };
+        let mut sample_regions = core::array::from_fn(|_| StoredSampleRegion::default());
+        sample_regions[0] = StoredSampleRegion(inverted);
+        sample_regions[1] = StoredSampleRegion(equal);
+        let mut instruments = InstrumentFile::default();
+        instruments.routing.region = inverted;
+        let legacy = ProjectFile {
+            unknown_keys: Default::default(),
+            version: PROJECT_VERSION,
+            bpm: 120.0,
+            master_send: 0.0,
+            delay_mode: Default::default(),
+            bender_params: Default::default(),
+            lane_patches: None,
+            lane_mix: LaneMix::default(),
+            patterns: vec![Pattern::default()],
+            selected_pattern: 0,
+            chain: vec![],
+            sample_banks: core::array::from_fn(|_| None),
+            sample_regions,
+            custom_shader: None,
+            voice_calibration: false,
+            mastering: None,
+            instruments: Box::new(instruments),
+        };
+        fs::write(&path, serde_json::to_vec(&legacy).unwrap()).unwrap();
+        let project = load(&path).unwrap();
+        let repaired = SampleRegion {
+            trim_end: inverted.trim_start,
+            ..inverted
+        };
+        assert_eq!(project.sample_regions[0], repaired);
+        assert_eq!(project.sample_regions[1], equal);
+        assert_eq!(project.sample_bank().regions[0], repaired);
+        assert_eq!(project.instruments.routing.region, repaired);
+        for len in [1, 8, 32_768] {
+            assert_eq!(repaired.frames(len), inverted.frames(len));
+            assert_eq!(repaired.frames(len).len(), 1);
+        }
+
+        save(&path, project).unwrap();
+        let stored = fs::read(&path).unwrap();
+        let encoded: ProjectFile = serde_json::from_slice(&stored).unwrap();
+        assert_eq!(encoded.sample_regions[0].0, repaired);
+        assert_eq!(encoded.instruments.routing.region, repaired);
+
+        let mut reopened = load(&path).unwrap();
+        assert_eq!(reopened.sample_regions[0], repaired);
+        reopened.sample_regions[0] = inverted;
+        assert_eq!(
+            save(&path, reopened).unwrap_err(),
+            "Bank B0: invalid sample trim"
+        );
+        assert_eq!(fs::read(&path).unwrap(), stored);
+        fs::remove_file(&path).unwrap();
+    }
+
+    #[test]
+    fn legacy_capture_pcm_decodes_at_the_limit_and_rejects_the_next_frame() {
+        let prefix = r#"{"rate":48000,"frames":["#;
+        let frames = "[100,-200],".repeat(MAX_CAPTURE_FRAMES - 1);
+        let valid = format!("{prefix}{frames}[300,-400]]}}");
+        let capture: CaptureFile = serde_json::from_str(&valid).unwrap();
+        let take = capture.decode().unwrap();
+        assert_eq!(take.rate, 48_000);
+        assert_eq!(take.frames.len(), MAX_CAPTURE_FRAMES);
+        assert_eq!(take.frames[0], [100, -200]);
+        assert_eq!(take.frames[MAX_CAPTURE_FRAMES - 1], [300, -400]);
+        let oversized = format!("{prefix}{frames}[300,-400],[500,-600]]}}");
+        let error = serde_json::from_str::<CaptureFile>(&oversized).err().unwrap();
+        assert!(error.to_string().contains("frame budget"));
+    }
+
+    #[test]
+    fn bbus_settings_keep_old_projects_free_running_and_round_trip() {
+        let legacy: InstrumentFile = serde_json::from_str(r#"{"routing":{}}"#).unwrap_or_default();
+        assert_eq!(legacy.bbus, BbusSettings::default());
+        assert_eq!(BbusSettings::default().grit_lanes(), u8::MAX);
+        let mut locked = BbusSettings { cycle_lock: true, ..BbusSettings::default() };
+        assert_eq!(locked.grit_lanes(), 0);
+        locked.grit[2] = true;
+        assert_eq!(locked.grit_lanes(), 0b100);
+        let json = serde_json::to_string(&locked).unwrap();
+        assert_eq!(serde_json::from_str::<BbusSettings>(&json).unwrap(), locked);
+        let file = InstrumentFile { bbus: BbusSettings::default(), ..InstrumentFile::default() };
+        assert!(!serde_json::to_string(&file).unwrap().contains("bbus"));
+        assert!(!legacy.otis.warm_tables);
+        assert_eq!(legacy.oversample.grit_lanes(), u8::MAX);
+        let mut oversample = OversampleSettings { enabled: true, ..OversampleSettings::default() };
+        assert_eq!(oversample.grit_lanes(), 0);
+        oversample.grit[4] = true;
+        assert_eq!(oversample.grit_lanes(), 0b1_0000);
+        let warm = OtisSettings { warm_tables: true };
+        let json = serde_json::to_string(&warm).unwrap();
+        assert_eq!(serde_json::from_str::<OtisSettings>(&json).unwrap(), warm);
+    }
+
+    #[test]
+    fn kit_lane_velocity_curve_round_trips_and_legacy_lanes_stay_on_chip() {
+        let legacy: StoredKitLane =
+            serde_json::from_str(r#"{"bytebus":false,"clock":1,"drop_samples":true}"#).unwrap();
+        assert_eq!(legacy.0.velocity, VelocityCurve::Chip);
+        assert!(legacy.0.raw_output);
+        assert_eq!(legacy.0.filter_taper, FilterTaper::Squared);
+        let fresh = serde_json::to_string(&StoredKitLane(KitLane::default())).unwrap();
+        let fresh: StoredKitLane = serde_json::from_str(&fresh).unwrap();
+        assert!(!fresh.0.raw_output);
+        assert_eq!(fresh.0.filter_taper, FilterTaper::Linear);
+        assert_eq!((legacy.0.clock, legacy.0.drop_samples), (1, true));
+        let chip = serde_json::to_string(&StoredKitLane(KitLane::default())).unwrap();
+        assert!(!chip.contains("velocity"), "{chip}");
+        let soft = KitLane { velocity: VelocityCurve::Soft, ..KitLane::default() };
+        let json = serde_json::to_string(&StoredKitLane(soft)).unwrap();
+        assert!(json.contains(r#""velocity":"Soft""#), "{json}");
+        assert_eq!(serde_json::from_str::<StoredKitLane>(&json).unwrap().0, soft);
+    }
+
+    #[test]
+    fn full_wave8_kit_and_take_share_a_bounded_project_and_reload() {
+        use crate::export::{ExportJob, ExportRequest, ExportSettings};
+        use leviathan_core::NoteCell;
+        use leviathan_core::rack_routing::LaneInput;
+
+        let path = std::env::temp_dir().join(format!("leviathan-wave8-{}.leviathan.json", std::process::id()));
+        let mut patterns = vec![Pattern::default(); LEGACY_PATTERN_CAPACITY];
+        patterns[0].automation[1].byte_override = true;
+        patterns[0].automation[2].byte_word = 0x80;
+        let mut instruments = InstrumentSettings {
+            take: Take::new(96_000, vec![[i16::MIN, i16::MAX]; MAX_CAPTURE_FRAMES]),
+            echo: echo::Params { esp: esp::Mode::Rate128, sync: echo::Sync::ByteBus, echo_mix: 0.4, ..echo::Params::default() },
+            ..InstrumentSettings::default()
+        };
+        for i in 0..CLASSIC_SLOTS {
+            instruments.kit.samples[i] = Some(KitSample::new(format!("Drum {i}"), 44_100 + i as u32, vec![2048 - i as i16; MAX_KIT_FRAMES / CLASSIC_SLOTS]).unwrap());
+        }
+        instruments.kit.params[7].reverse = true;
+        instruments.kit.lanes[0].bytebus = true;
+        instruments.routing.inputs[4] = LaneInput::Capture;
+        let mut patches = default_lane_patches();
+        patches[0] = LanePatch::for_machine(MachineKind::OtisKit);
+        patterns[0].length = 1;
+        for lane in [0, 4] {
+            patterns[0].lanes[lane][0] = NoteCell {
+                active: true, midi: 60, velocity: 112, ..NoteCell::default()
+            };
+        }
+        let bank_pcm = vec![i16::MIN; MAX_WAVE_LEN];
+        let bank = DecodedWav {
+            name: "Bank".into(),
+            peaks: sample_peaks(&bank_pcm),
+            samples: bank_pcm.into(),
+            c4_rate_hz: 48_000.0,
+            original_frames: MAX_WAVE_LEN,
+            original_sr: 48_000,
+        };
+        let source = Project {
+            bpm: 120.0, master_send: 0.0, delay_mode: Default::default(), bender_params: Default::default(),
+            lane_mix: LaneMix::default(), lane_patches: patches, patterns, selected_pattern: 0,
+            chain: PatternChain::default(), samples: std::array::from_fn(|_| Some(bank.clone())), sample_regions: Default::default(),
+            custom_shader: None, voice_calibration: false, instruments,
+        };
+        save(&path, source).unwrap();
+        let bytes_on_disk = fs::metadata(&path).unwrap().len();
+        let mut loaded = load(&path).unwrap();
+        assert!(bytes_on_disk < MAX_PROJECT_BYTES);
+        let take = loaded.instruments.take.as_ref().unwrap();
+        assert_eq!(take.frames.len(), MAX_CAPTURE_FRAMES);
+        assert!(take.frames.iter().all(|&frame| frame == [i16::MIN, i16::MAX]));
+        assert_eq!(loaded.instruments.echo.esp, esp::Mode::Rate128);
+        assert_eq!(loaded.patterns[0].automation[1].fixed_byte(), Some(0));
+        assert_eq!(loaded.patterns[0].automation[2].fixed_byte(), Some(0x80));
+        assert_eq!(loaded.instruments.kit.samples[7].as_ref().unwrap().pcm, vec![2041; MAX_KIT_FRAMES / CLASSIC_SLOTS]);
+        assert!(loaded.instruments.kit.params[7].reverse && loaded.instruments.kit.lanes[0].bytebus);
+        let old = loaded.instruments.kit.samples[0].as_ref().unwrap().clone();
+        let too_big = KitSample::new("Oversized".into(), 48_000, vec![0; old.pcm.len() + 1]).unwrap();
+        assert!(loaded.instruments.kit.replace(0, too_big).is_err());
+        assert!(Arc::ptr_eq(&old, loaded.instruments.kit.samples[0].as_ref().unwrap()));
+        let bounce = path.with_extension("wav");
+        ExportJob::start(loaded, false, ExportRequest {
+            settings: ExportSettings { tail_seconds: 0.0, ..ExportSettings::default() },
+            destination: bounce.clone(),
+        }).unwrap().finish().unwrap();
+        assert_eq!(fs::metadata(&bounce).unwrap().len(), 44 + 6000 * 4);
+        fs::remove_file(&bounce).unwrap();
+        fs::remove_file(&path).unwrap();
+    }
+
+    #[test]
+    fn rejects_incompatible_version_invalid_chain_and_wrong_row_count() {
+        let mut project = ProjectFile {
+            unknown_keys: Default::default(),
+            version: PROJECT_VERSION + 1,
+            bpm: 120.0,
+            master_send: 0.0,
+            delay_mode: Default::default(),
+            bender_params: Default::default(),
+            lane_patches: None,
+            lane_mix: LaneMix::default(),
+            patterns: vec![Pattern::default()],
+            selected_pattern: 0,
+            chain: vec![ChainEntryFile::Pattern(1)],
+            sample_banks: core::array::from_fn(|_| None),
+            sample_regions: Default::default(),
+            custom_shader: None,
+            voice_calibration: false,
+            mastering: None,
+            instruments: Default::default(),
+        };
+        let mut json = serde_json::to_value(&project).unwrap();
+        assert!(project_error(&json).contains("version"));
+        project.version = PROJECT_VERSION;
+        json = serde_json::to_value(&project).unwrap();
+        assert!(project_error(&json).contains("chain"));
+        json["patterns"][0]["lanes"][0]
+            .as_array_mut()
+            .unwrap()
+            .pop();
+        assert!(project_error(&json).contains("64 rows"));
+    }
+
+    #[test]
+    fn rejects_out_of_range_sound_lock_machine() {
+        let mut pat = Pattern::default();
+        pat.lanes[0][0].lock.machine = leviathan_dsp::MACHINE_COUNT as i16;
+        let project = ProjectFile {
+            unknown_keys: Default::default(),
+            version: PROJECT_VERSION,
+            bpm: 120.0,
+            master_send: 0.0,
+            delay_mode: Default::default(),
+            bender_params: Default::default(),
+            lane_patches: None,
+            lane_mix: LaneMix::default(),
+            patterns: vec![pat],
+            selected_pattern: 0,
+            chain: vec![],
+            sample_banks: core::array::from_fn(|_| None),
+            sample_regions: Default::default(),
+            custom_shader: None,
+            voice_calibration: false,
+            mastering: None,
+            instruments: Default::default(),
+        };
+        let json = serde_json::to_value(&project).unwrap();
+        assert!(project_error(&json).contains("Invalid sound lock"));
+    }
+
+    #[test]
+    fn expansion_patches_and_step_machine_ids_round_trip() {
+        let path =
+            std::env::temp_dir().join(format!("leviathan-expansion-{}.json", std::process::id()));
+        let engines = [
+            MachineKind::CzPhaseDist,
+            MachineKind::PolivoksSub,
+            MachineKind::ByteBusR2r,
+            MachineKind::ElectroPerc,
+            MachineKind::WestCoastLpg,
+            MachineKind::OtisTranswave,
+        ];
+        let mut pattern = Pattern::default();
+        let mut patches = default_lane_patches();
+        for (lane, engine) in engines.into_iter().enumerate() {
+            patches[lane] = LanePatch::for_machine(engine);
+            patches[lane].params[0] = (lane + 1) as f32 / NUM_LANES as f32;
+            pattern.lanes[lane][0].lock.machine = engines[(lane + 1) % engines.len()] as i16;
+            pattern.lanes[lane][0].lock.mask = 1 << 3;
+            pattern.lanes[lane][0].lock.values[3] = 0.75;
+        }
+        save(
+            &path,
+            Project {
+                bpm: 120.0,
+                master_send: 0.0,
+                delay_mode: Default::default(),
+                bender_params: Default::default(),
+                lane_patches: patches,
+                lane_mix: LaneMix::default(),
+                patterns: vec![pattern.clone()],
+                selected_pattern: 0,
+                chain: PatternChain::default(),
+                samples: core::array::from_fn(|_| None),
+                sample_regions: Default::default(),
+                custom_shader: None,
+                voice_calibration: false,
+                instruments: Default::default(),
+            },
+        )
+        .unwrap();
+        let stored = fs::read_to_string(&path).unwrap();
+        assert!(stored.contains(r#""machine":"bbus""#));
+        let project = load(&path).unwrap();
+        fs::remove_file(&path).unwrap();
+        assert_eq!(project.lane_patches, patches);
+        assert_eq!(project.patterns[0].lanes, pattern.lanes);
+    }
+
+    #[test]
+    fn cz5000_extensions_round_trip_and_legacy_cz_projects_stay_unlayered() {
+        use leviathan_dsp::{cz_env::{CzPreset, CzTonePatch}, mn3209_chorus::ChorusPreset};
+        let mut project = control_project();
+        project.lane_patches[0] = LanePatch::for_machine(MachineKind::CzPhaseDist);
+        project.instruments.cz.chip_lanes = 1;
+        project.instruments.cz.tones[0] = Some(CzTonePatch::preset(CzPreset::StepArpWaveSeq).into());
+        project.instruments.cz.extensions[0] = crate::cz5000_ui::StoredLane {
+            enabled: true, tone_mix: true, macro_depth: 0.625,
+            tone_b: Some(CzTonePatch::preset(CzPreset::ElectricPiano8Stage).into()),
+            tone_b_detune_cents: 8.5, tone_b_mix: 0.375,
+            chorus: crate::cz5000_ui::StoredChorus(ChorusPreset::WarmStringEnsemble.params()),
+        };
+        let expected = project.instruments.cz;
+        let bytes = encode(project).unwrap();
+        let restored = decode(&bytes).unwrap();
+        assert_eq!(restored.instruments.cz, expected);
+        assert_eq!(restored.lane_patches[0].machine, MachineKind::CzPhaseDist);
+        let mut legacy: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        legacy["instruments"]["cz"].as_object_mut().unwrap().remove("extensions");
+        let old = decode(&serde_json::to_vec(&legacy).unwrap()).unwrap();
+        assert_eq!(old.instruments.cz.chip_lanes, expected.chip_lanes);
+        assert_eq!(old.instruments.cz.tones, expected.tones);
+        assert!(old.instruments.cz.extensions.iter().all(|lane| *lane == Default::default()));
+        let mut invalid: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        invalid["instruments"]["cz"]["extensions"][0]["tone_b"]["line"][1]["env"][2]["rate"][7] = 100.into();
+        assert!(decode(&serde_json::to_vec(&invalid).unwrap()).is_err());
+        let mut invalid: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        invalid["instruments"]["cz"]["extensions"][0]["chorus"]["depth"] = 1.1.into();
+        assert!(decode(&serde_json::to_vec(&invalid).unwrap()).is_err());
+    }
+
+    #[test]
+    fn prism_demo_embeds_the_builtin_shader_and_round_trips() {
+        let demo = decode(include_bytes!("../../../examples/prism-harp.leviathan.json")).unwrap();
+        let restored = decode(&encode(demo).unwrap()).unwrap();
+        assert_eq!(restored.lane_patches[0].machine, MachineKind::PrismHarp);
+        assert_eq!(restored.patterns[0].lanes[0][7].lock.mask, 1);
+        assert_eq!(restored.custom_shader.unwrap().wgsl, include_str!("gpu_view/prism.wgsl"));
+    }
+
+    #[test]
+    fn gendyn_demo_round_trips_lane_and_step_locks() {
+        let demo = decode(include_bytes!("../../../examples/gendyn-demo.leviathan.json")).unwrap();
+        let restored = decode(&encode(demo).unwrap()).unwrap();
+        for lane in 0..3 {
+            assert_eq!(restored.lane_patches[lane].machine, MachineKind::Gendyn);
+            assert!(restored.patterns[0].lanes[lane].iter().any(|n|
+                n.active && n.lock.machine == MachineKind::Gendyn as i16));
+        }
+        assert_eq!(restored.lane_patches[2].params[5], 1.0);
+    }
+
+    #[test]
+    fn ion_programs_and_wheels_round_trip_and_bad_programs_are_refused() {
+        let mut project = control_project();
+        let mut program = leviathan_dsp::ion_lane::init_program();
+        program.filters[0].cutoff_hz = 1234.5;
+        program.fx2_type = leviathan_dsp::ion::IonFx2Type::PlateReverb;
+        program.mod_matrix[3].dst = 11;
+        project.instruments.ion.set(2, program);
+        let bytes = encode(project).unwrap();
+        let restored = decode(&bytes).unwrap();
+        let words = |program| leviathan_dsp::ion_lane::program_words(&program);
+        assert_eq!(words(restored.instruments.ion.program(2)), words(program));
+        assert_eq!(words(restored.instruments.ion.program(0)), words(leviathan_dsp::ion_lane::init_program()));
+        let mut bad: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        bad["instruments"]["ion"]["programs"][2][0] = 9.into();
+        assert!(decode(&serde_json::to_vec(&bad).unwrap()).is_err());
+        let mut project = control_project();
+        project.instruments.ion.set_wheels(5, [-0.5, 0.75, 0.0]);
+        let restored = decode(&encode(project).unwrap()).unwrap();
+        assert_eq!(restored.instruments.ion.wheels(5), [-0.5, 0.75, 0.0]);
+    }
+
+    #[test]
+    fn esq1_patch_settings_round_trip_and_old_projects_keep_their_defaults() {
+        let mut project = control_project();
+        project.lane_patches[0] = LanePatch::for_machine(MachineKind::Esq1Hybrid);
+        project.lane_patches[1] = LanePatch::for_machine(MachineKind::DigitalWave);
+        project.instruments.esq1.patch = leviathan_dsp::esq1::Esq1Preset::ALL[3].patch();
+        project.instruments.esq1.macro_depth = 0.625;
+        project.instruments.esq1.performance = [0.25, 0.5, 0.75];
+        let expected = project.instruments.esq1;
+        let bytes = encode(project).unwrap();
+        let restored = decode(&bytes).unwrap();
+        assert_eq!(restored.instruments.esq1, expected);
+        assert_eq!(restored.lane_patches[0].machine, MachineKind::Esq1Hybrid);
+        assert_eq!(restored.lane_patches[1].machine, MachineKind::DigitalWave);
+        assert_eq!(MachineKind::DigitalWave as u8, 19);
+        let mut legacy: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        legacy["instruments"].as_object_mut().unwrap().remove("esq1");
+        let old = decode(&serde_json::to_vec(&legacy).unwrap()).unwrap();
+        assert!(old.instruments.esq1.is_default());
+        for (path, value) in [
+            (vec!["patch", "filt", "pan"], 16.into()),
+            (vec!["macro_depth"], 1.5.into()),
+            (vec!["version"], 2.into()),
+        ] {
+            let mut invalid: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            let mut target = &mut invalid["instruments"]["esq1"];
+            for part in path { target = &mut target[part]; }
+            *target = value;
+            assert!(decode(&serde_json::to_vec(&invalid).unwrap()).is_err());
+        }
+    }
+
+    #[test]
+    fn droid_memory_settings_and_new_voices_round_trip_without_pcm() {
+        use crate::droid_memory_host::{Bank, Mode, Source};
+        let path = std::env::temp_dir()
+            .join(format!("leviathan-droid-memory-{}.json", std::process::id()));
+        let mut project = control_project();
+        for (lane, machine) in [(0, MachineKind::DroidGranular), (1, MachineKind::DroidImprint)] {
+            project.lane_patches[lane] = LanePatch::for_machine(machine);
+            project.lane_patches[lane].params[6] = 0.75;
+            project.patterns[0].lanes[lane][0].lock.machine = machine as i16;
+        }
+        project.instruments.droid_memory.banks[5] = Bank {
+            mode: Mode::Overdub, source: Source::PatchAux, retention: 0.73,
+        };
+        project.instruments.droid_memory.banks[1] = Bank {
+            mode: Mode::Record, source: Source::Lane(5), retention: 0.4,
+        };
+        let expected_memory = project.instruments.droid_memory;
+        let expected_patches = project.lane_patches;
+        let expected_lanes = project.patterns[0].lanes;
+        save(&path, project).unwrap();
+        let json = fs::read_to_string(&path).unwrap();
+        assert!(json.contains("droid_granular") && json.contains("droid_imprint"));
+        assert!(json.contains("droid_memory") && json.contains("patch_aux"));
+        assert!(!json.contains("pcm_s16le"));
+        let restored = load(&path).unwrap();
+        assert_eq!(restored.instruments.droid_memory, expected_memory);
+        assert_eq!(restored.lane_patches, expected_patches);
+        assert_eq!(restored.patterns[0].lanes, expected_lanes);
+        let mut value: serde_json::Value = serde_json::from_str(&json).unwrap();
+        value["instruments"].as_object_mut().unwrap().remove("droid_memory");
+        let old = serde_json::from_value::<ProjectFile>(value.clone()).unwrap().into_project().unwrap();
+        assert!(old.instruments.droid_memory.is_default());
+        value["instruments"]["droid_memory"] = serde_json::to_value(crate::droid_memory_host::Settings::default()).unwrap();
+        value["instruments"]["droid_memory"]["banks"][0]["source"] = serde_json::json!({"lane": 8});
+        let error = project_error(&value);
+        assert!(error.contains("Droid memory"), "{error}");
+        fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn droid_patches_and_numeric_step_locks_round_trip() {
+        let path = std::env::temp_dir()
+            .join(format!("leviathan-droid-voices-{}.json", std::process::id()));
+        let engines = [
+            MachineKind::DroidFoldedPhase,
+            MachineKind::DroidFm,
+            MachineKind::DroidInharmonic,
+            MachineKind::DroidPhaseFeedback,
+            MachineKind::DroidResonator,
+            MachineKind::DroidCoupledPhase,
+            MachineKind::DroidNeural,
+            MachineKind::DroidRecurrent,
+        ];
+        let mut patches = default_lane_patches();
+        let mut pattern = Pattern::default();
+        for (lane, engine) in engines.into_iter().enumerate() {
+            patches[lane] = LanePatch::for_machine(engine);
+            patches[lane].params[0] = 0.1 + lane as f32 * 0.1;
+            patches[lane].params[3] = 0.65;
+            pattern.lanes[lane][0].lock.machine = engines[(lane + 1) % engines.len()] as i16;
+            pattern.lanes[lane][0].lock.mask = (1 << 1) | (1 << 5);
+            pattern.lanes[lane][0].lock.values[1] = 0.91;
+            pattern.lanes[lane][0].lock.values[5] = 0.25;
+        }
+        save(&path, Project {
+            bpm: 137.0,
+            master_send: 0.0,
+            delay_mode: Default::default(),
+            bender_params: Default::default(),
+            lane_patches: patches,
+            lane_mix: LaneMix::default(),
+            patterns: vec![pattern.clone()],
+            selected_pattern: 0,
+            chain: PatternChain::default(),
+            samples: core::array::from_fn(|_| None),
+            sample_regions: Default::default(),
+            custom_shader: None,
+            voice_calibration: false,
+            instruments: Default::default(),
+        }).unwrap();
+        let stored = fs::read_to_string(&path).unwrap();
+        for engine in engines {
+            assert!(stored.contains(&format!("\"machine\":\"{}\"", engine.spec().slug)));
+        }
+        let restored = load(&path).unwrap();
+        fs::remove_file(path).unwrap();
+        assert_eq!(restored.lane_patches, patches);
+        assert_eq!(restored.patterns[0].lanes, pattern.lanes);
+    }
+
+    #[test]
+    fn older_projects_without_channels_default_to_straight_timing_and_centered_mix() {
+        let project = ProjectFile {
+            unknown_keys: Default::default(),
+            version: 2,
+            bpm: 120.0,
+            master_send: 0.5,
+            delay_mode: Default::default(),
+            bender_params: Default::default(),
+            lane_patches: None,
+            lane_mix: LaneMix {
+                mute_mask: 1,
+                solo_mask: 2,
+                ..LaneMix::default()
+            },
+            patterns: vec![Pattern::default()],
+            selected_pattern: 0,
+            chain: vec![],
+            sample_banks: core::array::from_fn(|_| None),
+            sample_regions: Default::default(),
+            custom_shader: None,
+            voice_calibration: false,
+            mastering: None,
+            instruments: Default::default(),
+        };
+        let mut json = serde_json::to_value(project).unwrap();
+        let fields = json.as_object_mut().unwrap();
+        for field in [
+            "master_send",
+            "delay_mode",
+            "bender_params",
+            "mute_mask",
+            "solo_mask",
+            "channels",
+            "sample_regions",
+        ] {
+            assert!(fields.remove(field).is_some());
+        }
+        json["patterns"][0]["automation"][1]["byte_word"] = serde_json::json!(0x70);
+        for row in json["patterns"][0]["automation"].as_array_mut().unwrap() {
+            row.as_object_mut().unwrap().remove("byte_override");
+        }
+        let pattern = json["patterns"][0].as_object_mut().unwrap();
+        pattern.remove("swing");
+        let lanes = pattern.get_mut("lanes").unwrap().as_array_mut().unwrap();
+        lanes.truncate(leviathan_core::LEGACY_NUM_LANES);
+        for lane in lanes {
+            for cell in lane.as_array_mut().unwrap() {
+                let cell = cell.as_object_mut().unwrap();
+                cell.remove("micro_offset");
+                cell.remove("retrig");
+            }
+        }
+        let old: ProjectFile = serde_json::from_value(json.clone()).unwrap();
+        let old = old.into_project().unwrap();
+        assert_eq!(old.master_send, 0.0);
+        assert_eq!(old.delay_mode, DelayMode::Slapback);
+        assert_eq!(old.bender_params, BenderParams::default());
+        assert_eq!(old.lane_mix, LaneMix::default());
+        assert_eq!(old.sample_regions, [SampleRegion::default(); NUM_BANKS]);
+        assert_eq!(old.patterns[0].swing, 0.5);
+        assert_eq!(old.patterns[0].lanes[0][0], NoteCell::default());
+        assert_eq!(old.patterns[0].automation[0].fixed_byte(), None);
+        assert_eq!(old.patterns[0].automation[1].fixed_byte(), Some(0x70));
+        json["patterns"][0]["swing"] = serde_json::json!(0.8);
+        assert!(project_error(&json).contains("swing"));
+        json["patterns"][0]["swing"] = serde_json::json!(0.5);
+        json["patterns"][0]["lanes"][0][0]["micro_offset"] = serde_json::json!(-25);
+        assert!(project_error(&json).contains("nudge"));
+        json["patterns"][0]["lanes"][0][0]["micro_offset"] = serde_json::json!(0);
+        json["patterns"][0]["lanes"][0][0]["retrig"] = serde_json::json!(0);
+        assert!(project_error(&json).contains("retrigger count"));
+        json["patterns"][0]["lanes"][0][0]["retrig"] = serde_json::json!(1);
+        json["channels"] = serde_json::to_value(LaneMix::default().channels).unwrap();
+        for channel in json["channels"].as_array_mut().unwrap() {
+            assert!(channel.as_object_mut().unwrap().remove("fx_send").is_some());
+        }
+        json["channels"][0]["delay_send"] = serde_json::json!(0.72);
+        let pre_bend = serde_json::from_value::<ProjectFile>(json.clone())
+            .unwrap()
+            .into_project()
+            .unwrap();
+        assert_eq!(pre_bend.lane_mix.channels[0].0.delay_send, 0.72);
+        assert!(pre_bend.lane_mix.dsp_channels().iter().all(|channel| channel.fx_send == 0.0));
+        for (field, value) in [("level", 1.251), ("pan", -1.01), ("delay_send", 1.01), ("fx_send", 1.01)] {
+            let mut invalid = json.clone();
+            invalid["channels"][0][field] = serde_json::json!(value);
+            assert!(project_error(&invalid).contains("mixer settings"));
+        }
+        json["sample_regions"] = serde_json::json!([
+            {"trim_start": -0.1, "trim_end": 1.0, "loop_enabled": true},
+            {"trim_start": 0.0, "trim_end": 1.0, "loop_enabled": false},
+            {"trim_start": 0.0, "trim_end": 1.0, "loop_enabled": false},
+            {"trim_start": 0.0, "trim_end": 1.0, "loop_enabled": false}
+        ]);
+        assert!(project_error(&json).contains("invalid sample trim"));
+        json["sample_regions"] = serde_json::json!([
+            {"trim_start": 0.8, "trim_end": -0.2, "loop_enabled": false},
+            {"trim_start": 0.0, "trim_end": 1.0, "loop_enabled": false},
+            {"trim_start": 0.0, "trim_end": 1.0, "loop_enabled": false},
+            {"trim_start": 0.0, "trim_end": 1.0, "loop_enabled": false}
+        ]);
+        assert!(project_error(&json).contains("invalid sample trim"));
+        json.as_object_mut().unwrap().remove("sample_regions");
+        json["solo_mask"] = serde_json::json!(0x100);
+        assert!(project_error(&json).contains("expected u8"));
+        json["solo_mask"] = serde_json::json!(0);
+        json["bender_params"] = serde_json::json!({
+            "shift_norm": 0.5, "decay": 0.4, "feedback": 1.1, "freeze": false
+        });
+        assert!(project_error(&json).contains("BEND shift, feedback and decay"));
+        json.as_object_mut().unwrap().remove("bender_params");
+        json["master_send"] = serde_json::json!(1.25);
+        assert!(project_error(&json).contains("Master delay send"));
+    }
+
+    #[test]
+    fn custom_shader_and_lane_mix_round_trip_in_the_same_project() {
+        let path = std::env::temp_dir()
+            .join(format!("leviathan-shader-rt-{}.json", std::process::id()));
+        let patterns = [Pattern::default()];
+        let chain = PatternChain::default();
+        let samples = core::array::from_fn(|_| None);
+        let shader = CustomShader {
+            name: "starter_custom.wgsl".to_string(),
+            wgsl: leviathan_gpu::STARTER_SHADER_TEMPLATE_WGSL.to_string(),
+        };
+        let lane_mix = LaneMix {
+            mute_mask: 0b10,
+            solo_mask: 0b11,
+        ..LaneMix::default()
+        };
+
+        save(
+            &path,
+            Project {
+                bpm: 120.0,
+                master_send: 0.25,
+                delay_mode: Default::default(),
+                bender_params: Default::default(),
+                lane_patches: default_lane_patches(),
+                lane_mix: lane_mix.clone(),
+                patterns: patterns.to_vec(),
+                selected_pattern: 0,
+                chain,
+                samples,
+                sample_regions: Default::default(),
+                custom_shader: Some(shader.clone()),
+                voice_calibration: false,
+                instruments: Default::default(),
+            },
+        )
+        .unwrap();
+        let loaded = load(&path).unwrap();
+        assert_eq!(loaded.custom_shader, Some(shader));
+        assert_eq!(loaded.lane_mix, lane_mix);
+
+        let raw_bytes = fs::read(&path).unwrap();
+        let mut json: serde_json::Value = serde_json::from_slice(&raw_bytes).unwrap();
+        json.as_object_mut().unwrap().remove("custom_shader");
+        let legacy: ProjectFile = serde_json::from_value(json.clone()).unwrap();
+        let legacy = legacy.into_project().unwrap();
+        assert_eq!(legacy.custom_shader, None);
+        assert_eq!(legacy.lane_mix, lane_mix);
+
+        json["custom_shader"] = serde_json::json!({
+            "name": "broken.wgsl",
+            "wgsl": "fn fs_main() {"
+        });
+        assert!(project_error(&json).contains("Unclosed"));
+
+        let _ = fs::remove_file(&path);
+    }
+
+    #[test]
+    fn optical_reader_settings_round_trip_and_reject_out_of_range() {
+        let make = |optical_reader: OpticalReaderSettings| Project {
+            bpm: 120.0,
+            master_send: 0.0,
+            delay_mode: Default::default(),
+            bender_params: Default::default(),
+            lane_patches: default_lane_patches(),
+            lane_mix: LaneMix::default(),
+            patterns: vec![Pattern::default()],
+            selected_pattern: 0,
+            chain: PatternChain::default(),
+            samples: core::array::from_fn(|_| None),
+            sample_regions: Default::default(),
+            custom_shader: None,
+            voice_calibration: false,
+            instruments: InstrumentSettings {
+                optical_reader,
+                ..InstrumentSettings::default()
+            },
+        };
+
+        let path = std::env::temp_dir().join(format!(
+            "leviathan-optical-rt-{}.json",
+            std::process::id()
+        ));
+        save(&path, make(OpticalReaderSettings::default())).unwrap();
+        let baseline_json: serde_json::Value =
+            serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        assert!(
+            baseline_json
+                .get("instruments")
+                .and_then(|v| v.get("optical_reader"))
+                .is_none(),
+            "default optical_reader should be omitted from JSON"
+        );
+
+        let custom = OpticalReaderSettings {
+            enabled: true,
+            mode: OpticalReaderMode::Hybrid,
+            gain: 0.42,
+            scan_hz: 90.0,
+            tone_hz: 2_400.0,
+            slit_x: 0.35,
+            slit_spread: 0.14,
+            threshold: 0.55,
+        };
+        save(&path, make(custom)).unwrap();
+        let mut json: serde_json::Value =
+            serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        let restored = load(&path).unwrap();
+        assert_eq!(restored.instruments.optical_reader, custom);
+
+        json["instruments"]["optical_reader"]["scan_hz"] = serde_json::json!(9999.0);
+        assert!(project_error(&json).contains("optical"));
+
+        let mut custom_inserts = [LaneInsert::default(); NUM_LANES];
+        custom_inserts[0] = LaneInsert {
+            kind: InsertKind::Chorus,
+            mix: 0.65,
+            rate: 0.35,
+            depth: 0.7,
+            tone: 0.5,
+        };
+        custom_inserts[2] = LaneInsert {
+            kind: InsertKind::RingMod,
+            mix: 0.4,
+            rate: 0.25,
+            depth: 0.5,
+            tone: 0.8,
+        };
+        let mut with_inserts = make(OpticalReaderSettings::default());
+        with_inserts.instruments.lane_inserts = custom_inserts;
+        save(&path, with_inserts).unwrap();
+        let restored = load(&path).unwrap();
+        assert_eq!(restored.instruments.lane_inserts, custom_inserts);
+
+        let mut bad_json: serde_json::Value =
+            serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        bad_json["instruments"]["lane_inserts"][0]["mix"] = serde_json::json!(2.5);
+        assert!(project_error(&bad_json).contains("insert"));
+
+        // Performance Morph round-trip, default omission, ControlLane validation & bad input rejection.
+        let mut morph = PerformanceMorphSettings::default();
+        morph.active_a = 0;
+        morph.active_b = 2;
+        morph.live_morph = 0.35;
+        morph.midi_cc = Some(1);
+        morph.snapshots[0].name = "Dry".into();
+        morph.snapshots[2].name = "Dub".into();
+        morph.snapshots[2].entries.push(MorphEntry {
+            target: ControlTarget::Mixer { lane: 0, parameter: leviathan_dsp::control::MIXER_DELAY_SEND },
+            value: 0.85,
+            depth: 1.0,
+        });
+        morph.snapshots[2].entries.push(MorphEntry {
+            target: ControlTarget::Visual { parameter: 3 },
+            value: 0.9,
+            depth: 0.75,
+        });
+        let mut with_morph = make(OpticalReaderSettings::default());
+        with_morph.instruments.performance_morph = morph.clone();
+        let lane = &mut with_morph.patterns[0].controls.lanes[0];
+        lane.enabled = true;
+        lane.target = ControlTarget::Performance { parameter: leviathan_dsp::control::PERFORMANCE_MORPH };
+        lane.cells[0] = leviathan_core::control::ControlCell {
+            op: ControlOp::Set,
+            value: 0.0,
+            ..Default::default()
+        };
+        lane.cells[4] = leviathan_core::control::ControlCell {
+            op: ControlOp::Ramp,
+            value: 1.0,
+            ..Default::default()
+        };
+        save(&path, with_morph).unwrap();
+        let restored = load(&path).unwrap();
+        assert_eq!(restored.instruments.performance_morph, morph);
+        assert_eq!(
+            restored.patterns[0].controls.lanes[0].target,
+            ControlTarget::Performance { parameter: leviathan_dsp::control::PERFORMANCE_MORPH }
+        );
+
+        let mut bad_morph: serde_json::Value =
+            serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        bad_morph["instruments"]["performance_morph"]["live_morph"] = serde_json::json!(1.5);
+        assert!(project_error(&bad_morph).contains("morph"));
+
+        // audio_reactive defaults to false (omitted) and round-trips when true.
+        let mut with_reactive = make(OpticalReaderSettings::default());
+        with_reactive.instruments.audio_reactive = true;
+        save(&path, with_reactive).unwrap();
+        let restored = load(&path).unwrap();
+        assert!(restored.instruments.audio_reactive);
+
+        let _ = fs::remove_file(&path);
+    }
+
+    fn project_error(json: &serde_json::Value) -> String {
+        let decoded: Result<ProjectFile, _> = serde_json::from_value(json.clone());
+        match decoded {
+            Ok(file) => file.into_project().err().unwrap(),
+            Err(error) => error.to_string(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod midi_learn_tests {
+    use super::PerformanceMorphSettings;
+    use crate::midi::learn::{Mapping, Target};
+
+    #[test]
+    fn learned_mappings_round_trip_through_project_settings() {
+        let mut settings = PerformanceMorphSettings::default();
+        settings.midi_mappings = vec![
+            Mapping { channel: 2, controller: 20, target: Target::Morph },
+            Mapping { channel: 2, controller: 21, target: Target::SnapshotA },
+        ];
+        let encoded = serde_json::to_vec(&settings).unwrap();
+        let decoded: PerformanceMorphSettings = serde_json::from_slice(&encoded).unwrap();
+        assert_eq!(decoded, settings);
+        assert!(decoded.is_valid());
+    }
+
+    #[test]
+    fn invalid_learned_mappings_are_rejected() {
+        let mut settings = PerformanceMorphSettings::default();
+        settings.midi_mappings = vec![Mapping {
+            channel: 16,
+            controller: 20,
+            target: Target::Morph,
+        }];
+        assert!(!settings.is_valid());
+        settings.midi_mappings = vec![
+            Mapping { channel: 0, controller: 20, target: Target::Morph },
+            Mapping { channel: 1, controller: 21, target: Target::Morph },
+        ];
+        assert!(!settings.is_valid());
+    }
+}
