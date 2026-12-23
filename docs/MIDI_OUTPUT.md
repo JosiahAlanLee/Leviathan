@@ -28,6 +28,14 @@ Select a row to see its device, connection totals and last 16 data messages, new
 
 This procedure identifies the messages for a future mapping. It does not assign the wheel to transport.
 
+## Learn performance CC mappings
+
+Select the controller as the ordinary MIDI input, then open **MIDI → Learnable performance CC**. Choose **Morph value**, **Snapshot A**, or **Snapshot B**, press **Learn CC**, and move a knob or fader. The next Control Change is captured instead of performed. Its channel and controller are saved in the project's existing `performance_morph` settings; **Remove** deletes a mapping.
+
+Each target and each channel/CC source can have only one mapping. Learning a conflicting target or source replaces the old entry. Snapshot selection divides the absolute 7-bit value across the available snapshots, with 0 selecting the first and 127 the last. These are absolute mappings, not relative/endless-encoder decoding. The fixed performance-controller pads and the older single `midi_cc` morph setting remain independent.
+
+Learned actions use the existing UI-thread performance dispatch and audio commands; they add no real-time callback work or new `AudioCommand` variants. Saving and reloading the project restores the mappings. Invalid channels, controllers, duplicate targets, and duplicate sources are rejected during project validation.
+
 ## Connect and enable
 
 1. Start Leviathan with a working audio output and pause its transport. MIDI output cannot be enabled in the silent fallback or while playback is running.

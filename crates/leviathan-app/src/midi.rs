@@ -11,6 +11,7 @@ pub(crate) mod activity;
 mod observer;
 mod performance_input;
 mod launchpad;
+pub(crate) mod learn;
 
 pub const MIDI_QUEUE_CAPACITY: usize = 512;
 
@@ -29,8 +30,12 @@ pub enum MidiEvent {
     Stop,
     /// MIDI timing clock, 24 per quarter note.
     Clock,
-    /// MIDI Control Change (`0xB0..=0xBF`), used for optional Performance Morph binding.
-    ControlChange { controller: u8, value: u8 },
+    /// MIDI Control Change (`0xB0..=0xBF`), used by legacy and learned bindings.
+    ControlChange {
+        channel: u8,
+        controller: u8,
+        value: u8,
+    },
 }
 
 impl MidiEvent {
@@ -62,8 +67,12 @@ fn parse_message(bytes: &[u8]) -> Option<MidiEvent> {
                 Some(MidiEvent::NoteOn { key, velocity })
             }
         }
-        &[0xb0..=0xbf, controller @ 0..=127, value @ 0..=127] => {
-            Some(MidiEvent::ControlChange { controller, value })
+        &[status @ 0xb0..=0xbf, controller @ 0..=127, value @ 0..=127] => {
+            Some(MidiEvent::ControlChange {
+                channel: status & 0x0f,
+                controller,
+                value,
+            })
         }
         [0xfa] => Some(MidiEvent::Start),
         [0xfb] => Some(MidiEvent::Continue),
@@ -148,6 +157,7 @@ fn parse_packet(bytes: &[u8], mut on_event: impl FnMut(MidiEvent)) {
                                 }
                             } else if (0xb0..=0xbf).contains(&st) {
                                 on_event(MidiEvent::ControlChange {
+                                    channel: st & 0x0f,
                                     controller: first,
                                     value: byte,
                                 });
@@ -305,6 +315,7 @@ pub struct MidiControls {
     activity: activity::Panel,
     pub(crate) observer: observer::Observer,
     performance: performance_input::Input,
+    learn: learn::Learn,
     ports: Vec<Port>,
     active: Option<ActivePort>,
     idle: Option<MidiSenders>,
@@ -328,6 +339,7 @@ impl MidiControls {
                 activity: Default::default(),
                 observer: observer::Observer::default(),
                 performance: Default::default(),
+                learn: Default::default(),
                 ports: Vec::new(),
                 active: None,
                 idle: Some(MidiSenders { audio, ui }),
@@ -392,6 +404,11 @@ impl MidiControls {
 
     pub(crate) fn reset_performance_input(&mut self) {
         self.performance = Default::default();
+        self.learn.reset();
+    }
+
+    pub fn capture_learned_cc(&mut self, channel: u8, controller: u8) -> bool {
+        self.learn.capture(channel, controller)
     }
 
     fn close_port(&mut self) {
@@ -459,7 +476,12 @@ impl MidiControls {
         }
     }
 
-    pub fn draw(&mut self, ui: &mut egui::Ui, outputs: &crate::midi_output_ui::MidiOutputControls) {
+    pub fn draw(
+        &mut self,
+        ui: &mut egui::Ui,
+        outputs: &crate::midi_output_ui::MidiOutputControls,
+        mappings: &mut Vec<learn::Mapping>,
+    ) {
         let selected = self.active.as_ref().map(|active| active.id.clone());
         let mut next = selected.clone();
         egui::ComboBox::from_id_salt("midi_input")
@@ -485,6 +507,7 @@ impl MidiControls {
             self.refresh();
         }
         self.performance.draw(ui, &self.ports, self.active.as_ref().map(|port| port.id.as_str()), outputs);
+        self.learn.draw(ui, mappings);
         self.observer.draw(ui, &self.ports);
         ui.toggle_value(&mut self.record_armed, "MIDI REC")
             .on_hover_text("Write MIDI notes and velocities at the tracker cursor");
@@ -569,7 +592,11 @@ mod tests {
         }
         assert_eq!(
             parse_message(&[0xb0, 1, 64]),
-            Some(MidiEvent::ControlChange { controller: 1, value: 64 })
+            Some(MidiEvent::ControlChange {
+                channel: 0,
+                controller: 1,
+                value: 64,
+            })
         );
     }
 
@@ -619,6 +646,7 @@ mod tests {
             vec![
                 MidiEvent::Start,
                 MidiEvent::ControlChange {
+                    channel: 1,
                     controller: 1,
                     value: 64,
                 },
@@ -732,3 +760,4 @@ mod tests {
         assert_eq!(audio.pop(), Some(MidiEvent::Continue));
     }
 }
+

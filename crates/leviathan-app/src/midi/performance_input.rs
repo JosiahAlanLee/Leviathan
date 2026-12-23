@@ -37,6 +37,7 @@ fn map(event: MidiEvent) -> Option<Action> {
         MidiEvent::ControlChange {
             controller: 1,
             value,
+            ..
         } => Some(Morph(f32::from(value) / 127.)),
         _ => None,
     }
