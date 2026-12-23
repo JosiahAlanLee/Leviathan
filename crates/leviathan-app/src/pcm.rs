@@ -7,9 +7,15 @@ pub fn encode<const CHANNELS: usize>(frames: &[[i16; CHANNELS]]) -> String {
 }
 
 pub fn encode_mono(samples: &[i16]) -> String {
-    let count = samples.len() * 2;
+    encode_iter(samples.len() * 2, samples.iter().flat_map(|sample| sample.to_le_bytes()))
+}
+
+pub fn encode_bytes(bytes: &[u8]) -> String {
+    encode_iter(bytes.len(), bytes.iter().copied())
+}
+
+fn encode_iter(count: usize, mut bytes: impl Iterator<Item = u8>) -> String {
     let mut output = String::with_capacity(count.div_ceil(3) * 4);
-    let mut bytes = samples.iter().flat_map(|sample| sample.to_le_bytes());
     while let Some(a) = bytes.next() {
         let b = bytes.next();
         let c = bytes.next();
@@ -44,6 +50,24 @@ pub fn decode<const CHANNELS: usize>(
     if data.len() != count.div_ceil(3) * 4 {
         return Err("PCM encoded size does not match its frame count".into());
     }
+    Ok(decode_exact(data, count)?
+        .chunks_exact(CHANNELS * 2)
+        .map(|frame| {
+            std::array::from_fn(|ch| i16::from_le_bytes([frame[2 * ch], frame[2 * ch + 1]]))
+        })
+        .collect())
+}
+
+pub fn decode_bytes(data: &str) -> Result<Vec<u8>, String> {
+    if data.len() % 4 != 0 {
+        return Err("Base64 length is not a multiple of four".into());
+    }
+    let padding = data.bytes().rev().take(2).take_while(|&b| b == b'=').count();
+    decode_exact(data, data.len() / 4 * 3 - padding)
+}
+
+/// `data` must hold exactly `count` bytes; callers check its length.
+fn decode_exact(data: &str, count: usize) -> Result<Vec<u8>, String> {
     let digit = |b| match b {
         b'A'..=b'Z' => Some(b - b'A'),
         b'a'..=b'z' => Some(b - b'a' + 26),
@@ -80,12 +104,7 @@ pub fn decode<const CHANNELS: usize>(
             bytes.push(c << 6 | d);
         }
     }
-    Ok(bytes
-        .chunks_exact(CHANNELS * 2)
-        .map(|frame| {
-            std::array::from_fn(|ch| i16::from_le_bytes([frame[2 * ch], frame[2 * ch + 1]]))
-        })
-        .collect())
+    Ok(bytes)
 }
 
 #[cfg(test)]
@@ -100,6 +119,11 @@ mod tests {
             assert_eq!(decode::<2>(&text, len, 3).unwrap(), stereo[..len]);
             assert!(decode::<2>(&text, len, len - 1).is_err());
         }
+        for len in 0..5 {
+            let bytes = &[0, 255, 7, 128, 61][..len];
+            assert_eq!(decode_bytes(&encode_bytes(bytes)).unwrap(), bytes);
+        }
+        assert!(decode_bytes("AAA").is_err() && decode_bytes("====").is_err());
         assert!(decode::<1>("AA8=", 2, 4).is_err());
         assert!(decode::<1>("AB?=", 1, 4).is_err());
         assert!(decode::<1>("AAB=", 1, 4).is_err());

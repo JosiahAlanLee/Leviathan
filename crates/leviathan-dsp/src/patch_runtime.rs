@@ -563,6 +563,10 @@ pub struct PatchState {
     tracker_word: u8,
     /// The held shader-return word for `PatchSource::ShaderReturn`; `None` when unrouted.
     shader_return: Option<BusSignal>,
+    /// By node index: what each `Plugin` node received this frame, and what the
+    /// host's plugin answered. `None` means no plugin ran.
+    plugin_sends: [Option<[f32; 2]>; MAX_PATCH_NODES],
+    plugin_returns: [Option<[f32; 2]>; MAX_PATCH_NODES],
     seance_owner: [Option<u16>; MAX_SEANCE_SLOTS],
     k2000_owner: [Option<u16>; MAX_K2000_SLOTS],
     crt_owner: [Option<u16>; MAX_CRT_SLOTS],
@@ -730,6 +734,8 @@ impl PatchState {
             rate: rate,
             tracker_word: 0,
             shader_return: None,
+            plugin_sends: [None; MAX_PATCH_NODES],
+            plugin_returns: [None; MAX_PATCH_NODES],
             seance_owner: [None; MAX_SEANCE_SLOTS],
             k2000_owner: [None; MAX_K2000_SLOTS],
             crt_owner: [None; MAX_CRT_SLOTS],
@@ -1125,6 +1131,20 @@ impl PatchState {
     /// Sets the shader return the next frames read; the host calls it every frame.
     pub fn set_shader_return(&mut self, v: Option<BusSignal>) {
         self.shader_return = v;
+    }
+
+    /// Sets what the plugin at `node_id` plays in the next frame. Without one,
+    /// a `Plugin` node passes its input through.
+    pub fn set_plugin_return(&mut self, node_id: u16, frame: Option<[f32; 2]>) {
+        if let Some(index) = self.graph.node_index(node_id) {
+            self.plugin_returns[index] = frame;
+        }
+    }
+
+    /// Input for the plugin at `node_id` from the last frame; silence while the
+    /// node is bypassed, held or missing.
+    pub fn plugin_send(&self, node_id: u16) -> [f32; 2] {
+        self.graph.node_index(node_id).and_then(|i| self.plugin_sends[i]).unwrap_or_default()
     }
 
     pub fn reset_transport(&mut self, rows: &mut [SeanceRow]) {
@@ -1526,6 +1546,7 @@ impl PatchState {
             cv.run_v > 2.5 && cv.bytebus_v[8] > 5.0,
         ));
 
+        self.plugin_sends = [None; MAX_PATCH_NODES];
         self.telemetry.active_nodes = n_nodes as u8;
         self.telemetry.otis_capture_recording = false;
         self.telemetry.swarm_snapshot = None;
@@ -2908,6 +2929,11 @@ impl PatchState {
                         );
                     }
                 }
+                PatchModule::Plugin => {
+                    let input = in_a.unwrap_or_default();
+                    self.plugin_sends[ni] = Some(input);
+                    out.audio[0] = self.plugin_returns[ni].take().unwrap_or(input);
+                }
                 PatchModule::PickupLooper { feedback, beats, gain } => {
                     let dry = in_a.unwrap_or([0.0, 0.0]);
                     let g = if gain.is_finite() { gain.clamp(0.0, 2.0) } else { 1.0 };
@@ -3228,6 +3254,34 @@ impl PatchState {
 #[cfg(test)]
 mod runtime_tests {
     use super::*;
+
+    #[test]
+    fn plugin_nodes_trade_frames_by_node_id_and_stay_silent_to_the_host_in_bypass() {
+        with_host(|state, rows| {
+            let mut graph = PatchGraph { node_count: 1, cable_count: 2, aux_gain: 1.0, ..Default::default() };
+            graph.nodes[0].id = 4;
+            graph.nodes[0].module = PatchModule::Plugin;
+            graph.cables[0] = PatchCable {
+                source: PatchSource::LaneAudio(0), dest: PatchDest::NodeIn { node_id: 4, port: 0 },
+            };
+            graph.cables[1] = PatchCable {
+                source: PatchSource::NodeOut { node_id: 4, port: 0 }, dest: PatchDest::LaneAudioReturn(1),
+            };
+            let bank = SampleBank::new();
+            for bypassed in [false, true] {
+                graph.nodes[0].bypassed = bypassed;
+                state.set_graph(graph, rows).unwrap();
+                let mut lanes = [[0.0; 2]; NUM_LANES];
+                lanes[0] = [0.25, -0.5];
+                state.set_plugin_return(4, Some([0.125, 0.0625]));
+                state.set_plugin_return(5, Some([9.0; 2]));
+                state.step_frame(&CvFrame::default(), 120.0, 48000.0, &mut lanes, [0.0; 2], &bank, None, rows);
+                let (sent, heard) = if bypassed { ([0.0; 2], [0.25, -0.5]) } else { ([0.25, -0.5], [0.125, 0.0625]) };
+                assert_eq!((state.plugin_send(4), lanes[1]), (sent, heard));
+                assert_eq!(state.plugin_send(5), [0.0; 2]);
+            }
+        });
+    }
 
     /// One Auto-clocked counter. With `with_cable`, `ShaderReturn` feeds its
     /// bus input and lane 0's byte bus.

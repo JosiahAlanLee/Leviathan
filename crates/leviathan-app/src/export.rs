@@ -222,6 +222,8 @@ enum Output {
 
 pub struct ExportJob {
     worker: JoinHandle<io::Result<PathBuf>>,
+    /// Closed on this thread, after the worker has let go of their audio halves.
+    plugins: Vec<leviathan_plugins::Plugin>,
     written: Arc<AtomicU32>,
     total_frames: u32,
 }
@@ -251,16 +253,19 @@ impl ExportJob {
             return Err(invalid(LIVE_OPTICAL_EXPORT_MESSAGE));
         }
         let plan = RenderPlan::new(&project, request.settings)?;
+        let (plugins, stages) = crate::plugin_ui::prepare_offline(&project, plan.settings.sample_rate)
+            .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?;
         let written = Arc::new(AtomicU32::new(0));
         let progress = Arc::clone(&written);
         let worker = thread::Builder::new()
             .name(if movie { "leviathan-av-export" } else { "leviathan-wav-export" }.into())
             .spawn(move || {
-                write_outputs_observed(&project, fill, plan, &request.destination, &progress, None, output)?;
+                write_outputs_observed(&project, fill, plan, &request.destination, &progress, None, output, stages)?;
                 Ok(request.destination)
             })?;
         Ok(Self {
             worker,
+            plugins,
             written,
             total_frames: plan.frames,
         })
@@ -275,9 +280,9 @@ impl ExportJob {
     }
 
     pub fn finish(self) -> io::Result<PathBuf> {
-        self.worker
-            .join()
-            .map_err(|_| io::Error::other("WAV export worker stopped unexpectedly"))?
+        let result = self.worker.join();
+        drop(self.plugins);
+        result.map_err(|_| io::Error::other("WAV export worker stopped unexpectedly"))?
     }
 }
 
@@ -289,7 +294,7 @@ fn render(
     progress: &AtomicU32,
     mut write: impl FnMut([f32; 2], &[[f32; 2]; NUM_LANES], [f32; 2], ReturnFrame) -> io::Result<()>,
 ) -> io::Result<()> {
-    render_observed(project, fill, plan, progress, None, #[cfg(not(target_os="android"))] None, |master, stems, wet, _, _, cv| write(master, stems, wet, cv))
+    render_observed(project, fill, plan, progress, None, #[cfg(not(target_os="android"))] None, Vec::new(), |master, stems, wet, _, _, cv| write(master, stems, wet, cv))
 }
 
 #[cfg(not(target_os = "android"))]
@@ -300,13 +305,16 @@ pub(crate) fn render_with_probes(
         return Err(invalid(LIVE_OPTICAL_EXPORT_MESSAGE));
     }
     let plan = RenderPlan::new(&project, settings)?;
+    // Held until the worker is joined below.
+    let (_plugins, stages) = crate::plugin_ui::prepare_offline(&project, plan.settings.sample_rate)
+            .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?;
     thread::Builder::new().name("leviathan-probe-export".into())
         .spawn(move || {
             let progress = AtomicU32::new(0);
             if let Some(destination) = wav {
-                write_outputs_observed(&project, false, plan, &destination, &progress, Some(probes), Output::Wav)
+                write_outputs_observed(&project, false, plan, &destination, &progress, Some(probes), Output::Wav, stages)
             } else {
-                render_observed(&project, false, plan, &progress, Some(probes), None, |_, _, _, _, _, _| Ok(()))
+                render_observed(&project, false, plan, &progress, Some(probes), None, stages, |_, _, _, _, _, _| Ok(()))
             }
         })?
         .join().map_err(|_| io::Error::other("Probe render worker stopped unexpectedly"))?
@@ -324,6 +332,7 @@ fn render_observed(
     progress: &AtomicU32,
     probes: Option<ProbeRequest>,
     #[cfg(not(target_os="android"))] mut movie: Option<&mut crate::gpu_view::movie::Movie>,
+    plugins: crate::plugin_ui::Stages,
     mut write: impl FnMut([f32; 2], &[[f32; 2]; NUM_LANES], [f32; 2], [f32; 2], &BusFrames, ReturnFrame) -> io::Result<()>,
 ) -> io::Result<()> {
     let mut player = SongPlayer::new(EngineConfig {
@@ -385,6 +394,7 @@ fn render_observed(
         let host = crate::patch_host::PatchHostBox::new(plan.settings.sample_rate as f32);
         host.set_graph(&graph).map_err(|error| io::Error::new(io::ErrorKind::InvalidInput,
             format!("Modular graph not runnable: {}", crate::patch_studio_ui::describe_runtime_error(&graph, &error))))?;
+        for (node, stage) in plugins { host.install_plugin(node, stage); }
         Some(host)
     };
     // Memory contents are session-only: offline rendering rebuilds them from
@@ -571,12 +581,12 @@ fn write_outputs(
     destination: &Path,
     progress: &AtomicU32,
 ) -> io::Result<()> {
-    write_outputs_observed(project, fill, plan, destination, progress, None, Output::Wav)
+    write_outputs_observed(project, fill, plan, destination, progress, None, Output::Wav, Vec::new())
 }
 
 fn write_outputs_observed(
     project: &Project, fill: bool, plan: RenderPlan, destination: &Path, progress: &AtomicU32,
-    probes: Option<ProbeRequest>, output: Output,
+    probes: Option<ProbeRequest>, output: Output, plugins: crate::plugin_ui::Stages,
 ) -> io::Result<()> {
     let av = output != Output::Wav;
     #[cfg(not(target_os = "android"))]
@@ -641,7 +651,7 @@ fn write_outputs_observed(
     } else {
         None
     };
-    render_observed(project, fill, plan, progress, probes, #[cfg(not(target_os="android"))] movie.as_mut(), |master, stems, wet, aux, frames, return_frame| {
+    render_observed(project, fill, plan, progress, probes, #[cfg(not(target_os="android"))] movie.as_mut(), plugins, |master, stems, wet, aux, frames, return_frame| {
         for (index, writer) in &mut bus_writers {
             writer.write_frame(frames[*index])?;
         }

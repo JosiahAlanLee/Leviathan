@@ -36,15 +36,17 @@ flowchart LR
 The same evaluator and rack run without a device for WAV export, probes and
 the command line, so an exported file matches what you heard.
 
-## The four crates
+## The five crates
 
 Dependencies point one way: `core` ← `dsp` ← `app`, and `core` ← `gpu` ← `app`.
+`plugins` depends on neither and is used only by `app`.
 
 | Crate | Lines of Rust | Builds without `std` | What it owns |
 | --- | ---: | :---: | --- |
 | [leviathan-core](../crates/leviathan-core) | 4,900 | Yes | The score model, its timing, and the wire formats. No audio. |
 | [leviathan-dsp](../crates/leviathan-dsp) | 97,000 | Yes | Every sound source and effect, the mixer, and the Patch Studio graph. |
 | [leviathan-gpu](../crates/leviathan-gpu) | 3,000 plus WGSL | No | Shader sources, uniform layouts, and CPU-side helpers that test without a window. |
+| [leviathan-plugins](../crates/leviathan-plugins) | 700 | No | Loading and running third-party [plugins](PLUGINS.md). |
 | [leviathan-app](../crates/leviathan-app) | 101,000 | No | The window, audio and MIDI devices, project files, export and the command line. |
 
 `leviathan-gpu` does not depend on `wgpu`. The app gets `wgpu` through

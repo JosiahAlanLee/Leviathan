@@ -106,6 +106,9 @@ pub struct PatchSettings {
     pub next_node_id: u32,
     pub nodes: Vec<StoredNode>,
     pub cables: Vec<StoredCable>,
+    /// The third-party plugins behind `plugin` nodes.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub plugins: Vec<crate::plugin_ui::StoredPlugin>,
 }
 
 fn factory_voicings(bank: &leviathan_dsp::cartridge::cathedral::Voicings) -> bool {
@@ -124,6 +127,7 @@ impl Default for PatchSettings {
             next_node_id: 1,
             nodes: Vec::new(),
             cables: Vec::new(),
+            plugins: Vec::new(),
         }
     }
 }
@@ -489,6 +493,8 @@ fn palette_covers(module: &StoredModule) {
         StoredModule::Aggregate { .. } => {}
         StoredModule::DisorderResonator { .. } => {}
         StoredModule::Gendyn { .. } => {}
+        // Added from the installed-plugin menu, not with fixed settings.
+        StoredModule::Plugin => {}
         StoredModule::CodaVowel { .. } => {}
         StoredModule::BeaterImpulse { .. } => {}
         StoredModule::DualAvOsc { .. } => {}
@@ -1148,6 +1154,7 @@ pub enum StoredModule {
         params: StoredDisorder,
     },
     Gendyn { params: [f32; 8] },
+    Plugin,
     CodaVowel {
         #[serde(default)]
         params: StoredCodaVowel,
@@ -1683,6 +1690,7 @@ impl From<PatchModule> for StoredModule {
                 params: params.into(),
             },
             PatchModule::Gendyn { params } => Self::Gendyn { params },
+            PatchModule::Plugin => Self::Plugin,
             PatchModule::CodaVowel { params } => Self::CodaVowel {
                 params: params.into(),
             },
@@ -2189,6 +2197,7 @@ impl From<StoredModule> for PatchModule {
                 params: params.into(),
             },
             StoredModule::Gendyn { params } => Self::Gendyn { params },
+            StoredModule::Plugin => Self::Plugin,
             StoredModule::CodaVowel { params } => Self::CodaVowel {
                 params: params.into(),
             },
@@ -2349,6 +2358,7 @@ impl PatchSettings {
                     dest: StoredDest::from(g.cables[i].dest),
                 })
                 .collect(),
+            plugins: Vec::new(),
         }
     }
 }
@@ -2472,6 +2482,7 @@ pub struct AvPatchState {
 }
 
 pub struct PatchStudioUi {
+    pub(super) plugins: crate::plugin_ui::PluginRack,
     pub tracker_lane: usize,
     pub(super) cable_monitor: crate::cable_monitor::Monitor,
     pub(super) trace_mode: crate::signal_trace::Mode,
@@ -2503,6 +2514,7 @@ impl Default for PatchStudioUi {
     fn default() -> Self {
         Self {
             graph: PatchGraph::default(),
+            plugins: Default::default(),
             tracker_lane: 0,
             trace_mode: Default::default(),
             cable_monitor: Default::default(),
@@ -2569,6 +2581,7 @@ impl PatchStudioUi {
         self.history_route_update = None;
         self.status_msg.clear();
         self.graph = settings.to_graph();
+        self.plugins.restore(&settings.plugins);
         self.next_node_id = settings.next_node_id.max(next_id_after_graph(&self.graph));
         if let Err(error) = leviathan_dsp::patchbay::validate_runtime(&self.graph) {
             self.graph.enabled = false;
@@ -2593,7 +2606,12 @@ impl PatchStudioUi {
     pub fn snapshot(&self) -> PatchSettings {
         let mut settings = PatchSettings::from_graph(&self.graph, self.layout);
         settings.next_node_id = self.next_node_id.max(settings.next_node_id);
+        settings.plugins = self.plugins.stored(&self.graph);
         settings
+    }
+
+    pub fn poll_plugins(&mut self, ctx: &egui::Context, rate: u32, running: bool) -> Vec<crate::audio::AudioCommand> {
+        self.plugins.poll(ctx, &self.graph, rate, running)
     }
 
     /// Imported files can retain controls for nodes that are no longer in the
@@ -3277,6 +3295,17 @@ impl PatchStudioUi {
             if ui.small_button("+ Probe").clicked() {
                 actions.graph_changed |= self.add_module(PatchModule::Probe { name: Default::default() });
             }
+            #[cfg(not(target_os = "android"))]
+            ui.menu_button("+ Plugins", |ui| {
+                if let Some(info) = self.plugins.menu(ui) {
+                    if self.add_module(PatchModule::Plugin) {
+                        let node = self.graph.nodes[usize::from(self.graph.node_count) - 1].id;
+                        self.plugins.choose(node, &info);
+                        actions.graph_changed = true;
+                    }
+                    ui.close_menu();
+                }
+            });
             ui.menu_button("+ Gain / FX", |ui| {
                 for module in [
                     PatchModule::Cathedral { params: Default::default() },
@@ -6331,6 +6360,7 @@ impl PatchStudioUi {
                     .find(|snapshot| snapshot.node_id == def.id).map(|snapshot| &snapshot.energy);
                 changed |= crate::disorder_ui::editor(ui, base_hz, params, energy);
             }
+            PatchModule::Plugin => self.plugins.inspector(ui, def.id),
             PatchModule::Gendyn { params } => {
                 ui.small("Unpatched gate drones. Hold freezes the shape. Reset restarts the seeded walk.");
                 ui.small("ByteBus low nibble steers amplitude, high nibble steers time. Laws switch at 50% depth.");

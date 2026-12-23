@@ -1,0 +1,288 @@
+// SPDX-License-Identifier: BSD-3-Clause
+//! CLAP loading, parameters and state, through `clack-host`.
+use crate::stage::{Ports, Stage, BLOCK};
+use crate::Info;
+use clack_extensions::audio_ports::{AudioPortFlags, AudioPortInfoBuffer, PluginAudioPorts};
+use clack_extensions::latency::{HostLatency, HostLatencyImpl, PluginLatency};
+use clack_extensions::log::{HostLog, HostLogImpl, LogSeverity};
+use clack_extensions::params::*;
+use clack_extensions::render::{PluginRender, RenderMode};
+use clack_extensions::state::{HostState, HostStateImpl, PluginState};
+use clack_extensions::thread_check::{HostThreadCheck, HostThreadCheckImpl};
+use clack_host::prelude::*;
+use clack_host::utils::ClapId;
+use std::ffi::{CStr, CString};
+use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::thread::ThreadId;
+
+const QUEUE: usize = 1024;
+const MAX_CHANNELS: u32 = 64;
+
+/// Requests a plugin makes of the host, from any thread.
+#[derive(Default)]
+struct Requests {
+    callback: AtomicBool,
+    restart: AtomicBool,
+    dirty: AtomicBool,
+    rescan: AtomicBool,
+}
+
+pub(crate) struct Host;
+pub(crate) struct Shared {
+    requests: Arc<Requests>,
+    main: ThreadId,
+}
+pub(crate) struct Main {
+    requests: Arc<Requests>,
+}
+
+impl HostHandlers for Host {
+    type Shared<'a> = Shared;
+    type MainThread<'a> = Main;
+    type AudioProcessor<'a> = ();
+    fn declare_extensions(builder: &mut HostExtensions<Self>, _: &Shared) {
+        builder
+            .register::<HostLog>()
+            .register::<HostThreadCheck>()
+            .register::<HostParams>()
+            .register::<HostLatency>()
+            .register::<HostState>();
+    }
+}
+impl SharedHandler<'_> for Shared {
+    fn request_restart(&self) { self.requests.restart.store(true, Ordering::Release); }
+    // Stages process every block, so there is nothing to wake.
+    fn request_process(&self) {}
+    fn request_callback(&self) { self.requests.callback.store(true, Ordering::Release); }
+}
+impl HostLogImpl for Shared {
+    // Plugins may log from the audio thread, where printing could block.
+    fn log(&self, severity: LogSeverity, message: &str) {
+        if self.is_main_thread() && severity >= LogSeverity::Error {
+            eprintln!("Plugin {severity}: {message}");
+        }
+    }
+}
+impl HostThreadCheckImpl for Shared {
+    fn is_main_thread(&self) -> bool { std::thread::current().id() == self.main }
+    fn is_audio_thread(&self) -> bool { !self.is_main_thread() }
+}
+// Parameter changes go through `process`, which runs continuously.
+impl HostParamsImplShared for Shared { fn request_flush(&self) {} }
+impl MainThreadHandler<'_> for Main {}
+impl HostParamsImplMainThread for Main {
+    fn rescan(&self, _: ParamRescanFlags) { self.requests.rescan.store(true, Ordering::Release); }
+    fn clear(&self, _: ClapId, _: ParamClearFlags) {}
+}
+impl HostLatencyImpl for Main { fn changed(&self) {} }
+impl HostStateImpl for Main {
+    fn mark_dirty(&self) { self.requests.dirty.store(true, Ordering::Release); }
+}
+
+fn text(value: Option<&CStr>) -> String {
+    value.map(|s| s.to_string_lossy().into_owned()).unwrap_or_default()
+}
+fn bytes(value: &[u8]) -> String {
+    String::from_utf8_lossy(value).into_owned()
+}
+
+fn open(path: &Path) -> Result<PluginEntry, String> {
+    // SAFETY: loading a plugin runs its code; there is no way to check that it
+    // follows the CLAP contract. Users choose what they install.
+    unsafe { PluginEntry::load(path.as_os_str()) }.map_err(|e| e.to_string())
+}
+
+/// Read a file's plugin list. Runs the plugin's code: see `scan`.
+pub(crate) fn describe(path: &Path) -> Result<Vec<Info>, String> {
+    let entry = open(path)?;
+    let factory = entry.get_plugin_factory().ok_or("contains no plugins")?;
+    Ok(factory.plugin_descriptors().filter_map(|d| {
+        Some(Info {
+            id: d.id()?.to_str().ok()?.to_owned(),
+            name: text(d.name()),
+            vendor: text(d.vendor()),
+            path: path.to_owned(),
+            // Not every effect says so, but instruments and note tools do.
+            effect: d.features().any(|f| f.to_bytes() == b"audio-effect")
+                || !d.features().any(|f| matches!(f.to_bytes(), b"instrument" | b"note-effect" | b"note-detector")),
+        })
+    }).collect())
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Param {
+    id: ClapId,
+    pub name: String,
+    /// The plugin's own grouping, such as "Filter/Envelope". May be empty.
+    pub group: String,
+    pub min: f64,
+    pub max: f64,
+    pub default: f64,
+    pub stepped: bool,
+    pub read_only: bool,
+}
+
+/// A running plugin, owned by the thread that loaded it.
+pub struct Plugin {
+    instance: PluginInstance<Host>,
+    params: Vec<Param>,
+    changes: rtrb::Producer<(ClapId, f64)>,
+    requests: Arc<Requests>,
+    failed: Arc<AtomicBool>,
+    alive: Arc<()>,
+    latency: u32,
+}
+
+impl Plugin {
+    /// Load plugin `id` from `path`, optionally with saved state. `offline`
+    /// tells the plugin it is rendering a file rather than playing live.
+    pub fn load(path: &Path, id: &str, state: Option<&[u8]>, rate: u32, offline: bool) -> Result<(Self, Stage), String> {
+        Self::start(&open(path)?, id, state, rate, offline)
+    }
+
+    pub(crate) fn start(entry: &PluginEntry, id: &str, state: Option<&[u8]>, rate: u32, offline: bool) -> Result<(Self, Stage), String> {
+        let host = HostInfo::new("Leviathan", "Leviathan", "https://github.com/JosiahAlanLee/Leviathan", env!("CARGO_PKG_VERSION"))
+            .map_err(|e| e.to_string())?;
+        let id = CString::new(id).map_err(|_| "the plugin ID is not valid")?;
+        let requests = Arc::new(Requests::default());
+        let main = std::thread::current().id();
+        let mut instance = PluginInstance::<Host>::new(
+            |_| Shared { requests: Arc::clone(&requests), main },
+            |shared| Main { requests: Arc::clone(&shared.requests) },
+            entry, &id, &host,
+        ).map_err(|e| e.to_string())?;
+
+        let mut handle = instance.plugin_handle();
+        if let Some(state) = state {
+            let extension = handle.get_extension::<PluginState>().ok_or("the plugin cannot load saved settings")?;
+            extension.load(&mut handle, &mut &state[..]).map_err(|e| e.to_string())?;
+        }
+        if offline {
+            if let Some(render) = handle.get_extension::<PluginRender>() {
+                // A plugin that refuses still renders, just in its live mode.
+                let _ = render.set(&mut handle, RenderMode::Offline);
+            }
+        }
+        let inputs = ports(&mut handle, true)?;
+        let outputs = ports(&mut handle, false)?;
+        if outputs.main.is_none() {
+            return Err("the plugin has no audio output".into());
+        }
+        let processor = instance.activate(|_, _| (), PluginAudioConfiguration {
+            sample_rate: f64::from(rate),
+            min_frames_count: BLOCK as u32,
+            max_frames_count: BLOCK as u32,
+        }).map_err(|e| e.to_string())?;
+        // Latency is only defined once the plugin is active.
+        let mut handle = instance.plugin_handle();
+        let latency = handle.get_extension::<PluginLatency>().map_or(0, |ext| ext.get(&mut handle));
+
+        let (changes, receiver) = rtrb::RingBuffer::new(QUEUE);
+        let failed = Arc::new(AtomicBool::new(false));
+        let alive = Arc::new(());
+        let stage = Stage::new(processor.into(), inputs, outputs, receiver, Arc::clone(&failed), Arc::clone(&alive));
+        let mut plugin = Self { instance, params: Vec::new(), changes, requests, failed, alive, latency };
+        plugin.read_params();
+        Ok((plugin, stage))
+    }
+
+    fn read_params(&mut self) {
+        let mut handle = self.instance.plugin_handle();
+        self.params.clear();
+        let Some(ext) = handle.get_extension::<PluginParams>() else { return };
+        let mut buffer = ParamInfoBuffer::new();
+        for index in 0..ext.count(&mut handle) {
+            let Some(info) = ext.get_info(&mut handle, index, &mut buffer) else { continue };
+            if info.flags.contains(ParamInfoFlags::IS_HIDDEN) || !(info.min_value < info.max_value) {
+                continue;
+            }
+            self.params.push(Param {
+                id: info.id,
+                name: bytes(info.name),
+                group: bytes(info.module),
+                min: info.min_value,
+                max: info.max_value,
+                default: info.default_value,
+                stepped: info.flags.contains(ParamInfoFlags::IS_STEPPED),
+                read_only: info.flags.contains(ParamInfoFlags::IS_READONLY),
+            });
+        }
+    }
+
+    pub fn params(&self) -> &[Param] { &self.params }
+
+    /// The plugin's current value. A change takes a block or so to show here.
+    pub fn value(&mut self, index: usize) -> Option<f64> {
+        let id = self.params.get(index)?.id;
+        let mut handle = self.instance.plugin_handle();
+        handle.get_extension::<PluginParams>()?.get_value(&mut handle, id)
+    }
+
+    /// A value as the plugin words it, such as "-6.0 dB".
+    pub fn value_text(&mut self, index: usize, value: f64) -> Option<String> {
+        let id = self.params.get(index)?.id;
+        let mut handle = self.instance.plugin_handle();
+        let mut buffer = [0_u8; 128];
+        let ext = handle.get_extension::<PluginParams>()?;
+        ext.value_to_text(&mut handle, id, value, &mut buffer).ok().map(|text| bytes(text))
+    }
+
+    /// Queue a change for the audio thread. False if the queue is full.
+    pub fn set(&mut self, index: usize, value: f64) -> bool {
+        let Some(param) = self.params.get(index) else { return false };
+        self.changes.push((param.id, value.clamp(param.min, param.max))).is_ok()
+    }
+
+    /// The plugin's settings in its own private format, or `None` if it has none.
+    pub fn save(&mut self) -> Result<Option<Vec<u8>>, String> {
+        let mut handle = self.instance.plugin_handle();
+        let Some(ext) = handle.get_extension::<PluginState>() else { return Ok(None) };
+        let mut state = Vec::new();
+        ext.save(&mut handle, &mut state).map_err(|e| e.to_string())?;
+        Ok(Some(state))
+    }
+
+    /// Give the plugin its main-thread time. Call about once per UI frame.
+    /// Returns true if its settings changed on their own.
+    pub fn idle(&mut self) -> bool {
+        if self.requests.callback.swap(false, Ordering::AcqRel) {
+            self.instance.call_on_main_thread_callback();
+        }
+        if self.requests.rescan.swap(false, Ordering::AcqRel) {
+            self.read_params();
+        }
+        self.requests.dirty.swap(false, Ordering::AcqRel)
+    }
+
+    /// The plugin asked to be reloaded, usually because its delay changed.
+    pub fn wants_restart(&self) -> bool { self.requests.restart.load(Ordering::Acquire) }
+    /// The plugin reported an error while processing and is now silent.
+    pub fn failed(&self) -> bool { self.failed.load(Ordering::Relaxed) }
+    /// Total delay through the plugin in frames, including this host's block.
+    pub fn latency(&self) -> u32 { self.latency.saturating_add(BLOCK as u32) }
+    /// Whether the audio half still exists. Keep the plugin until it does not:
+    /// dropped the other way round, the plugin is never closed.
+    pub fn stage_alive(&self) -> bool { Arc::strong_count(&self.alive) > 1 }
+}
+
+fn ports(handle: &mut PluginMainThreadHandle, input: bool) -> Result<Ports, String> {
+    let Some(ext) = handle.get_extension::<PluginAudioPorts>() else { return Ok(Ports::new(&[], None)) };
+    let mut channels = Vec::new();
+    let mut main = None;
+    let mut buffer = AudioPortInfoBuffer::new();
+    for index in 0..ext.count(handle, input) {
+        let info = ext.get(handle, index, input, &mut buffer).ok_or("the plugin did not describe its audio ports")?;
+        if info.channel_count > MAX_CHANNELS {
+            return Err(format!("the plugin wants {} channels on one port", info.channel_count));
+        }
+        if info.flags.contains(AudioPortFlags::IS_MAIN) && main.is_none() {
+            main = Some(channels.len());
+        }
+        channels.push(info.channel_count as usize);
+    }
+    // Some plugins forget to mark a main port. The first one is the convention.
+    let main = main.or((!channels.is_empty()).then_some(0)).filter(|&i| channels[i] > 0);
+    Ok(Ports::new(&channels, main))
+}

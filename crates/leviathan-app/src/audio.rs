@@ -90,6 +90,10 @@ pub enum AudioCommand {
     SetSplice(crate::splice_ui::SpliceSettings),
     SetPerc(crate::perc_ui::PercSettings),
     SetPatchGraph(Arc<PatchGraph>),
+    /// Where removed plugins go: the UI thread must be the one to close them.
+    InstallPluginReturn(rtrb::Producer<Box<leviathan_plugins::Stage>>),
+    InstallPlugin { node: u16, stage: Box<leviathan_plugins::Stage> },
+    RemovePlugin(u16),
     SetDroidMemory(leviathan_dsp::droid_memory_bank::Settings),
     ClearDroidMemory(u8),
     SetRackRouting(RackRouting),
@@ -914,6 +918,9 @@ impl RtAudioWorker {
                 AudioCommand::SetSplice(settings) => settings.apply(&mut self.synth),
                 AudioCommand::SetPerc(settings) => settings.apply(&mut self.synth),
                 AudioCommand::SetPatchGraph(graph) => { let _ = self.patch_host.set_graph(&graph); }
+                AudioCommand::InstallPluginReturn(producer) => self.patch_host.set_plugin_return(producer),
+                AudioCommand::InstallPlugin { node, stage } => self.patch_host.install_plugin(node, stage),
+                AudioCommand::RemovePlugin(node) => self.patch_host.remove_plugin(node),
                 AudioCommand::SetDroidMemory(settings) => self.droid_memory.set_settings(settings),
                 AudioCommand::ClearDroidMemory(bank) => self.droid_memory.clear(bank),
                 AudioCommand::SetLanWord(word) => {
@@ -1102,6 +1109,8 @@ impl RtAudioWorker {
                     project.splice.apply(&mut self.synth);
                     project.perc.apply(&mut self.synth);
                     self.patch_host.reset_transport();
+                    // Node IDs repeat between projects; the UI sends the new ones.
+                    self.patch_host.remove_all_plugins();
                     let _ = self.patch_host.set_graph(&project.patch_graph);
                     self.droid_memory.clear_all();
                     self.droid_memory.set_settings(project.droid_memory);

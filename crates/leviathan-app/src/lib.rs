@@ -18,6 +18,7 @@ mod jungle_ui;
 mod splice_ui;
 mod perc_ui;
 mod patch_studio_ui;
+mod plugin_ui;
 mod performance;
 mod performance_take;
 mod gestures;
@@ -2482,6 +2483,7 @@ impl LeviathanApp {
     fn apply_project_action(&mut self, action: ProjectAction) {
         match action {
             ProjectAction::Save(path) => {
+                self.patch_studio_ui.plugins.capture();
                 let result = project::save(&path, self.project_snapshot());
                 self.project_ui.finish(path, "Saved", result);
             }
@@ -2640,6 +2642,10 @@ impl eframe::App for LeviathanApp {
 
         #[cfg(target_os = "android")]
         self.poll_android_files(ctx);
+        let running = self._audio_stream.is_some();
+        for command in self.patch_studio_ui.poll_plugins(ctx, self.audio_sample_rate, running) {
+            self.send_audio(command);
+        }
         self.audio.flush();
         self.poll_probes(ctx);
         self.export_ui.poll(ctx);
@@ -3233,6 +3239,7 @@ impl eframe::App for LeviathanApp {
             &self.instruments.shader_bus,
             self.instruments.optical_reader.enabled,
         ) {
+            self.patch_studio_ui.plugins.capture();
             let snapshot = self.project_snapshot();
             #[cfg(not(target_os = "android"))]
             self.export_ui.start(ctx, snapshot, self.fill_active, request);
@@ -3940,6 +3947,11 @@ pub fn try_run_cli<I: IntoIterator<Item = String>>(args: I) -> Result<bool, Stri
     if args.len() == 1 && matches!(args[0].as_str(), "-h" | "--help") {
         println!("{CLI_USAGE}");
         return Ok(true);
+    }
+    // Not in the usage text: the plugin scanner starts this for each file.
+    if args[0] == plugin_ui::SCAN_FLAG {
+        let path = args.get(1).ok_or("no plugin file given")?;
+        return leviathan_plugins::child_scan(std::path::Path::new(path)).map(|()| true);
     }
     if args[0] == "--catalog" {
         let mut pretty = false;

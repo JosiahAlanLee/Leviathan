@@ -1,0 +1,422 @@
+// SPDX-License-Identifier: BSD-3-Clause
+//! Third-party plugins behind Patch Studio's `Plugin` nodes: the menu of what
+//! is installed, their parameters, and their place in the project file.
+use crate::audio::AudioCommand;
+use crate::project::Project;
+use eframe::egui;
+use leviathan_dsp::patchbay::{PatchGraph, PatchModule, MAX_PATCH_NODES};
+use leviathan_plugins::{Info, Plugin, Scan, Stage, Transport, BLOCK};
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
+
+/// Hidden command-line flag: describe one plugin file, then exit.
+pub(crate) const SCAN_FLAG: &str = "--scan-plugin-file";
+const CLAP: &str = "clap";
+/// Read a plugin's state back once its controls have been still this long.
+const SETTLE: Duration = Duration::from_millis(500);
+
+/// Audio halves for an offline render, by node ID.
+pub(crate) type Stages = Vec<(u16, Box<Stage>)>;
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct StoredPlugin {
+    pub node: u16,
+    pub format: String,
+    pub id: String,
+    pub name: String,
+    /// File name only. A full path would not survive another machine, and
+    /// would publish the author's folders with the project.
+    pub file: String,
+    /// The plugin's own saved state, in base64.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub state: String,
+}
+
+impl StoredPlugin {
+    fn load(&self, rate: u32, offline: bool) -> Result<(Plugin, Box<Stage>), String> {
+        if self.format != CLAP {
+            return Err(format!("{} uses the {:?} format, which this version cannot load.", self.name, self.format));
+        }
+        let state = if self.state.is_empty() { None } else {
+            Some(crate::pcm::decode_bytes(&self.state).map_err(|e| format!("{} has damaged settings: {e}", self.name))?)
+        };
+        let mut problem = format!("{} is not installed ({}).", self.name, self.file);
+        for path in leviathan_plugins::find(&self.file) {
+            match Plugin::load(&path, &self.id, state.as_deref(), rate, offline) {
+                Ok((plugin, stage)) => return Ok((plugin, Box::new(stage))),
+                Err(error) => problem = format!("{} did not load: {error}", self.name),
+            }
+        }
+        Err(problem)
+    }
+}
+
+fn plugin_nodes(graph: &PatchGraph) -> impl Iterator<Item = (u16, bool)> + '_ {
+    graph.nodes[..usize::from(graph.node_count).min(MAX_PATCH_NODES)].iter()
+        .filter(|node| matches!(node.module, PatchModule::Plugin))
+        .map(|node| (node.id, node.bypassed))
+}
+
+/// Load a project's plugins for a file render. Call on the thread that will
+/// keep the `Plugin`s. Fails rather than quietly rendering without one.
+pub(crate) fn prepare_offline(project: &Project, rate: u32) -> Result<(Vec<Plugin>, Stages), String> {
+    let settings = &project.instruments.patch_studio;
+    let graph = settings.to_graph();
+    let (mut plugins, mut stages) = (Vec::new(), Vec::new());
+    if graph.is_empty() {
+        return Ok((plugins, stages));
+    }
+    for (node, _) in plugin_nodes(&graph).filter(|(_, bypassed)| !bypassed) {
+        let stored = settings.plugins.iter().find(|p| p.node == node)
+            .ok_or_else(|| format!("Plugin #{node} has no plugin chosen. Bypass or remove it to export."))?;
+        let (plugin, stage) = stored.load(rate, true).map_err(|e| format!("{e} Bypass or remove it to export."))?;
+        plugins.push(plugin);
+        stages.push((node, stage));
+    }
+    Ok((plugins, stages))
+}
+
+struct Live {
+    plugin: Plugin,
+    /// Kept here only while there is no audio device to run it.
+    parked: Option<Box<Stage>>,
+    /// The control last moved. Shown until the plugin has caught up.
+    moved: Option<(usize, f64, Instant)>,
+    unsaved: Option<Instant>,
+}
+
+#[derive(Default)]
+enum Catalog {
+    #[default]
+    Unread,
+    Reading(mpsc::Receiver<Scan>),
+    Ready(Scan),
+}
+
+#[derive(Default)]
+pub struct PluginRack {
+    /// Everything chosen this session, so undoing a delete brings it back.
+    stored: BTreeMap<u16, StoredPlugin>,
+    live: BTreeMap<u16, Live>,
+    errors: BTreeMap<u16, String>,
+    /// Waiting for the audio thread to give up their other halves.
+    closing: Vec<Plugin>,
+    returned: Option<rtrb::Consumer<Box<Stage>>>,
+    device: (u32, bool),
+    catalog: Catalog,
+    menu_filter: String,
+    filter: String,
+}
+
+impl PluginRack {
+    pub fn choose(&mut self, node: u16, info: &Info) {
+        self.stored.insert(node, StoredPlugin {
+            node,
+            format: CLAP.into(),
+            id: info.id.clone(),
+            name: info.name.clone(),
+            file: info.path.file_name().unwrap_or_default().to_string_lossy().into_owned(),
+            state: String::new(),
+        });
+    }
+
+    pub fn stored(&self, graph: &PatchGraph) -> Vec<StoredPlugin> {
+        plugin_nodes(graph).filter_map(|(node, _)| self.stored.get(&node).cloned()).collect()
+    }
+
+    /// Replace everything with a loaded project's plugins. They start on the
+    /// next `poll`; the audio thread drops the old ones with the old project.
+    pub fn restore(&mut self, plugins: &[StoredPlugin]) {
+        self.stored = plugins.iter().map(|p| (p.node, p.clone())).collect();
+        self.errors.clear();
+        self.close_all();
+    }
+
+    fn close_all(&mut self) {
+        // `parked` halves drop here, before the plugins they belong to.
+        self.closing.extend(std::mem::take(&mut self.live).into_values().map(|live| live.plugin));
+    }
+
+    /// Read every running plugin's settings, so a save includes the latest.
+    pub fn capture(&mut self) {
+        let nodes: Vec<u16> = self.live.keys().copied().collect();
+        for node in nodes {
+            self.capture_node(node);
+        }
+    }
+
+    fn capture_node(&mut self, node: u16) {
+        let (Some(live), Some(stored)) = (self.live.get_mut(&node), self.stored.get_mut(&node)) else { return };
+        live.unsaved = None;
+        match live.plugin.save() {
+            Ok(Some(state)) => stored.state = crate::pcm::encode_bytes(&state),
+            Ok(None) => {}
+            Err(error) => { self.errors.insert(node, format!("Could not read its settings: {error}")); }
+        }
+    }
+
+    /// Once per frame: run what the graph asks for, close what it no longer has.
+    pub fn poll(&mut self, ctx: &egui::Context, graph: &PatchGraph, rate: u32, running: bool) -> Vec<AudioCommand> {
+        let mut commands = Vec::new();
+        if self.device != (rate, running) {
+            // A new device means a new sample rate or a new, empty audio thread.
+            self.capture();
+            self.close_all();
+            self.returned = None;
+            self.device = (rate, running);
+        }
+        if let Some(returned) = &mut self.returned {
+            while returned.pop().is_ok() {}
+        }
+        self.closing.retain(Plugin::stage_alive);
+
+        let wanted: Vec<u16> = plugin_nodes(graph).map(|(node, _)| node).collect();
+        let removed: Vec<u16> = self.live.keys().copied().filter(|node| !wanted.contains(node)).collect();
+        for node in removed {
+            self.unload(node, &mut commands);
+        }
+        self.errors.retain(|node, _| wanted.contains(node));
+        for node in wanted {
+            if self.live.contains_key(&node) || self.errors.contains_key(&node) {
+                continue;
+            }
+            let loaded = match self.stored.get(&node) {
+                Some(stored) => stored.load(rate, false),
+                None => Err("No plugin chosen.".into()),
+            };
+            match loaded {
+                Ok((plugin, stage)) => {
+                    let mut live = Live { plugin, parked: None, moved: None, unsaved: Some(Instant::now()) };
+                    if running {
+                        if self.returned.is_none() {
+                            let (producer, consumer) = rtrb::RingBuffer::new(64);
+                            self.returned = Some(consumer);
+                            commands.push(AudioCommand::InstallPluginReturn(producer));
+                        }
+                        commands.push(AudioCommand::InstallPlugin { node, stage });
+                    } else {
+                        live.parked = Some(stage);
+                    }
+                    self.live.insert(node, live);
+                }
+                Err(error) => {
+                    self.errors.insert(node, error);
+                    // After a failed reload the old audio half is still there.
+                    if running { commands.push(AudioCommand::RemovePlugin(node)); }
+                }
+            }
+        }
+
+        let mut settled = Vec::new();
+        for (&node, live) in &mut self.live {
+            if let Some(stage) = &mut live.parked {
+                // Controls only take effect when the plugin processes.
+                for _ in 0..BLOCK { stage.push([0.0; 2], Transport::default()); }
+            }
+            if live.plugin.idle() {
+                live.unsaved = Some(Instant::now());
+            }
+            if live.unsaved.is_some_and(|at| at.elapsed() >= SETTLE) {
+                settled.push(node);
+            }
+        }
+        for node in settled {
+            self.capture_node(node);
+        }
+        if !self.live.is_empty() || !self.closing.is_empty() {
+            // Plugins expect their main-thread time even when the user is idle.
+            ctx.request_repaint_after(Duration::from_millis(50));
+        }
+        commands
+    }
+
+    fn unload(&mut self, node: u16, commands: &mut Vec<AudioCommand>) {
+        self.capture_node(node);
+        if let Some(live) = self.live.remove(&node) {
+            if live.parked.is_none() {
+                commands.push(AudioCommand::RemovePlugin(node));
+            }
+            self.closing.push(live.plugin);
+        }
+    }
+
+    /// The "+ Plugins" menu. Returns the effect picked, if any.
+    #[cfg(not(target_os = "android"))]
+    pub fn menu(&mut self, ui: &mut egui::Ui) -> Option<Info> {
+        if let Catalog::Reading(receiver) = &self.catalog {
+            match receiver.try_recv() {
+                Ok(scan) => self.catalog = Catalog::Ready(scan),
+                Err(mpsc::TryRecvError::Disconnected) => self.catalog = Catalog::Ready(Scan::default()),
+                Err(mpsc::TryRecvError::Empty) => {}
+            }
+        }
+        let mut picked = None;
+        let mut rescan = false;
+        ui.set_min_width(280.0);
+        match &self.catalog {
+            Catalog::Unread => rescan = true,
+            Catalog::Reading(_) => {
+                ui.horizontal(|ui| { ui.spinner(); ui.label("Looking for CLAP plugins…"); });
+                ui.ctx().request_repaint_after(Duration::from_millis(100));
+            }
+            Catalog::Ready(scan) => {
+                let effects = scan.plugins.iter().filter(|p| p.effect).count();
+                if effects > 0 {
+                    ui.add(egui::TextEdit::singleline(&mut self.menu_filter).hint_text("Filter"));
+                    let filter = self.menu_filter.to_lowercase();
+                    egui::ScrollArea::vertical().max_height(420.0).show(ui, |ui| {
+                        for info in scan.plugins.iter().filter(|p| p.effect) {
+                            if !format!("{} {}", info.name, info.vendor).to_lowercase().contains(&filter) { continue; }
+                            let label = if info.vendor.is_empty() { info.name.clone() } else { format!("{} · {}", info.name, info.vendor) };
+                            if ui.button(label).clicked() { picked = Some(info.clone()); }
+                        }
+                    });
+                } else {
+                    ui.label("No CLAP effects found.");
+                }
+                let instruments = scan.plugins.len() - effects;
+                if instruments > 0 {
+                    ui.small(format!("{instruments} instrument or note plugins are installed; these cannot be played from Leviathan yet."));
+                }
+                if !scan.failed.is_empty() {
+                    let details: Vec<String> = scan.failed.iter().map(|(path, why)| format!("{}: {why}", path.display())).collect();
+                    ui.small(format!("{} files could not be read", scan.failed.len())).on_hover_text(details.join("\n"));
+                }
+                ui.separator();
+                rescan = ui.button("Look again").clicked();
+            }
+        }
+        if rescan {
+            let (sender, receiver) = mpsc::channel();
+            let ctx = ui.ctx().clone();
+            std::thread::spawn(move || {
+                let scan = std::env::current_exe().map_or_else(
+                    |_| Scan::default(), |program| leviathan_plugins::scan(&program, SCAN_FLAG));
+                let _ = sender.send(scan);
+                ctx.request_repaint();
+            });
+            self.catalog = Catalog::Reading(receiver);
+        }
+        picked
+    }
+
+    pub fn inspector(&mut self, ui: &mut egui::Ui, node: u16) {
+        if let Some(stored) = self.stored.get(&node) {
+            ui.strong(&stored.name);
+        }
+        let mut reload = false;
+        if let Some(error) = self.errors.get(&node) {
+            ui.colored_label(ui.visuals().error_fg_color, error);
+            ui.small("Audio passes through unchanged. The saved settings are kept.");
+            reload = ui.button("Try again").clicked();
+        }
+        if let Some(live) = self.live.get_mut(&node) {
+            if live.plugin.failed() {
+                ui.colored_label(ui.visuals().error_fg_color, "The plugin reported an error and is silent.");
+                reload |= ui.button("Reload").clicked();
+            } else if live.plugin.wants_restart() {
+                ui.label("The plugin needs reloading to apply a change.");
+                reload |= ui.button("Reload").clicked();
+            }
+            let latency = live.plugin.latency();
+            ui.small(format!("Delay: {latency} samples ({:.1} ms). Parallel paths are not lined up with it.",
+                f64::from(latency) * 1000.0 / f64::from(self.device.0.max(1))));
+            controls(ui, live, &mut self.filter);
+        }
+        if reload {
+            self.errors.remove(&node);
+            // `poll` sees it missing and loads it again with its settings. The
+            // audio thread swaps the old half out when the new one arrives.
+            self.capture_node(node);
+            if let Some(live) = self.live.remove(&node) {
+                self.closing.push(live.plugin);
+            }
+        }
+    }
+}
+
+fn controls(ui: &mut egui::Ui, live: &mut Live, filter: &mut String) {
+    if live.plugin.params().is_empty() {
+        ui.small("This plugin has no adjustable parameters.");
+        return;
+    }
+    if live.plugin.params().len() > 12 {
+        ui.add(egui::TextEdit::singleline(filter).hint_text("Filter parameters"));
+    } else {
+        filter.clear();
+    }
+    let wanted = filter.to_lowercase();
+    let shown: Vec<usize> = live.plugin.params().iter().enumerate()
+        .filter(|(_, p)| format!("{} {}", p.group, p.name).to_lowercase().contains(&wanted))
+        .map(|(i, _)| i).collect();
+    let height = ui.spacing().interact_size.y;
+    // Only visible rows ask the plugin for values: some have thousands.
+    egui::ScrollArea::vertical().id_salt("plugin_params").max_height(320.0).show_rows(ui, height, shown.len(), |ui, rows| {
+        for &index in &shown[rows] {
+            let param = live.plugin.params()[index].clone();
+            let recent = live.moved.filter(|(i, _, at)| *i == index && at.elapsed() < Duration::from_millis(250));
+            let mut value = match recent {
+                Some((_, value, _)) => value,
+                None => live.plugin.value(index).unwrap_or(param.default),
+            };
+            ui.horizontal(|ui| {
+                let mut slider = egui::Slider::new(&mut value, param.min..=param.max).show_value(false);
+                if param.stepped { slider = slider.step_by(1.0); }
+                let response = ui.add_enabled(!param.read_only, slider);
+                let reset = !param.read_only && response.double_clicked();
+                if reset { value = param.default; }
+                if (response.changed() || reset) && live.plugin.set(index, value) {
+                    live.moved = Some((index, value, Instant::now()));
+                    live.unsaved = Some(Instant::now());
+                }
+                let text = live.plugin.value_text(index, value).unwrap_or_else(|| format!("{value:.3}"));
+                let name = ui.label(format!("{}: {text}", param.name));
+                if !param.group.is_empty() { name.on_hover_text(&param.group); }
+            });
+        }
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn plugin_project() -> Project {
+        let mut graph = PatchGraph::default();
+        graph.node_count = 1;
+        graph.nodes[0].id = 5;
+        graph.nodes[0].module = PatchModule::Plugin;
+        let cc = eframe::CreationContext::_new_kittest(egui::Context::default());
+        let app = crate::LeviathanApp::with_audio(&cc, |_, _, _, _, _| Err("Offline test clock".into()));
+        let mut project = app.project_snapshot();
+        project.instruments.patch_studio = crate::patch_studio_ui::PatchSettings::from_graph(&graph, Default::default());
+        project.instruments.patch_studio.plugins = vec![StoredPlugin {
+            node: 5, format: CLAP.into(), id: "test.absent".into(), name: "Absent".into(),
+            file: "leviathan-test-absent.clap".into(), state: "AQID".into(),
+        }];
+        project
+    }
+
+    #[test]
+    fn a_missing_plugin_keeps_its_settings_and_stops_an_export() {
+        let project = plugin_project();
+        let text = crate::project::encode(plugin_project()).unwrap();
+        let restored = crate::project::decode(&text).unwrap();
+        assert_eq!(restored.instruments.patch_studio, project.instruments.patch_studio);
+
+        let mut studio = crate::patch_studio_ui::PatchStudioUi::default();
+        studio.restore(&restored.instruments.patch_studio);
+        let commands = studio.poll_plugins(&egui::Context::default(), 48_000, true);
+        assert!(!commands.iter().any(|c| matches!(c, AudioCommand::InstallPlugin { .. })));
+        assert!(studio.plugins.errors[&5].contains("not installed"));
+        assert_eq!(studio.snapshot().plugins, project.instruments.patch_studio.plugins);
+
+        let error = prepare_offline(&project, 48_000).err().unwrap();
+        assert!(error.contains("Absent is not installed"), "{error}");
+        let mut bypassed = project;
+        bypassed.instruments.patch_studio.nodes[0].bypassed = true;
+        assert!(prepare_offline(&bypassed, 48_000).is_ok());
+    }
+}
