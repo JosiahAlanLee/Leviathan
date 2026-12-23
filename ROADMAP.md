@@ -4,6 +4,10 @@ Read [AGENTS.md](AGENTS.md) before picking up a ticket for `#![no_std]`, lock-fr
 
 The [UI specification](docs/UI_SPEC.md) records the desktop workflow pass and the decisions to validate for future grid, sample, and performance controls.
 
+## SuperCollider lanes and Canvas performance
+
+In review on `codex/sc-canvas-automation` at `937f240`. [Linux audition and export](tools/sc-lanes/README.md) covers live CLAP controls, JACK returns, capture and offline rendering with beat-stamped SynthDef gestures. No new keyboard shortcuts or AudioCommand variants.
+
 ## Learnable performance CC mappings
 
 - **Status**: In review on `feat/midi-controller-learn`. [Learn performance CC mappings](docs/MIDI_OUTPUT.md#learn-performance-cc-mappings) adds project-persistent channel/CC mappings for morph and A/B snapshot selection, with conflict replacement and project validation. No new keyboard shortcuts or `AudioCommand` variants.
