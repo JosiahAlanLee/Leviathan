@@ -29,6 +29,10 @@ pub struct ExportUi {
 }
 
 impl ExportUi {
+    pub fn capture_error(&mut self, error: String) {
+        self.result = Some(Err(error));
+    }
+
     pub fn poll(&mut self, ctx: &egui::Context) {
         if self.job.as_ref().is_some_and(ExportJob::is_finished) {
             if let Some(job) = self.job.take() {

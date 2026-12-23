@@ -23,7 +23,7 @@ use std::sync::atomic::AtomicU64;
 struct Gain;
 struct GainShared(AtomicU64);
 struct GainMain<'a>(&'a GainShared);
-struct GainAudio<'a>(&'a GainShared);
+struct GainAudio<'a>(&'a GainShared, [[f32; 7]; 2]);
 
 impl GainShared {
     fn get(&self) -> f64 { f64::from_bits(self.0.load(Ordering::Relaxed)) }
@@ -58,15 +58,27 @@ impl p::DefaultPluginFactory for Gain {
 }
 impl<'a> p::PluginAudioProcessor<'a, GainShared, GainMain<'a>> for GainAudio<'a> {
     fn activate(_: p::HostAudioProcessorHandle<'a>, _: &GainMain<'a>, shared: &'a GainShared, _: p::PluginAudioConfiguration) -> Result<Self, p::PluginError> {
-        Ok(Self(shared))
+        Ok(Self(shared, [[0.; 7]; 2]))
     }
+    fn reset(&mut self) { self.1 = [[0.; 7]; 2]; }
     fn process(&mut self, _: p::Process, mut audio: p::Audio, events: p::Events) -> Result<p::ProcessStatus, p::PluginError> {
         self.0.read(events.input);
         let gain = self.0.get() as f32;
+        if gain < 0. { return Err(p::PluginError::Message("test failure")); }
+        let mut gains = [gain; crate::BLOCK];
+        for event in events.input {
+            if let Some(CoreEventSpace::ParamMod(m)) = event.as_core_event() {
+                gains[event.header().time() as usize..].fill(gain + m.amount() as f32);
+            }
+        }
         for mut port in &mut audio {
-            for pair in port.channels()?.into_f32().ok_or(p::PluginError::Message("f32 only"))? {
+            for (pair, history) in port.channels()?.into_f32().ok_or(p::PluginError::Message("f32 only"))?.into_iter().zip(&mut self.1) {
                 if let p::ChannelPair::InputOutput(input, output) = pair {
-                    for (i, o) in input.iter().zip(output) { *o = i * gain; }
+                    for ((i, o), gain) in input.iter().zip(output).zip(gains) {
+                        *o = history[0];
+                        history.rotate_left(1);
+                        history[6] = i * gain;
+                    }
                 }
             }
         }
@@ -98,7 +110,7 @@ impl PluginMainThreadParams for GainMain<'_> {
     fn count(&self) -> u32 { 1 }
     fn get_info(&self, _: u32, info: &mut ParamInfoWriter) {
         info.set(&ParamInfo {
-            id: ClapId::new(3), flags: ParamInfoFlags::IS_AUTOMATABLE, cookie: Cookie::empty(),
+            id: ClapId::new(3), flags: ParamInfoFlags::IS_AUTOMATABLE | ParamInfoFlags::IS_MODULATABLE, cookie: Cookie::empty(),
             name: b"Gain", module: b"", min_value: 0.0, max_value: 2.0, default_value: 1.0,
         });
     }
@@ -115,6 +127,10 @@ impl PluginAudioProcessorParams for GainAudio<'_> {
 
 /// Load the test plugin. Its one parameter, "Gain", starts at 1.
 pub fn load_test_gain(state: Option<&[u8]>) -> (Plugin, Stage) {
+    with_edits(state, &[])
+}
+
+pub(crate) fn with_edits(state: Option<&[u8]>, edits: &[(u32, f64)]) -> (Plugin, Stage) {
     let entry = PluginEntry::load_from_clack::<p::SinglePluginEntry<Gain>>(c"/test/gain.clap").unwrap();
-    Plugin::start(&entry, "test.gain", state, 48_000, false).unwrap()
+    Plugin::start(&entry, "test.gain", state, edits, 48_000, false).unwrap()
 }

@@ -565,6 +565,7 @@ pub struct PatchState {
     shader_return: Option<BusSignal>,
     /// By node index: what each `Plugin` node received this frame, and what the
     /// host's plugin answered. `None` means no plugin ran.
+    plugin_cv: [f32; MAX_PATCH_NODES],
     plugin_sends: [Option<[f32; 2]>; MAX_PATCH_NODES],
     plugin_returns: [Option<[f32; 2]>; MAX_PATCH_NODES],
     seance_owner: [Option<u16>; MAX_SEANCE_SLOTS],
@@ -734,6 +735,7 @@ impl PatchState {
             rate: rate,
             tracker_word: 0,
             shader_return: None,
+            plugin_cv: [0.; MAX_PATCH_NODES],
             plugin_sends: [None; MAX_PATCH_NODES],
             plugin_returns: [None; MAX_PATCH_NODES],
             seance_owner: [None; MAX_SEANCE_SLOTS],
@@ -787,6 +789,7 @@ impl PatchState {
         rows: &mut [SeanceRow],
     ) -> Result<(), RuntimeError> {
         validate_runtime(&next)?;
+        self.plugin_returns.fill(None);
         if rows.len() < MAX_SEANCE_SLOTS * 2 {
             return Err(RuntimeError::Storage);
         }
@@ -1141,6 +1144,10 @@ impl PatchState {
         }
     }
 
+    pub fn plugin_cv(&self, node_id: u16) -> f32 {
+        self.graph.node_index(node_id).map_or(0., |i| self.plugin_cv[i])
+    }
+
     /// Input for the plugin at `node_id` from the last frame; silence while the
     /// node is bypassed, held or missing.
     pub fn plugin_send(&self, node_id: u16) -> [f32; 2] {
@@ -1292,7 +1299,7 @@ impl PatchState {
     }
 
     fn read_audio_input(
-        &self, node: usize, port: u8, cv: &CvFrame, clock_high: bool,
+        &self, align: &mut impl FnMut(usize, [f32; 2]) -> [f32; 2], node: usize, port: u8, cv: &CvFrame, clock_high: bool,
         lanes: &[[f32; 2]; NUM_LANES], kit: [f32; 2],
     ) -> Option<[f32; 2]> {
         let mut sum = [0.0; 2];
@@ -1316,6 +1323,7 @@ impl PatchState {
                 input.node_index.filter(|&source| self.graph.nodes[usize::from(source)].run_mode == RunMode::Composition)
                     .map_or(1.0, |source| self.nodes[usize::from(source)].run_gain)
             } else { 1.0 };
+            let pair = align(input.cable as usize, pair);
             self.meters.audio(input.cable as usize, pair, gain);
             if gain == 1.0 {
                 sum[0] += pair[0];
@@ -1508,11 +1516,37 @@ impl PatchState {
         memory: Option<&dyn crate::droid_memory_bank::Host>,
         canvas: Option<&dyn crate::spectral_canvas::SpectralCanvasHost>,
     ) -> [f32; 2] {
+        self.step_frame_aligned(cv, bpm, sample_rate, lane_audio, kit_audio, sample_bank,
+            extended_sampler, rows, loop_storage, delay_storage, morph, memory, canvas, |_, pair| pair)
+    }
+
+    /// Let the host align each audio cable before summing. Implicit mixer dry
+    /// inputs occupy the indices MAX_PATCH_CABLES + lane. No control delays.
+    #[allow(clippy::too_many_arguments)]
+    pub fn step_frame_aligned(
+        &mut self,
+        cv: &CvFrame,
+        bpm: f64,
+        sample_rate: f32,
+        lane_audio: &mut [[f32; 2]; NUM_LANES],
+        kit_audio: [f32; 2],
+        sample_bank: &SampleBank,
+        extended_sampler: Option<&dyn ExtendedMemory>,
+        rows: &mut [SeanceRow],
+        loop_storage: &mut [[f32; 2]],
+        delay_storage: &mut [[f32; 2]],
+        morph: leviathan_core::morph_compiled::MorphInput<'_>,
+        memory: Option<&dyn crate::droid_memory_bank::Host>,
+        canvas: Option<&dyn crate::spectral_canvas::SpectralCanvasHost>,
+        mut align: impl FnMut(usize, [f32; 2]) -> [f32; 2],
+    ) -> [f32; 2] {
         let sr = if sample_rate.is_finite() && sample_rate >= 8000.0_f32 {
             sample_rate
         } else {
             48_000.0_f32
         };
+        self.plugin_cv = [0.; MAX_PATCH_NODES];
+        self.plugin_sends = [None; MAX_PATCH_NODES];
         self.telemetry.sample_rate_hz = sr;
         if self.graph.is_empty() || self.graph.compile_error.is_some() {
             self.last_pre_voice = PreVoiceOverrides::default();
@@ -1546,7 +1580,6 @@ impl PatchState {
             cv.run_v > 2.5 && cv.bytebus_v[8] > 5.0,
         ));
 
-        self.plugin_sends = [None; MAX_PATCH_NODES];
         self.telemetry.active_nodes = n_nodes as u8;
         self.telemetry.otis_capture_recording = false;
         self.telemetry.swarm_snapshot = None;
@@ -1690,14 +1723,14 @@ impl PatchState {
             }
             let mut out = PortValues::default();
 
-            let in_a = self.read_audio_input(ni, 0, cv, transport_clk_high, lane_audio, kit_audio);
-            let in_b = self.read_audio_input(ni, 1, cv, transport_clk_high, lane_audio, kit_audio);
+            let in_a = self.read_audio_input(&mut align, ni, 0, cv, transport_clk_high, lane_audio, kit_audio);
+            let in_b = self.read_audio_input(&mut align, ni, 1, cv, transport_clk_high, lane_audio, kit_audio);
             let mixer_inputs = if matches!(def.module, PatchModule::Mixer { .. }) {
                 [
                     in_a,
                     in_b,
-                    self.read_audio_input(ni, 2, cv, transport_clk_high, lane_audio, kit_audio),
-                    self.read_audio_input(ni, 3, cv, transport_clk_high, lane_audio, kit_audio),
+                    self.read_audio_input(&mut align, ni, 2, cv, transport_clk_high, lane_audio, kit_audio),
+                    self.read_audio_input(&mut align, ni, 3, cv, transport_clk_high, lane_audio, kit_audio),
                 ]
             } else {
                 [None; 4]
@@ -1716,7 +1749,7 @@ impl PatchState {
             let bus5 = self.read_bus_input(ni, 5, cv, transport_clk_high, tracker_bus);
             let (disorder_input, disorder_cv) = if matches!(def.module, PatchModule::DisorderResonator { .. }) {
                 (
-                    self.read_audio_input(ni, 2, cv, transport_clk_high, lane_audio, kit_audio),
+                    self.read_audio_input(&mut align, ni, 2, cv, transport_clk_high, lane_audio, kit_audio),
                     core::array::from_fn::<_, 3, _>(|index| {
                         self.read_cv_input(ni, 6 + index as u8, cv, transport_clk_high, lane_audio, kit_audio)
                     }),
@@ -1735,7 +1768,7 @@ impl PatchState {
             } else { None };
             let (coda_input, coda_cv) = if matches!(def.module, PatchModule::CodaVowel { .. }) {
                 (
-                    self.read_audio_input(ni, 2, cv, transport_clk_high, lane_audio, kit_audio),
+                    self.read_audio_input(&mut align, ni, 2, cv, transport_clk_high, lane_audio, kit_audio),
                     core::array::from_fn::<_, 3, _>(|index| {
                         self.read_cv_input(ni, 6 + index as u8, cv, transport_clk_high, lane_audio, kit_audio)
                     }),
@@ -2932,6 +2965,7 @@ impl PatchState {
                 PatchModule::Plugin => {
                     let input = in_a.unwrap_or_default();
                     self.plugin_sends[ni] = Some(input);
+                    self.plugin_cv[ni] = cv1.unwrap_or_default();
                     out.audio[0] = self.plugin_returns[ni].take().unwrap_or(input);
                 }
                 PatchModule::PickupLooper { feedback, beats, gain } => {
@@ -3034,6 +3068,7 @@ impl PatchState {
                         lane_audio,
                         kit_audio,
                     );
+                    let pair = align(ci, pair);
                     self.meters.audio(ci, pair, 1.0);
                     lane_return_sum[li][0] += pair[0];
                     lane_return_sum[li][1] += pair[1];
@@ -3046,6 +3081,7 @@ impl PatchState {
                         lane_audio,
                         kit_audio,
                     );
+                    let pair = align(ci, pair);
                     self.meters.audio(ci, pair, 1.0);
                     aux_sum[0] += pair[0];
                     aux_sum[1] += pair[1];
@@ -3077,10 +3113,11 @@ impl PatchState {
         }
 
         for lane in 0..NUM_LANES {
+            let dry = align(MAX_PATCH_CABLES + lane, lane_audio[lane]);
             if lane_return_active[lane] {
-                let source = if self.sum_lane_returns[lane] { lane_audio[lane] } else { [0.0; 2] };
+                let source = if self.sum_lane_returns[lane] { dry } else { [0.0; 2] };
                 lane_audio[lane] = core::array::from_fn(|ch| flush_denorm(source[ch] + lane_return_sum[lane][ch]));
-            }
+            } else { lane_audio[lane] = dry; }
         }
 
         self.prev_out = self.cur_out;
@@ -3875,11 +3912,11 @@ mod runtime_tests {
                 for scan in [false, true] {
                     state.scan_inputs_for_test = scan;
                     let pair = if reordered { [0.0, 0.0] } else { [0.25, -0.375] };
-                    assert_eq!(state.read_audio_input(0, 1, &cv, false, &lanes, [0.0; 2]), Some(pair));
+                    assert_eq!(state.read_audio_input(&mut |_, x| x, 0, 1, &cv, false, &lanes, [0.0; 2]), Some(pair));
                     assert_eq!(state.read_cv_input(0, 3, &cv, false, &lanes, [0.0; 2]),
                         Some(if reordered { 0.0 } else { 0.25 }));
-                    assert_eq!(state.read_audio_input(0, 1, &cv, false, &[[0.0; 2]; NUM_LANES], [0.0; 2]), Some([0.0; 2]));
-                    assert_eq!(state.read_audio_input(0, 0, &cv, false, &lanes, [0.0; 2]), None);
+                    assert_eq!(state.read_audio_input(&mut |_, x| x, 0, 1, &cv, false, &[[0.0; 2]; NUM_LANES], [0.0; 2]), Some([0.0; 2]));
+                    assert_eq!(state.read_audio_input(&mut |_, x| x, 0, 0, &cv, false, &lanes, [0.0; 2]), None);
                     assert_eq!(state.read_cv_input(0, 2, &cv, false, &lanes, [0.0; 2]), None);
                     assert_eq!(state.read_cv_input(0, 9, &cv, false, &lanes, [0.0; 2]), None);
                     // Even a cancelling sum retains activity on each individual input.

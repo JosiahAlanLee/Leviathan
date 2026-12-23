@@ -90,8 +90,6 @@ pub enum AudioCommand {
     SetSplice(crate::splice_ui::SpliceSettings),
     SetPerc(crate::perc_ui::PercSettings),
     SetPatchGraph(Arc<PatchGraph>),
-    /// Where removed plugins go: the UI thread must be the one to close them.
-    InstallPluginReturn(rtrb::Producer<Box<leviathan_plugins::Stage>>),
     InstallPlugin { node: u16, stage: Box<leviathan_plugins::Stage> },
     RemovePlugin(u16),
     SetDroidMemory(leviathan_dsp::droid_memory_bank::Settings),
@@ -918,7 +916,6 @@ impl RtAudioWorker {
                 AudioCommand::SetSplice(settings) => settings.apply(&mut self.synth),
                 AudioCommand::SetPerc(settings) => settings.apply(&mut self.synth),
                 AudioCommand::SetPatchGraph(graph) => { let _ = self.patch_host.set_graph(&graph); }
-                AudioCommand::InstallPluginReturn(producer) => self.patch_host.set_plugin_return(producer),
                 AudioCommand::InstallPlugin { node, stage } => self.patch_host.install_plugin(node, stage),
                 AudioCommand::RemovePlugin(node) => self.patch_host.remove_plugin(node),
                 AudioCommand::SetDroidMemory(settings) => self.droid_memory.set_settings(settings),

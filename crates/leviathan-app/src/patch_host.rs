@@ -13,7 +13,12 @@ use leviathan_dsp::patchbay::MAX_PLUGIN_SLOTS;
 use leviathan_plugins::{Stage, Transport};
 use std::cell::RefCell;
 
+#[path = "patch_alignment.rs"]
+mod alignment;
+pub(crate) const MAX_STAGE: usize = alignment::MAX_STAGE;
+
 struct Storage {
+    alignment: alignment::Alignment,
     state: Box<PatchState>,
     rows: Box<[SeanceRow]>,
     loop_storage: Box<[[f32; 2]]>,
@@ -21,19 +26,15 @@ struct Storage {
 }
 #[derive(Default)]
 struct Plugins {
+    epoch: Option<u64>,
     stages: [Option<(u16, Box<Stage>)>; MAX_PLUGIN_SLOTS],
-    returns: Option<rtrb::Producer<Box<Stage>>>,
 }
 impl Plugins {
-    /// Closing a plugin frees memory, so the audio thread hands it back instead.
-    fn retire(&mut self, mut stage: Box<Stage>) {
-        stage.stop();
-        let refused = match &mut self.returns {
-            Some(returns) => returns.push(stage).err().map(|rtrb::PushError::Full(stage)| stage),
-            None => Some(stage),
-        };
-        // With nowhere to send it, leaking beats freeing it here.
-        std::mem::forget(refused);
+    fn plan(&self, storage: &mut Storage) {
+        storage.alignment.plan(storage.state.graph(), |id| {
+            self.stages.iter().flatten().find(|(node, _)| *node == id)
+                .map_or(0, |(_, stage)| stage.latency() as usize)
+        });
     }
 }
 pub(crate) struct PatchHostBox {
@@ -56,7 +57,7 @@ impl PatchHostBox {
         Self {
             plugins: Default::default(),
             cable_key: Default::default(),
-            storage: RefCell::new(Storage { state, rows, loop_storage, delay_storage }),
+            storage: RefCell::new(Storage { state, rows, loop_storage, delay_storage, alignment: alignment::Alignment::new() }),
         }
     }
     pub(crate) fn set_graph(&self, graph: &PatchGraph) -> Result<(), RuntimeError> {
@@ -71,6 +72,7 @@ impl PatchHostBox {
             Ok(()) => {
                 self.cable_key.set(crate::cable_monitor::key(graph));
                 state.clear_pending_loops(loop_storage);
+                self.plugins.borrow().plan(&mut storage);
                 Ok(())
             }
             Err(e) => {
@@ -82,20 +84,23 @@ impl PatchHostBox {
                 state.clear_pending_loops(loop_storage);
                 self.cable_key.set(0);
                 state.telemetry.runtime_error = Some(e);
+                storage.alignment.reset();
                 Err(e)
             }
         }
     }
-    pub(crate) fn set_plugin_return(&self, producer: rtrb::Producer<Box<Stage>>) {
-        self.plugins.borrow_mut().returns = Some(producer);
+    pub(crate) fn failed_plugin(&self) -> Option<u16> {
+        self.plugins.borrow().stages.iter().flatten()
+            .find_map(|(id, stage)| stage.failed().then_some(*id))
     }
     pub(crate) fn install_plugin(&self, node: u16, stage: Box<Stage>) {
         self.remove_plugin(node);
         let mut plugins = self.plugins.borrow_mut();
         match plugins.stages.iter_mut().find(|slot| slot.is_none()) {
             Some(slot) => *slot = Some((node, stage)),
-            None => plugins.retire(stage),
+            None => stage.retire(),
         }
+        plugins.plan(&mut self.storage.borrow_mut());
     }
     pub(crate) fn remove_plugin(&self, node: u16) {
         self.retire_plugins(|id| id == node);
@@ -105,15 +110,23 @@ impl PatchHostBox {
     }
     fn retire_plugins(&self, matches: impl Fn(u16) -> bool) {
         let mut plugins = self.plugins.borrow_mut();
+        let mut changed = false;
         for i in 0..MAX_PLUGIN_SLOTS {
             if plugins.stages[i].as_ref().is_some_and(|(id, _)| matches(*id)) {
                 if let Some((_, stage)) = plugins.stages[i].take() {
-                    plugins.retire(stage);
+                    changed = true;
+                    stage.retire();
                 }
             }
         }
+        if changed { plugins.plan(&mut self.storage.borrow_mut()); }
     }
     pub(crate) fn reset_transport(&self) {
+        self.storage.borrow_mut().alignment.reset();
+        self.plugins.borrow_mut().epoch = None;
+        for (_, stage) in self.plugins.borrow_mut().stages.iter_mut().flatten() {
+            stage.reset();
+        }
         let mut storage = self.storage.borrow_mut();
         let Storage {
             state,
@@ -192,17 +205,23 @@ impl PatchHost for PatchHostBox {
             rows,
             loop_storage,
             delay_storage,
+            alignment,
         } = &mut *storage;
         let mut plugins = self.plugins.borrow_mut();
+        if plugins.epoch.replace(cv.transport_epoch).is_some_and(|old| old != cv.transport_epoch) {
+            alignment.reset();
+            for (_, stage) in plugins.stages.iter_mut().flatten() { stage.reset(); }
+        }
         for (node, stage) in plugins.stages.iter().flatten() {
             state.set_plugin_return(*node, Some(stage.output()));
         }
-        let aux = state.step_frame_with_storage_and_memory(
+        let aux = state.step_frame_aligned(
             cv, bpm, rate, lanes, kit, bank, extended, rows, loop_storage, delay_storage, morph, memory, None,
+            |line, input| alignment.tick(line, input),
         );
         let transport = Transport { bpm, beat: cv.beat, playing: cv.run_v > 2.5 };
         for (node, stage) in plugins.stages.iter_mut().flatten() {
-            stage.push(state.plugin_send(*node), transport);
+            stage.push_with_cv(state.plugin_send(*node), transport, state.plugin_cv(*node));
         }
         aux
     }
@@ -229,8 +248,6 @@ mod tests {
     #[test]
     fn a_plugin_joins_the_patch_and_is_handed_back_when_removed() {
         let host = PatchHostBox::new(48000.0);
-        let (producer, mut returned) = rtrb::RingBuffer::new(4);
-        host.set_plugin_return(producer);
         let mut graph = PatchGraph { node_count: 1, cable_count: 2, aux_gain: 1.0, ..Default::default() };
         graph.nodes[0].id = 9;
         graph.nodes[0].module = leviathan_dsp::patchbay::PatchModule::Plugin;
@@ -257,15 +274,92 @@ mod tests {
         let (mut plugin, stage) = leviathan_plugins::load_test_gain(None);
         assert!(plugin.set(0, 2.0));
         host.install_plugin(9, Box::new(stage));
-        assert_eq!(run(leviathan_plugins::BLOCK), [0.0; 2]);
+        assert_eq!(run(plugin.latency() as usize), [0.0; 2]);
         assert_eq!(run(1), through.map(|x| x * 2.0));
 
+        host.reset_transport();
+        assert_eq!(run(plugin.latency() as usize), [0.0; 2]);
+        assert_eq!(run(1), through.map(|x| x * 2.0));
         host.remove_plugin(9);
         assert_eq!(run(1), through);
         assert!(plugin.stage_alive(), "not closed on the audio side");
-        drop(returned.pop().unwrap());
+        assert!(plugin.collect_retired());
         assert!(!plugin.stage_alive());
     }
+    #[test]
+    fn two_effects_line_up_with_one_effect_and_dry_on_both_returns() {
+        use leviathan_dsp::patchbay::{PatchModule, LaneReturnMode};
+        let (first, a) = leviathan_plugins::load_test_gain(None);
+        let (second, b) = leviathan_plugins::load_test_gain(None);
+        let host = PatchHostBox::new(48000.0);
+        let mut g = PatchGraph { node_count: 2, cable_count: 6, aux_gain: 1., ..Default::default() };
+        g.lane_return_modes[0] = LaneReturnMode::Sum;
+        for (idx, id) in [8, 3].into_iter().enumerate() {
+            g.nodes[idx].id = id;
+            g.nodes[idx].module = PatchModule::Plugin;
+        }
+        let out = |node_id| PatchSource::NodeOut { node_id, port: 0 };
+        let input = |node_id| PatchDest::NodeIn { node_id, port: 0 };
+        let lane = PatchSource::LaneAudio(0);
+        // The direct wire into the second effect must wait for the first.
+        g.cables[..6].copy_from_slice(&[
+            PatchCable { source: lane, dest: input(3) },
+            PatchCable { source: out(3), dest: input(8) },
+            PatchCable { source: lane, dest: input(8) },
+            PatchCable { source: out(8), dest: PatchDest::LaneAudioReturn(0) },
+            PatchCable { source: out(3), dest: PatchDest::MasterAuxReturn },
+            PatchCable { source: lane, dest: PatchDest::MasterAuxReturn },
+        ]);
+        host.set_graph(&g).unwrap();
+        host.install_plugin(3, Box::new(a));
+        host.install_plugin(8, Box::new(b));
+        let bank = SampleBank::new();
+        for (bypass, delay) in [(false, first.latency() + second.latency()), (true, first.latency())] {
+            host.reset_transport();
+            g.nodes[0].bypassed = bypass;
+            host.set_graph(&g).unwrap();
+            for frame in 0..delay + 80 {
+                let mut lanes = [[0.; 2]; NUM_LANES];
+                if frame == 0 { lanes[0] = [0.125; 2]; lanes[1] = [-0.25; 2]; }
+                let aux = host.process_frame(&CvFrame::default(), 120., 48000., &mut lanes, [0.; 2], &bank, None);
+                let impulse = if frame == delay { 1. } else { 0. };
+                assert_eq!(lanes[0], [0.375 * impulse; 2], "frame {frame}, bypass {bypass}");
+                assert_eq!(lanes[1], [-0.25 * impulse; 2]);
+                assert_eq!(aux, [0.25 * impulse; 2]);
+            }
+        }
+    }
+    #[test]
+    fn tracker_cv_modulates_gain_and_disconnect_releases_it() {
+        let (mut plugin, stage) = leviathan_plugins::load_test_gain(None);
+        assert!(plugin.modulate(Some((3, -0.25))));
+        let host = PatchHostBox::new(48000.);
+        let mut graph = PatchGraph { node_count: 1, cable_count: 3, aux_gain: 1., ..Default::default() };
+        graph.nodes[0].id = 5;
+        graph.nodes[0].module = leviathan_dsp::patchbay::PatchModule::Plugin;
+        graph.cables[..3].copy_from_slice(&[
+            PatchCable { source: PatchSource::LaneAudio(0), dest: PatchDest::NodeIn { node_id: 5, port: 0 } },
+            PatchCable { source: PatchSource::NodeOut { node_id: 5, port: 0 }, dest: PatchDest::MasterAuxReturn },
+            PatchCable { source: PatchSource::LaneVel(1), dest: PatchDest::NodeIn { node_id: 5, port: 1 } },
+        ]);
+        host.install_plugin(5, Box::new(stage));
+        let bank = SampleBank::new();
+        let mut cv = CvFrame::default();
+        cv.velocity_v[1] = 10.;
+        for (cables, expected) in [(3, 0.25), (2, 0.5)] {
+            graph.cable_count = cables;
+            host.set_graph(&graph).unwrap();
+            let mut aux = [0.; 2];
+            for _ in 0..=plugin.latency() {
+                let mut lanes = [[0.; 2]; NUM_LANES];
+                lanes[0] = [0.5; 2];
+                aux = host.process_frame(&cv, 120., 48000., &mut lanes, [0.; 2], &bank, None);
+            }
+            assert_eq!(aux, [expected; 2]);
+            assert_eq!(plugin.value(0), Some(1.));
+        }
+    }
+
     #[test]
     fn rejected_graph_disarms_old_audio_and_reports_reason() {
         let host = PatchHostBox::new(48000.0);

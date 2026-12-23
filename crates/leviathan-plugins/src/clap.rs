@@ -11,9 +11,11 @@ use clack_extensions::state::{HostState, HostStateImpl, PluginState};
 use clack_extensions::thread_check::{HostThreadCheck, HostThreadCheckImpl};
 use clack_host::prelude::*;
 use clack_host::utils::ClapId;
+use clack_host::events::{event_types::ParamValueEvent, io::EventBuffer, Pckn};
+use std::collections::BTreeMap;
 use std::ffi::{CStr, CString};
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::thread::ThreadId;
 
@@ -113,7 +115,8 @@ pub(crate) fn describe(path: &Path) -> Result<Vec<Info>, String> {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Param {
-    id: ClapId,
+    pub id: ClapId,
+    pub modulatable: bool,
     pub name: String,
     /// The plugin's own grouping, such as "Filter/Envelope". May be empty.
     pub group: String,
@@ -126,7 +129,12 @@ pub struct Param {
 
 /// A running plugin, owned by the thread that loaded it.
 pub struct Plugin {
+    retired: rtrb::Consumer<Box<Stage>>,
     instance: PluginInstance<Host>,
+    applied: Arc<AtomicU64>,
+    modulation: Arc<AtomicU64>,
+    sent: u64,
+    edits: BTreeMap<u32, (u64, f64)>,
     params: Vec<Param>,
     changes: rtrb::Producer<(ClapId, f64)>,
     requests: Arc<Requests>,
@@ -139,10 +147,14 @@ impl Plugin {
     /// Load plugin `id` from `path`, optionally with saved state. `offline`
     /// tells the plugin it is rendering a file rather than playing live.
     pub fn load(path: &Path, id: &str, state: Option<&[u8]>, rate: u32, offline: bool) -> Result<(Self, Stage), String> {
-        Self::start(&open(path)?, id, state, rate, offline)
+        Self::load_with_edits(path, id, state, &[], rate, offline)
     }
 
-    pub(crate) fn start(entry: &PluginEntry, id: &str, state: Option<&[u8]>, rate: u32, offline: bool) -> Result<(Self, Stage), String> {
+    pub fn load_with_edits(path: &Path, id: &str, state: Option<&[u8]>, edits: &[(u32, f64)], rate: u32, offline: bool) -> Result<(Self, Stage), String> {
+        Self::start(&open(path)?, id, state, edits, rate, offline)
+    }
+
+    pub(crate) fn start(entry: &PluginEntry, id: &str, state: Option<&[u8]>, edits: &[(u32, f64)], rate: u32, offline: bool) -> Result<(Self, Stage), String> {
         let host = HostInfo::new("Leviathan", "Leviathan", "https://github.com/JosiahAlanLee/Leviathan", env!("CARGO_PKG_VERSION"))
             .map_err(|e| e.to_string())?;
         let id = CString::new(id).map_err(|_| "the plugin ID is not valid")?;
@@ -159,6 +171,18 @@ impl Plugin {
             let extension = handle.get_extension::<PluginState>().ok_or("the plugin cannot load saved settings")?;
             extension.load(&mut handle, &mut &state[..]).map_err(|e| e.to_string())?;
         }
+        if !edits.is_empty() {
+            let ext = handle.get_extension::<PluginParams>().ok_or("cannot restore plugin parameters")?;
+            let mut events = EventBuffer::with_capacity(edits.len());
+            for &(raw, value) in edits {
+                let id = ClapId::from_raw(raw).ok_or("invalid parameter ID")?;
+                if !value.is_finite() { return Err("invalid parameter value".into()); }
+                events.push(&ParamValueEvent::new(0, id, Pckn::match_all(), value));
+            }
+            let mut inactive = instance.inactive_plugin_handle().ok_or("plugin already active")?;
+            ext.flush(&mut inactive, &InputEvents::from_buffer(&events), &mut OutputEvents::void());
+        }
+        let mut handle = instance.plugin_handle();
         if offline {
             if let Some(render) = handle.get_extension::<PluginRender>() {
                 // A plugin that refuses still renders, just in its live mode.
@@ -182,8 +206,16 @@ impl Plugin {
         let (changes, receiver) = rtrb::RingBuffer::new(QUEUE);
         let failed = Arc::new(AtomicBool::new(false));
         let alive = Arc::new(());
-        let stage = Stage::new(processor.into(), inputs, outputs, receiver, Arc::clone(&failed), Arc::clone(&alive));
-        let mut plugin = Self { instance, params: Vec::new(), changes, requests, failed, alive, latency };
+        let mut stage = Stage::new(processor.into(), inputs, outputs, receiver, Arc::clone(&failed), Arc::clone(&alive));
+        let (sender, retired) = rtrb::RingBuffer::new(1);
+        stage.retirement = Some(sender);
+        stage.latency = latency.saturating_add(BLOCK as u32);
+        let mut plugin = Self {
+            retired, modulation: stage.modulation.clone(), applied: stage.applied.clone(),
+            sent: 0, edits: BTreeMap::new(), instance, params: Vec::new(),
+            changes, requests, failed, alive, latency,
+        };
+        for &(id, value) in edits { plugin.edits.insert(id, (0, value)); }
         plugin.read_params();
         Ok((plugin, stage))
     }
@@ -200,6 +232,8 @@ impl Plugin {
             }
             self.params.push(Param {
                 id: info.id,
+                modulatable: info.flags.contains(ParamInfoFlags::IS_MODULATABLE)
+                    && !info.flags.contains(ParamInfoFlags::IS_READONLY),
                 name: bytes(info.name),
                 group: bytes(info.module),
                 min: info.min_value,
@@ -229,14 +263,49 @@ impl Plugin {
         ext.value_to_text(&mut handle, id, value, &mut buffer).ok().map(|text| bytes(text))
     }
 
+    /// One atomic publication keeps the stable CLAP id and signed depth together.
+    /// A full-scale (10 V) input adds depth times the native parameter range.
+    pub fn modulate(&self, target: Option<(u32, f32)>) -> bool {
+        let route = target.and_then(|(id, depth)| {
+            let param = self.params.iter().find(|p| p.id.get() == id && p.modulatable)?;
+            let span = (param.max - param.min) as f32 * depth.clamp(-1., 1.);
+            span.is_finite().then_some((u64::from(id) << 32) | u64::from(span.to_bits()))
+        });
+        self.modulation.store(route.unwrap_or(u64::MAX), Ordering::Release);
+        target.is_none() || route.is_some()
+    }
+
     /// Queue a change for the audio thread. False if the queue is full.
     pub fn set(&mut self, index: usize, value: f64) -> bool {
         let Some(param) = self.params.get(index) else { return false };
-        self.changes.push((param.id, value.clamp(param.min, param.max))).is_ok()
+        if !value.is_finite() || param.read_only { return false; }
+        let value = value.clamp(param.min, param.max);
+        if self.changes.push((param.id, value)).is_err() { return false; }
+        self.sent += 1;
+        self.edits.insert(param.id.get(), (self.sent, value));
+        true
+    }
+
+    /// Sample the acknowledgement BEFORE reading state. If a block completes
+    /// during save, replaying the same absolute value on load is harmless.
+    pub fn snapshot(&mut self) -> Result<(Option<Vec<u8>>, Vec<(u32, f64)>), String> {
+        let applied = self.applied.load(Ordering::Acquire);
+        let state = self.save()?;
+        if state.is_some() {
+            self.edits.retain(|_, (seq, _)| *seq > applied);
+        }
+        Ok((state, self.edits.iter().map(|(&id, &(_, value))| (id, value)).collect()))
+    }
+
+    /// Drain on the owner thread only, after the audio sender is gone.
+    pub fn collect_retired(&mut self) -> bool {
+        if !self.retired.is_abandoned() { return false; }
+        drop(self.retired.pop());
+        !self.stage_alive()
     }
 
     /// The plugin's settings in its own private format, or `None` if it has none.
-    pub fn save(&mut self) -> Result<Option<Vec<u8>>, String> {
+    pub(crate) fn save(&mut self) -> Result<Option<Vec<u8>>, String> {
         let mut handle = self.instance.plugin_handle();
         let Some(ext) = handle.get_extension::<PluginState>() else { return Ok(None) };
         let mut state = Vec::new();

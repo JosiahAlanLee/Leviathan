@@ -32,6 +32,10 @@ pub struct StoredPlugin {
     /// The plugin's own saved state, in base64.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub state: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub edits: Vec<(u32, f64)>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub modulation: Option<(u32, f32)>,
 }
 
 impl StoredPlugin {
@@ -44,8 +48,19 @@ impl StoredPlugin {
         };
         let mut problem = format!("{} is not installed ({}).", self.name, self.file);
         for path in leviathan_plugins::find(&self.file) {
-            match Plugin::load(&path, &self.id, state.as_deref(), rate, offline) {
-                Ok((plugin, stage)) => return Ok((plugin, Box::new(stage))),
+            match Plugin::load_with_edits(&path, &self.id, state.as_deref(), &self.edits, rate, offline) {
+                Ok((plugin, stage)) => {
+                    if stage.latency() as usize > crate::patch_host::MAX_STAGE {
+                        drop(stage);
+                        return Err(format!("{} needs {} samples of delay. The host supports {} per plugin.",
+                            self.name, plugin.latency(), crate::patch_host::MAX_STAGE));
+                    }
+                    if !plugin.modulate(self.modulation) {
+                        drop(stage);
+                        return Err(format!("{} no longer supports the saved Mod CV target.", self.name));
+                    }
+                    return Ok((plugin, Box::new(stage)));
+                }
                 Err(error) => problem = format!("{} did not load: {error}", self.name),
             }
         }
@@ -103,7 +118,6 @@ pub struct PluginRack {
     errors: BTreeMap<u16, String>,
     /// Waiting for the audio thread to give up their other halves.
     closing: Vec<Plugin>,
-    returned: Option<rtrb::Consumer<Box<Stage>>>,
     device: (u32, bool),
     catalog: Catalog,
     menu_filter: String,
@@ -118,7 +132,7 @@ impl PluginRack {
             id: info.id.clone(),
             name: info.name.clone(),
             file: info.path.file_name().unwrap_or_default().to_string_lossy().into_owned(),
-            state: String::new(),
+            state: String::new(), edits: Vec::new(), modulation: None,
         });
     }
 
@@ -140,19 +154,24 @@ impl PluginRack {
     }
 
     /// Read every running plugin's settings, so a save includes the latest.
-    pub fn capture(&mut self) {
+    pub fn capture(&mut self) -> Result<(), String> {
         let nodes: Vec<u16> = self.live.keys().copied().collect();
         for node in nodes {
             self.capture_node(node);
+            if let Some(error) = self.errors.get(&node) { return Err(error.clone()); }
         }
+        Ok(())
     }
 
     fn capture_node(&mut self, node: u16) {
         let (Some(live), Some(stored)) = (self.live.get_mut(&node), self.stored.get_mut(&node)) else { return };
         live.unsaved = None;
-        match live.plugin.save() {
-            Ok(Some(state)) => stored.state = crate::pcm::encode_bytes(&state),
-            Ok(None) => {}
+        match live.plugin.snapshot() {
+            Ok((state, edits)) => {
+                stored.state = state.map_or_else(String::new, |bytes| crate::pcm::encode_bytes(&bytes));
+                stored.edits = edits;
+                self.errors.remove(&node);
+            }
             Err(error) => { self.errors.insert(node, format!("Could not read its settings: {error}")); }
         }
     }
@@ -162,15 +181,11 @@ impl PluginRack {
         let mut commands = Vec::new();
         if self.device != (rate, running) {
             // A new device means a new sample rate or a new, empty audio thread.
-            self.capture();
+            let _ = self.capture();
             self.close_all();
-            self.returned = None;
             self.device = (rate, running);
         }
-        if let Some(returned) = &mut self.returned {
-            while returned.pop().is_ok() {}
-        }
-        self.closing.retain(Plugin::stage_alive);
+        self.closing.retain_mut(|plugin| !plugin.collect_retired());
 
         let wanted: Vec<u16> = plugin_nodes(graph).map(|(node, _)| node).collect();
         let removed: Vec<u16> = self.live.keys().copied().filter(|node| !wanted.contains(node)).collect();
@@ -190,11 +205,6 @@ impl PluginRack {
                 Ok((plugin, stage)) => {
                     let mut live = Live { plugin, parked: None, moved: None, unsaved: Some(Instant::now()) };
                     if running {
-                        if self.returned.is_none() {
-                            let (producer, consumer) = rtrb::RingBuffer::new(64);
-                            self.returned = Some(consumer);
-                            commands.push(AudioCommand::InstallPluginReturn(producer));
-                        }
                         commands.push(AudioCommand::InstallPlugin { node, stage });
                     } else {
                         live.parked = Some(stage);
@@ -215,7 +225,12 @@ impl PluginRack {
                 // Controls only take effect when the plugin processes.
                 for _ in 0..BLOCK { stage.push([0.0; 2], Transport::default()); }
             }
-            if live.plugin.idle() {
+            let dirty = live.plugin.idle();
+            if let Some(stored) = self.stored.get(&node) {
+                // Revalidate after a CLAP parameter rescan, even with the inspector closed.
+                if stored.modulation.is_some() { live.plugin.modulate(stored.modulation); }
+            }
+            if dirty {
                 live.unsaved = Some(Instant::now());
             }
             if live.unsaved.is_some_and(|at| at.elapsed() >= SETTLE) {
@@ -309,8 +324,16 @@ impl PluginRack {
         let mut reload = false;
         if let Some(error) = self.errors.get(&node) {
             ui.colored_label(ui.visuals().error_fg_color, error);
-            ui.small("Audio passes through unchanged. The saved settings are kept.");
-            reload = ui.button("Try again").clicked();
+            if !self.live.contains_key(&node) {
+                ui.small("Audio passes through unchanged. The saved settings are kept.");
+                if let Some(stored) = self.stored.get_mut(&node) {
+                    if stored.modulation.is_some() && ui.button("Clear Mod CV and retry").clicked() {
+                        stored.modulation = None;
+                        reload = true;
+                    }
+                }
+            }
+            reload |= ui.button("Try again").clicked();
         }
         if let Some(live) = self.live.get_mut(&node) {
             if live.plugin.failed() {
@@ -321,8 +344,33 @@ impl PluginRack {
                 reload |= ui.button("Reload").clicked();
             }
             let latency = live.plugin.latency();
-            ui.small(format!("Delay: {latency} samples ({:.1} ms). Parallel paths are not lined up with it.",
+            ui.small(format!("Delay: {latency} samples ({:.1} ms). Parallel audio paths are aligned automatically.",
                 f64::from(latency) * 1000.0 / f64::from(self.device.0.max(1))));
+            if let Some(stored) = self.stored.get_mut(&node) {
+                let params = live.plugin.params();
+                if params.iter().any(|p| p.modulatable) || stored.modulation.is_some() {
+                    let route = &mut stored.modulation;
+                    let selected = route.and_then(|(id, _)| params.iter().find(|p| p.id.get() == id));
+                    ui.label("Mod CV destination");
+                    egui::ComboBox::from_id_salt(("plugin_mod", node)).width(145.).wrap_mode(egui::TextWrapMode::Truncate)
+                        .selected_text(selected.map_or("Unassigned", |p| p.name.as_str()))
+                        .show_ui(ui, |ui| {
+                            ui.selectable_value(route, None, "Unassigned");
+                            for p in params.iter().filter(|p| p.modulatable) {
+                                let label = if p.group.is_empty() { p.name.clone() }
+                                    else { format!("{} / {}", p.group, p.name) };
+                                let depth = route.map_or(0.25, |(_, depth)| depth);
+                                ui.selectable_value(route, Some((p.id.get(), depth)), label);
+                            }
+                        });
+                    if let Some((_, depth)) = route {
+                        ui.add(egui::Slider::new(depth, -1.0..=1.0).text("Depth at 10 V"));
+                    }
+                    if !live.plugin.modulate(*route) { ui.small("Mod CV target unavailable."); }
+                } else {
+                    ui.small("No native Mod CV targets.");
+                }
+            }
             controls(ui, live, &mut self.filter);
         }
         if reload {
@@ -394,7 +442,7 @@ mod tests {
         project.instruments.patch_studio = crate::patch_studio_ui::PatchSettings::from_graph(&graph, Default::default());
         project.instruments.patch_studio.plugins = vec![StoredPlugin {
             node: 5, format: CLAP.into(), id: "test.absent".into(), name: "Absent".into(),
-            file: "leviathan-test-absent.clap".into(), state: "AQID".into(),
+            file: "leviathan-test-absent.clap".into(), state: "AQID".into(), edits: vec![(3, 0.5)], modulation: Some((3, -0.25)),
         }];
         project
     }

@@ -460,6 +460,9 @@ fn render_observed(
     let mut pattern_duration = 0.0;
     let mut node_frames: NodeFrames = [(0, [0.0; 2]); leviathan_dsp::patchbay::MAX_PATCH_NODES];
     for frame in 0..plan.frames {
+        if frame % leviathan_plugins::BLOCK as u32 == 0 {
+            check_plugins(patch_host.as_ref())?;
+        }
         if frame == plan.music_frames {
             player.evaluator.playing = false;
         }
@@ -568,8 +571,16 @@ fn render_observed(
             progress.store(frame + 1, Ordering::Relaxed);
         }
     }
+    check_plugins(patch_host.as_ref())?;
     if let Some(probes) = probes { probes.finish(project.instruments.mixer_eq)?; }
     progress.store(plan.frames, Ordering::Relaxed);
+    Ok(())
+}
+
+fn check_plugins(host: Option<&crate::patch_host::PatchHostBox>) -> io::Result<()> {
+    if let Some(id) = host.and_then(crate::patch_host::PatchHostBox::failed_plugin) {
+        return Err(io::Error::other(format!("Plugin #{id} failed while processing audio. Export stopped.")));
+    }
     Ok(())
 }
 
@@ -886,6 +897,24 @@ mod tests {
     use crate::wav::decode_wav_bytes;
     use leviathan_core::{NoteCell, Pattern, PatternChain, PlaybackRate};
     use leviathan_dsp::{default_lane_patches, MachineKind};
+
+    #[test]
+    fn plugin_failure_in_final_block_aborts_render() {
+        thread::Builder::new().stack_size(32 * 1024 * 1024).spawn(|| {
+            let mut song = project();
+            let mut graph = leviathan_dsp::patchbay::PatchGraph::default();
+            graph.node_count = 1;
+            graph.nodes[0].id = 7;
+            graph.nodes[0].module = leviathan_dsp::patchbay::PatchModule::Plugin;
+            song.instruments.patch_studio = crate::patch_studio_ui::PatchSettings::from_graph(&graph, Default::default());
+            let mut plan = RenderPlan::new(&song, ExportSettings::default()).unwrap();
+            plan.frames = leviathan_plugins::BLOCK as u32;
+            let (_plugin, stage) = leviathan_plugins::load_test_gain(Some(&(-1.0_f64).to_le_bytes()));
+            let result = render_observed(&song, false, plan, &AtomicU32::new(0), None,
+                #[cfg(not(target_os="android"))] None, vec![(7, Box::new(stage))], |_, _, _, _, _, _| Ok(()));
+            assert!(result.unwrap_err().to_string().contains("Plugin #7 failed"));
+        }).unwrap().join().unwrap();
+    }
 
     fn project() -> Project {
         let mut pattern = Pattern {

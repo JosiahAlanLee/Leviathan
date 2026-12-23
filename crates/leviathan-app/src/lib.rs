@@ -2483,8 +2483,8 @@ impl LeviathanApp {
     fn apply_project_action(&mut self, action: ProjectAction) {
         match action {
             ProjectAction::Save(path) => {
-                self.patch_studio_ui.plugins.capture();
-                let result = project::save(&path, self.project_snapshot());
+                let result = self.patch_studio_ui.plugins.capture()
+                    .and_then(|()| project::save(&path, self.project_snapshot()));
                 self.project_ui.finish(path, "Saved", result);
             }
             ProjectAction::Open(path) => {
@@ -3239,7 +3239,10 @@ impl eframe::App for LeviathanApp {
             &self.instruments.shader_bus,
             self.instruments.optical_reader.enabled,
         ) {
-            self.patch_studio_ui.plugins.capture();
+            if let Err(error) = self.patch_studio_ui.plugins.capture() {
+                self.export_ui.capture_error(error);
+                return;
+            }
             let snapshot = self.project_snapshot();
             #[cfg(not(target_os = "android"))]
             self.export_ui.start(ctx, snapshot, self.fill_active, request);
