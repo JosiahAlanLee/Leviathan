@@ -53,6 +53,11 @@ pub struct Stage {
     failed: Arc<AtomicBool>,
     _alive: Arc<()>,
     pub(crate) modulation: Arc<AtomicU64>,
+    pub(crate) audition: Arc<AtomicU64>,
+    pub(crate) audition_hz: Arc<std::sync::atomic::AtomicU32>,
+    pub(crate) sample_rate: f32,
+    phase: f32,
+    amount: f32,
     previous_target: Option<ClapId>,
     cv: [f32; BLOCK],
     pub(crate) applied: Arc<AtomicU64>,
@@ -77,6 +82,11 @@ impl Stage {
             failed,
             _alive: alive,
             modulation: Arc::new(AtomicU64::new(u64::MAX)),
+            audition: Arc::new(AtomicU64::new(u64::MAX)),
+            audition_hz: Arc::default(),
+            sample_rate: 48000.,
+            phase: 0.,
+            amount: 0.,
             previous_target: None,
             cv: [0.; BLOCK],
             applied: Arc::default(),
@@ -131,7 +141,28 @@ impl Stage {
             count += 1;
             self.events.push(&ParamValueEvent::new(0, id, Pckn::match_all(), value));
         }
-        let route = self.modulation.load(Ordering::Acquire);
+        // Temporary audition supersedes patch CV only on this instance.
+        let preview = self.audition.load(Ordering::Acquire);
+        let route = if preview == u64::MAX {
+            self.amount = 0.;
+            self.phase = 0.;
+            self.modulation.load(Ordering::Acquire)
+        } else {
+            let speed = f32::from_bits(self.audition_hz.load(Ordering::Relaxed)) / self.sample_rate;
+            let span = f32::from_bits(preview as u32);
+            if self.previous_target != ClapId::from_raw((preview >> 32) as u32) {
+                self.amount = 0.;
+            }
+            let slew = 1. / (0.010 * self.sample_rate);
+            for cv in &mut self.cv {
+                self.amount += slew * (span - self.amount);
+                *cv = if speed == 0. { self.amount * 10. } else {
+                    self.amount * (5. - 5. * (std::f32::consts::TAU * self.phase).cos())
+                };
+                self.phase = (self.phase + speed).fract();
+            }
+            (preview & 0xffff_ffff_0000_0000) | u64::from(1f32.to_bits())
+        };
         let target = ClapId::from_raw((route >> 32) as u32);
         if let Some(old) = self.previous_target.filter(|old| Some(*old) != target) {
             self.events.push(&ParamModEvent::new(0, old, Pckn::match_all(), 0.));
@@ -209,6 +240,15 @@ impl Stage {
     }
 
     pub fn failed(&self) -> bool { self.failed.load(Ordering::Relaxed) }
+
+    /// Select one CLAP audio output before installing the stage.
+    pub(crate) fn outputs_count(&self) -> usize { self.outputs.buffers.len() }
+
+    pub fn select_output(&mut self, port: usize) -> bool {
+        if self.outputs.buffers.get(port).is_none_or(Vec::is_empty) { return false; }
+        self.outputs.main = Some(port);
+        true
+    }
 
     pub fn latency(&self) -> u32 { self.latency }
 

@@ -129,10 +129,13 @@ pub struct Param {
 
 /// A running plugin, owned by the thread that loaded it.
 pub struct Plugin {
+    pub output_count: usize,
     retired: rtrb::Consumer<Box<Stage>>,
     instance: PluginInstance<Host>,
     applied: Arc<AtomicU64>,
     modulation: Arc<AtomicU64>,
+    audition: Arc<AtomicU64>,
+    audition_hz: Arc<std::sync::atomic::AtomicU32>,
     sent: u64,
     edits: BTreeMap<u32, (u64, f64)>,
     params: Vec<Param>,
@@ -209,8 +212,11 @@ impl Plugin {
         let mut stage = Stage::new(processor.into(), inputs, outputs, receiver, Arc::clone(&failed), Arc::clone(&alive));
         let (sender, retired) = rtrb::RingBuffer::new(1);
         stage.retirement = Some(sender);
+        stage.sample_rate = rate.max(1) as f32;
         stage.latency = latency.saturating_add(BLOCK as u32);
         let mut plugin = Self {
+            audition: stage.audition.clone(), audition_hz: stage.audition_hz.clone(),
+            output_count: stage.outputs_count(),
             retired, modulation: stage.modulation.clone(), applied: stage.applied.clone(),
             sent: 0, edits: BTreeMap::new(), instance, params: Vec::new(),
             changes, requests, failed, alive, latency,
@@ -246,6 +252,19 @@ impl Plugin {
     }
 
     pub fn params(&self) -> &[Param] { &self.params }
+
+    /// Temporary modulation (zero Hz holds the offset, otherwise sine) on a running instance. None restores the patch route.
+    pub fn audition(&self, target: Option<(u32, f32, f32)>) -> bool {
+        let route = target.and_then(|(id, depth, hz)| {
+            let p = self.params.iter().find(|p| p.id.get() == id && p.modulatable)?;
+            let span = (p.max - p.min) as f32 * depth.clamp(-1., 1.);
+            if !span.is_finite() || !hz.is_finite() { return None; }
+            self.audition_hz.store((if hz == 0. { 0. } else { hz.clamp(0.05, 12.) }).to_bits(), Ordering::Relaxed);
+            Some((u64::from(id) << 32) | u64::from(span.to_bits()))
+        });
+        self.audition.store(route.unwrap_or(u64::MAX), Ordering::Release);
+        target.is_none() || route.is_some()
+    }
 
     /// The plugin's current value. A change takes a block or so to show here.
     pub fn value(&mut self, index: usize) -> Option<f64> {

@@ -1,3 +1,6 @@
+#[cfg(target_os="linux")]
+#[path="sc_nrt.rs"]
+mod sc_nrt;
 use std::fs::{self, File};
 use std::io::{self, BufWriter};
 use std::path::{Path, PathBuf};
@@ -335,24 +338,27 @@ fn render_observed(
     plugins: crate::plugin_ui::Stages,
     mut write: impl FnMut([f32; 2], &[[f32; 2]; NUM_LANES], [f32; 2], [f32; 2], &BusFrames, ReturnFrame) -> io::Result<()>,
 ) -> io::Result<()> {
-    let mut player = SongPlayer::new(EngineConfig {
-        bpm: project.bpm,
-        sample_rate: f64::from(plan.settings.sample_rate),
-        ..EngineConfig::default()
-    });
     let gates = project.instruments.note_gates;
-    player.evaluator.set_retrigger_held_notes(gates.enabled);
     let clips = project.instruments.clip_lanes.as_ref()
         .map(|library| clip_lanes::Prepared::new(library, plan.settings.sample_rate));
     let mut clip_player = clip_lanes::Player::default();
-    if let Some(clips) = &clips {
-        player.evaluator.set_note_event_lanes(clips.mask());
-    }
-    player.set_chain(project.chain);
-    player.launch(plan.target, project.patterns.len());
-    player.evaluator.fill_active = fill;
-    player.evaluator.playing = true;
-
+    let clock = || {
+        let mut player = SongPlayer::new(EngineConfig {
+            bpm: project.bpm,
+            sample_rate: f64::from(plan.settings.sample_rate),
+            ..EngineConfig::default()
+        });
+        player.evaluator.set_retrigger_held_notes(gates.enabled);
+        if let Some(clips) = &clips {player.evaluator.set_note_event_lanes(clips.mask());}
+        player.set_chain(project.chain);
+        player.launch(plan.target,project.patterns.len());
+        player.evaluator.fill_active=fill;
+        player.evaluator.playing=true;
+        player
+    };
+    let mut player = clock();
+    #[cfg(target_os="linux")]
+    let mut sc = sc_nrt::Returns::prepare(project,plan,clock)?;
     let mut rack = crate::boxed_rack(plan.settings.sample_rate as f32);
     project.load_sample_bank(&mut rack.sample_bank);
     rack.set_lane_audible_mask(project.lane_mix.audible_mask());
@@ -471,6 +477,8 @@ fn render_observed(
         );
         let state = crate::gestures::State::resolve(motion, base_morph, live_pair, project.lane_mix.audible_mask(), false);
         rack.set_lane_audible_mask(!state.muted);
+        #[cfg(target_os="linux")]
+        if let Some(sc) = &mut sc { sc.feed(&mut rack)?; }
         crate::gestures::pair(&mut snapshots, &mut morph_bank, state.pair);
         let morph_active = morph_bank.has_active_targets();
         if retrigger && motion.is_some() && !playing_motion { smooth = state.morph; }
@@ -1956,4 +1964,15 @@ pub(crate) fn gesture_test_render(project: &Project) -> Vec<[f32; 2]> {
         Ok(())
     }).unwrap();
     samples
+}
+
+#[cfg(all(test,target_os="linux"))]
+pub(crate) fn audition_frames(song:&Project,stages:crate::plugin_ui::Stages,path:&std::path::Path){
+ use std::io::Write;
+ let plan=RenderPlan::new(song,ExportSettings{stems:true,loops:2,tail_seconds:0.,..Default::default()}).unwrap();
+ let mut out=std::io::BufWriter::new(std::fs::File::create(path).unwrap());
+ render_observed(song,false,plan,&AtomicU32::new(0),None,None,stages,|master,stems,_,_,_,_|{
+    for frame in [master,stems[6],stems[5]]{for x in frame {out.write_all(&x.to_le_bytes())?;}}
+    Ok(())
+ }).unwrap();
 }

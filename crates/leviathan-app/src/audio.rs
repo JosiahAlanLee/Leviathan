@@ -592,6 +592,7 @@ struct RtAudioWorker {
     probe_stream: Option<crate::live_probes::Producer>,
     probe_selection: crate::live_probes::Selection,
     probe_epoch: u64,
+    #[cfg(target_os="linux")] sc: Option<crate::sc_lane::Lane>,
     midi_output: Option<MidiOutputSequence>,
     midi_output_audible_mask: u8,
     visual_epoch: u64,
@@ -723,6 +724,7 @@ impl RtAudioWorker {
             probe_stream: None,
             probe_selection: Default::default(),
             probe_epoch: 0,
+            #[cfg(target_os="linux")] sc: None,
             midi_output: None,
             midi_output_audible_mask: leviathan_dsp::ALL_LANES_AUDIBLE,
             visual_epoch: 0,
@@ -815,6 +817,7 @@ impl RtAudioWorker {
             output.begin_block(now, playback_at, self.player.evaluator.config.sample_rate, self.player.evaluator.playing);
         }
         self.drain_commands_inner(Some((frames, now)));
+        #[cfg(target_os="linux")] if let Some(sc)=&mut self.sc {sc.begin(now);}
         self.last_block_at = Some(now);
         // A producer installed by this command batch did not exist at entry.
         if let Some(output) = self.midi_output.as_mut().filter(|output| !output.initialized()) {
@@ -1067,6 +1070,7 @@ impl RtAudioWorker {
                     if let Some(output) = &mut self.midi_output { output.disarm(); }
                     self.visual_mode = project.visual_mode;
                     self.visual_epoch = self.visual_epoch.wrapping_add(1);
+                    #[cfg(target_os="linux")] if let Some(sc)=&mut self.sc {sc.project_changed();}
                     self.last_transport_epoch = None;
                     self.audition.start(None);
                     for (dest, source) in self.patterns.iter_mut().zip(&project.patterns) {
@@ -1497,7 +1501,22 @@ impl RtAudioWorker {
         let state = crate::gestures::State::resolve(motion, self.live_morph, self.live_pair,
             self.midi_output_audible_mask, self.player.evaluator.fill_active);
         crate::gestures::pair(&mut self.morph_bank, &mut self.compiled_morph, state.pair);
-        self.synth.set_lane_audible_mask(!state.muted);
+        let audible = !state.muted;
+        #[cfg(target_os="linux")]
+        let (cv,retrigger) = if let Some(sc)=&mut self.sc {
+            let replace = sc.observe(&cv,retrigger,audible,&self.player.evaluator.config);
+            self.synth.set_live_returns(sc.inputs,sc.enabled(),replace);
+            let aligned=sc.align(cv,retrigger);
+            // The live rack free-runs through JACK setup and idle time. Start
+            // the first scored frame at the same phase as the offline rack.
+            // Leave pause/resume and subsequent loops alone.
+            if sc.first_play && aligned.0.run_v>2.5 {
+                self.synth.reset_voices();
+                sc.first_play=false;
+            }
+            aligned
+        } else {(cv,retrigger)};
+        self.synth.set_lane_audible_mask(audible);
         let changed = self.player.evaluator.playing &&
             self.pass.update(self.player.status(), retrigger, tick, state);
         if let Some(output) = &mut self.midi_output {
@@ -1745,6 +1764,7 @@ impl RtAudioWorker {
                 self.synth.clear_master_peaks();
             }
         }
+        #[cfg(target_os="linux")] let pair=if let Some(sc)=&mut self.sc {sc.output(pair.into()).into()} else {pair};
         (pair, shader_return)
     }
 
@@ -1970,14 +1990,28 @@ fn select_shader_cv_output(
     Ok((device, config))
 }
 
+pub type AudioStream = Box<dyn std::any::Any>;
+#[cfg(target_os="linux")]
+#[path="sc_jack.rs"]
+mod sc_jack;
+
 pub fn try_start_audio(
     initial_pattern: &Pattern,
     cmd_rx: rtrb::Consumer<AudioCommand>,
     tel_tx: rtrb::Producer<AudioTelemetry>,
     midi_events: MidiReceiver,
     recorder: Recorder,
-) -> Result<(cpal::Stream, String, u32), String> {
+) -> Result<(AudioStream, String, u32), String> {
     let shader_output = shader_cv_settings(|name| std::env::var(name))?;
+    #[cfg(target_os="linux")]
+    if std::env::var_os("LEV_SC_PORT").is_some() && shader_output.is_none() {
+        return sc_jack::start(move |rate, block| {
+            let mut w=Box::new(RtAudioWorker::new(initial_pattern, rate as f64, cmd_rx, tel_tx, Some(midi_events)));
+            w.sc=Some(crate::sc_lane::Lane::new(rate as f64,block).ok_or("SC control port unavailable")?);
+            w.recorder=Some(recorder);
+            Ok(w)
+        });
+    }
     let host = cpal::default_host();
     let (device, supported) = if let Some((name, rate)) = &shader_output {
         select_shader_cv_output(&host, name, *rate)?
@@ -2049,7 +2083,7 @@ pub fn try_start_audio(
     if let Some((name, _)) = shader_output {
         label.push_str(&format!(" · {name} · Shader CV 3–{SHADER_CV_OUTPUT_CHANNELS}"));
     }
-    Ok((stream, label, config.sample_rate))
+    Ok((Box::new(stream), label, config.sample_rate))
 }
 
 #[cfg(test)]
@@ -2377,6 +2411,46 @@ mod tests {
         let selected = shader_cv_config(configs.into_iter(), 44_100).unwrap();
         assert_eq!(selected.channels(), 12);
         assert_eq!(selected.sample_rate(), 44_100);
+    }
+
+    #[test]
+    fn live_return_reaches_lane_and_master_recorders_after_insert() {
+        use leviathan_dsp::{CaptureTap,lane_fx::InsertKind};
+        let capture = |tap, wet| {
+            let (tx, rx) = rtrb::RingBuffer::new(8);
+            let (tel_tx, _telemetry) = rtrb::RingBuffer::new(8);
+            let (mut port, recorder) = Recorder::channel();
+            let mut control = AudioControl::new(tx);
+            let mut worker = RtAudioWorker::new(&Pattern::default(),48000.,rx,tel_tx,None);
+            worker.recorder = Some(recorder);
+            control.send(AudioCommand::SetBpm(120.0));
+            control.send(AudioCommand::SetPlaying { playing:true, request:1 });
+            if wet {
+                control.send(AudioCommand::SetLaneInsert {lane:5,insert:LaneInsert {kind: InsertKind::RingMod,mix:1.,..Default::default()}});
+            }
+            worker.drain_commands();
+            assert!(port.request(0,tap,1,CaptureTiming::new(48000,120.)));
+            control.send(AudioCommand::ArmCapture);
+            worker.drain_commands();
+            let mut frame = [[0.;2];NUM_LANES];
+            for n in 0..50000 {
+                frame[5]=[(n as f32*0.05).sin()*0.2,(n as f32*0.07).sin()*0.1];
+                worker.synth.set_live_returns(frame,32,32);
+                worker.next_stereo();
+                if let Some(done)=port.poll(){
+                    assert!(matches!(done.outcome,crate::capture::Outcome::Complete(48000)));
+                    return done.frames;
+                }
+            }
+            panic!("capture timed out");
+        };
+        for tap in [CaptureTap::Lane(5), CaptureTap::Master] {
+            let dry=capture(tap,false);
+            let wet=capture(tap,true);
+            assert!(wet.iter().any(|s| s[0]!=0 && s[1]!=0));
+            assert_ne!(wet,dry);
+        }
+        assert!(capture(CaptureTap::Lane(4),false).iter().all(|s| *s==[0,0]));
     }
 
     #[test]

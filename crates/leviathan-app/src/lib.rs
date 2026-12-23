@@ -3,6 +3,7 @@ mod android_files;
 #[cfg(target_os = "android")]
 mod android_orientation;
 mod audio;
+#[cfg(target_os="linux")] mod sc_lane;
 mod audio_health;
 mod audio_widgets;
 mod audition;
@@ -276,7 +277,7 @@ fn midi_label(midi: u8) -> String {
 
 struct LeviathanApp {
     // Stop the callback before dropping the UI's retained command snapshots.
-    _audio_stream: Option<cpal::Stream>,
+    _audio_stream: Option<audio::AudioStream>,
     patterns: Vec<Pattern>,
     histories: Vec<EditHistory>,
     selected_pattern: usize,
@@ -430,7 +431,7 @@ impl LeviathanApp {
             rtrb::Producer<AudioTelemetry>,
             MidiReceiver,
             Recorder,
-        ) -> Result<(cpal::Stream, String, u32), String>,
+        ) -> Result<(audio::AudioStream, String, u32), String>,
     ) -> Self {
         ui_style::configure(&cc.egui_ctx);
         let viewport = FeedbackViewport::new(cc);
@@ -2742,6 +2743,19 @@ impl eframe::App for LeviathanApp {
                 self.instruments.shader_bus.take = Some(take);
             }
         }
+        // Isolated JACK smoke test uses the same capture commands as the rack.
+        #[cfg(all(target_os="linux", debug_assertions))]
+        if let Some((path, armed)) = sc_lane::test_capture() {
+            if !armed.load(std::sync::atomic::Ordering::Relaxed) && self.latest_cv.beat >= 6.0 && self.rack_panel.timing.is_some() {
+                let tap = if std::env::var("LEV_SC_CAPTURE_MASTER").is_ok() { leviathan_dsp::CaptureTap::Master } else { leviathan_dsp::CaptureTap::Lane(5) };
+                if self.capture_port.request(self.project_generation, tap, 8, self.rack_panel.timing) {
+                    self.capture_review.arm(self.project_generation, tap, None, &self.instruments);
+                    self.send_audio(AudioCommand::ArmCapture);
+                    armed.store(true,std::sync::atomic::Ordering::Relaxed);
+                    eprintln!("SC test armed {tap:?} at beat {} for {}",self.latest_cv.beat,path.display());
+                }
+            }
+        }
         if let Some(result) = self
             .capture_port
             .poll()
@@ -2750,6 +2764,12 @@ impl eframe::App for LeviathanApp {
             self.capture_kit_slot = None;
             self.rack_panel.status = match result.outcome {
                 Outcome::Complete(rate) => {
+                    #[cfg(all(target_os="linux",debug_assertions))]
+                    if let Some((path, _)) = sc_lane::test_capture() {
+                        let bytes: Vec<u8> = result.frames.iter().flatten().flat_map(|s|s.to_le_bytes()).collect();
+                        std::fs::write(path,bytes).expect("write isolated SC capture");
+                        eprintln!("SC test recorded {} frames at {rate}", result.frames.len());
+                    }
                     if let Some(take) = Take::new(rate, result.frames) {
                         match self.capture_review.finish(self.project_generation, take) {
                             Ok(()) => "Review capture (F5)",
@@ -4398,6 +4418,26 @@ fn run_tracker(options: eframe::NativeOptions) -> eframe::Result<()> {
         options,
         Box::new(move |cc| {
             let app = LeviathanApp::new(cc);
+            #[cfg(target_os="linux")]
+            let app = if let Some(path) = std::env::var_os("LEVIATHAN_CANVAS_PROJECT") {
+                let mut app = app;
+                app.install_project(project::load(std::path::Path::new(&path)).map_err(std::io::Error::other)?);
+                if std::env::var("PULSE_SINK").as_deref()==Ok("lev_sc_cal") && std::env::var_os("LEV_SC_AUTOPLAY").is_some() {
+                    #[cfg(debug_assertions)]
+                    if let Some(sync)=std::env::var_os("LEV_SC_SYNC") {
+                        let ready=std::path::Path::new(&sync);
+                        for _ in 0..500 {
+                            if ready.exists() {break;}
+                            std::thread::sleep(std::time::Duration::from_millis(10));
+                        }
+                        assert!(ready.exists(), "isolated SC mixer did not connect");
+                        std::thread::sleep(std::time::Duration::from_millis(100));
+                    }
+                    app.perform(PerformanceSource::Manual, PerformanceAction::Launch(LaunchTarget::Pattern(app.selected_pattern)));
+                    app.perform(PerformanceSource::Manual, PerformanceAction::Play(true));
+                }
+                app
+            } else {app};
             #[cfg(target_os = "android")]
             let app = {
                 let mut app = app;
