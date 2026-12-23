@@ -52,6 +52,8 @@ pub const MAX_ION_FILTER_SLOTS: usize = 4;
 pub const MAX_AGGREGATE_SLOTS: usize = 2;
 /// Up to two 8x time-stretched sperm whale coda vowel + spermaceti IPI waveguides per patch.
 pub const MAX_CODA_VOWEL_SLOTS: usize = 2;
+/// Third-party plugins in one patch, including bypassed ones.
+pub const MAX_PLUGIN_SLOTS: usize = 8;
 /// Bounded editor coordinates keep saved layouts renderable on every host.
 pub const MAX_PATCH_POSITION: f32 = 1_000_000.0;
 /// Maximum frames recorded by `OtisCapture` on the host before slot commit (`8` beats at 120 BPM @ 48k = 192,000 frames).
@@ -445,6 +447,9 @@ pub enum PatchModule {
     Delay {
         params: DelayParams,
     },
+    /// A third-party plugin run by the host. Which plugin, and its settings,
+    /// are the host's business: this crate only trades one frame with it.
+    Plugin,
     Esq1Osc { patch: crate::esq1::Esq1Patch, sources: [u8; 2] },
     Esq1Filter { cutoff_hz: f32, resonance: f32 },
     Esq1Envelope { env: crate::esq1::EnvRegs, reset: bool },
@@ -523,6 +528,7 @@ impl PatchModule {
                 range(base_hz, 20.0, 2000.0) && params.is_valid()
             },
             Self::Gendyn { params } => params.into_iter().all(unit),
+            Self::Plugin => true,
             Self::CodaVowel { params } => params.is_valid(),
             Self::Vca { gain_db, .. } => (-60.0..=24.0).contains(&gain_db),
             Self::Mixer { levels, pans } => {
@@ -792,6 +798,7 @@ impl PatchModule {
             Self::CodaVowel { .. } => "CODA",
             Self::PickupLooper { .. } => "LOOP",
             Self::Delay { .. } => "DELAY",
+            Self::Plugin => "PLUGIN",
             Self::Esq1Osc { .. } => "ESQOSC",
             Self::Esq1Filter { .. } => "ESQVCF",
             Self::Esq1Envelope { .. } => "ESQENV",
@@ -861,6 +868,7 @@ impl PatchModule {
             Self::CodaVowel { .. } => "Coda Vowel + Spermaceti IPI",
             Self::PickupLooper { .. } => "Pickup Looper",
             Self::Delay { .. } => "Delay",
+            Self::Plugin => "Plugin",
             Self::Esq1Osc { .. } => "ESQ-1 Oscillators + DCA 1–3",
             Self::Esq1Filter { .. } => "ESQ-1 Filter",
             Self::Esq1Envelope { .. } => "ESQ-1 Envelope",
@@ -1121,6 +1129,7 @@ impl PatchModule {
                 ("Reset", SignalKind::Gate),
             ],
             Self::Delay { .. } => &[("In", SignalKind::Audio), ("Send CV", SignalKind::Cv)],
+            Self::Plugin => &[("In", SignalKind::Audio), ("Mod CV", SignalKind::Cv)],
             Self::Cz5000 { .. } => &[
                 ("Gate", SignalKind::Gate),
                 ("V/Oct", SignalKind::Cv),
@@ -1437,6 +1446,7 @@ impl PatchModule {
             ],
             Self::PickupLooper { .. } => &[("Loop Out", SignalKind::Audio)],
             Self::Delay { .. } => &[("Out", SignalKind::Audio)],
+            Self::Plugin => &[("Out", SignalKind::Audio)],
         }
     }
 }
@@ -1651,6 +1661,7 @@ impl PatchGraph {
             (16, 1), (17, 1),
             (15, MAX_AGGREGATE_SLOTS),
             (14, MAX_CODA_VOWEL_SLOTS),
+            (20, MAX_PLUGIN_SLOTS),
         ] {
             let count = self.nodes[..n]
                 .iter()
@@ -1670,6 +1681,7 @@ impl PatchGraph {
                     12 => matches!(node.module, PatchModule::DisorderResonator { .. }),
                     13 => matches!(node.module, PatchModule::IonFilter { .. }),
                     19 => matches!(node.module, PatchModule::Kinetic { .. }),
+                    20 => matches!(node.module, PatchModule::Plugin),
                     18 => matches!(node.module, PatchModule::Cathedral { .. }),
                     16 => matches!(node.module, PatchModule::Waveset { .. }),
                     17 => matches!(node.module, PatchModule::Tau { .. }),

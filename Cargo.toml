@@ -4,6 +4,7 @@ members = [
     "crates/leviathan-core",
     "crates/leviathan-dsp",
     "crates/leviathan-gpu",
+    "crates/leviathan-plugins",
     "crates/leviathan-app",
 ]
 
@@ -17,6 +18,7 @@ repository = "https://github.com/JosiahAlanLee/Leviathan"
 leviathan-core = { path = "crates/leviathan-core", default-features = false }
 leviathan-dsp = { path = "crates/leviathan-dsp", default-features = false }
 leviathan-gpu = { path = "crates/leviathan-gpu" }
+leviathan-plugins = { path = "crates/leviathan-plugins" }
 bytemuck = { version = "1.19", features = ["derive"] }
 serde = { version = "1.0", default-features = false, features = ["derive"] }
 serde_json = "1.0"

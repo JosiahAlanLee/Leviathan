@@ -12,6 +12,7 @@ eframe = { workspace = true }
 leviathan-core = { workspace = true, features = ["std", "serde"] }
 leviathan-dsp = { workspace = true, features = ["std"] }
 leviathan-gpu = { workspace = true }
+leviathan-plugins = { workspace = true }
 midir = { workspace = true }
 rtrb = { workspace = true }
 serde = { workspace = true, features = ["std"] }
@@ -45,3 +46,6 @@ extract_native_libs = true
 orientation = "sensorPortrait"
 config_changes = "orientation|keyboardHidden|screenSize|screenLayout|smallestScreenSize|uiMode|density"
 name = "io.github.josiahalanlee.leviathan.DocumentActivity"
+
+[dev-dependencies]
+leviathan-plugins = { workspace = true, features = ["test-plugin"] }
