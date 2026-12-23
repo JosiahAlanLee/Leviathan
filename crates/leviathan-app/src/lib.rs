@@ -919,7 +919,23 @@ impl LeviathanApp {
                         cell: update.cell,
                     });
                 }
-                Some(MidiEvent::ControlChange { controller, value }) => {
+                Some(MidiEvent::ControlChange {
+                    channel,
+                    controller,
+                    value,
+                }) => {
+                    if self.midi.capture_learned_cc(channel, controller) {
+                        continue;
+                    }
+                    let learned = midi::learn::action(
+                        &self.instruments.performance_morph.midi_mappings,
+                        channel,
+                        controller,
+                        value,
+                    );
+                    if let Some(action) = learned {
+                        self.perform(PerformanceSource::Controller, action);
+                    }
                     if self.instruments.performance_morph.midi_cc == Some(controller) {
                         self.instruments.performance_morph.live_morph =
                             (f32::from(value) / 127.0).clamp(0.0, 1.0);
@@ -2907,7 +2923,11 @@ impl eframe::App for LeviathanApp {
                             ui.set_max_width(420.0);
                             self.midi.activity_button(ui);
                             ui.strong("Input");
-                            self.midi.draw(ui, &self.midi_output);
+                            self.midi.draw(
+                                ui,
+                                &self.midi_output,
+                                &mut self.instruments.performance_morph.midi_mappings,
+                            );
                             ui.separator();
                             let transport_settled = self.midi_output_transport_settled();
                             self.midi_output.draw(ui, audio_ready, self.playing, self.midi.follow_clock, transport_settled, self.midi.led_port());

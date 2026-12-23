@@ -381,6 +381,8 @@ pub struct PerformanceMorphSettings {
     pub live_morph: f32,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub midi_cc: Option<u8>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub midi_mappings: Vec<crate::midi::learn::Mapping>,
     pub snapshots: [MorphSnapshotFile; MAX_MORPH_SNAPSHOTS],
 }
 
@@ -391,6 +393,7 @@ impl Default for PerformanceMorphSettings {
             active_b: 1,
             live_morph: 0.0,
             midi_cc: None,
+            midi_mappings: Vec::new(),
             snapshots: std::array::from_fn(|_| MorphSnapshotFile::default()),
         }
     }
@@ -420,6 +423,7 @@ impl PerformanceMorphSettings {
             || !self.live_morph.is_finite()
             || !(0.0..=1.0).contains(&self.live_morph)
             || self.midi_cc.is_some_and(|cc| cc > 127)
+            || !crate::midi::learn::valid(&self.midi_mappings)
         {
             return false;
         }
@@ -3027,5 +3031,40 @@ mod tests {
             Ok(file) => file.into_project().err().unwrap(),
             Err(error) => error.to_string(),
         }
+    }
+}
+
+#[cfg(test)]
+mod midi_learn_tests {
+    use super::PerformanceMorphSettings;
+    use crate::midi::learn::{Mapping, Target};
+
+    #[test]
+    fn learned_mappings_round_trip_through_project_settings() {
+        let mut settings = PerformanceMorphSettings::default();
+        settings.midi_mappings = vec![
+            Mapping { channel: 2, controller: 20, target: Target::Morph },
+            Mapping { channel: 2, controller: 21, target: Target::SnapshotA },
+        ];
+        let encoded = serde_json::to_vec(&settings).unwrap();
+        let decoded: PerformanceMorphSettings = serde_json::from_slice(&encoded).unwrap();
+        assert_eq!(decoded, settings);
+        assert!(decoded.is_valid());
+    }
+
+    #[test]
+    fn invalid_learned_mappings_are_rejected() {
+        let mut settings = PerformanceMorphSettings::default();
+        settings.midi_mappings = vec![Mapping {
+            channel: 16,
+            controller: 20,
+            target: Target::Morph,
+        }];
+        assert!(!settings.is_valid());
+        settings.midi_mappings = vec![
+            Mapping { channel: 0, controller: 20, target: Target::Morph },
+            Mapping { channel: 1, controller: 21, target: Target::Morph },
+        ];
+        assert!(!settings.is_valid());
     }
 }

@@ -4,6 +4,10 @@ Read [AGENTS.md](AGENTS.md) before picking up a ticket for `#![no_std]`, lock-fr
 
 The [UI specification](docs/UI_SPEC.md) records the desktop workflow pass and the decisions to validate for future grid, sample, and performance controls.
 
+## Learnable performance CC mappings
+
+- **Status**: In review on `feat/midi-controller-learn`. [Learn performance CC mappings](docs/MIDI_OUTPUT.md#learn-performance-cc-mappings) adds project-persistent channel/CC mappings for morph and A/B snapshot selection, with conflict replacement and project validation. No new keyboard shortcuts or `AudioCommand` variants.
+
 ## Visual dependency tracing
 
 Implemented in `a73f78ce1d4b`. [Trace visual dependencies](docs/visual-composition.md#trace-visual-dependencies) covers draft and applied paths, cable loops and local frame history. No new shortcuts or `AudioCommand` variants.

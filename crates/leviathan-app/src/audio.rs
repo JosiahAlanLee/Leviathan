@@ -1311,7 +1311,7 @@ impl RtAudioWorker {
                     }
                 }
                 Some(MidiEvent::NoteOff(key)) => self.release_midi(Some(key)),
-                Some(MidiEvent::ControlChange { controller, value }) => {
+                Some(MidiEvent::ControlChange { controller, value, .. }) => {
                     if self.morph_midi_cc == Some(controller) {
                         self.live_morph = (f32::from(value) / 127.0).clamp(0.0, 1.0);
                         self.tel_divider = 255;
@@ -5903,7 +5903,11 @@ mod tests {
         assert_eq!(weak.strong_count(), 0);
 
         // MIDI CC 1 at 127 drives live_morph to 1.0 and slews smooth_morph up.
-        midi.inject(MidiEvent::ControlChange { controller: 1, value: 127 });
+        midi.inject(MidiEvent::ControlChange {
+            channel: 0,
+            controller: 1,
+            value: 127,
+        });
         worker.begin_block(1024, Instant::now());
         for _ in 0..1024 {
             let _ = worker.next_stereo();
