@@ -17,20 +17,26 @@ printf 'includePaths:\n    - %s/share/SuperCollider/SCClassLibrary\nexcludePaths
 PIPEWIRE_LATENCY=256/48000 python3 run.py
 ```
 
-Use `PIPEWIRE_LATENCY=256/48000 DURATION=17 dbus-run-session -- bash isolated.sh motion` with a debug build and the 144 BPM audition to drive a sweep through Canvas and capture eight beats of lane 6 in motion.pcm. This harness needs Xvfb, PipeWire, WirePlumber and PulseAudio utilities. The probe mode outputs reference and return pulses to the isolated server only.
+Use `PIPEWIRE_LATENCY=256/48000 DURATION=17 dbus-run-session -- bash isolated.sh motion` with a debug build and the 144 BPM audition to drive a sweep through Canvas and capture eight beats of lane 6 in motion.pcm. The harness also checks both CLAP curves and saves a new project beside the source with a process ID in its filename. This harness needs Xvfb, PipeWire, WirePlumber and PulseAudio utilities. The probe mode outputs reference and return pulses to the isolated server only.
 
-## Record a gesture
+## Save a performance
 
-Arm **Record motion** and play from the start. Move the XY pad, spread, return level, LFO depth or frequency. Stop transport or disarm to replace the previous take and enable **Play motion**. Restart from beat zero to hear it. Disable playback for manual control. An idle arm leaves the previous take intact.
+1. Open a project with the helper. Its SC board controls the SynthDef. A second Canvas board controls CLAP effects. The Return Current XY mapping drives Crossover cutoff and Soft Vacuum drive. Set `RETURN_CURRENT_XY=0` for the general CLAP parameter selector with depth and rate.
+2. Arm **Record motion** on the SC board or **Record CLAP motion** on the rack, or both. Start transport and move the controls. CLAP takes use the original patch routing until the first point. Turning off a recorded target restores that routing. SC records colour, decay, stereo spread, return level, LFO depth and frequency. Lane choice, replacement and layering remain static.
+3. Stop transport or disarm and wait for the play toggles to turn on. Each new pass replaces the take on the affected nodes. Restart from beat zero to hear it. Turn off playback to audition manually. Manual edits to CLAP modulation are temporary until recorded.
+4. Save the Leviathan project after finishing the take. The project stores the SC settings and motion in `instruments.supercollider` and CLAP motion on each Patch Studio plugin. The helper uses a temporary runtime snapshot during recording. Launch the helper with the saved project to restore the SC board. If switching projects, restart the helper for the new song.
 
-Canvas is polled about every 24 ms. Each change holds until the next change on the transport beat timeline. The first and last settings extend outside the take. For a longer performance, record across multiple pattern repeats. Finish the take before bouncing. Back up offline-mixer.json alongside the project or give each song its own LEV_SC_STATE path in the SynthDef directory. The helper stores one take per file. Lane selection, layer and replacement are static.
-
-Separately, LEVIATHAN_CANVAS=1 enables live CLAP parameter audition via CANVAS_SOCKET. RETURN_CURRENT_XY=1 enables the Crossover and Soft Vacuum mapping on compatible patches. These plugin auditions are live only.
+Points use transport beats and hold until the next change, including across pattern repeats. CLAP capture is limited by Canvas polling and UI telemetry. The offline stage samples its curve at each 64-frame block. SC uses 256-frame control intervals. Plugin binaries, compiled SynthDefs and referenced media remain external.
 
 ## Offline bounce on Linux
 
-The GUI helper sets LEV_SC_ROOT to the installation prefix containing bin/scsynth and lib/SuperCollider/plugins. LEV_SC_STATE names a JSON snapshot next to the compiled SynthDef. For the CLI, supply both variables to the regular --render-wav command. example.json selects rcMix in replacement mode on Lane 6. Without a snapshot variable the native renderer is unchanged. With an inactive snapshot it skips SC. Missing active definitions and failed synth renders stop the export.
+A saved take needs no Canvas process or automation sidecar. Set `CLAP_PATH` for installed effects, `LEV_SC_ROOT` to the SuperCollider prefix and `LEV_SC_DEF_DIR` to the directory containing the compiled voice. For example, from the lab folder with the environment set up above, run
 
-The worker reads the controls and enabled motion once and uses the same gate transitions as the live bridge. A score prepass emits relative OSC bundles. A private scsynth -N process renders only the selected stereo pairs to temporary float audio. The normal pass streams these pairs into the lane source before effects. The 256-frame scheduling interval matches the audition configuration. The offline LFO begins at phase zero. Controls are stored separately from project JSON.
+```sh
+CLAP_PATH="$PWD/../canvas-setup/effects" LEV_SC_ROOT="$sc" LEV_SC_DEF_DIR="$PWD" \
+  ./Leviathan-Auto --render-wav "$LEV_SC_PROJECT" --stems "$PWD/bounce" --loops 2 --tail 1.5
+```
+
+Legacy projects can still use `LEV_SC_STATE` pointing to a JSON file beside the SynthDef. Embedded settings take precedence. A private scsynth -N process renders the selected stereo pairs to temporary float audio. The mixer streams these pairs into the lane sources before effects. Missing active SynthDefs and unsupported recorded CLAP targets fail the bounce.
 
 Use the isolated compare mode for a fixed-control live capture. Set LEV_SC_CAPTURE_MASTER=1 for the master instead of the PRISM lane. Compare the internal recorder against the same eight beats of offline output. The monitor pass can include PipeWire scheduling gaps.

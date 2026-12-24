@@ -20,6 +20,7 @@ mod splice_ui;
 mod perc_ui;
 mod patch_studio_ui;
 mod plugin_ui;
+mod sc_snapshot;
 mod performance;
 mod performance_take;
 mod gestures;
@@ -294,6 +295,8 @@ struct LeviathanApp {
     #[cfg(not(target_os = "android"))]
     album_ui: album_ui::AlbumUi,
     gen_ui: GenUi,
+    #[cfg(target_os="linux")]
+    sc_session: Option<u64>,
     project_generation: u64,
     voice_calibration: bool,
     inspector_drag_recorded: bool,
@@ -483,6 +486,8 @@ impl LeviathanApp {
             #[cfg(not(target_os = "android"))]
             album_ui: album_ui::AlbumUi::default(),
             gen_ui: GenUi::default(),
+            #[cfg(target_os="linux")]
+            sc_session: None,
             project_generation: 0,
             // New sessions use calibrated voicing; saved projects keep theirs.
             voice_calibration: true,
@@ -2472,6 +2477,17 @@ impl LeviathanApp {
         instruments.extended_sampler.clone_from(&self.sampler_ui.extended);
         instruments.sampler_window = self.sampler_ui.window;
         instruments.patch_studio = self.patch_studio_ui.snapshot();
+        // Only the launch project owns the external SC bridge. Never copy its
+        // performance into an unrelated song opened later in this window.
+        #[cfg(target_os="linux")]
+        if self.sc_session == Some(self.project_generation) {
+            if let Some(sc) = std::env::var_os("LEV_SC_STATE")
+                .and_then(|p| std::fs::read(p).ok())
+                .and_then(|b| serde_json::from_slice::<sc_snapshot::Snapshot>(&b).ok())
+                .filter(|s| s.mask().is_ok()) {
+                instruments.supercollider = Some(Box::new(sc));
+            }
+        }
         if let Some(take) = self
             .shader_recording
             .as_ref()
@@ -2660,6 +2676,8 @@ impl eframe::App for LeviathanApp {
         #[cfg(target_os = "android")]
         self.poll_android_files(ctx);
         let running = self._audio_stream.is_some();
+        #[cfg(target_os="linux")]
+        self.patch_studio_ui.plugins.transport(&self.latest_cv);
         for command in self.patch_studio_ui.poll_plugins(ctx, self.audio_sample_rate, running) {
             self.send_audio(command);
         }
@@ -2746,6 +2764,15 @@ impl eframe::App for LeviathanApp {
         // Isolated JACK smoke test uses the same capture commands as the rack.
         #[cfg(all(target_os="linux", debug_assertions))]
         if let Some((path, armed)) = sc_lane::test_capture() {
+            if std::env::var_os("LEV_SC_SAVE_TEST").is_some() && path.with_file_name("motion.ready").exists() {
+                let saved = path.with_file_name("motion.leviathan.json");
+                if !saved.exists() && self.patch_studio_ui.plugins.motion_finished() {
+                    self.patch_studio_ui.plugins.capture().expect("capture CLAP test state");
+                    // The harness puts the encoded copy beside the original song.
+                    let bytes = project::encode(self.project_snapshot()).expect("encode motion take");
+                    std::fs::write(saved, bytes).expect("save isolated motion take");
+                }
+            }
             if !armed.load(std::sync::atomic::Ordering::Relaxed) && self.latest_cv.beat >= 6.0 && self.rack_panel.timing.is_some() {
                 let tap = if std::env::var("LEV_SC_CAPTURE_MASTER").is_ok() { leviathan_dsp::CaptureTap::Master } else { leviathan_dsp::CaptureTap::Lane(5) };
                 if self.capture_port.request(self.project_generation, tap, 8, self.rack_panel.timing) {
@@ -4422,6 +4449,10 @@ fn run_tracker(options: eframe::NativeOptions) -> eframe::Result<()> {
             let app = if let Some(path) = std::env::var_os("LEVIATHAN_CANVAS_PROJECT") {
                 let mut app = app;
                 app.install_project(project::load(std::path::Path::new(&path)).map_err(std::io::Error::other)?);
+                #[cfg(target_os="linux")]
+                if std::env::var_os("LEV_SC_PORT").is_some() {
+                    app.sc_session = Some(app.project_generation);
+                }
                 if std::env::var("PULSE_SINK").as_deref()==Ok("lev_sc_cal") && std::env::var_os("LEV_SC_AUTOPLAY").is_some() {
                     #[cfg(debug_assertions)]
                     if let Some(sync)=std::env::var_os("LEV_SC_SYNC") {

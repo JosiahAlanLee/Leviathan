@@ -359,6 +359,10 @@ fn render_observed(
     let mut player = clock();
     #[cfg(target_os="linux")]
     let mut sc = sc_nrt::Returns::prepare(project,plan,clock)?;
+    #[cfg(not(target_os="linux"))]
+    if project.instruments.supercollider.as_ref().is_some_and(|sc| sc.active) {
+        return Err(io::Error::other("Active SuperCollider lanes require the Linux offline renderer"));
+    }
     let mut rack = crate::boxed_rack(plan.settings.sample_rate as f32);
     project.load_sample_bank(&mut rack.sample_bank);
     rack.set_lane_audible_mask(project.lane_mix.audible_mask());

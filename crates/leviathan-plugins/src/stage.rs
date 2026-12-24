@@ -57,6 +57,8 @@ pub struct Stage {
     pub(crate) audition_hz: Arc<std::sync::atomic::AtomicU32>,
     pub(crate) sample_rate: f32,
     phase: f32,
+    // Prepared off the audio thread. None restores the original patch CV.
+    motion: Vec<(f64, Option<(u32, f32, f32)>)>,
     amount: f32,
     previous_target: Option<ClapId>,
     cv: [f32; BLOCK],
@@ -86,6 +88,7 @@ impl Stage {
             audition_hz: Arc::default(),
             sample_rate: 48000.,
             phase: 0.,
+            motion: Vec::new(),
             amount: 0.,
             previous_target: None,
             cv: [0.; BLOCK],
@@ -129,6 +132,11 @@ impl Stage {
         }
     }
 
+    /// Install validated beat positions and modulation spans in native parameter units.
+    pub fn set_motion(&mut self, points: Vec<(f64, Option<(u32, f32, f32)>)>) {
+        self.motion = points;
+    }
+
     fn run(&mut self) {
         self.ready = [[0.0; 2]; BLOCK];
         if self.failed.load(Ordering::Relaxed) {
@@ -142,13 +150,21 @@ impl Stage {
             self.events.push(&ParamValueEvent::new(0, id, Pckn::match_all(), value));
         }
         // Temporary audition supersedes patch CV only on this instance.
-        let preview = self.audition.load(Ordering::Acquire);
+        let mut preview = self.audition.load(Ordering::Acquire);
+        let mut hz = f32::from_bits(self.audition_hz.load(Ordering::Relaxed));
+        if preview == u64::MAX && !self.motion.is_empty() {
+            let end = self.motion.partition_point(|(beat, _)| *beat <= self.block_start.beat);
+            if let Some((id, span, rate)) = end.checked_sub(1).and_then(|i| self.motion[i].1) {
+                preview = (u64::from(id) << 32) | u64::from(span.to_bits());
+                hz = rate;
+            }
+        }
         let route = if preview == u64::MAX {
             self.amount = 0.;
             self.phase = 0.;
             self.modulation.load(Ordering::Acquire)
         } else {
-            let speed = f32::from_bits(self.audition_hz.load(Ordering::Relaxed)) / self.sample_rate;
+            let speed = hz / self.sample_rate;
             let span = f32::from_bits(preview as u32);
             if self.previous_target != ClapId::from_raw((preview >> 32) as u32) {
                 self.amount = 0.;
@@ -256,6 +272,9 @@ impl Stage {
     /// Parameter edits in the queue belong to the project and survive a seek.
     pub fn reset(&mut self) {
         self.processor.reset();
+        self.phase = 0.;
+        self.amount = 0.;
+        self.previous_target = None;
         self.filled = 0;
         self.steady_time = 0;
         self.ready.fill([0.0; 2]);

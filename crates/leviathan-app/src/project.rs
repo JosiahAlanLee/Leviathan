@@ -72,6 +72,7 @@ pub struct Project {
 
 #[derive(Clone, Default)]
 pub struct InstrumentSettings {
+    pub supercollider: Option<Box<crate::sc_snapshot::Snapshot>>,
     pub scenes: crate::scenes::Bank,
     pub visual_mode: RunMode,
     pub visual_graph: Option<Box<crate::gpu_view::graph::Settings>>,
@@ -568,6 +569,9 @@ impl Project {
         if !instruments.jungle.is_valid() { return Err("Invalid Jungle settings".into()); }
         if !instruments.splice.is_valid() { return Err("Invalid live splice settings".into()); }
         if !instruments.perc.is_valid() { return Err("Invalid percussion model settings".into()); }
+        if let Some(s) = &instruments.supercollider {
+            s.mask().map_err(|e| e.to_string())?;
+        }
         if !instruments.patch_studio.is_valid() {
             if instruments.patch_studio.to_graph().compile_error
                 == Some(leviathan_dsp::patchbay::GraphError::DelayCapacity)
@@ -790,6 +794,8 @@ impl ChainEntryFile {
 #[derive(Default, Serialize, Deserialize)]
 #[serde(default)]
 struct InstrumentFile {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    supercollider: Option<Box<crate::sc_snapshot::Snapshot>>,
     #[serde(skip_serializing_if = "crate::scenes::Bank::empty")]
     scenes: crate::scenes::Bank,
     #[serde(skip_serializing_if = "visual_mode_free")]
@@ -881,6 +887,7 @@ impl InstrumentFile {
             && self.jungle.is_default()
             && self.splice.is_default()
             && self.perc.is_default()
+            && self.supercollider.is_none()
             && self.patch_studio.is_default()
             && self.droid_memory.is_default()
             && self.shader_bus.is_default()
@@ -1469,6 +1476,7 @@ impl ProjectFile {
                 jungle: self.instruments.jungle,
                 splice: self.instruments.splice,
                 perc: *self.instruments.perc,
+                supercollider: self.instruments.supercollider,
                 patch_studio: self.instruments.patch_studio,
                 droid_memory: self.instruments.droid_memory,
                 shader_bus: self.instruments.shader_bus,
@@ -1736,6 +1744,7 @@ fn encode_at(mut project: Project, path: Option<&Path>) -> Result<Vec<u8>, Strin
             jungle: project.instruments.jungle,
             splice: project.instruments.splice,
             perc: Box::new(project.instruments.perc),
+            supercollider: project.instruments.supercollider,
             patch_studio: project.instruments.patch_studio,
             droid_memory: project.instruments.droid_memory,
             shader_bus: project.instruments.shader_bus,

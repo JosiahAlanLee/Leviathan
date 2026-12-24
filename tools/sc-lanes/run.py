@@ -57,7 +57,7 @@ def send(path, *args):
     osc.sendto(msg, ("127.0.0.1", port))
 
 
-def canvas(command, **kw):
+def canvas(command, board_id="sc", **kw):
     with socket.socket(socket.AF_UNIX) as s:
         s.settimeout(10 if command == "board_apply" else 1.5)
         s.connect(runtime)
@@ -66,7 +66,7 @@ def canvas(command, **kw):
                 dict(
                     protocol=1,
                     session="leviathan",
-                    request=dict(command=command, board="sc", **kw),
+                    request=dict(command=command, board=board_id, **kw),
                 )
             ).encode()
             + b"\n"
@@ -89,7 +89,7 @@ state = dict(
     depth=0,
     rate=0.35,
 )
-snapshot = base / ("offline-" + mode + ".json")
+snapshot = base / ("offline-" + mode + ".json") if cal else Path(os.environ["XDG_RUNTIME_DIR"]) / f"lev-sc-{os.getpid()}.json"
 if not cal and "LEV_SC_STATE" in os.environ:
     snapshot = Path(os.environ["LEV_SC_STATE"]).resolve()
     if snapshot.parent != base:
@@ -100,8 +100,17 @@ motion = []
 state.update(record_motion=mode == "motion", play_motion=False)
 if mode == "motion":
     state["replace"] = True
-if not cal and snapshot.is_file():
-    saved = json.loads(snapshot.read_text())
+saved = None
+if not cal:
+    saved = json.loads(project.read_text()).get("instruments", {}).get("supercollider")
+    if saved:
+        voice = saved["def"]
+        if not voice.isascii() or not voice.replace("_", "a").isalnum():
+            raise ValueError("Invalid project SynthDef name")
+        os.environ["LEV_SC_DEF"] = voice
+    elif "LEV_SC_STATE" in os.environ and snapshot.is_file():
+        saved = json.loads(snapshot.read_text())
+if saved:
     state.update({k: saved[k] for k in state if k in saved})
     motion = saved.get("motion", [])
     state["record_motion"] = False
@@ -296,6 +305,10 @@ def run(stack):
     env = dict(
         os.environ,
         LEV_SC_ROOT=str(base / "root/usr"),
+        LEV_SC_DEF_DIR=str(base),
+        LEVIATHAN_CANVAS="1",
+        CANVAS_SOCKET=runtime,
+        RETURN_CURRENT_XY=os.getenv("RETURN_CURRENT_XY", "1"),
         LEV_SC_STATE=str(snapshot),
         LEV_SC_PORT=str(events.getsockname()[1]),
         LEVIATHAN_CANVAS_PROJECT=str(project),
@@ -307,6 +320,8 @@ def run(stack):
             env["LEV_SC_SYNC"] = str(Path(os.environ["XDG_RUNTIME_DIR"]) / "sync")
         if probe:
             env["LEV_SC_PROBE"] = "1"
+        if mode == "motion":
+            env["LEV_SC_SAVE_TEST"] = "1"
         if mode in ("take", "compare", "motion"):
             env["LEV_SC_CAPTURE"] = "1"
         rec = sp.Popen(
@@ -384,6 +399,26 @@ def run(stack):
     rolling = False
     take = []
     published = state
+
+    def perform_sweep():
+        # Canvas requests can take longer than a JACK quantum. Never wait
+        # for a test gesture on the event loop that handles OSC notes.
+        index = 0
+        while index <= 100 and app.poll() is None:
+            current = beat
+            if not rolling or current < 3 + index * 0.12:
+                time.sleep(.005)
+                continue
+            index = min(100, int((current - 3) / .12))
+            x = index / 100
+            canvas("state_set", board_id=f"rack-{app.pid}",
+                   values=dict(record=index < 100, cutoff=100-90*x, drive=90*x))
+            canvas("state_set", values=dict(color=90*x, decay=90-75*x, air=80*x, gain=3+4*x)
+                   if index < 100 else dict(record_motion=False))
+            index += 1
+
+    if mode == "motion":
+        threading.Thread(target=perform_sweep, daemon=True).start()
     while app.poll() is None and server.poll() is None:
         now = time.monotonic()
         t = now - begin
@@ -406,15 +441,6 @@ def run(stack):
             )
             step += 1
         s = state
-        if mode == "motion" and rolling and step < 101 and beat >= 6 + step * 0.09:
-            x = step / 100
-            canvas(
-                "state_set",
-                values=dict(color=90 * x, decay=90 - 75 * x, air=80 * x, gain=3 + 4 * x)
-                if step < 100
-                else dict(record_motion=False),
-            )
-            step += 1
         if take and (
             not rolling
             or not s["record_motion"]
@@ -433,6 +459,8 @@ def run(stack):
             publish(s)
             published = s
             print("Saved Canvas points", len(motion))
+            if mode == "motion":
+                (Path(os.environ["XDG_RUNTIME_DIR"]) / "motion.ready").touch()
         if rolling and s["record_motion"] and s["active"]:
             values = [s[key] for key in keys]
             if not take or take[-1][1:] != values:
@@ -573,6 +601,17 @@ def run(stack):
         publish(dict(state, play_motion=True))
     if mode == "motion":
         assert len(motion) > 20 and state["play_motion"]
+        saved = (Path(os.environ["XDG_RUNTIME_DIR"]) / "motion.leviathan.json").read_bytes()
+        instruments = json.loads(saved)["instruments"]
+        assert len(instruments["supercollider"]["motion"]) == len(motion)
+        for node in (3,4):
+            p = next(p for p in instruments["patch_studio"]["plugins"] if p["node"] == node)
+            print("CLAP points", node, len(p.get("motion", [])))
+            assert len(p["motion"]) > 10
+        # Keep relative media paths valid when copying out of the test runtime.
+        target = project.with_name(f"{project.stem}-motion-{app.pid}.json")
+        target.write_bytes(saved)
+        print("Saved project", target)
         Path("motion.pcm").write_bytes(
             (Path(os.environ["XDG_RUNTIME_DIR"]) / "lane6.pcm").read_bytes()
         )
@@ -587,4 +626,6 @@ def run(stack):
 if __name__ == "__main__":
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
     with contextlib.ExitStack() as stack:
+        if not cal and "LEV_SC_STATE" not in os.environ:
+            stack.callback(snapshot.unlink, missing_ok=True)
         run(stack)

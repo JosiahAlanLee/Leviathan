@@ -17,6 +17,9 @@ type CatalogRows = Vec<Entry>;
 #[derive(Default)]
 pub(super) struct Link {
     started: bool,
+    pub(super) clock: (f64, bool),
+    recording: BTreeMap<u16, Vec<(f64, Option<(u32, f32, f32)>)>>,
+    last_beat: f64,
     refresh: Option<Instant>,
     worker: Option<Worker>,
 }
@@ -47,24 +50,34 @@ fn xy(rows: &[Entry]) -> bool {
 struct Worker {
     rows: CatalogRows,
     generation: u64,
-    tx: mpsc::SyncSender<(u64, CatalogRows)>,
-    rx: mpsc::Receiver<(u64, Option<Routing>)>,
+    tx: mpsc::SyncSender<(u64, CatalogRows, bool)>,
+    rx: mpsc::Receiver<(u64, Option<Routing>, bool, bool)>,
+    armed: bool,
+    play: bool,
+    finish: mpsc::Sender<u64>,
     current: Option<Routing>,
 }
 impl Link {
+    #[cfg(debug_assertions)]
+    pub(super) fn finished(&self) -> bool {
+        self.recording.is_empty() && self.worker.as_ref().is_some_and(|w| !w.armed)
+    }
+
     pub(super) fn invalidate(&mut self) {
         if let Some(w) = &mut self.worker {
             w.current = None;
+            w.armed = false;
             w.generation += 1;
             w.rows.clear();
         }
+        self.recording.clear();
         self.refresh = None;
     }
     pub(super) fn tick(
         &mut self,
         ctx: &egui::Context,
         live: &BTreeMap<u16, Live>,
-        stored: &BTreeMap<u16, StoredPlugin>,
+        stored: &mut BTreeMap<u16, StoredPlugin>,
         graph: &PatchGraph,
     ) {
         if !self.started {
@@ -75,12 +88,16 @@ impl Link {
             let (tx, rx) = mpsc::sync_channel(1);
             let (send, recv) = mpsc::channel();
             let wake = ctx.clone();
-            std::thread::spawn(move || serve(rx, send, wake));
+            let (finish, done) = mpsc::channel();
+            std::thread::spawn(move || serve(rx, send, wake, done));
             self.worker = Some(Worker {
                 rows: vec![],
                 generation: 0,
                 tx,
                 rx: recv,
+                armed: false,
+                play: true,
+                finish,
                 current: None,
             });
         }
@@ -118,7 +135,15 @@ impl Link {
             }
             if rows != w.rows || self.refresh.is_none() {
                 w.current = None;
-                if w.tx.try_send((w.generation + 1, rows.clone())).is_ok() {
+                let play = !stored
+                    .values()
+                    .any(|p| !p.motion.is_empty() && p.motion_bypassed);
+                if w.tx
+                    .try_send((w.generation + 1, rows.clone(), play))
+                    .is_ok()
+                {
+                    w.play = play;
+                    w.armed = false;
                     w.generation += 1;
                     w.rows = rows;
                     self.refresh = Some(Instant::now());
@@ -129,8 +154,10 @@ impl Link {
         }
         loop {
             match w.rx.try_recv() {
-                Ok((g, c)) => {
+                Ok((g, c, arm, play)) => {
                     if g == w.generation {
+                        w.armed = arm;
+                        w.play = play;
                         w.current = c
                     }
                 }
@@ -141,8 +168,41 @@ impl Link {
                 Err(_) => break,
             }
         }
+        let (beat, running) = self.clock;
+        if !self.recording.is_empty() && (!running || !w.armed || beat < self.last_beat) {
+            for (id, take) in std::mem::take(&mut self.recording) {
+                if let Some(spec) = stored.get_mut(&id) {
+                    spec.motion = take;
+                    spec.motion_bypassed = false;
+                }
+            }
+            w.armed = false;
+            w.play = true;
+            let _ = w.finish.send(w.generation);
+        }
+        self.last_beat = beat;
         for (&node, l) in live {
-            l.plugin.audition(w.current.and_then(|r| r.at(node)));
+            let manual = w.current.and_then(|r| r.at(node));
+            if w.armed && running && (manual.is_some() || self.recording.contains_key(&node)) {
+                let points = self.recording.entry(node).or_default();
+                if points.last().is_none_or(|p| p.1 != manual) {
+                    if points.last().is_some_and(|p| p.0 == beat) {
+                        points.pop();
+                    }
+                    points.push((beat, manual));
+                }
+            }
+            let mut route = manual;
+            if let Some(spec) = stored.get_mut(&node).filter(|s| !s.motion.is_empty()) {
+                if !w.armed {
+                    spec.motion_bypassed = !w.play;
+                    if w.play {
+                        let end = spec.motion.partition_point(|p| p.0 <= beat);
+                        route = end.checked_sub(1).and_then(|i| spec.motion[i].1);
+                    }
+                }
+            }
+            l.plugin.audition(route);
         }
     }
 }
@@ -174,13 +234,15 @@ fn draw(board: &str, rows: &[Entry], page: usize, reset: bool, show: bool) -> io
     if xy(rows) {
         call(
             json!({"command":"board_apply","board":board,"title":"Return Current   /   XY",
-                "state":{"cutoff":100,"drive":0,"active":true},"reset_state":reset,"show":show,"transient":true,
+                "state":{"cutoff":100,"drive":0,"active":true,"record":false,"play":true},"reset_state":reset,"show":show,"transient":true,
                 "items":[
                 {"id":"head","content":{"kind":"markdown","markdown":"## Return Current     /     144 BPM\n**X**   Chords · Crossover 1 (brighter right)       **Y**   PRISM · Soft Vacuum (hotter up)"}},
                 {"id":"pad","content":{"kind":"slider","value":"cutoff","y_value":"drive","min":0,"max":100,"step":0.1}},
+                {"id":"record","content":{"kind":"toggle","value":"record","label":"Record CLAP motion"}},
+                {"id":"play","content":{"kind":"toggle","value":"play","label":"Play saved motion"}},
                 {"id":"active","content":{"kind":"toggle","value":"active","label":"Apply pad to both effects"}},
                 {"id":"reset","content":{"kind":"button","label":"Reset to track"},"do":[{"set":{"cutoff":100,"drive":0,"active":true}}]},
-                {"id":"hint","content":{"kind":"markdown","markdown":"Drag anywhere. Release to hold. Uncheck to compare with the original routing.\nThe axes show percent of travel. The pad leaves the project settings untouched."}}
+                {"id":"hint","content":{"kind":"markdown","markdown":"Drag anywhere. Release to hold. Uncheck to compare with the original routing.\nThe axes show percent of travel. Disarm before saving. Disable playback to audition manually."}}
             ]}),
         )?;
         return Ok(());
@@ -193,9 +255,11 @@ fn draw(board: &str, rows: &[Entry], page: usize, reset: bool, show: bool) -> io
     let hint = if rows.is_empty() {
         "Open Patch Studio (F8) and connect a CLAP effect. Only active effects with writable native modulation targets appear here."
     } else {
-        "Select a destination while the track plays. The sine temporarily replaces Mod CV on that effect. Stop modulation restores the patch. Project saves and exports keep the original routing."
+        "Select a destination while the track plays. The sine temporarily replaces Mod CV on that effect. Stop modulation restores the patch. Disarm to finish a take, then save the project."
     };
     let mut items = vec![
+        json!({"id":"record","content":{"kind":"toggle","value":"record","label":"Record CLAP motion"}}),
+        json!({"id":"play","content":{"kind":"toggle","value":"play","label":"Play saved motion"}}),
         json!({"id":"help","content":{"kind":"markdown","markdown":hint}}),
         json!({"id":"stop","content":{"kind":"button","label":"Stop modulation"},"do":[{"set":{"target":"off"}}]}),
         json!({"id":"depth","content":{"kind":"slider","label":"Depth  /  % of parameter range","value":"depth","min":-100,"max":100}}),
@@ -206,17 +270,18 @@ fn draw(board: &str, rows: &[Entry], page: usize, reset: bool, show: bool) -> io
     }
     items.push(json!({"id":"destination","content":{"kind":"choice","style":"list","label":format!("{} modulation targets    /    page {} of {}",rows.len(),page+1,pages),"options":choices,"value":"target"}}));
     call(
-        json!({"command":"board_apply","board":board,"title":format!("Leviathan   /   Rack {}",std::process::id()),"state":{"depth":-10,"rate":1,"target":"off","page":page+1},"items":items,"reset_state":reset,"show":show,"transient":true}),
+        json!({"command":"board_apply","board":board,"title":format!("Leviathan   /   Rack {}",std::process::id()),"state":{"record":false,"play":true,"depth":-10,"rate":1,"target":"off","page":page+1},"items":items,"reset_state":reset,"show":show,"transient":true}),
     )?;
     Ok(())
 }
 fn serve(
-    rx: mpsc::Receiver<(u64, CatalogRows)>,
-    tx: mpsc::Sender<(u64, Option<Routing>)>,
+    rx: mpsc::Receiver<(u64, CatalogRows, bool)>,
+    tx: mpsc::Sender<(u64, Option<Routing>, bool, bool)>,
     ctx: egui::Context,
+    done: mpsc::Receiver<u64>,
 ) {
     let board = format!("rack-{}", std::process::id());
-    let Ok((mut g, mut rows)) = rx.recv() else {
+    let Ok((mut g, mut rows, mut play)) = rx.recv() else {
         return;
     };
     let mut page = 0;
@@ -224,10 +289,20 @@ fn serve(
     let mut show = true;
     let mut last = None;
     loop {
+        let mut arm = false;
         let next=(||->io::Result<_>{
-            if redraw {draw(&board,&rows,page,true,show)?;redraw=false;show=false;}
+            if done.try_recv()==Ok(g) {
+                call(json!({"command":"state_set","board":board,"values":{"record":false,"play":true}}))?;
+            }
+            if redraw {
+                draw(&board,&rows,page,true,show)?;
+                if !play {call(json!({"command":"state_set","board":board,"values":{"play":false}}))?;}
+                redraw=false;show=false;
+            }
             let reply=call(json!({"command":"state_get","board":board}))?;
             let s=&reply["state"];
+            arm=s["record"]==true;
+            play=s["play"]!=false;
             if s["active"].is_boolean() {
                 let axis=|key:&str| (s[key].as_f64().unwrap_or_default()/100.).clamp(0.,1.) as f32;
                 return Ok((s["active"]==true && xy(&rows)).then(||Routing::Pad(axis("cutoff"),axis("drive"))))
@@ -243,23 +318,24 @@ fn serve(
             Ok(rows.iter().skip(page*PAGE).take(PAGE).find(|r|format!("{}-{}",r.node,r.id)==dest)
                 .map(|r|Routing::Sine(r.node,r.id,s["depth"].as_f64().unwrap_or(0.) as f32/100.,s["rate"].as_f64().unwrap_or(1.) as f32)))
         })().unwrap_or_else(|err|{if !redraw{eprintln!("Canvas disconnected: {err}")}redraw=true;page=0;None});
-        if next != last {
-            if tx.send((g, next)).is_err() {
+        if Some((next, arm, play)) != last {
+            if tx.send((g, next, arm, play)).is_err() {
                 break;
             }
-            last = next;
+            last = Some((next, arm, play));
             ctx.request_repaint();
         }
         match rx.recv_timeout(Duration::from_millis(if redraw {
             1000
-        } else if matches!(last, Some(Routing::Pad(..))) {
+        } else if matches!(next, Some(Routing::Pad(..))) {
             8
-        } else if last.is_some() {
+        } else if next.is_some() {
             24
         } else {
             100
         })) {
-            Ok((generation, list)) => {
+            Ok((generation, list, enabled)) => {
+                play = enabled;
                 g = generation;
                 rows = list;
                 page = 0;
@@ -298,6 +374,8 @@ mod tests {
                 edits: vec![],
                 modulation: None,
                 output_port: None,
+                motion: vec![],
+                motion_bypassed: false,
             },
         );
         let mut live = BTreeMap::new();
@@ -316,7 +394,7 @@ mod tests {
         let board = format!("rack-{}", std::process::id());
         let mut pump = || {
             for _ in 0..30 {
-                link.tick(&ctx, &live, &stored, &graph);
+                link.tick(&ctx, &live, &mut stored, &graph);
                 std::thread::sleep(Duration::from_millis(12));
             }
         };
@@ -391,7 +469,7 @@ fn canvas_track_audition() {
         assert_eq!(live.len(), 2);
         let mut pump = || {
             for _ in 0..30 {
-                link.tick(&ctx, &live, &stored, &graph);
+                link.tick(&ctx, &live, &mut stored, &graph);
                 std::thread::sleep(Duration::from_millis(12));
             }
         };
@@ -447,7 +525,7 @@ fn canvas_xy_audition() {
         assert_eq!(live.len(), 2);
         let mut pump = || {
             for _ in 0..30 {
-                link.tick(&ctx, &live, &stored, &graph);
+                link.tick(&ctx, &live, &mut stored, &graph);
                 std::thread::sleep(Duration::from_millis(12));
             }
         };

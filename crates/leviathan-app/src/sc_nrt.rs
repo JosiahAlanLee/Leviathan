@@ -10,68 +10,8 @@ use std::{
     process::Command,
 };
 
-#[derive(serde::Deserialize)]
-struct Snapshot {
-    active: bool,
-    lane: String,
-    double: bool,
-    replace: bool,
-    color: f32,
-    decay: f32,
-    air: f32,
-    gain: f32,
-    depth: f32,
-    rate: f32,
-    def: String,
-    #[serde(default)]
-    play_motion: bool,
-    // Beat, colour, decay, spread, gain, LFO depth and frequency.
-    #[serde(default)]
-    motion: Vec<[f64; 7]>,
-}
-fn bad(s: impl Into<String>) -> io::Error {
-    io::Error::new(io::ErrorKind::InvalidData, s.into())
-}
+use crate::sc_snapshot::{bad, Snapshot};
 impl Snapshot {
-    fn mask(&self) -> io::Result<u8> {
-        if !self.active {
-            return Ok(0);
-        }
-        let mut previous = -1.;
-        for &[beat, color, decay, air, gain, depth, rate] in &self.motion {
-            if !beat.is_finite()
-                || beat < 0.
-                || beat <= previous
-                || [color, decay, air, depth]
-                    .iter()
-                    .any(|v| !(0.0..=100.).contains(v))
-                || !(0.0..=12.).contains(&gain)
-                || !(0.0..=4.).contains(&rate)
-            {
-                return Err(bad("Invalid Canvas automation point"));
-            }
-            previous = beat;
-        }
-        let lane = self
-            .lane
-            .parse::<u8>()
-            .map_err(|_| bad("Invalid SC lane"))?;
-        if !(1..=NUM_LANES as u8).contains(&lane)
-            || self.def.is_empty()
-            || !self
-                .def
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b == b'_')
-            || [self.color, self.decay, self.air, self.depth]
-                .iter()
-                .any(|v| !(0.0..=100.).contains(v))
-            || !(0.0..=12.).contains(&self.gain)
-            || !(0.0..=4.).contains(&self.rate)
-        {
-            return Err(bad("Invalid SuperCollider export snapshot"));
-        }
-        Ok((1 << (lane - 1)) | if self.double { 64 } else { 0 })
-    }
     // Hold until the next sampled gesture, just like the live OSC updates.
     fn controls(&self, beat: f64, t: f64) -> [f32; 4] {
         let [color, decay, air, gain, depth, rate] = if self.play_motion && !self.motion.is_empty()
@@ -274,18 +214,32 @@ impl Returns {
         plan: RenderPlan,
         player: impl FnOnce() -> SongPlayer,
     ) -> io::Result<Option<Self>> {
-        let Some(path) = std::env::var_os("LEV_SC_STATE") else {
+        let path = std::env::var_os("LEV_SC_STATE").map(PathBuf::from);
+        let fallback;
+        let s = if let Some(saved) = project.instruments.supercollider.as_deref() {
+            saved
+        } else if std::env::var_os("LEV_SC_PORT").is_some() {
+            // A different project opened in a running bridge owns no live snapshot.
+            return Ok(None);
+        } else if let Some(path) = &path {
+            fallback = serde_json::from_reader(
+                File::open(path)
+                    .map_err(|e| bad(format!("SC snapshot {}: {e}", path.display())))?,
+            )?;
+            &fallback
+        } else {
             return Ok(None);
         };
-        let path = PathBuf::from(path);
-        let s: Snapshot = serde_json::from_reader(
-            File::open(&path).map_err(|e| bad(format!("SC snapshot {}: {e}", path.display())))?,
-        )?;
         let mask = s.mask()?;
         if mask == 0 {
             return Ok(None);
         }
-        let dir = path.canonicalize()?.parent().unwrap().to_owned();
+        let dir = std::env::var_os("LEV_SC_DEF_DIR")
+            .map(PathBuf::from)
+            .or_else(|| path.as_deref().and_then(Path::parent).map(Path::to_owned))
+            .ok_or_else(|| {
+                bad("Set LEV_SC_DEF_DIR to the folder containing the project's SynthDef")
+            })?;
         let root = std::env::var_os("LEV_SC_ROOT")
             .map(PathBuf::from)
             .ok_or_else(|| bad("Set LEV_SC_ROOT to the SuperCollider installation prefix"))?;
@@ -299,7 +253,7 @@ impl Returns {
         score(
             File::create(&input)?,
             &def,
-            &s,
+            s,
             mask,
             plan,
             project,
