@@ -851,8 +851,12 @@ impl Rack {
         self.config = c;
     }
     pub fn bytebus(&self) -> Option<(u8, bool)> {
+        self.bank_output(self.config.byte_bank)
+    }
+    /// Parallel reads share the transport edge and never step the register.
+    pub(crate) fn bank_output(&self, selection: u8) -> Option<(u8, bool)> {
         let half = self.last?;
-        let bank = self.config.byte_bank.checked_sub(1)?;
+        let bank = selection.checked_sub(1)?;
         (bank < 5).then(|| ((self.lights >> (8 * bank)) as u8, half % 2 == 0))
     }
     pub fn frame(

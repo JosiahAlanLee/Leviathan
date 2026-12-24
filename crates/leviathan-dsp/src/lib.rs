@@ -2668,15 +2668,20 @@ impl SynthRack {
             let lane_bus = pre_patch.lane_bytebus[lane].or(bus_word);
             // Sample before voice dispatch so rests do not lose writes.
             if let (PercLaneMode::Fpga { patch, .. }, PercBackend::Fpga(v)) = (v.perc_mode, &mut v.perc) {
-                let high = cv.bytebus_v[8] > 5.;
-                if !patch.rewrite || cv.run_v <= 2.5 || lane_bus.is_none() {
+                let (input, high) = if patch.bank == 0 {
+                    (lane_bus, cv.bytebus_v[8] > 5.)
+                } else {
+                    self.muse.bank_output(patch.bank)
+                        .map_or((None, false), |(word, clock)| (Some(word), clock))
+                };
+                if !patch.rewrite || cv.run_v <= 2.5 || input.is_none() {
                     v.lut_word = 0;
                     v.lut_high = false;
                 } else if cv.reset_v > 2.5 {
                     v.lut_word = 0;
                     v.lut_high = high;
                 } else {
-                    if high && !v.lut_high { v.lut_word = lane_bus.unwrap_or(0); }
+                    if high && !v.lut_high { v.lut_word = input.unwrap_or(0); }
                     v.lut_high = high;
                 }
             }
@@ -3489,7 +3494,7 @@ mod tests {
         let render = |rewrite| {
             let mut rack = SynthRack::new(48_000.);
             rack.set_lane_patch(0, LanePatch::for_machine(MachineKind::ElectroPerc));
-            let patch = fpga::Patch { values: fpga::BASE, program: 2, sync: 0, rewrite };
+            let patch = fpga::Patch { values: fpga::BASE, program: 2, sync: 0, bank:0, rewrite };
             assert!(rack.set_perc_lane_mode(0, PercLaneMode::Fpga { patch, macro_depth: 1. }));
             rack.set_muse(muse::Config { enabled: true, byte_bank: 1, ..Default::default() });
             let mut cv = CvFrame { run_v: 10., ..CvFrame::default() };
@@ -3508,10 +3513,44 @@ mod tests {
     }
 
     #[test]
+    fn independent_muse_banks_share_one_clock_without_changing_rack_routing() {
+        let mut rack = SynthRack::new(48_000.);
+        // Leave the rack-wide Muse output off and supply an unrelated external byte.
+        rack.set_muse(muse::Config { enabled:true, ..Default::default() });
+        for bank in 0..=5 {
+            let lane = bank as usize;
+            rack.set_lane_patch(lane, LanePatch::for_machine(MachineKind::ElectroPerc));
+            let patch = fpga::Patch { values:fpga::BASE, program:2, sync:0, bank, rewrite:true };
+            assert!(rack.set_perc_lane_mode(lane, PercLaneMode::Fpga {patch,macro_depth:1.}));
+        }
+        let mut changed = [false;5];
+        let mut held = [0u8;5];
+        for half in 0..128 {
+            let mut cv = CvFrame { run_v:10., beat:f64::from(half)*0.5, ..CvFrame::default() };
+            cv.bytebus_v = leviathan_core::encode_bytebus_frame(0xa7,half%2==1);
+            rack.render_stereo_with_bytebus(&cv,Some(0xa7));
+            let word = |lane:usize| match &rack.voices[lane].perc {
+                PercBackend::Fpga(v) => v.lut_word,
+                _ => unreachable!(),
+            };
+            if half>0 {assert_eq!(word(0),0xa7);}
+            for i in 0..5 {
+                if half%2==0 {
+                    let next=(rack.muse_lights()>>(8*i)) as u8;
+                    changed[i] |= half>0 && next!=held[i];
+                    held[i]=next;
+                }
+                assert_eq!(word(i+1),held[i]);
+            }
+        }
+        assert_eq!(changed,[true;5]);
+    }
+
+    #[test]
     fn fpga_latches_on_rising_edges_even_between_notes() {
         let mut rack = SynthRack::new(48_000.);
         rack.set_lane_patch(0, LanePatch::for_machine(MachineKind::ElectroPerc));
-        let patch = fpga::Patch { values: fpga::BASE, program: 2, sync: 0, rewrite: true };
+        let patch = fpga::Patch { values: fpga::BASE, program: 2, sync: 0, bank:0, rewrite: true };
         assert!(rack.set_perc_lane_mode(0, PercLaneMode::Fpga { patch, macro_depth: 1. }));
         for (high, input, expected) in [
             (false, 5, 0), (true, 7, 7), (true, 8, 7), (false, 8, 7),
@@ -4793,7 +4832,7 @@ mod tests {
     #[test]
     fn percussion_step_locks_apply_only_with_macro_depth_and_reset_deterministically() {
         for mut mode in [
-            PercLaneMode::Fpga { patch: fpga::Patch { values:fpga::BASE, program:2, sync:0, rewrite:false }, macro_depth:0.8 },
+            PercLaneMode::Fpga { patch: fpga::Patch { values:fpga::BASE, program:2, sync:0, bank:0, rewrite:false }, macro_depth:0.8 },
             PercLaneMode::Scanned { patch: scanned::Patch { values:scanned::BASE, mesh:2, path:2 }, macro_depth:0.8 },
             PercLaneMode::Fof { params: fof::Params::default(), macro_depth: 0.8 },
             PercLaneMode::BesselMembrane { params: bessel_membrane::MembranePreset::TightFieldSnare.params(), macro_depth: 0.8 },

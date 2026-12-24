@@ -189,6 +189,7 @@ pub struct LanePercSettings {
     pub fpga_program:u8,
     pub fpga_sync:u8,
     pub fpga_rewrite:bool,
+    pub fpga_bank:u8,
     pub scan_mesh: u8,
     pub scan_path: u8,
     pub fof_values: [f32; 8],
@@ -207,7 +208,7 @@ impl Default for LanePercSettings {
             macro_depth: 0.75,
             membrane: StoredMembrane::default(),
             beater: StoredBeater::default(),
-            fpga_values:fpga::BASE, fpga_program:2, fpga_sync:0, fpga_rewrite:false,
+            fpga_values:fpga::BASE, fpga_program:2, fpga_sync:0, fpga_rewrite:false, fpga_bank:0,
             scan_values: scanned::BASE, scan_mesh: 2, scan_path: 2,
             fof_values: fof::BASE,
             fof_radius: fof::Params::default().radius,
@@ -238,7 +239,7 @@ impl LanePercSettings {
         match self.engine {
             Engine::Classic => PercLaneMode::Classic,
             Engine::Fpga => PercLaneMode::Fpga {
-                patch: fpga::Patch { values:self.fpga_values, program:self.fpga_program, sync:self.fpga_sync, rewrite:self.fpga_rewrite },
+                patch: fpga::Patch { values:self.fpga_values, program:self.fpga_program, sync:self.fpga_sync, rewrite:self.fpga_rewrite, bank:self.fpga_bank },
                 macro_depth:self.macro_depth,
             },
             Engine::Scanned => PercLaneMode::Scanned {
@@ -263,7 +264,7 @@ impl LanePercSettings {
     pub fn is_valid(self) -> bool {
         self.macro_depth.is_finite()
             && (0.0..=1.0).contains(&self.macro_depth)
-            && self.fpga_program<5 && self.fpga_sync<2 && self.fpga_values.iter().all(|v|(0.0..=1.0).contains(v))
+            && self.fpga_bank<=5 && self.fpga_program<5 && self.fpga_sync<2 && self.fpga_values.iter().all(|v|(0.0..=1.0).contains(v))
             && self.scan_mesh < 5 && self.scan_path < 4
             && self.scan_values.iter().all(|v| (0.0..=1.0).contains(v))
             && self.formants() == self.formants().sanitized()
@@ -451,6 +452,13 @@ impl PercUi {
                             ui.checkbox(&mut sync,"Hard sync B to A");
                             self.draft.fpga_sync=sync as u8;
                             ui.add_enabled(self.draft.fpga_program!=0, egui::Checkbox::new(&mut self.draft.fpga_rewrite,"ByteBus → LUTs"));
+                            if self.draft.fpga_rewrite && self.draft.fpga_program!=0 {
+                                ui.add(egui::Slider::new(&mut self.draft.fpga_bank,0..=5)
+                                    .text("LUT input")
+                                    .custom_formatter(|n,_| if n==0. { "Routed bus".into() } else {
+                                        format!("Muse {} · {}", n, crate::muse_ui::bank(n as u8))
+                                    }));
+                            }
                             if self.draft.fpga_program==0 {ui.small("Super NCO uses dedicated adders only.");}
                             for (label,value) in fpga::LABELS.iter().zip(&mut self.draft.fpga_values){
                                 ui.add(egui::Slider::new(value,0.0..=1.0).text(*label));

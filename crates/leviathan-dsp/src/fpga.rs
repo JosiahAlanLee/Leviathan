@@ -970,11 +970,14 @@ pub struct Patch {
     pub program: u8,
     pub sync: u8,
     pub rewrite: bool,
+    /// Zero uses the routed bus. 1–5 tap a Muse lamp bank directly.
+    pub bank: u8,
 }
 impl Patch {
     pub fn sanitized(mut self) -> Self {
         self.program = self.program.min(4);
         self.sync = self.sync.min(1);
+        self.bank = self.bank.min(5);
         for (x, b) in self.values.iter_mut().zip(BASE) {
             *x = if x.is_finite() { x.clamp(0., 1.) } else { b };
         }

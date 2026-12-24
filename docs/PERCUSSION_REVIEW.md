@@ -356,3 +356,15 @@ intact, so the adder-only Super NCO has no programmable rows to change.
 Active voices bridge a change over 2 ms without retriggering the envelope
 or resetting oscillator phase. Transport stop or reset clears the write.
 With Muse off the lane can still read another clocked rack source.
+
+### Multiple FPGA exciters
+
+With ByteBus rewriting on, select **LUT input** on each FPGA lane in
+PERC or Canvas. Routed bus (default) keeps the existing lane and rack
+routing. Muse 1–5 read independent eight-bit banks from one running Muse
+on the same rising edge. Direct taps bypass the global bank selector and
+rack lookup. They clear when the Muse stops, even with an external bus
+connected. The global Muse output can stay off.
+
+For fully filtered voices, choose a separate FPGA source on each FOF lane,
+set blend to full and turn the source faders down. FOF reads pre-fader.

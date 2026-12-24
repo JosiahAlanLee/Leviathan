@@ -5443,6 +5443,7 @@ mod tests {
             project.instruments.perc.lanes[5].engine = crate::perc_ui::Engine::Fpga;
             project.instruments.perc.lanes[5].fpga_sync = 1;
             project.instruments.perc.lanes[5].fpga_rewrite = true;
+            project.instruments.perc.lanes[5].fpga_bank = 1;
             project.instruments.perc.lanes[5].fpga_values[0] = 0.34;
             project.instruments.perc.muse.byte_bank = 2;
             project.instruments.perc.muse.lamps[2] = 4;

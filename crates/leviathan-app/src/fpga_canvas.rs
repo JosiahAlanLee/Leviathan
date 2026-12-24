@@ -27,6 +27,7 @@ impl Link {
                 program: l.fpga_program,
                 sync: l.fpga_sync,
                 rewrite: l.fpga_rewrite,
+                bank: l.fpga_bank,
             })
         });
         if self.channel.is_none() {
@@ -59,6 +60,7 @@ impl Link {
                 || l.fpga_program != old.program
                 || l.fpga_sync != old.sync
                 || l.fpga_rewrite != old.rewrite
+                || l.fpga_bank != old.bank
             {
                 continue;
             }
@@ -66,6 +68,7 @@ impl Link {
             l.fpga_program = new.program;
             l.fpga_sync = new.sync;
             l.fpga_rewrite = new.rewrite;
+            l.fpga_bank = new.bank;
             changed = true;
         }
         if changed {
@@ -75,6 +78,7 @@ impl Link {
                     program: l.fpga_program,
                     sync: l.fpga_sync,
                     rewrite: l.fpga_rewrite,
+                    bank: l.fpga_bank,
                 })
             }));
         }
@@ -85,7 +89,7 @@ fn board(i: usize) -> String {
     format!("fpga-{}-{}", std::process::id(), i + 1)
 }
 fn draw(i: usize, p: Patch) -> Value {
-    let mut state = json!({"program":p.program.to_string(),"sync":p.sync.to_string(),"rewrite":(p.rewrite as u8).to_string()});
+    let mut state = json!({"program":p.program.to_string(),"sync":p.sync.to_string(),"rewrite":(p.rewrite as u8).to_string(),"bank":p.bank.to_string()});
     let mut items = vec![
         json!({"id":"title","content":{"kind":"markdown","markdown":"**X** Die stress   /   **Y** Pulse width   ·   8×"}}),
         json!({"id":"pad","content":{"kind":"slider","value":"p0","y_value":"p2","min":0,"max":100,"step":0.1}}),
@@ -93,6 +97,18 @@ fn draw(i: usize, p: Patch) -> Value {
     for (key, label, list) in [
         ("program", "Logic", &PROGRAMS[..]),
         ("sync", "Clock", &SYNC[..]),
+        (
+            "bank",
+            "LUT input",
+            &[
+                "Routed bus",
+                "Muse 1 · Off–C3",
+                "Muse 2 · C6–B7",
+                "Muse 3 · B8–B15",
+                "Muse 4 · B16–B23",
+                "Muse 5 · B24–B31",
+            ][..],
+        ),
         (
             "rewrite",
             "LUT source",
@@ -123,6 +139,7 @@ fn read(s: &Value) -> Option<Patch> {
     let p = Patch {
         values,
         program: s["program"].as_str()?.parse().ok()?,
+        bank: s["bank"].as_str()?.parse().ok()?,
         rewrite: match s["rewrite"].as_str()? {
             "0" => false,
             "1" => true,
@@ -185,6 +202,7 @@ fn board_round_trip() {
         program: 2,
         sync: 1,
         rewrite: true,
+        bank: 3,
         values: leviathan_dsp::fpga::BASE,
     };
     let mut s = draw(0, p);
