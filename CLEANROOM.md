@@ -9,10 +9,12 @@ Leviathan is licensed under `BSD-3-Clause`. This document gives the clean-room r
    - The ES5505 datasheet and the two BSD-3-Clause MAME files named in section 7 are permitted for the ES5505 chip core. Those two files are the only permitted MAME inputs.
    - The Yamaha YM2151/YM3012 documentation and the five pinned BSD-3-Clause ymfm files in section 8 are permitted for the OPM/OPP core.
    - Yamaha TX81Z documentation and pinned BSD-3-Clause ymfm OPZ files in section 9 are permitted for the YM2414 core.
+   - VST3 interface definitions are used through the `vst3 = "0.3"` raw bindings from [`coupler-rs/vst3-rs`](https://github.com/coupler-rs/vst3-rs/tree/b2a45f2d40e602eff5a224b41613735388868590), dual-licensed MIT/Apache-2.0. Leviathan's host, COM owner/stage split and stereo test effect are original Rust implementations; no VST SDK source is vendored.
 
 2. **Excluded Source Material:**
    - Zero source files, functions, or expressions are copied or translated from `AGPL-3.0-or-later` (`hydrapy`) or `GPL-3.0` (`VCV Rack` / `vcv/adapter`) repositories.
    - The tracker synthesis voices (`leviathan-dsp`), shader sources (`leviathan-gpu`), and native UI/audio shells (`leviathan-app`) are original clean-room implementations.
+   - `RustAudio/vst3-sys` is rejected because its GPLv3 license is incompatible with this repository's clean-room boundary. The evaluated `vst3-host` crates are not dependencies or source bases for this implementation; their mutex-based processing and unresolved archived dependency did not meet Leviathan's real-time and build requirements.
 
 3. **Wave 5 DSP Provenance**
    - PERC and WEST use the roadmap's behavioral descriptions, original oscillator and envelope equations, and Leviathan's existing DSP primitives. OTIS generates its own single-cycle tables from Fourier coefficients at compile time.

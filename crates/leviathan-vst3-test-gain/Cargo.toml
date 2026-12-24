@@ -1,0 +1,13 @@
+[package]
+name = "leviathan-vst3-test-gain"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Minimal stereo VST3 effect used by Leviathan's integration tests"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+vst3 = "0.3"

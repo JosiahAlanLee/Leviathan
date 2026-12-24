@@ -46,6 +46,35 @@ jobs:
       - name: Build full single-app workspace
         run: cargo build --workspace --all-targets
 
+      - name: Package the VST3 test effect
+        shell: bash
+        run: |
+          set -e
+          cargo build -p leviathan-vst3-test-gain
+          mkdir -p target/vst3-test
+          case "${{ runner.os }}" in
+            Linux)
+              cp target/debug/libleviathan_vst3_test_gain.so target/vst3-test/LeviathanTestGain.vst3
+              ;;
+            macOS)
+              bundle=target/vst3-test/LeviathanTestGain.vst3
+              mkdir -p "$bundle/Contents/MacOS"
+              cp target/debug/libleviathan_vst3_test_gain.dylib "$bundle/Contents/MacOS/LeviathanTestGain"
+              cat > "$bundle/Contents/Info.plist" <<'PLIST'
+          <?xml version="1.0" encoding="UTF-8"?>
+          <plist version="1.0"><dict>
+            <key>CFBundleExecutable</key><string>LeviathanTestGain</string>
+            <key>CFBundleIdentifier</key><string>org.leviathan.test-gain</string>
+            <key>CFBundlePackageType</key><string>BNDL</string>
+          </dict></plist>
+          PLIST
+              ;;
+            Windows)
+              cp target/debug/leviathan_vst3_test_gain.dll target/vst3-test/LeviathanTestGain.vst3
+              ;;
+          esac
+          echo "LEVIATHAN_VST3_TEST_PLUGIN=$GITHUB_WORKSPACE/target/vst3-test/LeviathanTestGain.vst3" >> "$GITHUB_ENV"
+
       - name: ByteBus LAN reference conformance
         if: runner.os == 'Linux'
         run: |
@@ -54,3 +83,8 @@ jobs:
 
       - name: Run unit tests across all crates
         run: cargo test --workspace
+
+      - name: Process stereo audio through the VST3 test effect
+        run: cargo test -p leviathan-plugins --test vst3 -- --ignored
+
+

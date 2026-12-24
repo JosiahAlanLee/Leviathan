@@ -2,7 +2,7 @@
 //! Finding installed plugins. Reading a plugin's name means running its code,
 //! so each file is opened in a child process: one that crashes or hangs is
 //! reported and skipped instead of taking the app with it.
-use crate::Info;
+use crate::{format_for_path, Info};
 use std::ffi::OsStr;
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -24,35 +24,41 @@ pub struct Scan {
     pub failed: Vec<(PathBuf, String)>,
 }
 
-/// The CLAP specification's search folders for this system.
+/// The formats' standard search folders for this system.
 fn folders() -> Vec<PathBuf> {
-    let mut folders: Vec<PathBuf> = std::env::var_os("CLAP_PATH")
-        .map(|paths| std::env::split_paths(&paths).collect())
-        .unwrap_or_default();
+    let mut folders: Vec<PathBuf> = Vec::new();
+    for variable in ["CLAP_PATH", "VST3_PATH"] {
+        folders.extend(std::env::var_os(variable)
+            .map(|paths| std::env::split_paths(&paths).collect::<Vec<_>>())
+            .unwrap_or_default());
+    }
     let var = |name: &str| std::env::var_os(name).map(PathBuf::from);
     if cfg!(target_os = "windows") {
-        folders.extend(var("COMMONPROGRAMFILES").map(|p| p.join("CLAP")));
-        folders.extend(var("LOCALAPPDATA").map(|p| p.join("Programs/Common/CLAP")));
+        for format in ["CLAP", "VST3"] {
+            folders.extend(var("COMMONPROGRAMFILES").map(|p| p.join(format)));
+            folders.extend(var("LOCALAPPDATA").map(|p| p.join("Programs/Common").join(format)));
+        }
     } else if cfg!(target_os = "macos") {
-        folders.push("/Library/Audio/Plug-Ins/CLAP".into());
-        folders.extend(var("HOME").map(|p| p.join("Library/Audio/Plug-Ins/CLAP")));
+        for format in ["CLAP", "VST3"] {
+            folders.push(PathBuf::from("/Library/Audio/Plug-Ins").join(format));
+            folders.extend(var("HOME").map(|p| p.join("Library/Audio/Plug-Ins").join(format)));
+        }
     } else {
         folders.extend(var("HOME").map(|p| p.join(".clap")));
+        folders.extend(var("HOME").map(|p| p.join(".vst3")));
         folders.push("/usr/lib/clap".into());
+        folders.push("/usr/lib/vst3".into());
+        folders.push("/usr/local/lib/vst3".into());
     }
     folders.retain(|p| !p.as_os_str().is_empty());
     folders
 }
 
-fn is_clap(path: &Path) -> bool {
-    path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("clap"))
-}
-
 fn collect(folder: &Path, depth: usize, found: &mut Vec<PathBuf>) {
     let Ok(entries) = std::fs::read_dir(folder) else { return };
     for path in entries.flatten().map(|entry| entry.path()) {
-        // A CLAP is a folder on macOS and a file elsewhere.
-        if is_clap(&path) {
+        // Plug-ins are folders on macOS and files elsewhere.
+        if format_for_path(&path).is_some() {
             found.push(path);
         } else if depth < MAX_DEPTH && path.is_dir() {
             collect(&path, depth + 1, found);
@@ -79,7 +85,7 @@ pub fn find(file: &str) -> Vec<PathBuf> {
 
 /// The child process's whole job: describe one file on stdout.
 pub fn child_scan(path: &Path) -> Result<(), String> {
-    let plugins = crate::clap::describe(path)?;
+    let plugins = crate::describe(path)?;
     let json = serde_json::to_string(&plugins).map_err(|e| e.to_string())?;
     println!("\n{MARKER}{json}");
     Ok(())
@@ -160,10 +166,17 @@ mod tests {
 
     #[test]
     fn description_survives_a_plugin_that_prints() {
-        let info = Info { id: "a.b".into(), name: "B".into(), vendor: String::new(), path: "/x/b.clap".into(), effect: true };
+        let info = Info { id: "a.b".into(), name: "B".into(), vendor: String::new(), format: crate::CLAP.into(), path: "/x/b.clap".into(), effect: true };
         let json = serde_json::to_string(&[&info]).unwrap();
         let output = format!("hello from a plugin\n{MARKER}{json}\nbye");
         assert_eq!(parse(output.as_bytes()), Some(Ok(vec![info])));
         assert_eq!(parse(b"only noise"), None);
+    }
+
+    #[test]
+    fn extensions_select_their_format() {
+        assert_eq!(format_for_path(Path::new("a.clap")), Some(crate::CLAP));
+        assert_eq!(format_for_path(Path::new("a.VST3")), Some(crate::VST3));
+        assert_eq!(format_for_path(Path::new("a.dll")), None);
     }
 }

@@ -5,6 +5,7 @@ members = [
     "crates/leviathan-dsp",
     "crates/leviathan-gpu",
     "crates/leviathan-plugins",
+    "crates/leviathan-vst3-test-gain",
     "crates/leviathan-app",
 ]
 

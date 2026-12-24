@@ -55,7 +55,7 @@ impl HostGuiImpl for Shared {
     fn closed(&self, _: bool) {}
 }
 impl Plugin {
-    pub fn attach_editor(&mut self, parent: u64, stage: &mut Stage) -> Result<(u32, u32), String> {
+    pub fn attach_editor(&mut self, parent: u64, stage: &mut ClapStage) -> Result<(u32, u32), String> {
         if parent == 0 || self.editor {
             return Err("Invalid editor slot".into());
         }

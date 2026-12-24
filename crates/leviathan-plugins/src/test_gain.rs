@@ -132,5 +132,6 @@ pub fn load_test_gain(state: Option<&[u8]>) -> (Plugin, Stage) {
 
 pub(crate) fn with_edits(state: Option<&[u8]>, edits: &[(u32, f64)]) -> (Plugin, Stage) {
     let entry = PluginEntry::load_from_clack::<p::SinglePluginEntry<Gain>>(c"/test/gain.clap").unwrap();
-    Plugin::start(&entry, "test.gain", state, edits, 48_000, false).unwrap()
+    let (plugin, stage) = crate::clap::Plugin::start(&entry, "test.gain", state, edits, 48_000, false).unwrap();
+    (Plugin::from_clap(plugin), Stage::from_clap(stage))
 }
