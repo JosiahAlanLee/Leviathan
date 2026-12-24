@@ -4,6 +4,10 @@ Read [AGENTS.md](AGENTS.md) before picking up a ticket for `#![no_std]`, lock-fr
 
 The [UI specification](docs/UI_SPEC.md) records the desktop workflow pass and the decisions to validate for future grid, sample, and performance controls.
 
+## Native CLAP editors in Canvas
+
+In review on `codex/native-clap-editors` at `2c09a4f`. [Linux editor board](tools/sc-lanes/EDITORS.md) covers X11 embedding, macro learning and project-backed knob automation. No new keyboard shortcuts or `AudioCommand` variants.
+
 ## SuperCollider lanes and Canvas performance
 
 In review on `codex/sc-canvas-automation` at `937f240`. [Linux audition and export](tools/sc-lanes/README.md) covers live CLAP controls, JACK returns, capture and offline rendering with beat-stamped SynthDef gestures. No new keyboard shortcuts or AudioCommand variants.
