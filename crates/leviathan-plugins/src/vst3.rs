@@ -351,7 +351,7 @@ impl Instance {
     fn configure(&mut self, rate: u32, offline: bool) -> Result<u32, String> {
         if rate == 0 { return Err("the sample rate must be nonzero".into()); }
         if offline {
-            unsafe { self.component.setIoMode(IoModes_::kOfflineProcessing) };
+            unsafe { self.component.setIoMode(IoModes_::kOfflineProcessing as i32) };
         }
         let input_direction = BusDirections_::kInput as BusDirection;
         let output_direction = BusDirections_::kOutput as BusDirection;

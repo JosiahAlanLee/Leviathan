@@ -148,7 +148,7 @@ impl Stage {
         match &mut self.0 { StageInner::Clap(s) => s.reset(), StageInner::Vst3(s) => s.reset() }
     }
     pub fn retire(self: Box<Self>) {
-        match *self {
+        match self.0 {
             StageInner::Clap(stage) => Box::new(stage).retire(),
             StageInner::Vst3(stage) => Box::new(stage).retire(),
         }

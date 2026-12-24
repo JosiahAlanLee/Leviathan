@@ -8,11 +8,6 @@ on:
 env:
   CARGO_TERM_COLOR: always
 
-# Temporary: allows the failure-only diagnostics step to update the draft PR.
-permissions:
-  contents: read
-  pull-requests: write
-
 jobs:
   check-and-test:
     name: Build & Test (${{ matrix.os }})
@@ -92,17 +87,3 @@ jobs:
       - name: Process stereo audio through the VST3 test effect
         run: cargo test -p leviathan-plugins --test vst3 -- --ignored
 
-      - name: Preserve temporary Linux compiler diagnostics
-        if: failure() && runner.os == 'Linux'
-        shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          cargo check --workspace --all-targets --message-format short > ci-compiler-diagnostics.txt 2>&1 || true
-          {
-            echo 'Temporary Linux compiler diagnostics'
-            echo '```text'
-            tail -c 50000 ci-compiler-diagnostics.txt
-            echo '```'
-          } > ci-pr-body.md
-          gh pr edit 343 --repo JosiahAlanLee/Leviathan --body-file ci-pr-body.md
