@@ -41,12 +41,13 @@ pub struct StoredPlugin {
     pub modulation: Option<(u32, f32)>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub output_port: Option<usize>,
-    /// Beat, then optional (stable CLAP parameter ID, normalized depth, Hz).
+    /// Beat, then optional (stable parameter ID, normalized depth, Hz).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub motion: Vec<(f64, Option<(u32, f32, f32)>)>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub motion_bypassed: bool,
-    /// Absolute CLAP values per stable parameter id, in transport beats.
+    /// Absolute values per stable parameter id, in transport beats. VST3 uses
+    /// normalized values; CLAP uses each parameter's native units.
     #[serde(default,skip_serializing_if="BTreeMap::is_empty")]
     pub curves:BTreeMap<u32,Vec<(f64,f64)>>,
     #[serde(default,skip_serializing_if="BTreeMap::is_empty")]
@@ -69,9 +70,8 @@ impl StoredPlugin {
             return Err(format!("{} uses the {:?} format, which this version cannot load.", self.name, self.format));
         }
         if self.format == VST3 {
-            if self.modulation.is_some() || !self.macro_ranges.is_empty()
-                || (!self.motion_bypassed && !self.motion.is_empty()) {
-                return Err(format!("{} uses VST3 modulation, which is not implemented yet.", self.name));
+            if !self.macro_ranges.is_empty() {
+                return Err(format!("{} uses VST3 macro learning, which is not implemented yet.", self.name));
             }
             if self.output_port.is_some_and(|port| port != 0) {
                 return Err(format!("{} uses an auxiliary VST3 output, which is not implemented yet.", self.name));
@@ -320,7 +320,7 @@ impl PluginRack {
             }
             let dirty = live.plugin.idle();
             if let Some(stored) = self.stored.get(&node) {
-                // Revalidate after a CLAP parameter rescan, even with the inspector closed.
+                // Revalidate after a parameter rescan, even with the inspector closed.
                 if stored.modulation.is_some() { live.plugin.modulate(stored.modulation); }
             }
             if dirty {
@@ -483,7 +483,7 @@ impl PluginRack {
             }
             controls(ui, live, &mut self.filter);
             if live.plugin.format() == VST3 {
-                ui.small("VST3 modulation and native editors are not implemented yet.");
+                ui.small("VST3 native editors and macro learning are not implemented yet.");
             }
         }
         if reload {
@@ -598,9 +598,15 @@ mod tests {
         let mut stored = rack.stored[&5].clone();
         assert_eq!(stored.format, VST3);
         stored.modulation = Some((3, 0.5));
+        stored.motion = vec![(0.0, Some((3, 0.5, 0.0)))];
         let error = stored.load(48_000, false).err().unwrap();
-        assert!(error.contains("modulation"), "{error}");
+        assert!(error.contains("not installed"), "{error}");
+        stored.macro_ranges.insert(3, (0.0, 1.0));
+        let error = stored.load(48_000, false).err().unwrap();
+        assert!(error.contains("macro learning"), "{error}");
+        stored.macro_ranges.clear();
         stored.modulation = None;
+        stored.motion.clear();
         stored.state = "AQID".into();
         stored.edits = vec![(3, 0.5)];
         stored.curves.insert(3, vec![(0.0, 0.5), (1.0, 1.0)]);

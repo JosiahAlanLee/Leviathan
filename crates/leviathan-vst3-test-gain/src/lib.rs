@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: BSD-3-Clause
 //! A resource-free stereo VST3 effect for host integration tests.
 //! One normalized Gain parameter defaults to 0.5: left is multiplied by the
-//! parameter and right by half of it. State and sample-offset automation are
-//! intentionally small and deterministic so the host can test them.
+//! parameter and right by half of it. State, sample-offset automation and
+//! modulation are intentionally small and deterministic so the host can test
+//! them without conflating the saved base value with processed output gain.
 #![allow(non_snake_case)]
 
 use std::ffi::{c_char, c_void};
@@ -75,23 +76,35 @@ unsafe fn write_state(stream: *mut IBStream, value: f64) -> tresult {
 }
 
 struct Gain {
+    /// Controller and saved-state value, never rewritten by process().
     gain: AtomicU64,
+    /// Current processing value, including automation and modulation points.
+    processed_gain: AtomicU64,
 }
 
 impl Gain {
     fn new() -> Self {
-        Self { gain: AtomicU64::new(0.5_f64.to_bits()) }
+        Self {
+            gain: AtomicU64::new(0.5_f64.to_bits()),
+            processed_gain: AtomicU64::new(0.5_f64.to_bits()),
+        }
     }
 
     fn value(&self) -> f64 {
         f64::from_bits(self.gain.load(Ordering::Acquire))
     }
 
+    fn processed_value(&self) -> f64 {
+        f64::from_bits(self.processed_gain.load(Ordering::Acquire))
+    }
+
     fn set_value(&self, value: f64) -> bool {
         if !value.is_finite() {
             return false;
         }
-        self.gain.store(value.clamp(0.0, 1.0).to_bits(), Ordering::Release);
+        let value = value.clamp(0.0, 1.0).to_bits();
+        self.gain.store(value, Ordering::Release);
+        self.processed_gain.store(value, Ordering::Release);
         true
     }
 }
@@ -346,13 +359,15 @@ impl IAudioProcessorTrait for Gain {
         let right_in = unsafe { slice::from_raw_parts(input_channels[1], frames) };
         let left_out = unsafe { slice::from_raw_parts_mut(output_channels[0], frames) };
         let right_out = unsafe { slice::from_raw_parts_mut(output_channels[1], frames) };
-        let mut gain = self.value();
+        let mut gain = self.processed_value();
         for frame in 0..frames {
             gain = unsafe { automated_gain(data.inputParameterChanges, frame as i32, gain) };
             left_out[frame] = left_in[frame] * gain as f32;
             right_out[frame] = right_in[frame] * (gain * 0.5) as f32;
         }
-        self.gain.store(gain.to_bits(), Ordering::Release);
+        // Parameter points are processing input, not a controller edit. Keep
+        // the owner-visible base value unchanged for state and route removal.
+        self.processed_gain.store(gain.to_bits(), Ordering::Release);
         kResultOk
     }
     unsafe fn getTailSamples(&self) -> u32 {
