@@ -80,6 +80,10 @@ fn draw(m: Settings, mask: u64, show: bool) -> Value {
         let id = format!("depth{i}");
         items.push(json!({"id":id,"content":{"kind":"slider","label":"Depth (%)","value":id,"min":-100,"max":100,"step":0.1}}));
         lines.push(json!({"item":id}));
+        let id = format!("glide{i}");
+        state[&id] = json!(m.glide_ms[i]);
+        items.push(json!({"id":id,"content":{"kind":"slider","label":"Glide (ms) · 0 uses 8 ms","value":id,"min":0,"max":8000,"step":1}}));
+        lines.push(json!({"item":id}));
         pages.push(json!({"column":lines}));
     }
     layout.push(json!({"pages":pages,"page":"slot"}));
@@ -94,6 +98,11 @@ fn read(s: &Value, mut m: Settings) -> Option<Settings> {
         m.lamps[i] = idx(format!("src{i}"))?;
         m.lanes[i] = idx(format!("lane{i}"))?.checked_sub(1)?;
         m.knobs[i] = idx(format!("knob{i}"))?;
+        let glide = s[format!("glide{i}")].as_f64()?;
+        if !(0.0..=8000.).contains(&glide) {
+            return None;
+        }
+        m.glide_ms[i] = glide.round() as u16;
         m.depths[i] = (s[format!("depth{i}")].as_f64()? / 100.) as f32;
     }
     m.config().valid().then_some(m)
@@ -206,6 +215,7 @@ fn matrix_all_sources() {
     for i in 0..40 {
         m.lamps[7] = i;
         m.depths[7] = -0.6;
+        m.glide_ms[7] = 1800;
         m.lanes[7] = 7;
         let d = draw(m, 0, false);
         assert_eq!(read(&d["state"], m), Some(m));

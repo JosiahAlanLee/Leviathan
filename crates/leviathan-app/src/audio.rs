@@ -5446,6 +5446,7 @@ mod tests {
             muse.lanes[0] = 3;
             muse.knobs[0] = 6;
             muse.depths[0] = 0.45;
+            muse.glide_ms[0] = 1200;
             muse.lamps[1] = 9;
             muse.lanes[1] = 4;
             muse.knobs[1] = 5;

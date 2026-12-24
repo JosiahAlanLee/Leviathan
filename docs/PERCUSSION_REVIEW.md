@@ -53,7 +53,7 @@ view of the audio clock. Closing Canvas does not stop modulation.
 With Canvas enabled on Linux, open **Triadex Muse / Lamp matrix**.
 Choose one of eight simultaneous routes, then select a source, destination
 lane, PERC macro and signed depth. A high lamp adds the depth after step
-locks, with about 8 ms smoothing. Routes sum before clamping. The PERC
+locks, with independent glide per route. A value of 0 preserves the original 8 ms smoothing. Values from 1 to 8000 ms set the time to cover about 63% of a change. Routes sum before clamping. The PERC
 model's macro depth still applies. All 40 sources are available to every
 route. Off and On are constants. C½, C1, C2, C4, C8, C3 and C6 follow
 the clock. B1 through B31 show the shift register, newest first.

@@ -769,6 +769,7 @@ pub struct Route {
     pub lane: u8,
     pub knob: u8,
     pub depth: f32,
+    pub glide_ms: u16,
 }
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Config {
@@ -786,10 +787,13 @@ impl Config {
         self.patch < 12
             && self.output <= 8
             && self.intervals.iter().chain(&self.themes).all(|v| *v < 40)
-            && self
-                .routes
-                .iter()
-                .all(|r| r.lamp < 40 && r.lane < 8 && r.knob < 8 && (-1.0..=1.0).contains(&r.depth))
+            && self.routes.iter().all(|r| {
+                r.glide_ms <= 8000
+                    && r.lamp < 40
+                    && r.lane < 8
+                    && r.knob < 8
+                    && (-1.0..=1.0).contains(&r.depth)
+            })
     }
     fn model(&self) -> MusePatch {
         let mut p = HISTORICAL_PRESETS[self.patch as usize].patch;
@@ -868,14 +872,20 @@ impl Rack {
             self.lights = self.voice.lamp_bitmask();
             self.last = Some(half);
         }
-        let a = 1. / (1. + sr * 0.008);
+
         for (r, s) in self.config.routes.iter().zip(&mut self.smooth) {
             let target = if self.lights & (1 << r.lamp) != 0 {
                 r.depth
             } else {
                 0.
             };
-            *s += (target - *s) * a;
+            // Keep zero at the original 8 ms smoothing for old projects.
+            let seconds = if r.glide_ms == 0 {
+                0.008
+            } else {
+                r.glide_ms as f32 * 0.001
+            };
+            *s += (target - *s) * (1. / (1. + sr * seconds));
             if s.abs() < 1e-18 {
                 *s = 0.;
             }
@@ -893,6 +903,35 @@ impl Rack {
 mod rack_tests {
     use super::*;
     #[test]
+    fn separate_glides_reach_one_time_constant_independently() {
+        for sr in [44100., 48000., 96000.] {
+            let mut r = Rack::default();
+            let mut cfg = Config {
+                enabled: true,
+                ..Default::default()
+            };
+            for (i, ms) in [0, 100, 1000].into_iter().enumerate() {
+                cfg.routes[i] = Route {
+                    lamp: 1,
+                    knob: i as u8,
+                    depth: 1.,
+                    glide_ms: ms,
+                    lane: 0,
+                };
+            }
+            r.apply(cfg, sr);
+            let mut m = [[0.; 8]; 8];
+            for _ in 0..(sr as usize / 10) {
+                m = [[0.; 8]; 8];
+                r.frame(0., true, sr, &mut m);
+            }
+            assert!(m[0][0] > 0.999);
+            assert!((m[0][1] - 0.6321).abs() < 0.001);
+            assert!((m[0][2] - 0.0952).abs() < 0.001);
+        }
+    }
+
+    #[test]
     fn all_lamps_route_and_rewind() {
         let mut r = Rack::default();
         let mut cfg = Config {
@@ -905,6 +944,7 @@ mod rack_tests {
                 lane: 7,
                 knob: 5,
                 depth: -0.6,
+                glide_ms: 0,
             };
             r.apply(cfg, 48000.);
             r.reset();

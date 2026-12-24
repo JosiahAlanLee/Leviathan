@@ -16,6 +16,7 @@ pub struct Settings {
     pub lanes: [u8; 8],
     pub knobs: [u8; 8],
     pub depths: [f32; 8],
+    pub glide_ms: [u16; 8],
 }
 pub fn lamp(i: u8) -> String {
     match i {
@@ -41,6 +42,7 @@ impl Settings {
                 lane: self.lanes[i],
                 knob: self.knobs[i],
                 depth: self.depths[i],
+                glide_ms: self.glide_ms[i],
             }),
         }
     }
@@ -112,6 +114,13 @@ impl Settings {
                                 .range(-1.0..=1.0)
                                 .speed(0.01),
                         );
+                        ui.add(
+                            egui::DragValue::new(&mut self.glide_ms[i])
+                                .speed(5.)
+                                .range(0..=8000)
+                                .suffix(" ms"),
+                        )
+                        .on_hover_text("Glide time constant. Zero uses the original 8 ms.");
                     })
                 });
             }
