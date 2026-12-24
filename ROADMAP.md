@@ -746,6 +746,58 @@ Test valid `00`, repeated publications, a stopped source clock, stream loss, and
 |---|---|---|
 | 1 | Editable 256-byte Lookup table and OTIS frame export | Snapshot the chosen stored frame off the callback and use it as a control pattern. Use the documented periodic resampling and byte quantization, and verify save/reopen and export. [OTIS table format](https://github.com/JosiahAlanLee/DSP_Emulation/blob/a369a4a16898068be769622231241722dc674e0f/vcv/otislab/docs/BYTE_BUS.md#export-a-frame-to-lookup) |
 | 2 | Pipeline delay/loop, then Switch A/B | Let the kit answer its own delayed slot phrase. Verify delay in publication edges, loop release, and a switch on a known edge. Add bit spread when a patch uses it. [Pipeline](https://github.com/JosiahAlanLee/DSP_Emulation/blob/a369a4a16898068be769622231241722dc674e0f/vcv/bytebus/docs/PIPELINE.md) |
+| 3 | Counter 2, then Namagiri | Verify exact rational phase and carry in a long 12-against-16 render. Use Namagiri for editable tracker notes and a routable phase byte. [Counter 2](https://github.com/JosiahAlanLee/DSP_Emulation/blob/a369a4a16898068be769622231241722dc674e0f/vcv/bytebus/docs/COUNTER2.md) · [Namagiri](https://github.com/JosiahAlanLee/DSP_Emulation/blob/a369a4a16898068be769622231241722dc674e0f/vcv/bytebus/docs/NAMAGIRI.md) |
+
+Evaluate Lookup2 with a patch that needs two bytes. Use Rack patches for Fan, Lattice, Wheel, and Roulette, with Adapter or Converter where the clocked input needs a different signal format. Try a feedback mask and register tap on the existing BBUS voice when a patch needs Parallel Sum control.
+
+### Audio workflow follow-ups
+
+1. **Retrospective BEND capture.** Keep recent stereo audio from the BEND tap before the master limiter. Publish it into the existing T28 take slot at its recorded rate, within the current take limit. Preallocate the rolling storage on the host, exchange buffers at a callback boundary, and publish through the existing generation mechanism. Test wrap, rate changes, old voices retaining their generations, save/reload, and use of the take in OT2 or REWORK. [Spoon Bender capture behavior](https://github.com/JosiahAlanLee/DSP_Emulation/blob/a369a4a16898068be769622231241722dc674e0f/vcv/spoonbender/SPEC.md#7-capture-to-otis-retroactive)
+2. **Gate-free insert.** Try one PVX insert on an existing lane source and check source order and live/WAV parity. Use that experience before adding the T25 DAC profiles as an insert or opening up independent VAST stages. [Vastish chain](https://github.com/JosiahAlanLee/DSP_Emulation/blob/a369a4a16898068be769622231241722dc674e0f/vcv/vastish/docs/CHAIN.md)
+3. **Spectral effects and external engines.** Treat Séance Freeze/Wipe as a latency-bearing send and verify dry-path alignment and render parity before expanding it. Specify the event timing and machine mappings for the external Elektron bridge in its own proposal. [Séance](https://github.com/JosiahAlanLee/DSP_Emulation/blob/a369a4a16898068be769622231241722dc674e0f/vcv/seance/docs/MANUAL.md) · [External Elektron engines](#external-elektron-engines)
+
+## Modular Studio — combined editor/runtime review
+
+**Status: MERGED** in [`e397ba8`](https://github.com/JosiahAlanLee/Leviathan/commit/e397ba808c883c34bdbc985c5148b49ca652116a) (PR #123), based on `360486f`.
+The combined submission adds the split/detached patch workspace (**F8** / **Shift+F8**),
+`AudioCommand::SetPatchGraph`, and a common live/native-WAV runtime. The reviewed
+subset and explicit admission limits are in [Modular Patch Studio](docs/MODULAR_PATCH_STUDIO.md).
+The original spectral burst concern and device-validation limits are recorded in
+[the review](docs/MODULAR_STUDIO_REVIEW.md).
+
+### Séance bounded processing and latency follow-up
+
+**Status: MERGED** in `5d5b994` (PR #126), based on `e397ba8`.
+Slice spectral frame work across the existing 64-sample deadline, preserve exact
+stereo audio latency, retain delayed dry output and warm state through bypass,
+and compare native callback timing with the merged serial baseline. The detailed
+behavior, regression coverage and resource evidence are in
+[Séance processing and latency review](docs/SEANCE_PROCESSING_REVIEW.md).
+No new keyboard shortcuts or `AudioCommand` variants are introduced.
+
+### Desktop workspace and presentation pass
+
+**Status: IN REVIEW**, based on `d775651`, branch `feat/ui-workspace-polish`.
+Implementation commit: `77e8bdd` (workspace and presentation changes; 914 tests pass locally).
+Coordinate split patching with a context drawer below the tracker, keep lane
+headers and mute/solo fixed during vertical scrolling, and constrain module
+inspectors to the chosen split width. Add patch fit/zoom/focus navigation and an
+adjustable canvas/inspector separator. Improve shared typography, device status,
+mixer value formatting, and waveform import/trim guidance.
+
+F8 / Shift+F8 now work in either native window; patch navigation supports background
+drag/scroll and Ctrl+wheel/pinch zoom. No `AudioCommand` variants are added. The
+implemented behavior and verification scope are recorded in
+[the workspace review](docs/UI_WORKSPACE_REVIEW.md).
+
+### Bessel membrane and Beater percussion
+
+**Status: IN REVIEW**, based on `e7f9966`, branch `feat/bessel-beater-percussion`.
+Implementation commit: [`3d73031`](https://github.com/JosiahAlanLee/Leviathan/commit/3d730313a4807502cc67a418332586856ba8e0e0).
+Add persistent Bessel membrane and Beater impulse backends to PERC lanes, plus
+full membrane/transient Modular Studio nodes and a coupled starter patch. Correct
+rate-dependent body gain, stale snare/rebound state, shell timing and slot ownership;
+make pickup stereo and Heavy export limits explicit. Local core/DSP no_std checks,
 all-target build and 956 Rust tests pass without compiler warnings. Reproducible
 listening demos, allocation/timing probes and measured limits are documented in
 [the percussion review](docs/PERCUSSION_REVIEW.md).
