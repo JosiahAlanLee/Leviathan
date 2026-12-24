@@ -1,8 +1,15 @@
 // SPDX-License-Identifier: BSD-3-Clause
 //! A resource-free stereo VST3 effect for host integration tests.
 //! One normalized Gain parameter defaults to 0.5: left is multiplied by the
-//! parameter and right by half of it. State and sample-offset automation are
-//! intentionally small and deterministic so the host can test them.
+//! parameter and right by half of it. State, sample-offset automation and
+//! modulation are intentionally small and deterministic so the host can test
+//! them without conflating the saved base value with processed output gain.
+//!
+//! A second class, "Leviathan Awkward Test Gain", sounds the same but behaves
+//! like shipping plug-ins the host once refused or restored wrongly: extra
+//! buses, refused optional calls, an out-of-range default, a controller with no
+//! saved state, and controller edits that reach the processor only as
+//! parameter changes.
 #![allow(non_snake_case)]
 
 use std::ffi::{c_char, c_void};
@@ -10,9 +17,9 @@ use std::slice;
 use std::sync::atomic::{AtomicU64, Ordering};
 use vst3::Steinberg::Vst::{
     BusDirections_, BusInfo, BusInfo_, BusTypes_, IAudioProcessor, IAudioProcessorTrait,
-    IComponent, IComponentHandler, IComponentTrait, IEditController, IEditControllerTrait,
+    IComponent, IComponentHandler, IComponentHandlerTrait, IComponentTrait, IEditController, IEditControllerTrait,
     IParameterChanges, IParameterChangesTrait, IParamValueQueueTrait,
-    MediaTypes_, ParameterInfo, ParameterInfo_, ProcessData, ProcessSetup, RoutingInfo,
+    MediaTypes_, ParameterInfo, ParameterInfo_, ProcessData, ProcessSetup, RestartFlags_, RoutingInfo,
     SpeakerArr, SpeakerArrangement, String128, SymbolicSampleSizes_,
 };
 use vst3::Steinberg::{
@@ -23,6 +30,7 @@ use vst3::Steinberg::{
 use vst3::{uid, Class, ComRef, ComWrapper};
 
 const CID: TUID = uid(0x4C655674, 0x65737447, 0x61696E00, 0x00000001);
+const AWKWARD_CID: TUID = uid(0x4C655674, 0x65737447, 0x61696E00, 0x00000002);
 const GAIN_ID: u32 = 7;
 const STATE_MAGIC: &[u8; 8] = b"LVGAIN01";
 
@@ -75,23 +83,57 @@ unsafe fn write_state(stream: *mut IBStream, value: f64) -> tresult {
 }
 
 struct Gain {
+    /// Saved base value. Only the awkward class's process() rewrites it.
     gain: AtomicU64,
+    /// Current processing value, including automation and modulation points.
+    processed_gain: AtomicU64,
+    /// What the awkward class's controller shows.
+    shown: AtomicU64,
+    awkward: bool,
 }
 
 impl Gain {
-    fn new() -> Self {
-        Self { gain: AtomicU64::new(0.5_f64.to_bits()) }
+    fn new(awkward: bool) -> Self {
+        let half = || AtomicU64::new(0.5_f64.to_bits());
+        Self { gain: half(), processed_gain: half(), shown: half(), awkward }
+    }
+
+    fn buses(&self) -> i32 {
+        if self.awkward { 2 } else { 1 }
+    }
+
+    /// The value the controller half shows.
+    fn controlled(&self) -> f64 {
+        if self.awkward { f64::from_bits(self.shown.load(Ordering::Acquire)) } else { self.value() }
+    }
+
+    fn set_controlled(&self, value: f64) -> tresult {
+        if !value.is_finite() {
+            return kInvalidArgument;
+        }
+        if self.awkward {
+            self.shown.store(value.clamp(0.0, 1.0).to_bits(), Ordering::Release);
+        } else {
+            self.set_value(value);
+        }
+        kResultOk
     }
 
     fn value(&self) -> f64 {
         f64::from_bits(self.gain.load(Ordering::Acquire))
     }
 
+    fn processed_value(&self) -> f64 {
+        f64::from_bits(self.processed_gain.load(Ordering::Acquire))
+    }
+
     fn set_value(&self, value: f64) -> bool {
         if !value.is_finite() {
             return false;
         }
-        self.gain.store(value.clamp(0.0, 1.0).to_bits(), Ordering::Release);
+        let value = value.clamp(0.0, 1.0).to_bits();
+        self.gain.store(value, Ordering::Release);
+        self.processed_gain.store(value, Ordering::Release);
         true
     }
 }
@@ -124,7 +166,7 @@ impl IComponentTrait for Gain {
             && (direction == BusDirections_::kInput as i32
                 || direction == BusDirections_::kOutput as i32)
         {
-            1
+            self.buses()
         } else {
             0
         }
@@ -137,7 +179,7 @@ impl IComponentTrait for Gain {
         bus: *mut BusInfo,
     ) -> tresult {
         if media_type != MediaTypes_::kAudio as i32
-            || index != 0
+            || !(0..self.buses()).contains(&index)
             || (direction != BusDirections_::kInput as i32
                 && direction != BusDirections_::kOutput as i32)
         {
@@ -148,13 +190,15 @@ impl IComponentTrait for Gain {
         };
         bus.mediaType = media_type;
         bus.direction = direction;
-        bus.channelCount = 2;
+        // The awkward extra input is mono and its extra output stereo.
+        let side = index == 1;
+        bus.channelCount = if side && direction == BusDirections_::kInput as i32 { 1 } else { 2 };
         copy_wide(
             if direction == BusDirections_::kInput as i32 { "Stereo In" } else { "Stereo Out" },
             &mut bus.name,
         );
-        bus.busType = BusTypes_::kMain as i32;
-        bus.flags = BusInfo_::BusFlags_::kDefaultActive as u32;
+        bus.busType = if side { BusTypes_::kAux } else { BusTypes_::kMain } as i32;
+        bus.flags = if side { 0 } else { BusInfo_::BusFlags_::kDefaultActive as u32 };
         kResultOk
     }
     unsafe fn getRoutingInfo(
@@ -192,15 +236,21 @@ impl IEditControllerTrait for Gain {
         let Some(value) = (unsafe { read_state(state) }) else {
             return kInvalidArgument;
         };
-        if self.set_value(value) { kResultOk } else { kInvalidArgument }
+        self.set_controlled(value)
     }
     unsafe fn setState(&self, state: *mut IBStream) -> tresult {
+        if self.awkward {
+            return kNotImplemented;
+        }
         let Some(value) = (unsafe { read_state(state) }) else {
             return kInvalidArgument;
         };
-        if self.set_value(value) { kResultOk } else { kInvalidArgument }
+        self.set_controlled(value)
     }
     unsafe fn getState(&self, state: *mut IBStream) -> tresult {
+        if self.awkward {
+            return kNotImplemented;
+        }
         unsafe { write_state(state, self.value()) }
     }
     unsafe fn getParameterCount(&self) -> i32 {
@@ -217,7 +267,7 @@ impl IEditControllerTrait for Gain {
         info.id = GAIN_ID;
         copy_wide("Gain", &mut info.title);
         copy_wide("Gain", &mut info.shortTitle);
-        info.defaultNormalizedValue = 0.5;
+        info.defaultNormalizedValue = if self.awkward { 1.5 } else { 0.5 };
         info.flags = ParameterInfo_::ParameterFlags_::kCanAutomate;
         kResultOk
     }
@@ -253,15 +303,21 @@ impl IEditControllerTrait for Gain {
         value.clamp(0.0, 1.0)
     }
     unsafe fn getParamNormalized(&self, id: u32) -> f64 {
-        if id == GAIN_ID { self.value() } else { 0.0 }
+        if id == GAIN_ID { self.controlled() } else { 0.0 }
     }
     unsafe fn setParamNormalized(&self, id: u32, value: f64) -> tresult {
         if id != GAIN_ID {
             return kInvalidArgument;
         }
-        if self.set_value(value) { kResultOk } else { kInvalidArgument }
+        self.set_controlled(value)
     }
-    unsafe fn setComponentHandler(&self, _handler: *mut IComponentHandler) -> tresult {
+    unsafe fn setComponentHandler(&self, handler: *mut IComponentHandler) -> tresult {
+        if self.awkward {
+            // Many plug-ins announce themselves like this while loading.
+            if let Some(handler) = unsafe { ComRef::from_raw(handler) } {
+                unsafe { handler.restartComponent(RestartFlags_::kLatencyChanged as i32) };
+            }
+        }
         kResultOk
     }
     unsafe fn createView(&self, _name: *const c_char) -> *mut IPlugView {
@@ -277,6 +333,9 @@ impl IAudioProcessorTrait for Gain {
         outputs: *mut SpeakerArrangement,
         num_outs: i32,
     ) -> tresult {
+        if self.awkward {
+            return kResultFalse;
+        }
         if num_ins != 1 || num_outs != 1 || inputs.is_null() || outputs.is_null() {
             return kResultFalse;
         }
@@ -291,14 +350,15 @@ impl IAudioProcessorTrait for Gain {
         index: i32,
         arrangement: *mut SpeakerArrangement,
     ) -> tresult {
-        if index != 0
+        if !(0..self.buses()).contains(&index)
             || arrangement.is_null()
             || (direction != BusDirections_::kInput as i32
                 && direction != BusDirections_::kOutput as i32)
         {
             return kInvalidArgument;
         }
-        unsafe { *arrangement = SpeakerArr::kStereo };
+        let mono = index == 1 && direction == BusDirections_::kInput as i32;
+        unsafe { *arrangement = if mono { SpeakerArr::kMono } else { SpeakerArr::kStereo } };
         kResultOk
     }
     unsafe fn canProcessSampleSize(&self, size: i32) -> tresult {
@@ -311,21 +371,24 @@ impl IAudioProcessorTrait for Gain {
         kResultOk
     }
     unsafe fn setProcessing(&self, _state: u8) -> tresult {
-        kResultOk
+        if self.awkward { kNotImplemented } else { kResultOk }
     }
     unsafe fn process(&self, data: *mut ProcessData) -> tresult {
         let Some(data) = (unsafe { data.as_ref() }) else {
             return kInvalidArgument;
         };
         if data.numSamples < 0
-            || data.numInputs != 1
-            || data.numOutputs != 1
+            || data.numInputs != self.buses()
+            || data.numOutputs != self.buses()
             || data.inputs.is_null()
             || data.outputs.is_null()
         {
             return kInvalidArgument;
         }
         let frames = data.numSamples as usize;
+        if self.awkward && !unsafe { check_side_buses(data, frames) } {
+            return kInvalidArgument;
+        }
         let input = unsafe { &*data.inputs };
         let output = unsafe { &*data.outputs };
         if input.numChannels != 2 || output.numChannels != 2 {
@@ -346,18 +409,46 @@ impl IAudioProcessorTrait for Gain {
         let right_in = unsafe { slice::from_raw_parts(input_channels[1], frames) };
         let left_out = unsafe { slice::from_raw_parts_mut(output_channels[0], frames) };
         let right_out = unsafe { slice::from_raw_parts_mut(output_channels[1], frames) };
-        let mut gain = self.value();
+        let mut gain = self.processed_value();
         for frame in 0..frames {
             gain = unsafe { automated_gain(data.inputParameterChanges, frame as i32, gain) };
             left_out[frame] = left_in[frame] * gain as f32;
             right_out[frame] = right_in[frame] * (gain * 0.5) as f32;
         }
-        self.gain.store(gain.to_bits(), Ordering::Release);
+        // Parameter points are processing input, not a controller edit. Keep
+        // the owner-visible base value unchanged for state and route removal.
+        self.processed_gain.store(gain.to_bits(), Ordering::Release);
+        if self.awkward {
+            // This half hears of edits only here, so it has no other base value.
+            self.gain.store(gain.to_bits(), Ordering::Release);
+        }
         kResultOk
     }
     unsafe fn getTailSamples(&self) -> u32 {
         0
     }
+}
+
+/// The extra buses must be described, backed by memory and silent on arrival.
+/// Leave noise behind in both, which the host must neither play nor send back.
+unsafe fn check_side_buses(data: &ProcessData, frames: usize) -> bool {
+    for (bus, channels) in [(unsafe { &*data.inputs.add(1) }, 1), (unsafe { &*data.outputs.add(1) }, 2)] {
+        if bus.numChannels != channels {
+            return false;
+        }
+        for channel in 0..channels as usize {
+            let pointer = unsafe { *bus.__field0.channelBuffers32.add(channel) };
+            if pointer.is_null() {
+                return false;
+            }
+            let samples = unsafe { slice::from_raw_parts_mut(pointer, frames) };
+            if samples.iter().any(|&sample| sample != 0.0) {
+                return false;
+            }
+            samples.fill(9.0);
+        }
+    }
+    true
 }
 
 unsafe fn automated_gain(changes: *mut IParameterChanges, frame: i32, mut gain: f64) -> f64 {
@@ -387,6 +478,10 @@ unsafe fn automated_gain(changes: *mut IParameterChanges, frame: i32, mut gain: 
 }
 
 struct Factory;
+const CLASSES: [(TUID, &str); 2] = [
+    (CID, "Leviathan Stereo Test Gain"),
+    (AWKWARD_CID, "Leviathan Awkward Test Gain"),
+];
 impl Class for Factory {
     type Interfaces = (IPluginFactory, IPluginFactory2);
 }
@@ -403,19 +498,19 @@ impl IPluginFactoryTrait for Factory {
         kResultOk
     }
     unsafe fn countClasses(&self) -> i32 {
-        1
+        CLASSES.len() as i32
     }
     unsafe fn getClassInfo(&self, index: i32, info: *mut PClassInfo) -> tresult {
-        if index != 0 {
+        let Some(&(cid, name)) = CLASSES.get(index as usize) else {
             return kInvalidArgument;
-        }
+        };
         let Some(info) = (unsafe { info.as_mut() }) else {
             return kInvalidArgument;
         };
-        info.cid = CID;
+        info.cid = cid;
         info.cardinality = i32::MAX;
         copy_bytes("Audio Module Class", &mut info.category);
-        copy_bytes("Leviathan Stereo Test Gain", &mut info.name);
+        copy_bytes(name, &mut info.name);
         kResultOk
     }
     unsafe fn createInstance(
@@ -424,10 +519,14 @@ impl IPluginFactoryTrait for Factory {
         iid: *const c_char,
         obj: *mut *mut c_void,
     ) -> tresult {
-        if cid.is_null() || iid.is_null() || obj.is_null() || unsafe { *(cid as *const TUID) } != CID {
+        if cid.is_null() || iid.is_null() || obj.is_null() {
             return kInvalidArgument;
         }
-        let instance = ComWrapper::new(Gain::new())
+        let cid = unsafe { *(cid as *const TUID) };
+        if !CLASSES.iter().any(|class| class.0 == cid) {
+            return kInvalidArgument;
+        }
+        let instance = ComWrapper::new(Gain::new(cid == AWKWARD_CID))
             .to_com_ptr::<FUnknown>()
             .expect("gain interface");
         let pointer = instance.as_ptr();
@@ -437,16 +536,16 @@ impl IPluginFactoryTrait for Factory {
 
 impl IPluginFactory2Trait for Factory {
     unsafe fn getClassInfo2(&self, index: i32, info: *mut PClassInfo2) -> tresult {
-        if index != 0 {
+        let Some(&(cid, name)) = CLASSES.get(index as usize) else {
             return kInvalidArgument;
-        }
+        };
         let Some(info) = (unsafe { info.as_mut() }) else {
             return kInvalidArgument;
         };
-        info.cid = CID;
+        info.cid = cid;
         info.cardinality = i32::MAX;
         copy_bytes("Audio Module Class", &mut info.category);
-        copy_bytes("Leviathan Stereo Test Gain", &mut info.name);
+        copy_bytes(name, &mut info.name);
         info.classFlags = 0;
         copy_bytes("Fx|Test", &mut info.subCategories);
         copy_bytes("Leviathan", &mut info.vendor);
