@@ -6,6 +6,8 @@ The [UI specification](docs/UI_SPEC.md) records the desktop workflow pass and th
 
 ## Membrane FOF
 
+2026-12-23 · Local on codex/native-fof at `2df4278`. Long grains, P6 vowel morph and cross-lane audio excitation including Aquifer Probes Dry. No new shortcuts or AudioCommand variants.
+
 Local on codex/native-fof at `f026a1f`. [PERC guide](docs/PERCUSSION_REVIEW.md#membrane-fof) covers three formants, tracker locks and native WAV rendering. No new shortcuts or AudioCommand variants.
 
 ## Native CLAP editors in Canvas
