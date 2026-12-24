@@ -4,6 +4,10 @@ Read [AGENTS.md](AGENTS.md) before picking up a ticket for `#![no_std]`, lock-fr
 
 The [UI specification](docs/UI_SPEC.md) records the desktop workflow pass and the decisions to validate for future grid, sample, and performance controls.
 
+## Membrane FOF
+
+Local on codex/native-fof at `f026a1f`. [PERC guide](docs/PERCUSSION_REVIEW.md#membrane-fof) covers three formants, tracker locks and native WAV rendering. No new shortcuts or AudioCommand variants.
+
 ## Native CLAP editors in Canvas
 
 In review on `codex/native-clap-editors` at `2c09a4f`. [Linux editor board](tools/sc-lanes/EDITORS.md) covers X11 embedding, macro learning and project-backed knob automation. No new keyboard shortcuts or `AudioCommand` variants.
