@@ -18,5 +18,9 @@ serde_json.workspace = true
 # A small in-process plugin for this crate's and the app's tests.
 test-plugin = ["dep:clack-plugin", "clack-host/clack-plugin", "clack-extensions/clack-plugin"]
 
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = "0.2"
+clack-extensions = { version = "0.2", features = ["gui", "posix-fd", "timer"] }
+
 [dev-dependencies]
 leviathan-plugins = { path = ".", features = ["test-plugin"] }

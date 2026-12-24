@@ -12,6 +12,19 @@ fn run(stage: &mut Stage, frames: usize) -> Vec<[f32; 2]> {
 }
 
 #[test]
+fn editor_curve_follows_playback_and_rewinds() {
+    let (plugin, mut stage) = load(None);
+    stage.add_curve(plugin.params()[0].id, vec![(0., 0.5), (1., 1.5)]);
+    for (beat, expected) in [(0., 0.5), (0.99, 0.5), (1., 1.5), (0., 0.5)] {
+        for _ in 0..BLOCK * 4 {
+            stage.push([1.; 2], Transport { beat, bpm: 120., playing: true });
+        }
+        assert_eq!(stage.output()[0], expected);
+    }
+    drop(stage);
+}
+
+#[test]
 fn audio_arrives_after_bridge_and_reported_delay() {
     let (plugin, mut stage) = load(None);
     let out = run(&mut stage, BLOCK * 3);

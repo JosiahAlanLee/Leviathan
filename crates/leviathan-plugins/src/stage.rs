@@ -38,7 +38,30 @@ impl Ports {
     }
 }
 
+// Forward only global value changes. No allocation or blocking in process().
+pub(crate) struct Feedback {
+    pub per_voice: Vec<u32>,
+    pub tx: rtrb::Producer<(f64,u32,f64)>,
+    pub beat: f64,
+}
+impl clack_host::events::io::OutputEventBuffer for Feedback {
+    fn try_push(&mut self,event:&clack_host::events::UnknownEvent)->Result<(),clack_host::events::io::TryPushError>{
+        if let Some(e)=event.as_event::<ParamValueEvent>() {
+            if let Some(id) = e.param_id().filter(|_| e.value().is_finite()) {
+                // Some effects leave non-wildcard note fields on global-only controls.
+                if !e.pckn().matches_all() && self.per_voice.binary_search(&id.get()).is_ok() {
+                    return Ok(());
+                }
+                self.tx.push((self.beat,id.get(),e.value())).map_err(|_|clack_host::events::io::TryPushError::new())?;
+            }
+        }
+        Ok(())
+    }
+}
+
 pub struct Stage {
+    pub(crate) feedback: Option<Feedback>,
+    curves: Vec<(ClapId,Vec<(f64,f64)>,Option<usize>)>,
     // Declared first so it is dropped before `alive`, which reports it gone.
     processor: PluginAudioProcessor<Host>,
     inputs: Ports,
@@ -75,10 +98,11 @@ impl Stage {
     ) -> Self {
         Self {
             processor, inputs, outputs,
+            feedback:None, curves:Vec::new(),
             ready: [[0.0; 2]; BLOCK],
             filled: 0,
             changes,
-            events: EventBuffer::with_capacity(MAX_CHANGES + BLOCK + 1),
+            events: EventBuffer::with_capacity(MAX_CHANGES * 2 + BLOCK + 1),
             block_start: Transport::default(),
             steady_time: 0,
             failed,
@@ -137,6 +161,10 @@ impl Stage {
         self.motion = points;
     }
 
+    pub fn add_curve(&mut self,id:ClapId,points:Vec<(f64,f64)>){
+        self.curves.push((id,points,None));
+    }
+
     fn run(&mut self) {
         self.ready = [[0.0; 2]; BLOCK];
         if self.failed.load(Ordering::Relaxed) {
@@ -148,6 +176,13 @@ impl Stage {
             let Ok((id, value)) = self.changes.pop() else { break };
             count += 1;
             self.events.push(&ParamValueEvent::new(0, id, Pckn::match_all(), value));
+        }
+        for (id,points,last) in &mut self.curves {
+            let i=points.partition_point(|p|p.0<=self.block_start.beat).saturating_sub(1);
+            if Some(i)!=*last && !points.is_empty() {
+                self.events.push(&ParamValueEvent::new(0,*id,Pckn::match_all(),points[i].1));
+                *last=Some(i);
+            }
         }
         // Temporary audition supersedes patch CV only on this instance.
         let mut preview = self.audition.load(Ordering::Acquire);
@@ -228,10 +263,14 @@ impl Stage {
             latency: 0,
             channels: AudioPortBufferType::f32_output_only(port.iter_mut().map(|c| c.as_mut_slice())),
         }));
+        let mut feedback=if let Some(buf)=&mut self.feedback {
+            buf.beat=self.block_start.beat;
+            OutputEvents::from_buffer(buf)
+        }else{OutputEvents::void()};
         let result = match self.processor.ensure_processing_started() {
             Ok(processor) => processor.process(
                 &input, &mut output, &InputEvents::from_buffer(&self.events),
-                &mut OutputEvents::void(), Some(self.steady_time), Some(&transport),
+                &mut feedback, Some(self.steady_time), Some(&transport),
             ).is_ok(),
             Err(_) => false,
         };
@@ -272,6 +311,7 @@ impl Stage {
     /// Parameter edits in the queue belong to the project and survive a seek.
     pub fn reset(&mut self) {
         self.processor.reset();
+        for (_,_,last) in &mut self.curves { *last=None; }
         self.phase = 0.;
         self.amount = 0.;
         self.previous_target = None;

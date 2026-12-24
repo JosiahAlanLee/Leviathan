@@ -20,6 +20,11 @@ pub(super) struct Link {
     pub(super) clock: (f64, bool),
     recording: BTreeMap<u16, Vec<(f64, Option<(u32, f32, f32)>)>>,
     last_beat: f64,
+    initial: BTreeMap<(u16, u32), f64>,
+    touched: std::collections::BTreeSet<(u16, u32)>,
+    sent: BTreeMap<(u16, u32), usize>,
+    last_macro: Option<f32>,
+    learning: bool,
     refresh: Option<Instant>,
     worker: Option<Worker>,
 }
@@ -27,6 +32,7 @@ pub(super) struct Link {
 enum Routing {
     Sine(u16, u32, f32, f32),
     Pad(f32, f32),
+    Macro(f32, bool),
 }
 impl Routing {
     fn at(self, node: u16) -> Option<(u32, f32, f32)> {
@@ -71,12 +77,16 @@ impl Link {
             w.rows.clear();
         }
         self.recording.clear();
+        self.initial.clear();
+        self.sent.clear();
+        self.touched.clear();
+        self.last_macro = None;
         self.refresh = None;
     }
     pub(super) fn tick(
         &mut self,
         ctx: &egui::Context,
-        live: &BTreeMap<u16, Live>,
+        live: &mut BTreeMap<u16, Live>,
         stored: &mut BTreeMap<u16, StoredPlugin>,
         graph: &PatchGraph,
     ) {
@@ -169,7 +179,9 @@ impl Link {
             }
         }
         let (beat, running) = self.clock;
-        if !self.recording.is_empty() && (!running || !w.armed || beat < self.last_beat) {
+        if (!self.recording.is_empty() || !self.touched.is_empty())
+            && (!running || !w.armed || beat < self.last_beat)
+        {
             for (id, take) in std::mem::take(&mut self.recording) {
                 if let Some(spec) = stored.get_mut(&id) {
                     spec.motion = take;
@@ -181,7 +193,116 @@ impl Link {
             let _ = w.finish.send(w.generation);
         }
         self.last_beat = beat;
+        let learn = matches!(w.current, Some(Routing::Macro(_, true))) && !w.armed;
+        if (!w.armed && !learn) || learn != self.learning {
+            self.initial.clear();
+            self.touched.clear();
+        }
+        self.learning = learn;
+        let mac = if let Some(Routing::Macro(x, _)) = w.current {
+            Some(x)
+        } else {
+            None
+        };
+        let changed = mac != self.last_macro && mac.is_some() && self.last_macro.is_some();
+        self.last_macro = mac;
         for (&node, l) in live {
+            let Some(spec) = stored.get_mut(&node) else {
+                continue;
+            };
+            let plugin = &mut l.plugin;
+            if (learn || (w.armed && running)) && !self.initial.keys().any(|k| k.0 == node) {
+                for i in 0..plugin.params().len() {
+                    let id = plugin.params()[i].id.get();
+                    if let Some(v) = plugin.value(i) {
+                        self.initial.insert((node, id), v);
+                    }
+                }
+            }
+            let mut changes = Vec::new();
+            while let Some(change) = plugin.editor_change() {
+                changes.push(change);
+            }
+            if learn {
+                for &(_, id, v) in &changes {
+                    let Some(&start) = self.initial.get(&(node, id)) else {
+                        continue;
+                    };
+                    let Some(p) = plugin
+                        .params()
+                        .iter()
+                        .find(|p| p.id.get() == id && !p.read_only)
+                    else {
+                        continue;
+                    };
+                    if (start - v).abs() < 1e-7 {
+                        spec.macro_ranges.remove(&id);
+                    } else if spec.macro_ranges.len() < 64 || spec.macro_ranges.contains_key(&id) {
+                        spec.macro_ranges.insert(id, (start, v.clamp(p.min, p.max)));
+                    }
+                }
+                continue;
+            }
+            if changed {
+                let x = f64::from(mac.unwrap());
+                for (&id, &(lo, hi)) in &spec.macro_ranges {
+                    let Some(i) = plugin.params().iter().position(|p| p.id.get() == id) else {
+                        continue;
+                    };
+                    let v = lo + (hi - lo) * x;
+                    if plugin.set(i, v) {
+                        changes.push((beat, id, v));
+                    }
+                }
+            }
+            if w.armed && running {
+                self.sent.clear();
+                for (b, id, v) in changes {
+                    let Some(&base) = self.initial.get(&(node, id)) else {
+                        continue;
+                    };
+                    let Some(p) = plugin
+                        .params()
+                        .iter()
+                        .find(|p| p.id.get() == id && !p.read_only)
+                    else {
+                        continue;
+                    };
+                    let v = v.clamp(p.min, p.max);
+                    if !self.touched.contains(&(node, id)) {
+                        if base == v || (spec.curves.len() >= 64 && !spec.curves.contains_key(&id))
+                        {
+                            continue;
+                        }
+                        self.touched.insert((node, id));
+                        spec.curves.insert(id, vec![(0., base)]);
+                    }
+                    let points = spec.curves.get_mut(&id).unwrap();
+                    let prev = points.last_mut().unwrap();
+                    if prev.1 == v {
+                        continue;
+                    }
+                    if prev.0 >= b {
+                        prev.1 = v;
+                    } else {
+                        points.push((b, v));
+                    }
+                }
+            } else if !w.armed && running && w.play && !changed {
+                for (&id, points) in &spec.curves {
+                    let i = points.partition_point(|p| p.0 <= beat).saturating_sub(1);
+                    if self.sent.get(&(node, id)) != Some(&i) {
+                        if let Some(index) = plugin.params().iter().position(|p| p.id.get() == id) {
+                            if plugin.set(index, points[i].1) {
+                                self.sent.insert((node, id), i);
+                            }
+                        }
+                    }
+                }
+            } else {
+                self.sent.clear();
+            }
+
             let manual = w.current.and_then(|r| r.at(node));
             if w.armed && running && (manual.is_some() || self.recording.contains_key(&node)) {
                 let points = self.recording.entry(node).or_default();
@@ -280,7 +401,12 @@ fn serve(
     ctx: egui::Context,
     done: mpsc::Receiver<u64>,
 ) {
-    let board = format!("rack-{}", std::process::id());
+    let editors = std::env::var_os("LEV_EDITOR_3").is_some();
+    let board = if editors {
+        "editors".to_string()
+    } else {
+        format!("rack-{}", std::process::id())
+    };
     let Ok((mut g, mut rows, mut play)) = rx.recv() else {
         return;
     };
@@ -294,6 +420,7 @@ fn serve(
             if done.try_recv()==Ok(g) {
                 call(json!({"command":"state_set","board":board,"values":{"record":false,"play":true}}))?;
             }
+            if editors {redraw=false;}
             if redraw {
                 draw(&board,&rows,page,true,show)?;
                 if !play {call(json!({"command":"state_set","board":board,"values":{"play":false}}))?;}
@@ -303,6 +430,9 @@ fn serve(
             let s=&reply["state"];
             arm=s["record"]==true;
             play=s["play"]!=false;
+            if editors {
+                return Ok(s["macro"].as_f64().map(|v|Routing::Macro((v/100.).clamp(0.,1.) as f32,s["learn"]==true)))
+            }
             if s["active"].is_boolean() {
                 let axis=|key:&str| (s[key].as_f64().unwrap_or_default()/100.).clamp(0.,1.) as f32;
                 return Ok((s["active"]==true && xy(&rows)).then(||Routing::Pad(axis("cutoff"),axis("drive"))))
@@ -376,6 +506,8 @@ mod tests {
                 output_port: None,
                 motion: vec![],
                 motion_bypassed: false,
+                curves: Default::default(),
+                macro_ranges: Default::default(),
             },
         );
         let mut live = BTreeMap::new();
@@ -394,7 +526,7 @@ mod tests {
         let board = format!("rack-{}", std::process::id());
         let mut pump = || {
             for _ in 0..30 {
-                link.tick(&ctx, &live, &mut stored, &graph);
+                link.tick(&ctx, &mut live, &mut stored, &graph);
                 std::thread::sleep(Duration::from_millis(12));
             }
         };
@@ -469,7 +601,7 @@ fn canvas_track_audition() {
         assert_eq!(live.len(), 2);
         let mut pump = || {
             for _ in 0..30 {
-                link.tick(&ctx, &live, &mut stored, &graph);
+                link.tick(&ctx, &mut live, &mut stored, &graph);
                 std::thread::sleep(Duration::from_millis(12));
             }
         };
@@ -525,7 +657,7 @@ fn canvas_xy_audition() {
         assert_eq!(live.len(), 2);
         let mut pump = || {
             for _ in 0..30 {
-                link.tick(&ctx, &live, &mut stored, &graph);
+                link.tick(&ctx, &mut live, &mut stored, &graph);
                 std::thread::sleep(Duration::from_millis(12));
             }
         };

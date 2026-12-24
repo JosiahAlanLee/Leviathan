@@ -19,12 +19,17 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::thread::ThreadId;
 
+#[cfg(target_os="linux")]
+#[path="editor.rs"]
+mod editor;
 const QUEUE: usize = 1024;
 const MAX_CHANNELS: u32 = 64;
 
 /// Requests a plugin makes of the host, from any thread.
 #[derive(Default)]
 struct Requests {
+    #[cfg(target_os="linux")]
+    pump: editor::Pump,
     callback: AtomicBool,
     restart: AtomicBool,
     dirty: AtomicBool,
@@ -45,6 +50,10 @@ impl HostHandlers for Host {
     type MainThread<'a> = Main;
     type AudioProcessor<'a> = ();
     fn declare_extensions(builder: &mut HostExtensions<Self>, _: &Shared) {
+        #[cfg(target_os="linux")]
+        builder.register::<clack_extensions::gui::HostGui>()
+            .register::<clack_extensions::timer::HostTimer>()
+            .register::<clack_extensions::posix_fd::HostPosixFd>();
         builder
             .register::<HostLog>()
             .register::<HostThreadCheck>()
@@ -117,6 +126,7 @@ pub(crate) fn describe(path: &Path) -> Result<Vec<Info>, String> {
 pub struct Param {
     pub id: ClapId,
     pub modulatable: bool,
+    per_voice: bool,
     pub name: String,
     /// The plugin's own grouping, such as "Filter/Envelope". May be empty.
     pub group: String,
@@ -129,6 +139,8 @@ pub struct Param {
 
 /// A running plugin, owned by the thread that loaded it.
 pub struct Plugin {
+    feedback: Option<rtrb::Consumer<(f64, u32, f64)>>,
+    #[cfg(target_os="linux")] editor: bool,
     pub output_count: usize,
     retired: rtrb::Consumer<Box<Stage>>,
     instance: PluginInstance<Host>,
@@ -215,6 +227,8 @@ impl Plugin {
         stage.sample_rate = rate.max(1) as f32;
         stage.latency = latency.saturating_add(BLOCK as u32);
         let mut plugin = Self {
+            feedback: None,
+            #[cfg(target_os="linux")] editor:false,
             audition: stage.audition.clone(), audition_hz: stage.audition_hz.clone(),
             output_count: stage.outputs_count(),
             retired, modulation: stage.modulation.clone(), applied: stage.applied.clone(),
@@ -238,6 +252,9 @@ impl Plugin {
             }
             self.params.push(Param {
                 id: info.id,
+                per_voice: info.flags.intersects(ParamInfoFlags::IS_AUTOMATABLE_PER_CHANNEL
+                    | ParamInfoFlags::IS_AUTOMATABLE_PER_PORT | ParamInfoFlags::IS_AUTOMATABLE_PER_KEY
+                    | ParamInfoFlags::IS_AUTOMATABLE_PER_NOTE_ID),
                 modulatable: info.flags.contains(ParamInfoFlags::IS_MODULATABLE)
                     && !info.flags.contains(ParamInfoFlags::IS_READONLY),
                 name: bytes(info.name),
@@ -251,6 +268,10 @@ impl Plugin {
         }
     }
 
+    /// Pop one global editor change (block beat, parameter ID, absolute value).
+    pub fn editor_change(&mut self) -> Option<(f64, u32, f64)> {
+        self.feedback.as_mut()?.pop().ok()
+    }
     pub fn params(&self) -> &[Param] { &self.params }
 
     /// Temporary modulation (zero Hz holds the offset, otherwise sine) on a running instance. None restores the patch route.
@@ -335,6 +356,7 @@ impl Plugin {
     /// Give the plugin its main-thread time. Call about once per UI frame.
     /// Returns true if its settings changed on their own.
     pub fn idle(&mut self) -> bool {
+        #[cfg(target_os="linux")] if self.editor {self.pump();}
         if self.requests.callback.swap(false, Ordering::AcqRel) {
             self.instance.call_on_main_thread_callback();
         }

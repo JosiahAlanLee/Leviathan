@@ -46,11 +46,19 @@ pub struct StoredPlugin {
     pub motion: Vec<(f64, Option<(u32, f32, f32)>)>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub motion_bypassed: bool,
+    /// Absolute CLAP values per stable parameter id, in transport beats.
+    #[serde(default,skip_serializing_if="BTreeMap::is_empty")]
+    pub curves:BTreeMap<u32,Vec<(f64,f64)>>,
+    #[serde(default,skip_serializing_if="BTreeMap::is_empty")]
+    pub macro_ranges:BTreeMap<u32,(f64,f64)>,
 }
 
 impl StoredPlugin {
     pub fn valid_motion(&self) -> bool {
-        self.motion.windows(2).all(|w| w[0].0 < w[1].0)
+        self.macro_ranges.len()<=64 && self.macro_ranges.iter().all(|(&id,&(a,b))|id!=u32::MAX && a.is_finite() && b.is_finite())
+        && self.curves.len()<=64 && self.curves.iter().all(|(&id,p)| id!=u32::MAX && !p.is_empty() &&
+            p.windows(2).all(|w|w[0].0<w[1].0) && p.iter().all(|&(b,v)|b.is_finite() && b>=0. && v.is_finite()))
+            && self.motion.windows(2).all(|w| w[0].0 < w[1].0)
             && self.motion.iter().all(|(beat, route)| beat.is_finite() && *beat >= 0.
                 && route.is_none_or(|(id,d,h)| id != u32::MAX && (-1.0..=1.).contains(&d)
                     && (h == 0. || (0.05..=12.).contains(&h))))
@@ -96,6 +104,14 @@ impl StoredPlugin {
                             points.push((beat, native));
                         }
                         stage.set_motion(points);
+                    }
+                    if offline || !canvas {
+                        for (&id,points) in &self.curves {
+                            let Some(p)=plugin.params().iter().find(|p|p.id.get()==id && !p.read_only) else {
+                                drop(stage);return Err(format!("{} missing automated parameter {id}",self.name));
+                            };
+                            stage.add_curve(p.id,points.iter().map(|&(b,v)|(b,v.clamp(p.min,p.max))).collect());
+                        }
                     }
                     return Ok((plugin, Box::new(stage)));
                 }
@@ -183,7 +199,7 @@ impl PluginRack {
             id: info.id.clone(),
             name: info.name.clone(),
             file: info.path.file_name().unwrap_or_default().to_string_lossy().into_owned(),
-            state: String::new(), edits: Vec::new(), modulation: None, output_port: None, motion: vec![], motion_bypassed: false,
+            state: String::new(), edits: Vec::new(), modulation: None, output_port: None, motion: vec![], motion_bypassed: false, curves:Default::default(), macro_ranges:Default::default(),
         });
     }
 
@@ -257,6 +273,16 @@ impl PluginRack {
             match loaded {
                 Ok((plugin, stage)) => {
                     let mut live = Live { plugin, parked: None, moved: None, unsaved: Some(Instant::now()) };
+                    #[cfg(target_os = "linux")]
+                    let stage = {
+                        let mut stage = stage;
+                        if let Ok(slot) = std::env::var(format!("LEV_EDITOR_{node}")) {
+                            if let Ok(xid) = slot.parse() {
+                                eprintln!("Editor {node} {:?}", live.plugin.attach_editor(xid, &mut stage));
+                            }
+                        }
+                        stage
+                    };
                     if running {
                         commands.push(AudioCommand::InstallPlugin { node, stage });
                     } else {
@@ -291,13 +317,13 @@ impl PluginRack {
             }
         }
         #[cfg(target_os = "linux")]
-        self.canvas.tick(ctx, &self.live, &mut self.stored, graph);
+        self.canvas.tick(ctx, &mut self.live, &mut self.stored, graph);
         for node in settled {
             self.capture_node(node);
         }
         if !self.live.is_empty() || !self.closing.is_empty() {
             // Plugins expect their main-thread time even when the user is idle.
-            ctx.request_repaint_after(Duration::from_millis(50));
+            ctx.request_repaint_after(Duration::from_millis(if std::env::var_os("LEV_EDITOR_3").is_some(){12}else{50}));
         }
         commands
     }
@@ -513,7 +539,7 @@ mod tests {
         project.instruments.patch_studio = crate::patch_studio_ui::PatchSettings::from_graph(&graph, Default::default());
         project.instruments.patch_studio.plugins = vec![StoredPlugin {
             node: 5, format: CLAP.into(), id: "test.absent".into(), name: "Absent".into(),
-            file: "leviathan-test-absent.clap".into(), state: "AQID".into(), edits: vec![(3, 0.5)], modulation: Some((3, -0.25)), output_port: None, motion: vec![], motion_bypassed: false,
+            file: "leviathan-test-absent.clap".into(), state: "AQID".into(), edits: vec![(3, 0.5)], modulation: Some((3, -0.25)), output_port: None, motion: vec![], motion_bypassed: false, curves:Default::default(), macro_ranges:Default::default(),
         }];
         project
     }
@@ -522,7 +548,10 @@ mod tests {
     fn embedded_performances_roundtrip_and_reject_bad_beats() {
         let mut song = plugin_project();
         let points = vec![(0., Some((3, -0.45, 0.))), (1.25, Some((5, 0.3, 1.2))), (2., None)];
-        song.instruments.patch_studio.plugins[0].motion = points.clone();
+        let stored = &mut song.instruments.patch_studio.plugins[0];
+        stored.motion = points.clone();
+        stored.macro_ranges.insert(3, (1., 0.));
+        stored.curves.insert(3, vec![(0., 1.), (1., 0.)]);
         let sc = serde_json::from_str::<crate::sc_snapshot::Snapshot>(r#"{"active":true,"replace":true,"double":false,"lane":"6","color":20,"decay":30,"gain":5,"air":40,"depth":0,"rate":1,"def":"rcMix","play_motion":true,"motion":[[0,20,30,40,5,0,1]]}"#).unwrap();
         song.instruments.supercollider = Some(Box::new(sc.clone()));
         let bytes = crate::project::encode(song).unwrap();
@@ -530,6 +559,8 @@ mod tests {
         assert_eq!(loaded.instruments.supercollider.as_deref(), Some(&sc));
         let plugin = &mut loaded.instruments.patch_studio.plugins[0];
         assert_eq!(plugin.motion, points);
+        assert_eq!(plugin.macro_ranges[&3], (1., 0.));
+        assert_eq!(plugin.curves[&3], [(0., 1.), (1., 0.)]);
         plugin.motion[1].0 = 0.;
         assert!(crate::project::encode(loaded).is_err());
     }
