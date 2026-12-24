@@ -4,6 +4,10 @@ Read [AGENTS.md](AGENTS.md) before picking up a ticket for `#![no_std]`, lock-fr
 
 The [UI specification](docs/UI_SPEC.md) records the desktop workflow pass and the decisions to validate for future grid, sample, and performance controls.
 
+## Native plug-in automation
+
+2026-12-24 · codex/native-window-motion at `50e628c`. Recovered #350 and added [native window recording](docs/PLUGINS.md#recording-plugin-controls) in Patch Studio. No new shortcuts or AudioCommand variants.
+
 ## FPGA oscillator
 
 2026-12-24 · Local on codex/native-fof at d78092a. Per-voice Muse banks in PERC and Canvas. No new shortcuts or AudioCommand variants.
