@@ -5434,9 +5434,11 @@ mod tests {
             project.master_send = 0.0;
             project.instruments.perc.test_bessel(0, MembranePreset::TightFieldSnare);
             project.instruments.perc.test_beater(1, BeaterPreset::XorGlitchTick);
+            project.instruments.perc.lanes[3].engine = crate::perc_ui::Engine::Fof;
+            project.instruments.perc.lanes[3].fof_values[2] = 2890.;
             // A configured backend on another machine must still work on PERC-locked steps.
             project.instruments.perc.test_beater(2, BeaterPreset::SubPunchClick);
-            for lane in 0..3 {
+            for lane in 0..4 {
                 project.lane_patches[lane] = LanePatch::for_machine(
                     if lane == 2 { MachineKind::KickDrum } else { MachineKind::ElectroPerc }
                 );

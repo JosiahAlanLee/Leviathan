@@ -1444,7 +1444,7 @@ impl LeviathanApp {
                 self.voice_calibration,
                 !self.instruments.opm.legacy(lane),
                 self.instruments.jungle.grain(lane) && self.instruments.routing.inputs[lane] == leviathan_core::rack_routing::LaneInput::Instrument,
-                self.instruments.perc.lanes[lane].engine,
+                self.instruments.perc.lanes[lane],
             ) {
                 self.send_audio(AudioCommand::SetLanePatch {
                     lane,
@@ -1460,7 +1460,7 @@ impl LeviathanApp {
             self.instruments.kit.lanes[lane].velocity,
             !self.instruments.opm.legacy(lane),
             self.instruments.jungle.grain(lane) && self.instruments.routing.inputs[lane] == leviathan_core::rack_routing::LaneInput::Instrument,
-            self.instruments.perc.lanes[lane].engine,
+            self.instruments.perc.lanes[lane],
         ) {
             self.record_inspector_undo_once(ui.ctx(), pattern);
             self.patterns[pattern].lanes[lane][row] = cell;

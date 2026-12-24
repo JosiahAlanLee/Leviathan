@@ -79,6 +79,7 @@ mod bass;
 mod sid;
 mod perc;
 pub mod bessel_membrane;
+pub mod fof;
 pub mod beater_impulse;
 pub mod dual_av_osc;
 pub mod murzin_ans;
@@ -659,6 +660,7 @@ impl ChipBackend {
 pub enum PercLaneMode {
     #[default]
     Classic,
+    Fof { params: fof::Params, macro_depth: f32 },
     BesselMembrane {
         params: bessel_membrane::MembraneParams,
         macro_depth: f32,
@@ -674,6 +676,10 @@ impl PercLaneMode {
         let clean_depth = |d: f32| if d.is_finite() { d.clamp(0.0, 1.0) } else { 0.75 };
         match self {
             Self::Classic => Self::Classic,
+            Self::Fof { params, macro_depth } => Self::Fof {
+                params: params.sanitized(),
+                macro_depth: clean_depth(macro_depth),
+            },
             Self::BesselMembrane { params, macro_depth } => Self::BesselMembrane {
                 params: params.sanitized(),
                 macro_depth: clean_depth(macro_depth),
@@ -693,6 +699,7 @@ impl PercLaneMode {
 #[derive(Clone, Debug)]
 enum PercBackend {
     Classic(perc::Voice),
+    Fof(fof::Voice),
     Bessel(bessel_membrane::CompactMembraneVoice),
     Beater(beater_impulse::BeaterVoice),
 }
@@ -706,6 +713,7 @@ impl Default for PercBackend {
 impl PercBackend {
     fn reset_for_mode(&mut self, mode: PercLaneMode) {
         *self = match mode {
+            PercLaneMode::Fof { .. } => Self::Fof(fof::Voice::default()),
             PercLaneMode::Classic => Self::Classic(perc::Voice::default()),
             PercLaneMode::BesselMembrane { .. } => {
                 Self::Bessel(bessel_membrane::CompactMembraneVoice::default())
@@ -732,6 +740,13 @@ impl PercBackend {
     ) -> f32 {
         let defaults = MachineKind::ElectroPerc.spec().default_params();
         match mode {
+            PercLaneMode::Fof { params: base, macro_depth } => {
+                if !matches!(self, Self::Fof(_)) {
+                    *self = Self::Fof(fof::Voice::default());
+                }
+                let Self::Fof(v) = self else { unreachable!() };
+                v.step(hz, sample_rate, trigger, base, params, &defaults, macro_depth)
+            }
             PercLaneMode::Classic => {
                 if !matches!(self, Self::Classic(_)) {
                     *self = Self::Classic(perc::Voice::default());
@@ -4626,6 +4641,7 @@ mod tests {
     #[test]
     fn percussion_step_locks_apply_only_with_macro_depth_and_reset_deterministically() {
         for mut mode in [
+            PercLaneMode::Fof { params: fof::Params::default(), macro_depth: 0.8 },
             PercLaneMode::BesselMembrane { params: bessel_membrane::MembranePreset::TightFieldSnare.params(), macro_depth: 0.8 },
             PercLaneMode::BeaterImpulse { params: beater_impulse::BeaterPreset::SubPunchClick.params(), macro_depth: 0.8 },
         ] {
@@ -4653,7 +4669,7 @@ mod tests {
             assert_eq!(base, render(false));
             assert_ne!(base, render(true));
             match &mut mode {
-                PercLaneMode::BesselMembrane { macro_depth, .. } | PercLaneMode::BeaterImpulse { macro_depth, .. } => *macro_depth = 0.0,
+                PercLaneMode::Fof { macro_depth, .. } | PercLaneMode::BesselMembrane { macro_depth, .. } | PercLaneMode::BeaterImpulse { macro_depth, .. } => *macro_depth = 0.0,
                 PercLaneMode::Classic => unreachable!(),
             }
             assert!(rack.set_perc_lane_mode(0, mode));

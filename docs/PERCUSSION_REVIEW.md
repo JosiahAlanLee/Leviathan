@@ -18,7 +18,7 @@ not establish acoustic, hardware or external plug-in parity.
 ## Using the engines
 
 Choose **Electro Percussion / PERC** for a lane or a step override, then open
-**Percussion model…** in the Voice / Trig inspector. Select Classic, Bessel membrane
+**Percussion model…** in the Voice / Trig inspector. Select Classic, Membrane FOF, Bessel membrane
 or Beater impulse. Preset and model edits remain a draft until **Apply to lane**;
 **Revert** restores the stored lane configuration. The window scrolls its model
 controls while keeping Apply and Revert visible.
@@ -35,6 +35,34 @@ fracture rebound. Its transient excites a two-mode body. **Click decay** shows t
 actual exponential time constant, `0.45 + 17.5 × knob²` milliseconds; it is not a
 finite click duration. Feedback is inactive for Hard Sync and its model-editor
 control is disabled in that mode.
+
+### Membrane FOF
+
+Choose **Membrane FOF** and **Apply to lane**. Note pitch sets the repetition
+rate. Each hit excites four circular membrane modes. Strike radius changes
+their relative weights. Peak displacement over each pitch period drives
+three damped formant grains with a raised cosine attack and release.
+The Ah, Ee and Oo buttons change only the center frequencies.
+
+| Lock | Control | Full range |
+| --- | --- | --- |
+| P0 | F1 | 100–1400 Hz |
+| P1 | F2 | 350–3500 Hz |
+| P2 | F3 | 900–6000 Hz |
+| P3–P5 | F1, F2, F3 levels | 0–1 each |
+| P6 | Shared bandwidth | 25–450 Hz |
+| P7 | Membrane decay at strike | 0.04–3 seconds to −60 dB |
+
+The editor sets the base values. The lane and step inspectors display the
+mapped centers, bandwidth and decay. Set macro depth to 1 for full travel
+or 0 to hear just the base settings. Changes to centers, levels and width
+apply to subsequent pulses. Decay and strike radius apply on the next hit.
+The voice holds up to four overlapping groups per lane. If a rapid retrigger
+finds all four busy, it skips a pulse to preserve existing tails. At high pitch
+the grain duration is capped at 3.9 periods, which broadens narrow bands.
+
+FOF runs in the native lane and WAV renderer. Heavy export and Modular
+Studio do not provide this engine.
 
 ### Macro knobs and step locks
 

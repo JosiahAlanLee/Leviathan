@@ -1123,7 +1123,7 @@ pub fn perc_parameter_base(mode: PercLaneMode, id: u16) -> Option<f32> {
         PercLaneMode::BeaterImpulse { mut params, .. } => {
             if id == 0x6FF { Some(1.0) } else { beater_field(&mut params, id).copied() }
         }
-        PercLaneMode::Classic => None,
+        PercLaneMode::Classic | PercLaneMode::Fof { .. } => None,
     }
 }
 
