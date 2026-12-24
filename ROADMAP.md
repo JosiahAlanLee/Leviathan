@@ -10,6 +10,8 @@ In review on `codex/native-clap-editors` at `2c09a4f`. [Linux editor board](tool
 
 ## SuperCollider lanes and Canvas performance
 
+In review at `2a3c8d0`. [Dedicated Digi 003 playback and preset bank](tools/sc-lanes/README.md) add optional private routing and configurable headroom.. The SC mixer can select a compiled voice for subsequent triggers. Both servers reserve 64 MiB of real-time memory. No new shortcuts or AudioCommand variants.
+
 In review on `codex/sc-canvas-automation` at `937f240`. [Linux audition and export](tools/sc-lanes/README.md) covers live CLAP controls, JACK returns, capture and offline rendering with beat-stamped SynthDef gestures. No new keyboard shortcuts or AudioCommand variants.
 
 ## Learnable performance CC mappings
