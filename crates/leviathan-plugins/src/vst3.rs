@@ -1150,7 +1150,7 @@ fn queue_base_point(
     let value = value.clamp(0.0, 1.0);
     set_base_value(values, id, value);
     let frame = offset as usize;
-    let value = if let Some((target, span)) = route.filter(|(target, _)| *target == id) {
+    let value = if let Some((_, span)) = route.filter(|(target, _)| *target == id) {
         written[frame] = true;
         value + f64::from(cv[frame] * span / 10.0)
     } else {
