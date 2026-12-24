@@ -16,5 +16,6 @@ SynthDef(\rcTick, { |out=1, offset=0|
     Line.kr(0,1,0.04,doneAction:2);
     Out.ar(out,DelayN.ar(x,0.1,offset*SampleDur.ir));
 }).writeDefFile(out);
+(out +/+ "presets.scd").load;
 0.exit;
 )
