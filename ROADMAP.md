@@ -6,6 +6,8 @@ The [UI specification](docs/UI_SPEC.md) records the desktop workflow pass and th
 
 ## FPGA oscillator
 
+2026-12-24 · Local on codex/native-fof at d78092a. Per-voice Muse banks in PERC and Canvas. No new shortcuts or AudioCommand variants.
+
 2026-12-24 · Local on codex/native-fof at d0e3e20. Opt-in clocked ByteBus LUT rewriting in PERC and Canvas. No new shortcuts or AudioCommand variants.
 
 2026-12-24 · Local on codex/native-fof at `f7e535e`. [FPGA and Muse ByteBus](docs/PERCUSSION_REVIEW.md#fpga-and-muse-bytebus) adds five 8× programs, Canvas and lamp banks. No new shortcuts or AudioCommand variants.
