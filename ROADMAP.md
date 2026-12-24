@@ -6,7 +6,7 @@ The [UI specification](docs/UI_SPEC.md) records the desktop workflow pass and th
 
 ## Stereo VST3 hosting
 
-- **Status**: Draft first slice on `feat/vst3-stereo-host`. Discovery, one stereo input/output bus, 32-bit processing, transport, latency and owner-thread teardown are implemented behind the format-neutral plugin API. Parameters, state, modulation, automation, auxiliary buses and native editors remain unsupported and produce explicit errors. An original stereo test effect runs in Linux, macOS and Windows CI. No new keyboard shortcuts or `AudioCommand` variants. See [the plugin guide and limits](docs/PLUGINS.md#current-vst3-scope).
+- **Status**: Draft first slice implemented on `feat/vst3-stereo-host`, with code verified at `35b736435a0b801df15e80bef514d32c7640067d`. Discovery, one stereo input/output bus, 32-bit processing, transport, latency and owner-thread teardown are implemented behind the format-neutral plugin API. Parameters, state, modulation, automation, auxiliary buses and native editors remain unsupported and produce explicit errors. The original stereo test effect passes workspace and runtime integration tests on Linux, macOS and Windows CI; commercial plug-ins and on-device testing remain unverified. No new keyboard shortcuts or `AudioCommand` variants. See [the plugin guide and limits](docs/PLUGINS.md#current-vst3-scope).
 
 ## Native CLAP editors in Canvas
 
