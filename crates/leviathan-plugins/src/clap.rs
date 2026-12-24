@@ -142,6 +142,8 @@ pub struct Param {
 pub struct Plugin {
     feedback: Option<rtrb::Consumer<(f64, u32, f64)>>,
     #[cfg(target_os="linux")] editor: bool,
+    /// The window an editor was given, unless Canvas supplied the parent.
+    #[cfg(target_os="linux")] window: Option<crate::window::HostWindow>,
     pub output_count: usize,
     retired: rtrb::Consumer<Box<ClapStage>>,
     instance: PluginInstance<Host>,
@@ -224,6 +226,7 @@ impl Plugin {
         let mut plugin = Self {
             feedback: None,
             #[cfg(target_os="linux")] editor:false,
+            #[cfg(target_os="linux")] window:None,
             audition: stage.audition.clone(), audition_hz: stage.audition_hz.clone(),
             output_count: stage.outputs_count(),
             retired, modulation: stage.modulation.clone(), applied: stage.applied.clone(),
@@ -351,7 +354,7 @@ impl Plugin {
     /// Give the plugin its main-thread time. Call about once per UI frame.
     /// Returns true if its settings changed on their own.
     pub fn idle(&mut self) -> bool {
-        #[cfg(target_os="linux")] if self.editor {self.pump();}
+        #[cfg(target_os="linux")] if self.editor {self.pump(); self.follow_window();}
         if self.requests.callback.swap(false, Ordering::AcqRel) {
             self.instance.call_on_main_thread_callback();
         }
