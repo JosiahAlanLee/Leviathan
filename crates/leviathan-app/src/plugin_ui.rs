@@ -23,6 +23,8 @@ const SETTLE: Duration = Duration::from_millis(500);
 /// Audio halves for an offline render, by node ID.
 pub(crate) type Stages = Vec<(u16, Box<Stage>)>;
 
+fn is_zero(lanes: &u8) -> bool { *lanes == 0 }
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct StoredPlugin {
     pub node: u16,
@@ -41,6 +43,9 @@ pub struct StoredPlugin {
     pub modulation: Option<(u32, f32)>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub output_port: Option<usize>,
+    /// Tracker lanes that play this plugin, one bit each.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub lanes: u8,
     /// Beat, then optional (stable parameter ID, normalized depth, Hz).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub motion: Vec<(f64, Option<(u32, f32, f32)>)>,
@@ -96,6 +101,7 @@ impl StoredPlugin {
                         return Err(format!("{} needs {} samples of delay. The host supports {} per plugin.",
                             self.name, plugin.latency(), crate::patch_host::MAX_STAGE));
                     }
+                    plugin.set_lanes(self.lanes);
                     if !plugin.modulate(self.modulation) {
                         drop(stage);
                         return Err(format!("{} no longer supports the saved Mod CV target.", self.name));
@@ -294,8 +300,13 @@ impl PluginRack {
             id: info.id.clone(),
             name: info.name.clone(),
             file: info.path.file_name().unwrap_or_default().to_string_lossy().into_owned(),
-            state: String::new(), edits: Vec::new(), modulation: None, output_port: None, motion: vec![], motion_bypassed: false, curves:Default::default(), macro_ranges:Default::default(),
+            state: String::new(), edits: Vec::new(), modulation: None, output_port: None, lanes: 0, motion: vec![], motion_bypassed: false, curves:Default::default(), macro_ranges:Default::default(),
         });
+    }
+
+    /// Let one more tracker lane play the plugin at `node`.
+    pub fn play_from(&mut self, node: u16, lane: usize) {
+        if let Some(stored) = self.stored.get_mut(&node) { stored.lanes |= 1 << lane; }
     }
 
     pub fn stored(&self, graph: &PatchGraph) -> Vec<StoredPlugin> {
@@ -453,7 +464,7 @@ impl PluginRack {
         }
     }
 
-    /// The "+ Plugins" menu. Returns the effect picked, if any.
+    /// The "+ Plugins" menu. Returns the plugin picked, if any.
     #[cfg(not(target_os = "android"))]
     pub fn menu(&mut self, ui: &mut egui::Ui) -> Option<Info> {
         if let Catalog::Reading(receiver) = &self.catalog {
@@ -473,24 +484,29 @@ impl PluginRack {
                 ui.ctx().request_repaint_after(Duration::from_millis(100));
             }
             Catalog::Ready(scan) => {
-                let effects = scan.plugins.iter().filter(|p| p.effect).count();
-                if effects > 0 {
+                let usable = |info: &&Info| info.effect || info.instrument;
+                if scan.plugins.iter().any(|info| usable(&info)) {
                     ui.add(egui::TextEdit::singleline(&mut self.menu_filter).hint_text("Filter"));
                     let filter = self.menu_filter.to_lowercase();
                     egui::ScrollArea::vertical().max_height(420.0).show(ui, |ui| {
-                        for info in scan.plugins.iter().filter(|p| p.effect) {
-                            if !format!("{} {}", info.name, info.vendor).to_lowercase().contains(&filter) { continue; }
-                            let vendor = if info.vendor.is_empty() { String::new() } else { format!(" · {}", info.vendor) };
-                            let label = format!("{} · {}{}", info.name, info.format.to_uppercase(), vendor);
-                            if ui.button(label).clicked() { picked = Some(info.clone()); }
+                        for (heading, instruments) in [("Instruments", true), ("Effects", false)] {
+                            let mut shown = scan.plugins.iter().filter(usable).filter(|info| info.instrument == instruments
+                                && format!("{} {}", info.name, info.vendor).to_lowercase().contains(&filter)).peekable();
+                            if shown.peek().is_none() { continue; }
+                            ui.strong(heading);
+                            for info in shown {
+                                let vendor = if info.vendor.is_empty() { String::new() } else { format!(" · {}", info.vendor) };
+                                let label = format!("{} · {}{}", info.name, info.format.to_uppercase(), vendor);
+                                if ui.button(label).clicked() { picked = Some(info.clone()); }
+                            }
                         }
                     });
                 } else {
-                    ui.label("No CLAP or VST3 effects found.");
+                    ui.label("No CLAP or VST3 instruments or effects found.");
                 }
-                let instruments = scan.plugins.len() - effects;
-                if instruments > 0 {
-                    ui.small(format!("{instruments} instrument or note plugins are installed; these cannot be played from Leviathan yet."));
+                let others = scan.plugins.iter().filter(|info| !usable(info)).count();
+                if others > 0 {
+                    ui.small(format!("{others} note tools or other plugins are installed that Leviathan cannot use yet."));
                 }
                 if !scan.failed.is_empty() {
                     let details: Vec<String> = scan.failed.iter().map(|(path, why)| format!("{}: {why}", path.display())).collect();
@@ -571,6 +587,20 @@ impl PluginRack {
                 if let Some(error) = &live.window_error {
                     ui.small(format!("The window did not open: {error}. The controls below still work."));
                 }
+            }
+            if let Some(stored) = self.stored.get_mut(&node).filter(|_| live.plugin.takes_notes()) {
+                ui.label("Played by tracker lanes");
+                ui.horizontal(|ui| {
+                    for lane in 0..leviathan_core::NUM_LANES {
+                        let mut on = stored.lanes & (1 << lane) != 0;
+                        if ui.toggle_value(&mut on, (lane + 1).to_string())
+                            .on_hover_text(format!("Lane {} plays this plugin instead of its own voice.", lane + 1)).changed() {
+                            stored.lanes ^= 1 << lane;
+                        }
+                    }
+                });
+                live.plugin.set_lanes(stored.lanes);
+                ui.small("Each lane plays one note at a time. Use several for chords, or the V/Oct, Gate and Vel jacks.");
             }
             if let Some(stored) = self.stored.get_mut(&node) {
                 if live.plugin.output_count() > 1 || stored.output_port.is_some() {
@@ -686,7 +716,7 @@ mod tests {
         project.instruments.patch_studio = crate::patch_studio_ui::PatchSettings::from_graph(&graph, Default::default());
         project.instruments.patch_studio.plugins = vec![StoredPlugin {
             node: 5, format: CLAP.into(), id: "test.absent".into(), name: "Absent".into(),
-            file: "leviathan-test-absent.clap".into(), state: "AQID".into(), edits: vec![(3, 0.5)], modulation: Some((3, -0.25)), output_port: None, motion: vec![], motion_bypassed: false, curves:Default::default(), macro_ranges:Default::default(),
+            file: "leviathan-test-absent.clap".into(), state: "AQID".into(), edits: vec![(3, 0.5)], modulation: Some((3, -0.25)), output_port: None, lanes: 0, motion: vec![], motion_bypassed: false, curves:Default::default(), macro_ranges:Default::default(),
         }];
         project
     }
@@ -716,6 +746,7 @@ mod tests {
         let points = vec![(0., Some((3, -0.45, 0.))), (1.25, Some((5, 0.3, 1.2))), (2., None)];
         let stored = &mut song.instruments.patch_studio.plugins[0];
         stored.motion = points.clone();
+        stored.lanes = 0b1000_0001;
         stored.macro_ranges.insert(3, (1., 0.));
         stored.curves.insert(3, vec![(0., 1.), (1., 0.)]);
         let sc = serde_json::from_str::<crate::sc_snapshot::Snapshot>(r#"{"active":true,"replace":true,"double":false,"lane":"6","color":20,"decay":30,"gain":5,"air":40,"depth":0,"rate":1,"def":"rcMix","play_motion":true,"motion":[[0,20,30,40,5,0,1]]}"#).unwrap();
@@ -725,6 +756,7 @@ mod tests {
         assert_eq!(loaded.instruments.supercollider.as_deref(), Some(&sc));
         let plugin = &mut loaded.instruments.patch_studio.plugins[0];
         assert_eq!(plugin.motion, points);
+        assert_eq!(plugin.lanes, 0b1000_0001);
         assert_eq!(plugin.macro_ranges[&3], (1., 0.));
         assert_eq!(plugin.curves[&3], [(0., 1.), (1., 0.)]);
         plugin.motion[1].0 = 0.;
@@ -740,6 +772,7 @@ mod tests {
             format: VST3.into(),
             path: "LeviathanTestGain.vst3".into(),
             effect: true,
+            instrument: false,
         };
         let mut rack = PluginRack::default();
         rack.choose(5, &info);
@@ -760,6 +793,26 @@ mod tests {
         stored.curves.insert(3, vec![(0.0, 0.5), (1.0, 1.0)]);
         let error = stored.load(48_000, false).err().unwrap();
         assert!(error.contains("not installed"), "{error}");
+    }
+
+    #[test]
+    fn a_new_instrument_is_played_and_heard_by_the_selected_lane() {
+        let info = Info {
+            id: "test.synth".into(), name: "Synth".into(), vendor: String::new(), format: CLAP.into(),
+            path: "leviathan-test-absent.clap".into(), effect: false, instrument: true,
+        };
+        let mut studio = crate::patch_studio_ui::PatchStudioUi::default();
+        studio.tracker_lane = 4;
+        assert!(studio.add_plugin(&info));
+        let saved = studio.snapshot();
+        assert_eq!(saved.plugins[0].lanes, 1 << 4);
+        let graph = saved.to_graph();
+        assert!(graph.enabled);
+        assert_eq!(graph.cable_count, 1);
+        assert_eq!(graph.cables[0].dest, leviathan_dsp::patchbay::PatchDest::LaneAudioReturn(4));
+        // An effect is left for the user to wire.
+        assert!(studio.add_plugin(&Info { effect: true, instrument: false, ..info }));
+        assert_eq!((studio.snapshot().plugins[1].lanes, studio.snapshot().to_graph().cable_count), (0, 1));
     }
 
     #[test]

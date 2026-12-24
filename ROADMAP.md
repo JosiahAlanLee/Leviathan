@@ -40,6 +40,10 @@ Local on codex/native-fof at `f026a1f`. [PERC guide](docs/PERCUSSION_REVIEW.md#m
 
 - **Status**: In review on `claude/plugin-windows`, on top of [PR #349](https://github.com/JosiahAlanLee/Leviathan/pull/349). VST3 and CLAP effects open their own X11 windows from the Patch Studio inspector on Linux, and VST3 editor changes now reach the audio thread. macOS, Windows, high-density scaling and recording editor movements remain. No new keyboard shortcuts or `AudioCommand` variants. See [the plugin guide](docs/PLUGINS.md#plugin-windows).
 
+## Plugin instruments
+
+- **Status**: In review on `claude/plugin-instruments`, on top of [PR #352](https://github.com/JosiahAlanLee/Leviathan/pull/352). Tracker lanes and V/Oct, Gate and Vel jacks play CLAP and VST3 instruments, one voice per lane, with sample-accurate notes. VST3 plug-ins with mono main buses now load. Pitch bend, MIDI controllers and extra VST3 outputs remain. No new keyboard shortcuts or `AudioCommand` variants. See [the plugin guide](docs/PLUGINS.md#playing-an-instrument).
+
 ## Stereo VST3 hosting
 
 - **Status**: Parameters/state/automation slice merged in [PR #344](https://github.com/JosiahAlanLee/Leviathan/pull/344) at `73bd39830706075b6beebfd63ed185bfe17c5f2d`, with code verified at `4a8308d87a47ad4e05a6f8441f643015ca3e0945`. Discovery, one stereo input/output bus, 32-bit processing, transport, latency, normalized parameters, versioned component/controller state, sample-offset automation and owner-thread teardown are implemented behind the format-neutral plugin API. The original test effect passes workspace and runtime integration tests on Linux, macOS and Windows CI at the verified code revision; commercial plug-ins and on-device testing remain unverified. No new keyboard shortcuts or `AudioCommand` variants. See [the plugin guide and limits](docs/PLUGINS.md#current-vst3-scope).

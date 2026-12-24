@@ -513,6 +513,7 @@ mod tests {
                 modulation: None,
                 output_port: None,
                 motion: vec![],
+                lanes: 0,
                 motion_bypassed: false,
                 curves: Default::default(),
                 macro_ranges: Default::default(),

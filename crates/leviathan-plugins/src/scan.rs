@@ -166,7 +166,7 @@ mod tests {
 
     #[test]
     fn description_survives_a_plugin_that_prints() {
-        let info = Info { id: "a.b".into(), name: "B".into(), vendor: String::new(), format: crate::CLAP.into(), path: "/x/b.clap".into(), effect: true };
+        let info = Info { id: "a.b".into(), name: "B".into(), vendor: String::new(), format: crate::CLAP.into(), path: "/x/b.clap".into(), effect: true, instrument: false };
         let json = serde_json::to_string(&[&info]).unwrap();
         let output = format!("hello from a plugin\n{MARKER}{json}\nbye");
         assert_eq!(parse(output.as_bytes()), Some(Ok(vec![info])));

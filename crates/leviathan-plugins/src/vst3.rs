@@ -1,16 +1,18 @@
 // SPDX-License-Identifier: BSD-3-Clause
-//! VST3 stereo effect hosting using the raw MIT/Apache-2.0 bindings.
+//! VST3 effect and instrument hosting using the raw MIT/Apache-2.0 bindings.
 //!
-//! This slice plays one main stereo input and output bus with 32-bit samples
-//! (sidechains and other extra buses stay silent), normalized parameters, saved
-//! component/controller state, sample-offset automation and CV modulation.
-//! Editors open on Linux. Events and auxiliary routing remain follow-up work. COM activation,
+//! This slice plays one main mono or stereo bus each way with 32-bit samples
+//! (instruments may have no input; sidechains and other extra buses stay
+//! silent), notes, normalized parameters, saved component/controller state,
+//! sample-offset automation and CV modulation.
+//! Editors open on Linux. Auxiliary routing remains follow-up work. COM activation,
 //! connection and destruction stay on the owner thread; the audio stage only
 //! borrows processor and preallocated queue pointers.
 #![allow(non_snake_case)]
 
 use crate::clap::Param;
 use crate::stage::{Transport, BLOCK, MAX_CHANGES};
+use crate::notes::{Notes, Voice, MAX_NOTES};
 use crate::{Info, VST3};
 use clack_host::utils::ClapId;
 use std::cell::UnsafeCell;
@@ -18,18 +20,18 @@ use std::collections::BTreeMap;
 use std::ffi::{c_char, c_void};
 use std::path::{Path, PathBuf};
 use std::ptr;
-use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU64, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex};
 use vst3::com_scrape_types::Interface;
 use vst3::Steinberg::Vst::{
-    AudioBusBuffers, AudioBusBuffers__type0, BusDirections_, BusInfo, BusTypes_,
+    AudioBusBuffers, AudioBusBuffers__type0, BusDirections_, BusInfo, BusTypes_, Event, Event_,
     IAudioProcessor, IAudioProcessorTrait, IComponent, IComponentHandler,
     IComponentHandler2, IComponentHandler2Trait, IComponentHandlerTrait, IComponentTrait,
     IConnectionPoint, IConnectionPointTrait, IEditController, IEditControllerTrait, IEventList,
-    IHostApplication, IHostApplicationTrait, IParameterChanges, IParameterChangesTrait,
+    IEventListTrait,    IHostApplication, IHostApplicationTrait, IParameterChanges, IParameterChangesTrait,
     IParamValueQueue, IParamValueQueueTrait, BusDirection, IoModes_, MediaType, MediaTypes_,
     ParameterInfo, ParameterInfo_, ProcessContext, ProcessContext_, ProcessData, ProcessModes_,
-    ProcessSetup, RestartFlags_, SpeakerArr, SpeakerArrangement, String128, SymbolicSampleSizes_,
+    NoteOffEvent, NoteOnEvent, ProcessSetup, RestartFlags_, SpeakerArr, SpeakerArrangement, String128, SymbolicSampleSizes_,
 };
 use vst3::Steinberg::{
     FUnknown, IBStream, IBStreamTrait, IPluginBaseTrait, IPluginFactory, IPluginFactory2,
@@ -489,6 +491,63 @@ impl IParameterChangesTrait for ParameterChanges {
     }
 }
 
+/// This block's notes, lent to the plug-in like the parameter queues above.
+struct EventList {
+    events: UnsafeCell<[Event; MAX_NOTES]>,
+    len: UnsafeCell<usize>,
+}
+
+// SAFETY: as above, only the audio stage mutates these cells.
+unsafe impl Sync for EventList {}
+
+impl EventList {
+    fn new() -> Self {
+        // SAFETY: an event is plain data, and all zeroes is a valid note-on.
+        Self { events: UnsafeCell::new([unsafe { std::mem::zeroed() }; MAX_NOTES]), len: UnsafeCell::new(0) }
+    }
+
+    fn fill(&self, notes: &Notes) {
+        let notes = notes.events();
+        // SAFETY: only the audio stage calls this, and never during process().
+        let (events, len) = unsafe { (&mut *self.events.get(), &mut *self.len.get()) };
+        *len = notes.len();
+        for (event, note) in events.iter_mut().zip(notes) {
+            *event = unsafe { std::mem::zeroed() };
+            event.sampleOffset = note.frame as i32;
+            if note.on {
+                event.r#type = Event_::EventTypes_::kNoteOnEvent as u16;
+                event.__field0.noteOn = NoteOnEvent {
+                    channel: 0, pitch: i16::from(note.key), tuning: 0.0,
+                    velocity: note.velocity, length: 0, noteId: note.id,
+                };
+            } else {
+                event.r#type = Event_::EventTypes_::kNoteOffEvent as u16;
+                event.__field0.noteOff = NoteOffEvent {
+                    channel: 0, pitch: i16::from(note.key), velocity: 0.0,
+                    noteId: note.id, tuning: 0.0,
+                };
+            }
+        }
+    }
+}
+
+impl Class for EventList {
+    type Interfaces = (IEventList,);
+}
+
+impl IEventListTrait for EventList {
+    unsafe fn getEventCount(&self) -> i32 { unsafe { *self.len.get() as i32 } }
+    unsafe fn getEvent(&self, index: i32, event: *mut Event) -> tresult {
+        if event.is_null() || index < 0 || index as usize >= unsafe { *self.len.get() } {
+            return kInvalidArgument;
+        }
+        unsafe { *event = (*self.events.get())[index as usize]; }
+        kResultOk
+    }
+    // Input only.
+    unsafe fn addEvent(&self, _event: *mut Event) -> tresult { kNotImplemented }
+}
+
 #[derive(Default)]
 struct MemoryState {
     bytes: Vec<u8>,
@@ -728,6 +787,11 @@ fn is_effect(class: &ClassInfo) -> bool {
             || class.subcategories.split('|').any(|part| part.eq_ignore_ascii_case("Fx")))
 }
 
+fn is_instrument(class: &ClassInfo) -> bool {
+    class.category == "Audio Module Class"
+        && class.subcategories.split('|').any(|part| part.eq_ignore_ascii_case("Instrument"))
+}
+
 /// Read a file's VST3 class list. Runs plugin code: see `scan`.
 pub(crate) fn describe(path: &Path) -> Result<Vec<Info>, String> {
     let module = Module::open(path)?;
@@ -740,7 +804,7 @@ pub(crate) fn describe(path: &Path) -> Result<Vec<Info>, String> {
     };
     Ok(classes(&factory)?.into_iter().filter(|class| class.category == "Audio Module Class").map(|class| {
         let vendor = if class.vendor.is_empty() { factory_vendor.clone() } else { class.vendor.clone() };
-        let effect = is_effect(&class);
+        let (effect, instrument) = (is_effect(&class), is_instrument(&class));
         Info {
             id: cid_hex(&class.cid),
             name: class.name,
@@ -748,6 +812,7 @@ pub(crate) fn describe(path: &Path) -> Result<Vec<Info>, String> {
             format: VST3.into(),
             path: path.to_owned(),
             effect,
+            instrument,
         }
     }).collect())
 }
@@ -812,6 +877,8 @@ struct Instance {
     _host: ComWrapper<HostApplication>,
     handler: ComWrapper<Handler>,
     parameter_changes: ComWrapper<ParameterChanges>,
+    /// Only for a plug-in that has an event input.
+    events: Option<ComWrapper<EventList>>,
     _module: Module,
     component_initialized: bool,
     controller_initialized: bool,
@@ -914,7 +981,7 @@ impl Instance {
         Ok(())
     }
 
-    fn configure(&mut self, rate: u32, offline: bool) -> Result<(u32, [Vec<usize>; 2]), String> {
+    fn configure(&mut self, rate: u32, offline: bool) -> Result<(u32, [Vec<usize>; 2], bool), String> {
         if rate == 0 { return Err("the sample rate must be nonzero".into()); }
         if offline {
             unsafe { self.component.setIoMode(IoModes_::kOfflineProcessing as i32) };
@@ -923,17 +990,20 @@ impl Instance {
         let output_direction = BusDirections_::kOutput as BusDirection;
         let audio = MediaTypes_::kAudio as MediaType;
         // Ask for stereo on the main buses and leave sidechains and other extra
-        // buses as they are. A refusal may still leave the main buses stereo.
+        // buses as they are. Whatever a refusal leaves behind is checked below.
         let mut arrangements = [Vec::new(), Vec::new()];
         for (direction, list) in [input_direction, output_direction].into_iter().zip(&mut arrangements) {
             let count = unsafe { self.component.getBusCount(audio, direction) };
-            if !(1..=MAX_BUSES).contains(&count) {
-                return Err("this VST3 slice requires main stereo input and output buses".into());
+            // Instruments usually have no audio input at all.
+            let least = i32::from(direction == output_direction);
+            if !(least..=MAX_BUSES).contains(&count) {
+                return Err("the VST3 plug-in has no audio output, or too many buses".into());
             }
             for index in 0..count {
                 let mut current: SpeakerArrangement = SpeakerArr::kEmpty;
                 unsafe { self.processor.getBusArrangement(direction, index, &mut current) };
-                list.push(if index == 0 { SpeakerArr::kStereo } else { current });
+                let main = index == 0 && self.bus(audio, direction, index)?.busType == BusTypes_::kMain as i32;
+                list.push(if main { SpeakerArr::kStereo } else { current });
             }
         }
         let [inputs, outputs] = &mut arrangements;
@@ -943,17 +1013,21 @@ impl Instance {
             )
         };
         let mut channels = [Vec::new(), Vec::new()];
+        let mut main_input = false;
         for ((direction, list), requested) in [input_direction, output_direction].into_iter()
             .zip(&mut channels).zip(&arrangements)
         {
             for index in 0..requested.len() {
-                let mut bus: BusInfo = unsafe { std::mem::zeroed() };
-                if unsafe { self.component.getBusInfo(audio, direction, index as i32, &mut bus) } != kResultOk {
-                    return Err("the VST3 plug-in did not describe its audio bus".into());
+                let bus = self.bus(audio, direction, index as i32)?;
+                let main = index == 0 && bus.busType == BusTypes_::kMain as i32;
+                if index == 0 && direction == output_direction && !main {
+                    return Err("the VST3 plug-in has no main audio output".into());
                 }
-                if index == 0 && (bus.channelCount != 2 || bus.busType != BusTypes_::kMain as i32) {
-                    return Err("this VST3 slice requires main stereo input and output buses".into());
+                if main && !(1..=2).contains(&bus.channelCount) {
+                    return Err(format!("the VST3 plug-in has {} channels on a main bus; only mono and stereo are supported", bus.channelCount));
                 }
+                // An instrument's only input may be a sidechain, which stays silent.
+                if direction == input_direction { main_input |= main; }
                 if !(0..=MAX_BUS_CHANNELS).contains(&bus.channelCount) {
                     return Err("a VST3 audio bus has an unsupported channel count".into());
                 }
@@ -971,13 +1045,21 @@ impl Instance {
         let result = unsafe { self.processor.setupProcessing(&mut setup) };
         if result != kResultOk { return Err("VST3 setupProcessing failed".into()); }
         for (direction, list) in [input_direction, output_direction].into_iter().zip(&channels) {
-            let result = unsafe { self.component.activateBus(audio, direction, 0, 1) };
-            if result != kResultOk { return Err("the VST3 plug-in refused its main audio bus".into()); }
-            for index in 1..list.len() {
+            let main = usize::from(direction == output_direction || main_input);
+            if main == 1 && unsafe { self.component.activateBus(audio, direction, 0, 1) } != kResultOk {
+                return Err("the VST3 plug-in refused its main audio bus".into());
+            }
+            for index in main..list.len() {
                 // Extra buses are not routed. Refusing to switch one off is harmless:
                 // the stage gives every bus valid, silent buffers.
                 unsafe { self.component.activateBus(audio, direction, index as i32, 0) };
             }
+        }
+        let events = MediaTypes_::kEvent as MediaType;
+        if unsafe { self.component.getBusCount(events, input_direction) } > 0 {
+            // Some plug-ins listen without implementing the switch.
+            unsafe { self.component.activateBus(events, input_direction, 0, 1) };
+            self.events = Some(ComWrapper::new(EventList::new()));
         }
         let result = unsafe { self.component.setActive(1) };
         if result != kResultOk { return Err("VST3 setActive(true) failed".into()); }
@@ -985,7 +1067,15 @@ impl Instance {
         // Only a notification: many plug-ins leave it unimplemented.
         unsafe { self.processor.setProcessing(1) };
         self.processing = true;
-        Ok((unsafe { self.processor.getLatencySamples() }, channels))
+        Ok((unsafe { self.processor.getLatencySamples() }, channels, main_input))
+    }
+
+    fn bus(&self, media: MediaType, direction: BusDirection, index: i32) -> Result<BusInfo, String> {
+        let mut bus: BusInfo = unsafe { std::mem::zeroed() };
+        if unsafe { self.component.getBusInfo(media, direction, index, &mut bus) } != kResultOk {
+            return Err("the VST3 plug-in did not describe its audio bus".into());
+        }
+        Ok(bus)
     }
 
     fn stop(&mut self) {
@@ -1041,6 +1131,8 @@ pub struct Plugin {
     audition: Arc<AtomicU64>,
     audition_hz: Arc<AtomicU32>,
     params: Vec<Param>,
+    pub(crate) takes_notes: bool,
+    pub(crate) lanes: Arc<AtomicU8>,
     failed: Arc<AtomicBool>,
     alive: Arc<()>,
     latency: u32,
@@ -1053,7 +1145,7 @@ impl Plugin {
         let factory = module.factory()?;
         let class = classes(&factory)?.into_iter().find(|class| class.cid == cid)
             .ok_or_else(|| "the VST3 class ID is not present in this file".to_string())?;
-        if !is_effect(&class) { return Err("only VST3 audio effects are supported in this slice".into()); }
+        if class.category != "Audio Module Class" { return Err("the VST3 class is not an audio plug-in".into()); }
         let component = create_instance::<IComponent>(&factory, &cid, &vst3::Steinberg::Vst::IComponent_iid, "component")?;
         let processor = component.cast::<IAudioProcessor>().ok_or("the VST3 component has no audio processor")?;
         let (controller, separate_controller) = if let Some(controller) = component.cast::<IEditController>() {
@@ -1078,6 +1170,7 @@ impl Plugin {
             _host: ComWrapper::new(HostApplication),
             handler: ComWrapper::new(Handler::default()),
             parameter_changes: ComWrapper::new(ParameterChanges::new()),
+            events: None,
             _module: module,
             component_initialized: false,
             controller_initialized: false,
@@ -1102,13 +1195,13 @@ impl Plugin {
                 return Err("invalid VST3 parameter value".into());
             }
             let controller = instance.controller.as_ref()
-                .ok_or("this VST3 effect has no controller for parameter restore")?;
+                .ok_or("this VST3 plug-in has no controller for parameter restore")?;
             let result = unsafe { controller.setParamNormalized(raw, value.clamp(0.0, 1.0)) };
             if result != kResultOk {
                 return Err(format!("VST3 parameter restore failed for {raw} (0x{result:08x})"));
             }
         }
-        let (latency, channels) = instance.configure(rate, offline)?;
+        let (latency, channels, main_input) = instance.configure(rate, offline)?;
         // Loading is over, so requests made during it are already satisfied.
         instance.handler.restart.store(0, Ordering::Release);
         let failed = Arc::new(AtomicBool::new(false));
@@ -1117,7 +1210,7 @@ impl Plugin {
         let (mut changes, receiver) = rtrb::RingBuffer::new(MAX_CHANGES + edits.len());
         let (sender, retired) = rtrb::RingBuffer::new(1);
         let mut stage = Stage::new(
-            &instance, channels, &params, rate, offline, latency, receiver, Arc::clone(&applied),
+            &instance, channels, main_input, &params, rate, offline, latency, receiver, Arc::clone(&applied),
             Arc::clone(&failed), Arc::clone(&alive),
         );
         stage.retirement = Some(sender);
@@ -1148,6 +1241,7 @@ impl Plugin {
             modulation: stage.modulation.clone(),
             audition: stage.audition.clone(),
             audition_hz: stage.audition_hz.clone(),
+            takes_notes: stage.takes_notes(), lanes: stage.lanes.clone(),
             params, failed, alive, latency,
         }, stage))
     }
@@ -1392,7 +1486,7 @@ fn queue_curves(
 const MAX_BUSES: i32 = 64;
 const MAX_BUS_CHANNELS: i32 = 64;
 
-/// Every channel of one direction, main stereo bus first, with the descriptors
+/// Every channel of one direction, main bus first, with the descriptors
 /// that point at them. Nothing here is resized after construction.
 struct Buses {
     samples: Vec<Vec<f32>>,
@@ -1442,7 +1536,14 @@ pub struct Stage {
     processor: AudioPtr<IAudioProcessor>,
     parameter_changes: AudioPtr<ParameterChanges>,
     parameter_changes_com: AudioPtr<IParameterChanges>,
+    /// Null for a plug-in without an event input.
+    events: AudioPtr<EventList>,
+    events_com: AudioPtr<IEventList>,
+    notes: Notes,
+    pub(crate) lanes: Arc<AtomicU8>,
     input: Buses,
+    /// Channels of the main input: none, mono or stereo.
+    main_input: usize,
     output: Buses,
     ready: [[f32; 2]; BLOCK],
     filled: usize,
@@ -1478,6 +1579,7 @@ impl Stage {
     fn new(
         instance: &Instance,
         channels: [Vec<usize>; 2],
+        main_input: bool,
         params: &[Param],
         rate: u32,
         offline: bool,
@@ -1503,7 +1605,14 @@ impl Stage {
                 instance.parameter_changes.as_com_ref::<IParameterChanges>()
                     .expect("parameter changes interface").as_ptr(),
             ),
+            events: AudioPtr(instance.events.as_ref().map_or(ptr::null_mut(), |e| &**e as *const EventList as *mut EventList)),
+            events_com: AudioPtr(instance.events.as_ref().map_or(ptr::null_mut(), |events| {
+                events.as_com_ref::<IEventList>().expect("event list interface").as_ptr()
+            })),
+            notes: Notes::new(),
+            lanes: Arc::default(),
             input: Buses::new(&channels[0]),
+            main_input: if main_input { channels[0][0] } else { 0 },
             output: Buses::new(&channels[1]),
             ready: [[0.0; 2]; BLOCK],
             filled: 0,
@@ -1534,12 +1643,25 @@ impl Stage {
 
     pub fn output(&self) -> [f32; 2] { self.ready[self.filled] }
 
+    pub fn takes_notes(&self) -> bool { !self.events.0.is_null() }
+
+    /// Report one voice for the frame about to be pushed.
+    pub fn play(&mut self, index: usize, voice: Voice) {
+        self.notes.step(self.filled, index, voice);
+    }
+
     pub fn push_with_cv(&mut self, input: [f32; 2], transport: Transport, volts: f32) {
         self.cv[self.filled] = if volts.is_finite() { volts.clamp(-10.0, 10.0) } else { 0.0 };
         if self.filled == 0 { self.block_start = transport; }
         self.transports[self.filled] = transport;
-        self.input.samples[0][self.filled] = input[0];
-        self.input.samples[1][self.filled] = input[1];
+        match &mut self.input.samples[..self.main_input] {
+            [mono] => mono[self.filled] = (input[0] + input[1]) * 0.5,
+            [left, right] => {
+                left[self.filled] = input[0];
+                right[self.filled] = input[1];
+            }
+            _ => {}
+        }
         self.filled += 1;
         if self.filled == BLOCK {
             self.filled = 0;
@@ -1579,7 +1701,7 @@ impl Stage {
 
     fn run(&mut self) {
         self.ready = [[0.0; 2]; BLOCK];
-        if self.failed.load(Ordering::Relaxed) || !self.running { return; }
+        if self.failed.load(Ordering::Relaxed) || !self.running { self.notes.clear(); return; }
         if let Some(rx) = &mut self.updates { rx.swap(&mut self.curves); }
         let queues = unsafe { &*self.parameter_changes.0 };
         queues.reset();
@@ -1663,10 +1785,12 @@ impl Stage {
         }
         self.previous_target = route.map(|route| route.0);
         // A plug-in may scribble on an unused input, so silence those every block.
-        for channel in &mut self.input.samples[2..] { channel.fill(0.0); }
+        for channel in &mut self.input.samples[self.main_input..] { channel.fill(0.0); }
         for channel in &mut self.output.samples { channel.fill(0.0); }
         self.input.reset_descriptors();
         self.output.reset_descriptors();
+        if let Some(events) = unsafe { self.events.0.as_ref() } { events.fill(&self.notes); }
+        self.notes.clear();
         let start = self.block_start;
         let tempo = if start.bpm > 0.0 { start.bpm } else { 120.0 };
         let mut context: ProcessContext = unsafe { std::mem::zeroed() };
@@ -1694,7 +1818,7 @@ impl Stage {
             outputs: self.output.descriptors.as_mut_ptr(),
             inputParameterChanges: self.parameter_changes_com.0,
             outputParameterChanges: ptr::null_mut::<IParameterChanges>(),
-            inputEvents: ptr::null_mut::<IEventList>(),
+            inputEvents: self.events_com.0,
             outputEvents: ptr::null_mut::<IEventList>(),
             processContext: &mut context,
         };
@@ -1711,8 +1835,10 @@ impl Stage {
         if count > 0 {
             self.applied.fetch_add(count, Ordering::Release);
         }
+        // A mono main output plays on both sides.
+        let right = usize::from(self.output.channels[0] > 1);
         for (index, out) in self.ready.iter_mut().enumerate() {
-            *out = [self.output.samples[0][index], self.output.samples[1][index]]
+            *out = [self.output.samples[0][index], self.output.samples[right][index]]
                 .map(|sample| if sample.is_finite() { sample } else { 0.0 });
         }
     }
@@ -1722,6 +1848,8 @@ impl Stage {
 
     pub fn reset(&mut self) {
         // Activation itself remains owned by `Instance` on the control thread.
+        // VST3 has no call that silences a plug-in, so let go of its keys instead.
+        self.notes.release_all();
         self.filled = 0;
         self.steady_time = 0;
         self.running = true;
@@ -1812,6 +1940,8 @@ mod tests {
             subcategories: "Fx|Delay".into(), vendor: String::new(),
         };
         assert!(is_effect(&class));
-        assert!(!is_effect(&ClassInfo { subcategories: "Instrument|Synth".into(), ..class }));
+        assert!(!is_instrument(&class));
+        let synth = ClassInfo { subcategories: "Instrument|Synth".into(), ..class };
+        assert!(!is_effect(&synth) && is_instrument(&synth));
     }
 }

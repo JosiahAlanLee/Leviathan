@@ -123,3 +123,42 @@ fn signed_cv_preserves_base_value_and_sample_offsets() {
     assert_eq!(plugin.value(0), Some(1.));
     drop(stage);
 }
+
+#[test]
+fn instruments_hear_notes_at_their_frame_in_either_dialect() {
+    use crate::{load_test_synth, Voice};
+    for midi in [false, true] {
+        let (plugin, mut stage) = load_test_synth(midi);
+        assert!(plugin.takes_notes() && !load(None).0.takes_notes());
+        plugin.set_lanes(0b101);
+        assert_eq!(stage.lanes(), 0b101);
+        let on = |pitch_v| Voice { pitch_v, gate: true, velocity_v: 10.0, retrigger: false };
+        let mut out = Vec::new();
+        for i in 0..BLOCK * 4 {
+            out.push(stage.output());
+            // Two lanes share middle C; the first lets go sooner, then moves on.
+            stage.play(1, match i { 10..50 => on(0.0), 100..130 => on(1.0), _ => Voice::default() });
+            stage.play(3, if (20..90).contains(&i) { on(0.0) } else { Voice::default() });
+            stage.push([0.0; 2], Transport::default());
+        }
+        let c = 60.0 / 128.0;
+        for (i, frame) in out[BLOCK..].iter().enumerate() {
+            let voices = match i { 10..20 => 1.0, 20..50 => 2.0, 50..90 => 1.0, 100..130 => 1.0, _ => 0.0 };
+            let left = if i >= 100 { voices * 72.0 / 128.0 } else { voices * c };
+            // MIDI cannot count two holders of one key once the first lets go.
+            if midi && (50..90).contains(&i) {
+                assert!(frame[0] > 0.0, "still held at {i}");
+            } else {
+                assert_eq!(*frame, [left, voices], "midi {midi}, frame {i}");
+            }
+        }
+        assert!(!plugin.failed());
+        // A seek silences a held note.
+        for _ in 0..BLOCK * 2 { stage.play(0, on(0.0)); stage.push([0.0; 2], Transport::default()); }
+        assert!(stage.output()[0] > 0.0);
+        stage.reset();
+        for _ in 0..BLOCK * 2 { stage.play(0, Voice::default()); stage.push([0.0; 2], Transport::default()); }
+        assert_eq!(stage.output(), [0.0; 2]);
+        drop(stage);
+    }
+}

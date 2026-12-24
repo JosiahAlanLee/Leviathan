@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: BSD-3-Clause
 //! CLAP loading, parameters and state, through `clack-host`.
-use crate::stage::{Ports, ClapStage, BLOCK};
+use crate::stage::{ClapStage, NoteInput, Ports, BLOCK};
 use crate::Info;
 use clack_extensions::audio_ports::{AudioPortFlags, AudioPortInfoBuffer, PluginAudioPorts};
 use clack_extensions::latency::{HostLatency, HostLatencyImpl, PluginLatency};
 use clack_extensions::log::{HostLog, HostLogImpl, LogSeverity};
+use clack_extensions::note_ports::{HostNotePorts, HostNotePortsImpl, NoteDialect, NoteDialects, NotePortInfoBuffer, NotePortRescanFlags, PluginNotePorts};
 use clack_extensions::params::*;
 use clack_extensions::render::{PluginRender, RenderMode};
 use clack_extensions::state::{HostState, HostStateImpl, PluginState};
@@ -59,6 +60,7 @@ impl HostHandlers for Host {
             .register::<HostThreadCheck>()
             .register::<HostParams>()
             .register::<HostLatency>()
+            .register::<HostNotePorts>()
             .register::<HostState>();
     }
 }
@@ -86,6 +88,10 @@ impl MainThreadHandler<'_> for Main {}
 impl HostParamsImplMainThread for Main {
     fn rescan(&self, _: ParamRescanFlags) { self.requests.rescan.store(true, Ordering::Release); }
     fn clear(&self, _: ClapId, _: ParamClearFlags) {}
+}
+impl HostNotePortsImpl for Main {
+    fn supported_dialects(&self) -> NoteDialects { NoteDialects::CLAP | NoteDialects::MIDI }
+    fn rescan(&self, _: NotePortRescanFlags) {}
 }
 impl HostLatencyImpl for Main { fn changed(&self) {} }
 impl HostStateImpl for Main {
@@ -119,6 +125,7 @@ pub(crate) fn describe(path: &Path) -> Result<Vec<Info>, String> {
             // Not every effect says so, but instruments and note tools do.
             effect: d.features().any(|f| f.to_bytes() == b"audio-effect")
                 || !d.features().any(|f| matches!(f.to_bytes(), b"instrument" | b"note-effect" | b"note-detector")),
+            instrument: d.features().any(|f| f.to_bytes() == b"instrument"),
         })
     }).collect())
 }
@@ -146,6 +153,8 @@ pub struct Plugin {
     /// The window an editor was given, unless Canvas supplied the parent.
     #[cfg(target_os="linux")] window: Option<crate::window::HostWindow>,
     pub output_count: usize,
+    pub(crate) takes_notes: bool,
+    pub(crate) lanes: Arc<std::sync::atomic::AtomicU8>,
     retired: rtrb::Consumer<Box<ClapStage>>,
     instance: PluginInstance<Host>,
     applied: Arc<AtomicU64>,
@@ -207,6 +216,7 @@ impl Plugin {
         if outputs.main.is_none() {
             return Err("the plugin has no audio output".into());
         }
+        let note_input = note_input(&mut handle);
         let processor = instance.activate(|_, _| (), PluginAudioConfiguration {
             sample_rate: f64::from(rate),
             min_frames_count: BLOCK as u32,
@@ -222,6 +232,7 @@ impl Plugin {
         let mut stage = ClapStage::new(processor.into(), inputs, outputs, receiver, Arc::clone(&failed), Arc::clone(&alive));
         let (sender, retired) = rtrb::RingBuffer::new(1);
         stage.retirement = Some(sender);
+        stage.note_input = note_input;
         stage.sample_rate = rate.max(1) as f32;
         stage.latency = latency.saturating_add(BLOCK as u32);
         let (updates, rx) = crate::curve_update::pair();
@@ -233,6 +244,7 @@ impl Plugin {
             #[cfg(target_os="linux")] window:None,
             audition: stage.audition.clone(), audition_hz: stage.audition_hz.clone(),
             output_count: stage.outputs_count(),
+            takes_notes: note_input != NoteInput::None, lanes: stage.lanes.clone(),
             retired, modulation: stage.modulation.clone(), applied: stage.applied.clone(),
             sent: 0, edits: BTreeMap::new(), instance, params: Vec::new(),
             changes, requests, failed, alive, latency,
@@ -385,6 +397,22 @@ impl Plugin {
     /// Whether the audio half still exists. Keep the plugin until it does not:
     /// dropped the other way round, the plugin is never closed.
     pub fn stage_alive(&self) -> bool { Arc::strong_count(&self.alive) > 1 }
+}
+
+/// Notes go to the plugin's first note port.
+fn note_input(handle: &mut PluginMainThreadHandle) -> NoteInput {
+    let Some(ext) = handle.get_extension::<PluginNotePorts>() else { return NoteInput::None };
+    if ext.count(handle, true) == 0 { return NoteInput::None; }
+    let mut buffer = NotePortInfoBuffer::new();
+    let dialects = ext.get(handle, 0, true, &mut buffer).map_or(NoteDialects::empty(), |info| info.supported_dialects);
+    // Native notes carry an identity, so two lanes can share a key.
+    if dialects.supports(NoteDialect::Clap) {
+        NoteInput::Clap
+    } else if dialects.intersects(NoteDialects::MIDI | NoteDialects::MIDI_MPE) {
+        NoteInput::Midi
+    } else {
+        NoteInput::None
+    }
 }
 
 fn ports(handle: &mut PluginMainThreadHandle, input: bool) -> Result<Ports, String> {

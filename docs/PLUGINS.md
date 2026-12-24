@@ -1,8 +1,8 @@
 # Third-party plugins
 
-Patch Studio can run CLAP effects and the stereo VST3 effect slice on Linux,
-Windows and macOS. On Linux, effects can also open their own windows. Instruments
-and Audio Units are not supported yet. VST3 normalized parameters, saved state, sample-offset automation
+Patch Studio can run CLAP and VST3 instruments and effects on Linux,
+Windows and macOS. On Linux, plugins can also open their own windows.
+Audio Units are not supported yet. VST3 normalized parameters, saved state, sample-offset automation
 and CV modulation are available; auxiliary buses and macro learning remain
 follow-up work. Leviathan rejects saved projects that need
 unsupported features rather than silently discarding those settings.
@@ -12,12 +12,38 @@ unsupported features rather than silently discarding those settings.
 1. Open Patch Studio (**F8**) and choose **+ Plugins**. The first time,
    Leviathan looks through the standard CLAP and VST3 folders and any folders
    in `CLAP_PATH` and `VST3_PATH`.
-2. Pick an effect and wire its In and Out like any other module. The menu marks
-   each effect as CLAP or VST3.
+2. Pick an effect and wire its In and Out like any other module, or pick an
+   [instrument](#playing-an-instrument). The menu marks each as CLAP or VST3.
 3. Select the module to change its CLAP or normalized VST3 parameters.
    Double-click a slider to reset it. VST3 value text comes from the plug-in's
    own controller when available.
 4. On Linux, choose **Open plugin window** for the effect's own controls.
+
+## Playing an instrument
+
+Put the tracker cursor in the lane that should play it, then pick the instrument
+from **+ Plugins**. That lane now plays the plugin instead of its own voice, and the
+plugin's sound returns through the lane's mixer channel.
+
+- **Chords.** A lane plays one note at a time. Turn on more lanes under
+  **Played by tracker lanes** in the inspector. They all play the same plugin, so
+  four lanes give four-note chords. Turn a lane off to get its own voice back.
+- **From the patch.** The **V/Oct**, **Gate** and **Vel** jacks play one more voice,
+  from a sequencer module or any other source. 0 V is middle C. A gate is on
+  from 2.5 V, 10 V is full velocity, and an unconnected Vel plays at 8 V.
+- **Notes.** Notes start and stop on their exact sample. Rests, ratchets, nudges and
+  note previews work as they do for built-in voices. When the pitch changes under a held
+  gate, the new note starts before the old one ends, so synths with a legato or
+  glide mode use it.
+- **Muting.** Muting a lane releases its note. A seek releases every note.
+- **Effects that listen to notes**, such as vocoders, get the same lanes and jacks.
+
+Pitches round to the nearest semitone, and everything plays on MIDI channel 1.
+Pitch bend, aftertouch, sustain and other MIDI controllers are not sent. An instrument's
+**In** is only heard if the plugin has an audio input. CLAP instruments with several
+outputs let you choose one; VST3 plays the main output.
+
+If an instrument that a project needs is missing, its lanes fall back to their own voices.
 
 ## Plugin windows
 
@@ -59,9 +85,10 @@ A patch can hold eight plugins, including bypassed ones.
 
 ## Current VST3 scope
 
-The VST3 backend discovers `Audio Module Class` effects in an isolated scanner,
-then loads one main stereo input bus and one main stereo output bus with 32-bit
-samples. It supplies transport time, tempo and playing state, reports plug-in
+The VST3 backend discovers `Audio Module Class` plug-ins in an isolated scanner,
+then loads one main mono or stereo bus each way with 32-bit samples. A mono input hears
+the average of left and right, and a mono output plays on both. Instruments may have no
+audio input, and receive notes on their first event bus. It supplies transport time, tempo and playing state, reports plug-in
 latency plus Leviathan's 64-frame bridge, and supports live and offline rendering.
 Normalized parameters use the existing project edit and beat-curve format.
 Component and controller state are stored in a versioned envelope and restored
@@ -76,27 +103,31 @@ calls `process` with preallocated buffers, a preallocated base-value table and
 fixed-capacity parameter queues; retired stages return to the owner before the
 module is unloaded.
 
-Effects with sidechains or extra outputs load too, but only the main stereo pair is
+Effects with sidechains or extra outputs load too, but only the main bus is
 connected: a sidechain hears silence, and extra outputs are discarded.
 
-This slice deliberately refuses instruments, effects whose main buses are not stereo
-(such as the mono versions in some suites), 64-bit processing and macro
-learning. On Linux it has been tried offline with free plug-ins from Airwindows,
+This slice deliberately refuses main buses with more than two channels, 64-bit
+processing and macro learning. On Linux it has been tried offline with free plug-ins from Airwindows,
 CHOW, LSP, NIH-plug and Surge XT, but not with commercial ones. Leviathan opens both
 `.vst3` folders and single-file `.vst3` plug-ins on Linux and Windows. On macOS, the bundle executable must currently have the
 same name as the `.vst3` bundle, and `bundleEntry` receives a null bundle reference,
 so plug-ins that need bundle resources are not supported yet.
 
-The integration fixture is an original, resource-free stereo gain effect with
+The integration fixture includes an original, resource-free stereo gain effect with
 one normalized Gain parameter and component/controller state. CI builds it as a
 real `.vst3` binary/bundle on all three desktop systems and checks independent
 channel gains, the 64-frame delay, parameter edits, state restoration,
 sample-offset automation, signed CV transitions, combined automation/modulation,
 audition and motion route removal, and retirement.
-A second class
+A second
 class in the same file repeats the gain with habits found in shipping plug-ins: extra
 buses, refused optional calls, an out-of-range default and a controller that saves
-no state of its own.
+no state of its own. The third is a small instrument with no audio input or
+controller, which checks note timing, chords and release after a seek. The fourth
+is a gain that insists on mono.
+
+Surge XT 1.3.4 was also played offline on Linux in both formats: single notes, chords,
+legato, release and seek.
 
 ## Modulating a parameter
 

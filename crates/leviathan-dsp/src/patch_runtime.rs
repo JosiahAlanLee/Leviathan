@@ -68,6 +68,10 @@ pub trait PatchHost {
         self.process_frame(cv, bpm, sample_rate, lane_audio, kit_audio, sample_bank, extended_sampler)
     }
 
+    /// Told before each frame: lanes that are not muted, and lanes whose held
+    /// gate starts a new note although `CvFrame` does not say so.
+    fn set_lane_state(&self, _audible: u8, _retrigger: u8) {}
+
     fn process_frame_with_memory(
         &self, cv: &CvFrame, bpm: f64, sample_rate: f32,
         lane_audio: &mut [[f32; 2]; NUM_LANES], kit_audio: [f32; 2],
@@ -206,6 +210,15 @@ impl Default for InputRouting {
     }
 }
 
+/// One frame at a `Plugin` node's V/Oct, Gate and Vel jacks.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct PluginNote {
+    pub pitch_v: f32,
+    pub gate: bool,
+    pub velocity_v: f32,
+    pub retrigger: bool,
+}
+
 fn trigger_port(module: PatchModule) -> Option<u8> {
     match module {
         PatchModule::K2000Vast { .. } | PatchModule::PvxVoice { .. }
@@ -216,6 +229,7 @@ fn trigger_port(module: PatchModule) -> Option<u8> {
         PatchModule::BeaterImpulse { .. } | PatchModule::Cz5000 { .. } => Some(0),
         PatchModule::Cathedral { .. } => Some(8),
         PatchModule::PickupLooper { .. } => Some(2),
+        PatchModule::Plugin => Some(3),
         _ => None,
     }
 }
@@ -566,6 +580,7 @@ pub struct PatchState {
     /// By node index: what each `Plugin` node received this frame, and what the
     /// host's plugin answered. `None` means no plugin ran.
     plugin_cv: [f32; MAX_PATCH_NODES],
+    plugin_notes: [PluginNote; MAX_PATCH_NODES],
     plugin_sends: [Option<[f32; 2]>; MAX_PATCH_NODES],
     plugin_returns: [Option<[f32; 2]>; MAX_PATCH_NODES],
     seance_owner: [Option<u16>; MAX_SEANCE_SLOTS],
@@ -736,6 +751,7 @@ impl PatchState {
             tracker_word: 0,
             shader_return: None,
             plugin_cv: [0.; MAX_PATCH_NODES],
+            plugin_notes: [PluginNote::default(); MAX_PATCH_NODES],
             plugin_sends: [None; MAX_PATCH_NODES],
             plugin_returns: [None; MAX_PATCH_NODES],
             seance_owner: [None; MAX_SEANCE_SLOTS],
@@ -1148,6 +1164,17 @@ impl PatchState {
         self.graph.node_index(node_id).map_or(0., |i| self.plugin_cv[i])
     }
 
+    /// What the node's note jacks carried in the last frame.
+    pub fn plugin_note(&self, node_id: u16) -> PluginNote {
+        self.graph.node_index(node_id).map(|i| self.plugin_notes[i]).unwrap_or_default()
+    }
+
+    /// Whether a plugin loaded for `node_id` is in use: patched in, not bypassed.
+    pub fn plugin_active(&self, node_id: u16) -> bool {
+        !self.graph.is_empty() && self.graph.compile_error.is_none()
+            && self.graph.node_index(node_id).is_some_and(|i| !self.graph.nodes[i].bypassed)
+    }
+
     /// Input for the plugin at `node_id` from the last frame; silence while the
     /// node is bypassed, held or missing.
     pub fn plugin_send(&self, node_id: u16) -> [f32; 2] {
@@ -1546,6 +1573,7 @@ impl PatchState {
             48_000.0_f32
         };
         self.plugin_cv = [0.; MAX_PATCH_NODES];
+        self.plugin_notes = [PluginNote::default(); MAX_PATCH_NODES];
         self.plugin_sends = [None; MAX_PATCH_NODES];
         self.telemetry.sample_rate_hz = sr;
         if self.graph.is_empty() || self.graph.compile_error.is_some() {
@@ -2966,6 +2994,12 @@ impl PatchState {
                     let input = in_a.unwrap_or_default();
                     self.plugin_sends[ni] = Some(input);
                     self.plugin_cv[ni] = cv1.unwrap_or_default();
+                    self.plugin_notes[ni] = PluginNote {
+                        pitch_v: cv2.unwrap_or_default(),
+                        gate: cv3.unwrap_or_default() >= 2.5,
+                        velocity_v: cv4.unwrap_or(8.0),
+                        retrigger: gate_retrigger,
+                    };
                     out.audio[0] = self.plugin_returns[ni].take().unwrap_or(input);
                 }
                 PatchModule::PickupLooper { feedback, beats, gain } => {

@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: BSD-3-Clause
 //! The audio-thread half of a plugin: collects single frames into blocks.
 use crate::clap::Host;
-use clack_host::events::event_types::{ParamModEvent, ParamValueEvent, TransportEvent, TransportFlags};
+use crate::notes::{Notes, Voice, MAX_NOTES};
+use clack_host::events::event_types::{MidiEvent, NoteOffEvent, NoteOnEvent, ParamModEvent, ParamValueEvent, TransportEvent, TransportFlags};
 use clack_host::events::{EventFlags, EventHeader, Pckn};
 use clack_host::events::io::EventBuffer;
 use clack_host::prelude::*;
 use clack_host::utils::{BeatTime, ClapId, SecondsTime};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
 use std::sync::Arc;
 
 /// Frames per plugin call, and so the delay this host adds: 1.3 ms at 48 kHz.
@@ -59,7 +60,15 @@ impl clack_host::events::io::OutputEventBuffer for Feedback {
     }
 }
 
+/// How a plugin wants to be told about notes.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum NoteInput { None, Clap, Midi }
+
 pub struct ClapStage {
+    pub(crate) note_input: NoteInput,
+    /// Tracker lanes that play this plugin, one bit each.
+    pub(crate) lanes: Arc<AtomicU8>,
+    notes: Notes,
     pub(crate) updates: Option<crate::curve_update::Reader<ClapId>>,
     pub(crate) feedback: Option<Feedback>,
     curves: Vec<(ClapId,Vec<(f64,f64)>,Option<usize>)>,
@@ -99,11 +108,12 @@ impl ClapStage {
     ) -> Self {
         Self {
             processor, inputs, outputs,
+            note_input: NoteInput::None, lanes: Arc::default(), notes: Notes::new(),
             updates: None, feedback:None, curves:Vec::new(),
             ready: [[0.0; 2]; BLOCK],
             filled: 0,
             changes,
-            events: EventBuffer::with_capacity(MAX_CHANGES * 2 + BLOCK + 1),
+            events: EventBuffer::with_capacity(MAX_CHANGES * 2 + BLOCK + 1 + MAX_NOTES),
             block_start: Transport::default(),
             steady_time: 0,
             failed,
@@ -127,6 +137,11 @@ impl ClapStage {
     /// [`BLOCK`] frames ago, plus whatever delay the plugin itself reports.
     pub fn output(&self) -> [f32; 2] {
         self.ready[self.filled]
+    }
+
+    /// Report one voice for the frame about to be pushed.
+    pub fn play(&mut self, index: usize, voice: Voice) {
+        self.notes.step(self.filled, index, voice);
     }
 
     pub fn push_with_cv(&mut self, input: [f32; 2], transport: Transport, volts: f32) {
@@ -163,6 +178,7 @@ impl ClapStage {
     fn run(&mut self) {
         self.ready = [[0.0; 2]; BLOCK];
         if self.failed.load(Ordering::Relaxed) {
+            self.notes.clear();
             return;
         }
         if let Some(rx) = &mut self.updates { rx.swap(&mut self.curves); }
@@ -215,15 +231,28 @@ impl ClapStage {
             self.events.push(&ParamModEvent::new(0, old, Pckn::match_all(), 0.));
         }
         self.previous_target = target;
-        if let Some(id) = target {
-            let span = f64::from(f32::from_bits(route as u32));
-            for (i, &volts) in self.cv.iter().enumerate() {
-                if i == 0 || volts != self.cv[i - 1] {
-                    self.events.push(&ParamModEvent::new(i as u32, id, Pckn::match_all(),
-                        f64::from(volts) * span / 10.));
+        // CLAP wants one list in time order, so notes and modulation interleave.
+        let span = f64::from(f32::from_bits(route as u32));
+        let mut notes = self.notes.events().iter().peekable();
+        for (i, &volts) in self.cv.iter().enumerate() {
+            if let Some(id) = target.filter(|_| i == 0 || volts != self.cv[i - 1]) {
+                self.events.push(&ParamModEvent::new(i as u32, id, Pckn::match_all(),
+                    f64::from(volts) * span / 10.));
+            }
+            while let Some(n) = notes.next_if(|n| n.frame as usize == i) {
+                let pckn = Pckn::from_raw(0, 0, i16::from(n.key), n.id);
+                match (self.note_input, n.on) {
+                    (NoteInput::None, _) => {}
+                    (NoteInput::Clap, true) => self.events.push(&NoteOnEvent::new(n.frame, pckn, f64::from(n.velocity))),
+                    (NoteInput::Clap, false) => self.events.push(&NoteOffEvent::new(n.frame, pckn, 0.)),
+                    (NoteInput::Midi, true) => self.events.push(&MidiEvent::new(n.frame, 0,
+                        [0x90, n.key, (n.velocity * 127.).round() as u8])),
+                    (NoteInput::Midi, false) if n.shared => {}
+                    (NoteInput::Midi, false) => self.events.push(&MidiEvent::new(n.frame, 0, [0x80, n.key, 0])),
                 }
             }
         }
+        self.notes.clear();
         for channel in self.outputs.buffers.iter_mut().flatten() {
             channel.fill(0.0);
         }
@@ -307,6 +336,8 @@ impl ClapStage {
     /// Parameter edits in the queue belong to the project and survive a seek.
     pub fn reset(&mut self) {
         self.processor.reset();
+        // Reset should kill every note, but Surge XT for one keeps held keys.
+        self.notes.release_all();
         for (_,_,last) in &mut self.curves { *last=None; }
         self.phase = 0.;
         self.amount = 0.;

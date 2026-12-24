@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: BSD-3-Clause
-use leviathan_plugins::{describe, Plugin, Stage, Transport, BLOCK, VST3};
+use leviathan_plugins::{describe, Plugin, Stage, Transport, Voice, BLOCK, VST3};
 use std::path::PathBuf;
 
 fn fixture() -> PathBuf {
@@ -10,7 +10,7 @@ fn fixture() -> PathBuf {
 
 fn class() -> leviathan_plugins::Info {
     let classes = describe(&fixture()).expect("describe the VST3 test effect");
-    assert_eq!(classes.len(), 2);
+    assert_eq!(classes.len(), 4);
     classes.into_iter().next().unwrap()
 }
 
@@ -337,5 +337,54 @@ fn saved_edits_reach_the_processor_and_survive_a_second_save() {
     assert_eq!(settle(&mut stage), [1.0, 0.5]);
     let (_, edits) = plugin.snapshot().unwrap();
     assert!(edits.is_empty(), "played edits are part of the state");
+    retire(&mut plugin, stage);
+}
+
+#[test]
+#[ignore = "requires the leviathan-vst3-test-gain binary"]
+fn an_instrument_without_audio_input_plays_notes_at_their_frame() {
+    let path = fixture();
+    let class = describe(&path).unwrap().remove(2);
+    assert_eq!((class.name.as_str(), class.effect, class.instrument), ("Leviathan Test Synth", false, true));
+    let (mut plugin, mut stage) = Plugin::load(&path, &class.id, None, 48_000, false).unwrap();
+    assert!(plugin.takes_notes() && stage.takes_notes());
+    let on = |pitch_v| Voice { pitch_v, gate: true, velocity_v: 5.0, retrigger: false };
+    let mut out = Vec::new();
+    for i in 0..BLOCK * 4 {
+        out.push(stage.output());
+        // Two voices share middle C; the first lets go sooner, then moves on.
+        stage.play(1, match i { 10..50 => on(0.0), 100..130 => on(1.0), _ => Voice::default() });
+        stage.play(3, if (20..90).contains(&i) { on(0.0) } else { Voice::default() });
+        stage.push([4.0; 2], Transport::default());
+    }
+    for (i, frame) in out[BLOCK..].iter().enumerate() {
+        let (voices, key) = match i { 20..50 => (2.0, 60.0), 10..90 => (1.0, 60.0), 100..130 => (1.0, 72.0), _ => (0.0, 0.0) };
+        assert_eq!(*frame, [voices * key / 128.0, voices * 0.5], "frame {i}");
+    }
+    // A seek in the middle of a block still lets go of the held key.
+    for _ in 0..BLOCK + 7 {
+        stage.play(0, on(0.0));
+        stage.push([0.0; 2], Transport::default());
+    }
+    assert!(stage.output()[0] > 0.0);
+    stage.reset();
+    assert_eq!(settle(&mut stage), [0.0; 2]);
+    retire(&mut plugin, stage);
+
+    let (plugin, stage) = Plugin::load(&path, &describe(&path).unwrap()[0].id, None, 48_000, false).unwrap();
+    assert!(!plugin.takes_notes(), "a plain effect has no note input");
+    drop(stage);
+}
+
+#[test]
+#[ignore = "requires the leviathan-vst3-test-gain binary"]
+fn a_mono_effect_hears_both_channels_and_plays_on_both() {
+    let path = fixture();
+    let class = describe(&path).unwrap().remove(3);
+    assert_eq!(class.name, "Leviathan Mono Test Gain");
+    let (mut plugin, mut stage) = Plugin::load(&path, &class.id, None, 48_000, false).unwrap();
+    for _ in 0..BLOCK * 2 { stage.push([4.0, 2.0], Transport::default()); }
+    assert_eq!(stage.output(), [1.5, 1.5]);
+    assert!(!stage.failed());
     retire(&mut plugin, stage);
 }

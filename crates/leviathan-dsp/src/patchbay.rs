@@ -1129,7 +1129,13 @@ impl PatchModule {
                 ("Reset", SignalKind::Gate),
             ],
             Self::Delay { .. } => &[("In", SignalKind::Audio), ("Send CV", SignalKind::Cv)],
-            Self::Plugin => &[("In", SignalKind::Audio), ("Mod CV", SignalKind::Cv)],
+            Self::Plugin => &[
+                ("In", SignalKind::Audio),
+                ("Mod CV", SignalKind::Cv),
+                ("V/Oct", SignalKind::Cv),
+                ("Gate", SignalKind::Gate),
+                ("Vel", SignalKind::Cv),
+            ],
             Self::Cz5000 { .. } => &[
                 ("Gate", SignalKind::Gate),
                 ("V/Oct", SignalKind::Cv),
