@@ -22,6 +22,7 @@ test-plugin = ["dep:clack-plugin", "clack-host/clack-plugin", "clack-extensions/
 
 [target.'cfg(target_os = "linux")'.dependencies]
 libc = "0.2"
+x11rb = "0.13"
 clack-extensions = { version = "0.2", features = ["gui", "posix-fd", "timer"] }
 
 [dev-dependencies]

@@ -9,13 +9,15 @@
 //!
 //! CLAP and the stereo VST3 slice sit behind the same public types. VST3
 //! parameters, saved state, sample-offset automation and CV modulation are
-//! supported; native editors are not implemented yet.
+//! supported. Native editors open in their own window on Linux only.
 
 mod clap;
 mod format;
 mod scan;
 mod stage;
 mod vst3;
+#[cfg(target_os = "linux")]
+mod window;
 #[cfg(feature = "test-plugin")]
 mod test_gain;
 #[cfg(all(test, feature = "test-plugin"))]

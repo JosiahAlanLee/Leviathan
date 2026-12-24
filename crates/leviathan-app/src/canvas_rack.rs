@@ -519,6 +519,7 @@ mod tests {
                 parked: None,
                 moved: None,
                 unsaved: None,
+                window_error: None,
             },
         );
         let mut link = Link::default();
@@ -595,6 +596,7 @@ fn canvas_track_audition() {
                     parked: None,
                     moved: None,
                     unsaved: None,
+                    window_error: None,
                 },
             );
         }
@@ -651,6 +653,7 @@ fn canvas_xy_audition() {
                     parked: None,
                     moved: None,
                     unsaved: None,
+                    window_error: None,
                 },
             );
         }

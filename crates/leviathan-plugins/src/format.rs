@@ -96,6 +96,38 @@ impl Plugin {
         match &self.0 { PluginInner::Clap(p) => p.output_count, PluginInner::Vst3(_) => 1 }
     }
 
+    /// Whether to offer the plugin's own window. Opening it can still fail.
+    pub fn has_editor(&mut self) -> bool {
+        match &mut self.0 {
+            #[cfg(target_os = "linux")]
+            PluginInner::Clap(p) => p.has_editor(),
+            #[cfg(not(target_os = "linux"))]
+            PluginInner::Clap(_) => false,
+            PluginInner::Vst3(p) => p.has_editor(),
+        }
+    }
+
+    /// Open the plugin's own window. `idle` runs it and notices when the user
+    /// closes it; call that often while `editor_open`.
+    #[cfg(target_os = "linux")]
+    pub fn open_editor(&mut self, title: &str) -> Result<(), String> {
+        match &mut self.0 { PluginInner::Clap(p) => p.open_editor(title), PluginInner::Vst3(p) => p.open_editor(title) }
+    }
+    #[cfg(target_os = "linux")]
+    pub fn editor_open(&self) -> bool {
+        match &self.0 { PluginInner::Clap(p) => p.editor_open(), PluginInner::Vst3(p) => p.editor_open() }
+    }
+    #[cfg(target_os = "linux")]
+    pub fn close_editor(&mut self) {
+        match &mut self.0 { PluginInner::Clap(p) => p.close_editor(), PluginInner::Vst3(p) => p.close_editor() }
+    }
+    #[cfg(not(target_os = "linux"))]
+    pub fn open_editor(&mut self, _title: &str) -> Result<(), String> { Err("plugin windows only open on Linux so far".into()) }
+    #[cfg(not(target_os = "linux"))]
+    pub fn editor_open(&self) -> bool { false }
+    #[cfg(not(target_os = "linux"))]
+    pub fn close_editor(&mut self) {}
+
     #[cfg(target_os = "linux")]
     pub fn attach_editor(&mut self, parent: u64, stage: &mut Stage) -> Result<(u32, u32), String> {
         match (&mut self.0, &mut stage.0) {
