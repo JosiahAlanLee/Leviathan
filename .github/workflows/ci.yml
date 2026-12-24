@@ -8,10 +8,6 @@ on:
 env:
   CARGO_TERM_COLOR: always
 
-permissions:
-  contents: read
-  pull-requests: write
-
 jobs:
   check-and-test:
     name: Build & Test (${{ matrix.os }})
@@ -90,19 +86,5 @@ jobs:
 
       - name: Process stereo audio through the VST3 test effect
         run: cargo test -p leviathan-plugins --test vst3 -- --ignored
-
-      - name: Preserve temporary Linux compiler diagnostics
-        if: runner.os == 'Linux' && failure()
-        shell: bash
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          {
-            echo '## Temporary Linux compiler diagnostics'
-            echo '```text'
-            cargo build --workspace --all-targets 2>&1 || true
-            echo '```'
-          } > ci-compiler-diagnostics.txt
-          gh api repos/JosiahAlanLee/Leviathan/issues/344/comments -F body=@ci-compiler-diagnostics.txt
 
 
