@@ -10,8 +10,24 @@ fn fixture() -> PathBuf {
 
 fn class() -> leviathan_plugins::Info {
     let classes = describe(&fixture()).expect("describe the VST3 test effect");
-    assert_eq!(classes.len(), 1);
+    assert_eq!(classes.len(), 2);
     classes.into_iter().next().unwrap()
+}
+
+/// The same gain, behaving like shipping plug-ins that bend the rules.
+fn awkward_class() -> leviathan_plugins::Info {
+    let class = describe(&fixture()).expect("describe the VST3 test effects").remove(1);
+    assert_eq!(class.name, "Leviathan Awkward Test Gain");
+    class
+}
+
+/// Three blocks, so noise the effect leaves in an unused bus would be noticed.
+fn settle(stage: &mut Stage) -> [f32; 2] {
+    for _ in 0..BLOCK * 3 {
+        stage.push([4.0, 4.0], Transport::default());
+    }
+    assert!(!stage.failed(), "the effect accepted every block");
+    stage.output()
 }
 
 fn transport(beat: f64) -> Transport {
@@ -142,4 +158,63 @@ fn malformed_saved_state_is_an_error() {
     let class = class();
     let result = Plugin::load(&path, &class.id, Some(&[1, 2, 3]), 48_000, false);
     assert!(result.is_err());
+}
+
+#[test]
+#[ignore = "requires the leviathan-vst3-test-gain binary"]
+fn extra_buses_and_refused_optional_calls_still_play() {
+    let path = fixture();
+    let class = awkward_class();
+    let (mut plugin, mut stage) = Plugin::load(&path, &class.id, None, 48_000, false)
+        .expect("load an effect with a sidechain and an extra output");
+    assert_eq!(plugin.output_count(), 1, "extra outputs are not routed");
+    assert_eq!(plugin.params()[0].default, 1.0, "an out-of-range default is clamped");
+    assert!(!plugin.wants_restart(), "requests made while loading are already satisfied");
+    assert_eq!(settle(&mut stage), [2.0, 1.0]);
+    retire(&mut plugin, stage);
+}
+
+#[test]
+#[ignore = "requires the leviathan-vst3-test-gain binary"]
+fn controller_without_its_own_state_shows_the_restored_value() {
+    let path = fixture();
+    let class = awkward_class();
+    let (mut plugin, mut stage) = Plugin::load(&path, &class.id, None, 48_000, false).unwrap();
+    assert!(plugin.set(0, 0.75));
+    assert_eq!(settle(&mut stage), [3.0, 1.5]);
+    let (state, edits) = plugin.snapshot().unwrap();
+    assert!(edits.is_empty());
+    retire(&mut plugin, stage);
+    drop(plugin);
+
+    let (mut restored, mut stage) = Plugin::load_with_edits(
+        &path, &class.id, state.as_deref(), &edits, 48_000, false,
+    ).unwrap();
+    assert_eq!(restored.value(0), Some(0.75), "the knob matches the sound");
+    assert_eq!(settle(&mut stage), [3.0, 1.5]);
+    retire(&mut restored, stage);
+}
+
+#[test]
+#[ignore = "requires the leviathan-vst3-test-gain binary"]
+fn saved_edits_reach_the_processor_and_survive_a_second_save() {
+    let path = fixture();
+    let class = awkward_class();
+    let id = Plugin::load(&path, &class.id, None, 48_000, false).unwrap().0.params()[0].id.get();
+    let load = |edits: &[(u32, f64)]| {
+        Plugin::load_with_edits(&path, &class.id, None, edits, 48_000, false).unwrap()
+    };
+    // Saved again before any audio runs, the edit must still be listed.
+    let (mut plugin, stage) = load(&[(id, 0.25)]);
+    let (_, edits) = plugin.snapshot().unwrap();
+    assert_eq!(edits, [(id, 0.25)]);
+    retire(&mut plugin, stage);
+    drop(plugin);
+
+    let (mut plugin, mut stage) = load(&edits);
+    assert_eq!(plugin.value(0), Some(0.25));
+    assert_eq!(settle(&mut stage), [1.0, 0.5]);
+    let (_, edits) = plugin.snapshot().unwrap();
+    assert!(edits.is_empty(), "played edits are part of the state");
+    retire(&mut plugin, stage);
 }

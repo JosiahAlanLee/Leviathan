@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: BSD-3-Clause
 //! VST3 stereo effect hosting using the raw MIT/Apache-2.0 bindings.
 //!
-//! This slice accepts one stereo input and output bus with 32-bit samples,
+//! This slice plays one main stereo input and output bus with 32-bit samples
+//! (sidechains and other extra buses stay silent),
 //! normalized parameters, saved component/controller state and sample-offset
 //! automation. Events, modulation, auxiliary buses and editors remain follow-up
 //! work. COM activation, connection and destruction stay on the owner thread;
@@ -28,7 +29,7 @@ use vst3::Steinberg::Vst::{
     IHostApplication, IHostApplicationTrait, IParameterChanges, IParameterChangesTrait,
     IParamValueQueue, IParamValueQueueTrait, BusDirection, IoModes_, MediaType, MediaTypes_,
     ParameterInfo, ParameterInfo_, ProcessContext, ProcessContext_, ProcessData, ProcessModes_,
-    ProcessSetup, SpeakerArr, SpeakerArrangement, String128, SymbolicSampleSizes_,
+    ProcessSetup, RestartFlags_, SpeakerArr, SpeakerArrangement, String128, SymbolicSampleSizes_,
 };
 use vst3::Steinberg::{
     FUnknown, IBStream, IBStreamTrait, IPluginBaseTrait, IPluginFactory, IPluginFactory2,
@@ -268,7 +269,7 @@ impl IComponentHandlerTrait for Handler {
     }
     unsafe fn endEdit(&self, _id: u32) -> tresult { kResultOk }
     unsafe fn restartComponent(&self, flags: i32) -> tresult {
-        self.restart.store(flags, Ordering::Release);
+        self.restart.fetch_or(flags, Ordering::AcqRel);
         kResultOk
     }
 }
@@ -282,7 +283,8 @@ impl IComponentHandler2Trait for Handler {
     unsafe fn finishGroupEdit(&self) -> tresult { kResultOk }
 }
 
-const QUEUE_CAPACITY: usize = MAX_CHANGES;
+/// A block can carry a full batch of edits and a full set of curves.
+const QUEUE_CAPACITY: usize = MAX_CHANGES * 2;
 const POINT_CAPACITY: usize = MAX_CHANGES + BLOCK + 1;
 const MAX_STATE_BYTES: usize = 64 * 1024 * 1024;
 
@@ -745,11 +747,13 @@ fn read_params(controller: Option<&ComPtr<IEditController>>) -> Result<Vec<Param
         }
         let id = ClapId::from_raw(raw.id)
             .ok_or("a VST3 parameter uses the host's reserved ID")?;
-        if !raw.defaultNormalizedValue.is_finite()
-            || !(0.0..=1.0).contains(&raw.defaultNormalizedValue)
-        {
-            return Err(format!("VST3 parameter {} has an invalid default", raw.id));
-        }
+        // Some shipping plug-ins report defaults outside the normalized range.
+        // The default only serves the slider's reset, so keep the plug-in.
+        let default = if raw.defaultNormalizedValue.is_finite() {
+            raw.defaultNormalizedValue.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
         let title = wide_text(&raw.title);
         params.push(Param {
             id,
@@ -759,7 +763,7 @@ fn read_params(controller: Option<&ComPtr<IEditController>>) -> Result<Vec<Param
             group: String::new(),
             min: 0.0,
             max: 1.0,
-            default: raw.defaultNormalizedValue,
+            default,
             stepped: raw.stepCount > 0,
             read_only: raw.flags & ParameterInfo_::ParameterFlags_::kIsReadOnly != 0,
         });
@@ -798,22 +802,29 @@ impl Instance {
             if result != kResultOk {
                 return Err(format!("VST3 component state restore failed (0x{result:08x})"));
             }
+            // The controller learns the processor's settings from the component
+            // state, whether or not it has a state of its own. Many save none.
+            self.sync_controller(bytes)?;
         }
         if let Some(bytes) = controller_bytes {
             let controller = self.controller.as_ref()
                 .ok_or("the VST3 state has controller data but no controller")?;
-            // Steinberg requires component state to be offered to the controller
-            // before the controller's own state, even for an integrated controller.
-            let component = ComWrapper::new(MemoryStream::from_bytes(component_bytes.unwrap_or_default()));
-            let result = unsafe { controller.setComponentState(stream_ptr(&component)) };
-            if result != kResultOk {
-                return Err(format!("VST3 controller component-state restore failed (0x{result:08x})"));
-            }
             let controller_state = ComWrapper::new(MemoryStream::from_bytes(bytes));
             let result = unsafe { controller.setState(stream_ptr(&controller_state)) };
             if result != kResultOk {
                 return Err(format!("VST3 controller state restore failed (0x{result:08x})"));
             }
+        }
+        Ok(())
+    }
+
+    /// Show the controller the processor's settings. Support is optional.
+    fn sync_controller(&self, component_state: &[u8]) -> Result<(), String> {
+        let Some(controller) = &self.controller else { return Ok(()) };
+        let stream = ComWrapper::new(MemoryStream::from_bytes(component_state));
+        let result = unsafe { controller.setComponentState(stream_ptr(&stream)) };
+        if ![kResultOk, kResultFalse, kNotImplemented].contains(&result) {
+            return Err(format!("VST3 controller component-state restore failed (0x{result:08x})"));
         }
         Ok(())
     }
@@ -870,7 +881,7 @@ impl Instance {
         Ok(())
     }
 
-    fn configure(&mut self, rate: u32, offline: bool) -> Result<u32, String> {
+    fn configure(&mut self, rate: u32, offline: bool) -> Result<(u32, [Vec<usize>; 2]), String> {
         if rate == 0 { return Err("the sample rate must be nonzero".into()); }
         if offline {
             unsafe { self.component.setIoMode(IoModes_::kOfflineProcessing as i32) };
@@ -878,26 +889,47 @@ impl Instance {
         let input_direction = BusDirections_::kInput as BusDirection;
         let output_direction = BusDirections_::kOutput as BusDirection;
         let audio = MediaTypes_::kAudio as MediaType;
-        if unsafe { self.component.getBusCount(audio, input_direction) } != 1
-            || unsafe { self.component.getBusCount(audio, output_direction) } != 1 {
-            return Err("this VST3 slice requires exactly one audio input and one output bus".into());
-        }
-        for direction in [input_direction, output_direction] {
-            let mut bus: BusInfo = unsafe { std::mem::zeroed() };
-            if unsafe { self.component.getBusInfo(audio, direction, 0, &mut bus) } != kResultOk {
-                return Err("the VST3 plug-in did not describe its audio bus".into());
-            }
-            if bus.channelCount != 2 || bus.busType != BusTypes_::kMain as i32 {
+        // Ask for stereo on the main buses and leave sidechains and other extra
+        // buses as they are. A refusal may still leave the main buses stereo.
+        let mut arrangements = [Vec::new(), Vec::new()];
+        for (direction, list) in [input_direction, output_direction].into_iter().zip(&mut arrangements) {
+            let count = unsafe { self.component.getBusCount(audio, direction) };
+            if !(1..=MAX_BUSES).contains(&count) {
                 return Err("this VST3 slice requires main stereo input and output buses".into());
+            }
+            for index in 0..count {
+                let mut current: SpeakerArrangement = SpeakerArr::kEmpty;
+                unsafe { self.processor.getBusArrangement(direction, index, &mut current) };
+                list.push(if index == 0 { SpeakerArr::kStereo } else { current });
+            }
+        }
+        let [inputs, outputs] = &mut arrangements;
+        unsafe {
+            self.processor.setBusArrangements(
+                inputs.as_mut_ptr(), inputs.len() as i32, outputs.as_mut_ptr(), outputs.len() as i32,
+            )
+        };
+        let mut channels = [Vec::new(), Vec::new()];
+        for ((direction, list), requested) in [input_direction, output_direction].into_iter()
+            .zip(&mut channels).zip(&arrangements)
+        {
+            for index in 0..requested.len() {
+                let mut bus: BusInfo = unsafe { std::mem::zeroed() };
+                if unsafe { self.component.getBusInfo(audio, direction, index as i32, &mut bus) } != kResultOk {
+                    return Err("the VST3 plug-in did not describe its audio bus".into());
+                }
+                if index == 0 && (bus.channelCount != 2 || bus.busType != BusTypes_::kMain as i32) {
+                    return Err("this VST3 slice requires main stereo input and output buses".into());
+                }
+                if !(0..=MAX_BUS_CHANNELS).contains(&bus.channelCount) {
+                    return Err("a VST3 audio bus has an unsupported channel count".into());
+                }
+                list.push(bus.channelCount as usize);
             }
         }
         if unsafe { self.processor.canProcessSampleSize(SymbolicSampleSizes_::kSample32 as i32) } != kResultOk {
             return Err("the VST3 plug-in does not accept 32-bit samples".into());
         }
-        let mut inputs: SpeakerArrangement = SpeakerArr::kStereo;
-        let mut outputs: SpeakerArrangement = SpeakerArr::kStereo;
-        let result = unsafe { self.processor.setBusArrangements(&mut inputs, 1, &mut outputs, 1) };
-        if result != kResultOk { return Err("the VST3 plug-in refused stereo bus arrangements".into()); }
         let mut setup: ProcessSetup = unsafe { std::mem::zeroed() };
         setup.processMode = if offline { ProcessModes_::kOffline as i32 } else { ProcessModes_::kRealtime as i32 };
         setup.symbolicSampleSize = SymbolicSampleSizes_::kSample32 as i32;
@@ -905,17 +937,22 @@ impl Instance {
         setup.sampleRate = f64::from(rate);
         let result = unsafe { self.processor.setupProcessing(&mut setup) };
         if result != kResultOk { return Err("VST3 setupProcessing failed".into()); }
-        for direction in [input_direction, output_direction] {
+        for (direction, list) in [input_direction, output_direction].into_iter().zip(&channels) {
             let result = unsafe { self.component.activateBus(audio, direction, 0, 1) };
             if result != kResultOk { return Err("the VST3 plug-in refused its main audio bus".into()); }
+            for index in 1..list.len() {
+                // Extra buses are not routed. Refusing to switch one off is harmless:
+                // the stage gives every bus valid, silent buffers.
+                unsafe { self.component.activateBus(audio, direction, index as i32, 0) };
+            }
         }
         let result = unsafe { self.component.setActive(1) };
         if result != kResultOk { return Err("VST3 setActive(true) failed".into()); }
         self.active = true;
-        let result = unsafe { self.processor.setProcessing(1) };
-        if result != kResultOk { return Err("VST3 setProcessing(true) failed".into()); }
+        // Only a notification: many plug-ins leave it unimplemented.
+        unsafe { self.processor.setProcessing(1) };
         self.processing = true;
-        Ok(unsafe { self.processor.getLatencySamples() })
+        Ok((unsafe { self.processor.getLatencySamples() }, channels))
     }
 
     fn stop(&mut self) {
@@ -1010,6 +1047,13 @@ impl Plugin {
         instance.initialize()?;
         if let Some(state) = state {
             instance.restore_state(state)?;
+        } else if instance.separate_controller {
+            // A new pair should agree before its first edit. Nothing is being
+            // restored, so a refusal only leaves the controller's own defaults.
+            let stream = ComWrapper::new(MemoryStream::default());
+            if unsafe { instance.component.getState(stream_ptr(&stream)) } == kResultOk {
+                let _ = instance.sync_controller(&stream.bytes());
+            }
         }
         let params = read_params(instance.controller.as_ref())?;
         for &(raw, value) in edits {
@@ -1024,20 +1068,29 @@ impl Plugin {
                 return Err(format!("VST3 parameter restore failed for {raw} (0x{result:08x})"));
             }
         }
-        let latency = instance.configure(rate, offline)?;
+        let (latency, channels) = instance.configure(rate, offline)?;
+        // Loading is over, so requests made during it are already satisfied.
+        instance.handler.restart.store(0, Ordering::Release);
         let failed = Arc::new(AtomicBool::new(false));
         let alive = Arc::new(());
         let applied = Arc::new(AtomicU64::new(0));
-        let (changes, receiver) = rtrb::RingBuffer::new(MAX_CHANGES);
+        let (mut changes, receiver) = rtrb::RingBuffer::new(MAX_CHANGES + edits.len());
         let (sender, retired) = rtrb::RingBuffer::new(1);
         let mut stage = Stage::new(
-            &instance, rate, offline, latency, receiver, Arc::clone(&applied),
+            &instance, channels, rate, offline, latency, receiver, Arc::clone(&applied),
             Arc::clone(&failed), Arc::clone(&alive),
         );
         stage.retirement = Some(sender);
-        let edits = edits.iter().map(|&(id, value)| (id, (0, value.clamp(0.0, 1.0)))).collect();
+        // The controller has these values already; the processor only hears of
+        // them through parameter changes, so they stay pending until played.
+        let sent = edits.len() as u64;
+        let edits = edits.iter().zip(1..).map(|(&(id, value), sequence)| {
+            let value = value.clamp(0.0, 1.0);
+            changes.push((id, value)).expect("the queue has room for every saved edit");
+            (id, (sequence, value))
+        }).collect();
         Ok((Self {
-            instance, retired, changes, applied, sent: 0, edits, params,
+            instance, retired, changes, applied, sent, edits, params,
             failed, alive, latency,
         }, stage))
     }
@@ -1104,7 +1157,12 @@ impl Plugin {
         !self.stage_alive()
     }
     pub fn idle(&mut self) -> bool { self.instance.handler.dirty.swap(false, Ordering::AcqRel) }
-    pub fn wants_restart(&self) -> bool { self.instance.handler.restart.load(Ordering::Acquire) != 0 }
+    /// Value and title changes need no reload; the inspector reads those live.
+    pub fn wants_restart(&self) -> bool {
+        const RELOAD: i32 = (RestartFlags_::kReloadComponent | RestartFlags_::kIoChanged
+            | RestartFlags_::kLatencyChanged) as i32;
+        self.instance.handler.restart.load(Ordering::Acquire) & RELOAD != 0
+    }
     pub fn failed(&self) -> bool { self.failed.load(Ordering::Relaxed) }
     pub fn latency(&self) -> u32 { self.latency.saturating_add(BLOCK as u32) }
     pub fn stage_alive(&self) -> bool { Arc::strong_count(&self.alive) > 1 }
@@ -1152,13 +1210,61 @@ fn queue_curves(
     true
 }
 
+const MAX_BUSES: i32 = 64;
+const MAX_BUS_CHANNELS: i32 = 64;
+
+/// Every channel of one direction, main stereo bus first, with the descriptors
+/// that point at them. Nothing here is resized after construction.
+struct Buses {
+    samples: Vec<Vec<f32>>,
+    pointers: Vec<*mut f32>,
+    channels: Vec<usize>,
+    descriptors: Vec<AudioBusBuffers>,
+}
+// SAFETY: every pointer refers to heap storage owned by this same value, which
+// moves with it and is only used by the thread holding the stage.
+unsafe impl Send for Buses {}
+
+impl Buses {
+    fn new(channels: &[usize]) -> Self {
+        let total = channels.iter().sum();
+        let mut buses = Self {
+            samples: vec![vec![0.0; BLOCK]; total],
+            pointers: vec![ptr::null_mut(); total],
+            channels: channels.to_vec(),
+            // SAFETY: a zeroed descriptor is a bus with no channels.
+            descriptors: channels.iter().map(|_| unsafe { std::mem::zeroed() }).collect(),
+        };
+        buses.reset_descriptors();
+        buses
+    }
+
+    /// Plug-ins may write to these, so they are rebuilt for each block.
+    fn reset_descriptors(&mut self) {
+        for (pointer, samples) in self.pointers.iter_mut().zip(&mut self.samples) {
+            *pointer = samples.as_mut_ptr();
+        }
+        let mut first = 0;
+        for (index, (bus, &count)) in self.descriptors.iter_mut().zip(&self.channels).enumerate() {
+            *bus = AudioBusBuffers {
+                numChannels: count as i32,
+                silenceFlags: if index == 0 || count == 0 { 0 } else { u64::MAX >> (64 - count) },
+                __field0: AudioBusBuffers__type0 {
+                    channelBuffers32: self.pointers[first..first + count].as_mut_ptr(),
+                },
+            };
+            first += count;
+        }
+    }
+}
+
 /// The audio-thread half of a VST3 instance.
 pub struct Stage {
     processor: AudioPtr<IAudioProcessor>,
     parameter_changes: AudioPtr<ParameterChanges>,
     parameter_changes_com: AudioPtr<IParameterChanges>,
-    input: [Vec<f32>; 2],
-    output: [Vec<f32>; 2],
+    input: Buses,
+    output: Buses,
     ready: [[f32; 2]; BLOCK],
     filled: usize,
     changes: rtrb::Consumer<(u32, f64)>,
@@ -1179,6 +1285,7 @@ pub struct Stage {
 impl Stage {
     fn new(
         instance: &Instance,
+        channels: [Vec<usize>; 2],
         rate: u32,
         offline: bool,
         latency: u32,
@@ -1194,8 +1301,8 @@ impl Stage {
                 instance.parameter_changes.as_com_ref::<IParameterChanges>()
                     .expect("parameter changes interface").as_ptr(),
             ),
-            input: std::array::from_fn(|_| vec![0.0; BLOCK]),
-            output: std::array::from_fn(|_| vec![0.0; BLOCK]),
+            input: Buses::new(&channels[0]),
+            output: Buses::new(&channels[1]),
             ready: [[0.0; 2]; BLOCK],
             filled: 0,
             changes,
@@ -1221,8 +1328,8 @@ impl Stage {
         let _ = volts;
         if self.filled == 0 { self.block_start = transport; }
         self.transports[self.filled] = transport;
-        self.input[0][self.filled] = input[0];
-        self.input[1][self.filled] = input[1];
+        self.input.samples[0][self.filled] = input[0];
+        self.input.samples[1][self.filled] = input[1];
         self.filled += 1;
         if self.filled == BLOCK {
             self.filled = 0;
@@ -1236,7 +1343,7 @@ impl Stage {
         {
             return Err("VST3 automation needs finite, strictly increasing beat positions".into());
         }
-        if !points.is_empty() && self.curves.len() == QUEUE_CAPACITY {
+        if !points.is_empty() && self.curves.len() == MAX_CHANGES {
             return Err("too many VST3 automation curves".into());
         }
         self.curves.push((id.get(), points, None));
@@ -1261,19 +1368,11 @@ impl Stage {
             self.failed.store(true, Ordering::Relaxed);
             return;
         }
-        for channel in &mut self.output { channel.fill(0.0); }
-        let mut input_ptrs = [self.input[0].as_mut_ptr(), self.input[1].as_mut_ptr()];
-        let mut output_ptrs = [self.output[0].as_mut_ptr(), self.output[1].as_mut_ptr()];
-        let mut input_bus = AudioBusBuffers {
-            numChannels: 2,
-            silenceFlags: 0,
-            __field0: AudioBusBuffers__type0 { channelBuffers32: input_ptrs.as_mut_ptr() },
-        };
-        let mut output_bus = AudioBusBuffers {
-            numChannels: 2,
-            silenceFlags: 0,
-            __field0: AudioBusBuffers__type0 { channelBuffers32: output_ptrs.as_mut_ptr() },
-        };
+        // A plug-in may scribble on an unused input, so silence those every block.
+        for channel in &mut self.input.samples[2..] { channel.fill(0.0); }
+        for channel in &mut self.output.samples { channel.fill(0.0); }
+        self.input.reset_descriptors();
+        self.output.reset_descriptors();
         let start = self.block_start;
         let tempo = if start.bpm > 0.0 { start.bpm } else { 120.0 };
         let mut context: ProcessContext = unsafe { std::mem::zeroed() };
@@ -1295,10 +1394,10 @@ impl Stage {
             processMode: self.process_mode,
             symbolicSampleSize: SymbolicSampleSizes_::kSample32 as i32,
             numSamples: BLOCK as i32,
-            numInputs: 1,
-            numOutputs: 1,
-            inputs: &mut input_bus,
-            outputs: &mut output_bus,
+            numInputs: self.input.descriptors.len() as i32,
+            numOutputs: self.output.descriptors.len() as i32,
+            inputs: self.input.descriptors.as_mut_ptr(),
+            outputs: self.output.descriptors.as_mut_ptr(),
             inputParameterChanges: self.parameter_changes_com.0,
             outputParameterChanges: ptr::null_mut::<IParameterChanges>(),
             inputEvents: ptr::null_mut::<IEventList>(),
@@ -1319,7 +1418,7 @@ impl Stage {
             self.applied.fetch_add(count, Ordering::Release);
         }
         for (index, out) in self.ready.iter_mut().enumerate() {
-            *out = [self.output[0][index], self.output[1][index]]
+            *out = [self.output.samples[0][index], self.output.samples[1][index]]
                 .map(|sample| if sample.is_finite() { sample } else { 0.0 });
         }
     }
@@ -1336,8 +1435,8 @@ impl Stage {
         self.transports.fill(Transport::default());
         for (_, _, last) in &mut self.curves { *last = None; }
         unsafe { &*self.parameter_changes.0 }.reset();
-        for channel in &mut self.input { channel.fill(0.0); }
-        for channel in &mut self.output { channel.fill(0.0); }
+        for channel in &mut self.input.samples { channel.fill(0.0); }
+        for channel in &mut self.output.samples { channel.fill(0.0); }
     }
 
     pub fn retire(mut self: Box<Self>) {

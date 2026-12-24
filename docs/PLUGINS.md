@@ -34,9 +34,13 @@ COM activation and destruction stay on the owner thread. The audio callback only
 calls `process` with preallocated buffers and fixed-capacity parameter queues;
 retired stages return to the owner before the module is unloaded.
 
-This slice deliberately refuses instruments, extra or non-stereo buses, 64-bit
-processing, modulation and native editors. It has not been validated against
-commercial plug-ins. Leviathan opens both `.vst3` folders and single-file
+Effects with sidechains or extra outputs load too, but only the main stereo pair is
+connected: a sidechain hears silence, and extra outputs are discarded.
+
+This slice deliberately refuses instruments, effects whose main buses are not stereo
+(such as the mono versions in some suites), 64-bit processing, modulation and native
+editors. On Linux it has been tried offline with free plug-ins from Airwindows, CHOW,
+LSP, NIH-plug and Surge XT, but not with commercial ones. Leviathan opens both `.vst3` folders and single-file
 `.vst3` plug-ins on Linux and Windows. On macOS, the bundle executable must currently have the
 same name as the `.vst3` bundle, and `bundleEntry` receives a null bundle reference,
 so plug-ins that need bundle resources are not supported yet.
@@ -45,7 +49,10 @@ The integration fixture is an original, resource-free stereo gain effect with
 one normalized Gain parameter and component/controller state. CI builds it as a
 real `.vst3` binary/bundle on all three desktop systems and checks independent
 channel gains, the 64-frame delay, parameter edits, state restoration,
-sample-offset automation and retirement.
+sample-offset automation and retirement. A second
+class in the same file repeats the gain with habits found in shipping plug-ins: extra
+buses, refused optional calls, an out-of-range default and a controller that saves
+no state of its own.
 
 ## Modulating a CLAP parameter
 
