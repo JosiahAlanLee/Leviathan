@@ -81,7 +81,7 @@ fn parameter_edit_and_state_round_trip() {
     retire(&mut plugin, stage);
     drop(plugin);
 
-    let (mut restored, mut stage) = Plugin::load(
+    let (mut restored, mut stage) = Plugin::load_with_edits(
         &path, &class.id, state.as_deref(), &edits, 48_000, false,
     ).expect("restore VST3 state");
     assert_eq!(restored.value(0), Some(0.75));
@@ -91,7 +91,7 @@ fn parameter_edit_and_state_round_trip() {
     assert_eq!(stage.output(), [3.0, 1.5]);
     retire(&mut restored, stage);
 
-    let (mut edited, mut stage) = Plugin::load(
+    let (mut edited, mut stage) = Plugin::load_with_edits(
         &path, &class.id, None, &[(id, 0.25)], 48_000, false,
     ).expect("restore a VST3 edit without state");
     assert_eq!(edited.value(0), Some(0.25));

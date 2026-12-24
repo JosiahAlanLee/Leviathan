@@ -785,18 +785,22 @@ impl Instance {
     fn save_state(&self) -> Result<Option<Vec<u8>>, String> {
         let component_stream = ComWrapper::new(MemoryStream::default());
         let component_result = unsafe { self.component.getState(stream_ptr(&component_stream)) };
-        let component = match component_result {
-            kResultOk => Some(component_stream.bytes()),
-            kNotImplemented => None,
-            result => return Err(format!("VST3 component state save failed (0x{result:08x})")),
+        let component = if component_result == kResultOk {
+            Some(component_stream.bytes())
+        } else if component_result == kNotImplemented {
+            None
+        } else {
+            return Err(format!("VST3 component state save failed (0x{component_result:08x})"));
         };
         let controller = if let Some(controller) = &self.controller {
             let stream = ComWrapper::new(MemoryStream::default());
             let result = unsafe { controller.getState(stream_ptr(&stream)) };
-            match result {
-                kResultOk => Some(stream.bytes()),
-                kNotImplemented => None,
-                result => return Err(format!("VST3 controller state save failed (0x{result:08x})")),
+            if result == kResultOk {
+                Some(stream.bytes())
+            } else if result == kNotImplemented {
+                None
+            } else {
+                return Err(format!("VST3 controller state save failed (0x{result:08x})"));
             }
         } else {
             None

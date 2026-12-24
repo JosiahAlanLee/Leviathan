@@ -12,11 +12,11 @@ use vst3::Steinberg::Vst::{
     BusDirections_, BusInfo, BusInfo_, BusTypes_, IAudioProcessor, IAudioProcessorTrait,
     IComponent, IComponentHandler, IComponentTrait, IEditController, IEditControllerTrait,
     IParameterChanges, IParameterChangesTrait, IParamValueQueueTrait,
-    IPlugView, MediaTypes_, ParameterInfo, ParameterInfo_, ProcessData, ProcessSetup, RoutingInfo,
+    MediaTypes_, ParameterInfo, ParameterInfo_, ProcessData, ProcessSetup, RoutingInfo,
     SpeakerArr, SpeakerArrangement, String128, SymbolicSampleSizes_,
 };
 use vst3::Steinberg::{
-    FUnknown, IBStream, IBStreamTrait, IPluginBaseTrait, IPluginFactory, IPluginFactory2,
+    FUnknown, IBStream, IBStreamTrait, IPlugView, IPluginBaseTrait, IPluginFactory, IPluginFactory2,
     IPluginFactory2Trait, IPluginFactoryTrait, PClassInfo, PClassInfo2, PFactoryInfo, TUID,
     kInvalidArgument, kNotImplemented, kResultFalse, kResultOk, tresult,
 };
