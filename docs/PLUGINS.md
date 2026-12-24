@@ -1,10 +1,11 @@
 # Third-party plugins
 
-Patch Studio can run CLAP effects and the first stereo-only VST3 effect slice
-on Linux, Windows and macOS. Instruments, plugin windows and Audio Units are
-not supported yet. VST3 parameters, saved state, modulation, automation,
-auxiliary buses and native editors are also follow-up work; Leviathan rejects
-saved projects that need them rather than silently discarding those settings.
+Patch Studio can run CLAP effects and the stereo VST3 effect slice on Linux,
+Windows and macOS. Instruments, plugin windows and Audio Units are not
+supported yet. VST3 normalized parameters, saved state and sample-offset automation
+are available; modulation, auxiliary buses and native editors remain follow-up
+work. Leviathan rejects saved projects that need unsupported features rather
+than silently discarding those settings.
 
 ## Using one
 
@@ -13,8 +14,9 @@ saved projects that need them rather than silently discarding those settings.
    in `CLAP_PATH` and `VST3_PATH`.
 2. Pick an effect and wire its In and Out like any other module. The menu marks
    each effect as CLAP or VST3.
-3. Select the module to change its CLAP parameters. Double-click a slider to
-   reset it. The current VST3 slice processes audio without a control inspector.
+3. Select the module to change its CLAP or normalized VST3 parameters.
+   Double-click a slider to reset it. VST3 value text comes from the plug-in's
+   own controller when available.
 
 A patch can hold eight plugins, including bypassed ones.
 
@@ -24,19 +26,25 @@ The VST3 backend discovers `Audio Module Class` effects in an isolated scanner,
 then loads one main stereo input bus and one main stereo output bus with 32-bit
 samples. It supplies transport time, tempo and playing state, reports plug-in
 latency plus Leviathan's 64-frame bridge, and supports live and offline rendering.
+Normalized parameters use the existing project edit and beat-curve format.
+Component and controller state are stored in a versioned envelope and restored
+before activation in Steinberg's required order. Automation points use each
+frame's transport timestamp and are delivered at their exact sample offset.
 COM activation and destruction stay on the owner thread. The audio callback only
-calls `process` with preallocated buffers; retired stages return to the owner
-before the module is unloaded.
+calls `process` with preallocated buffers and fixed-capacity parameter queues;
+retired stages return to the owner before the module is unloaded.
 
 This slice deliberately refuses instruments, extra or non-stereo buses, 64-bit
-processing and unsupported saved controls. It has not been validated against
+processing, modulation and native editors. It has not been validated against
 commercial plug-ins. On macOS, the bundle executable must currently have the
 same name as the `.vst3` bundle, and `bundleEntry` receives a null bundle reference,
 so plug-ins that need bundle resources are not supported yet.
 
-The integration fixture is an original, resource-free stereo gain effect. CI
-builds it as a real `.vst3` binary/bundle on all three desktop systems and checks
-independent channel gains, the 64-frame delay and retirement.
+The integration fixture is an original, resource-free stereo gain effect with
+one normalized Gain parameter and component/controller state. CI builds it as a
+real `.vst3` binary/bundle on all three desktop systems and checks independent
+channel gains, the 64-frame delay, parameter edits, state restoration,
+sample-offset automation and retirement.
 
 ## Modulating a CLAP parameter
 

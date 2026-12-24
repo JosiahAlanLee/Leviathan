@@ -47,8 +47,8 @@ Dependencies point one way: `core` ← `dsp` ← `app`, and `core` ← `gpu` ←
 | [leviathan-core](../crates/leviathan-core) | 4,900 | Yes | The score model, its timing, and the wire formats. No audio. |
 | [leviathan-dsp](../crates/leviathan-dsp) | 97,000 | Yes | Every sound source and effect, the mixer, and the Patch Studio graph. |
 | [leviathan-gpu](../crates/leviathan-gpu) | 3,000 plus WGSL | No | Shader sources, uniform layouts, and CPU-side helpers that test without a window. |
-| [leviathan-plugins](../crates/leviathan-plugins) | 700 plus VST3 | No | Loading and running third-party CLAP plugins and the documented stereo [VST3 slice](PLUGINS.md#current-vst3-scope). |
-| [leviathan-vst3-test-gain](../crates/leviathan-vst3-test-gain) | Small fixture | No | Original resource-free stereo VST3 effect for cross-platform integration tests. |
+| [leviathan-plugins](../crates/leviathan-plugins) | 700 plus VST3 | No | Loading and running third-party CLAP plugins and the documented stereo [VST3 slice](PLUGINS.md#current-vst3-scope), including parameters, state and automation. |
+| [leviathan-vst3-test-gain](../crates/leviathan-vst3-test-gain) | Small fixture | No | Original resource-free stereo VST3 effect with a normalized parameter and state for cross-platform integration tests. |
 | [leviathan-app](../crates/leviathan-app) | 101,000 | No | The window, audio and MIDI devices, project files, export and the command line. |
 
 `leviathan-gpu` does not depend on `wgpu`. The app gets `wgpu` through

@@ -7,8 +7,9 @@
 //! plugins expect. Drop the `Stage` before its `Plugin`; see
 //! [`Plugin::stage_alive`].
 //!
-//! CLAP and the first stereo-only VST3 slice sit behind the same public types.
-//! VST3 parameters, state, modulation and native editors are not implemented yet.
+//! CLAP and the stereo VST3 slice sit behind the same public types. VST3
+//! parameters, saved state and sample-offset automation are supported;
+//! modulation and native editors are not implemented yet.
 
 mod clap;
 mod format;
