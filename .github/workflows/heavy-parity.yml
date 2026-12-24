@@ -7,6 +7,7 @@ on:
 
 permissions:
   contents: read
+  pull-requests: write
 
 jobs:
   processing-pcm:
@@ -57,3 +58,17 @@ jobs:
           name: heavy-audio-parity-failure
           path: ${{ runner.temp }}/leviathan-heavy-parity
           if-no-files-found: ignore
+
+      - name: Preserve temporary Heavy diagnostics
+        if: failure()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cargo test -p leviathan-app --lib heavy:: -- --nocapture --test-threads=1 > heavy-diagnostics.txt 2>&1 || true
+          {
+            echo 'Temporary Heavy diagnostics'
+            echo '```text'
+            tail -c 50000 heavy-diagnostics.txt
+            echo '```'
+          } > heavy-comment.md
+          gh pr comment 343 --repo JosiahAlanLee/Leviathan --body-file heavy-comment.md
