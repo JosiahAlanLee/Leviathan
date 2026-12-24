@@ -127,7 +127,7 @@ pub(crate) fn describe(path: &Path) -> Result<Vec<Info>, String> {
 pub struct Param {
     pub id: ClapId,
     pub modulatable: bool,
-    per_voice: bool,
+    pub(crate) per_voice: bool,
     pub name: String,
     /// The plugin's own grouping, such as "Filter/Envelope". May be empty.
     pub group: String,

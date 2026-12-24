@@ -50,29 +50,29 @@ impl Plugin {
         match &mut self.0 { PluginInner::Clap(p) => p.editor_change(), PluginInner::Vst3(_) => None }
     }
     pub fn params(&self) -> &[Param] {
-        match &self.0 { PluginInner::Clap(p) => p.params(), PluginInner::Vst3(_) => &[] }
+        match &self.0 { PluginInner::Clap(p) => p.params(), PluginInner::Vst3(p) => p.params() }
     }
     pub fn audition(&self, target: Option<(u32, f32, f32)>) -> bool {
-        match &self.0 { PluginInner::Clap(p) => p.audition(target), PluginInner::Vst3(_) => target.is_none() }
+        match &self.0 { PluginInner::Clap(p) => p.audition(target), PluginInner::Vst3(p) => p.audition(target) }
     }
     pub fn value(&mut self, index: usize) -> Option<f64> {
-        match &mut self.0 { PluginInner::Clap(p) => p.value(index), PluginInner::Vst3(_) => None }
+        match &mut self.0 { PluginInner::Clap(p) => p.value(index), PluginInner::Vst3(p) => p.value(index) }
     }
     pub fn value_text(&mut self, index: usize, value: f64) -> Option<String> {
-        match &mut self.0 { PluginInner::Clap(p) => p.value_text(index, value), PluginInner::Vst3(_) => { let _ = (index, value); None } }
+        match &mut self.0 { PluginInner::Clap(p) => p.value_text(index, value), PluginInner::Vst3(p) => p.value_text(index, value) }
     }
     pub fn modulate(&self, target: Option<(u32, f32)>) -> bool {
-        match &self.0 { PluginInner::Clap(p) => p.modulate(target), PluginInner::Vst3(_) => target.is_none() }
+        match &self.0 { PluginInner::Clap(p) => p.modulate(target), PluginInner::Vst3(p) => p.modulate(target) }
     }
     pub fn set(&mut self, index: usize, value: f64) -> bool {
-        match &mut self.0 { PluginInner::Clap(p) => p.set(index, value), PluginInner::Vst3(_) => { let _ = (index, value); false } }
+        match &mut self.0 { PluginInner::Clap(p) => p.set(index, value), PluginInner::Vst3(p) => p.set(index, value) }
     }
     pub fn snapshot(&mut self) -> Result<(Option<Vec<u8>>, Vec<(u32, f64)>), String> {
-        match &mut self.0 { PluginInner::Clap(p) => p.snapshot(), PluginInner::Vst3(_) => Ok((None, Vec::new())) }
+        match &mut self.0 { PluginInner::Clap(p) => p.snapshot(), PluginInner::Vst3(p) => p.snapshot() }
     }
     #[cfg(test)]
     pub(crate) fn save(&mut self) -> Result<Option<Vec<u8>>, String> {
-        match &mut self.0 { PluginInner::Clap(p) => p.save(), PluginInner::Vst3(_) => Ok(None) }
+        match &mut self.0 { PluginInner::Clap(p) => p.save(), PluginInner::Vst3(p) => p.save() }
     }
     pub fn collect_retired(&mut self) -> bool {
         match &mut self.0 { PluginInner::Clap(p) => p.collect_retired(), PluginInner::Vst3(p) => p.collect_retired() }
@@ -132,8 +132,7 @@ impl Stage {
     pub fn add_curve(&mut self, id: ClapId, points: Vec<(f64, f64)>) -> Result<(), String> {
         match &mut self.0 {
             StageInner::Clap(s) => { s.add_curve(id, points); Ok(()) }
-            StageInner::Vst3(_) if points.is_empty() => Ok(()),
-            StageInner::Vst3(_) => Err("VST3 parameter automation is not implemented yet".into()),
+            StageInner::Vst3(s) => s.add_curve(id, points),
         }
     }
     pub fn failed(&self) -> bool {

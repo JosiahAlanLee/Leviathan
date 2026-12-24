@@ -1,19 +1,23 @@
 // SPDX-License-Identifier: BSD-3-Clause
-//! Minimal VST3 stereo effect hosting using the raw MIT/Apache-2.0 bindings.
+//! VST3 stereo effect hosting using the raw MIT/Apache-2.0 bindings.
 //!
-//! This first slice intentionally accepts one stereo input and output bus with
-//! 32-bit samples. Parameters, state, events, auxiliary buses and editors are
-//! follow-up work. COM activation, connection and destruction stay on the
-//! instance's owner thread; the audio stage holds a borrowed processor pointer
-//! and preallocated buffers, and never releases COM or unloads the module.
+//! This slice accepts one stereo input and output bus with 32-bit samples,
+//! normalized parameters, saved component/controller state and sample-offset
+//! automation. Events, modulation, auxiliary buses and editors remain follow-up
+//! work. COM activation, connection and destruction stay on the owner thread;
+//! the audio stage only borrows processor and preallocated queue pointers.
 #![allow(non_snake_case)]
 
-use crate::stage::{Transport, BLOCK};
+use crate::clap::Param;
+use crate::stage::{Transport, BLOCK, MAX_CHANGES};
 use crate::{Info, VST3};
+use clack_host::utils::ClapId;
+use std::cell::UnsafeCell;
+use std::collections::BTreeMap;
 use std::ffi::{c_char, c_void};
 use std::path::{Path, PathBuf};
 use std::ptr;
-use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, Ordering};
 use std::sync::Arc;
 use vst3::com_scrape_types::Interface;
 use vst3::Steinberg::Vst::{
@@ -21,14 +25,15 @@ use vst3::Steinberg::Vst::{
     IAudioProcessor, IAudioProcessorTrait, IComponent, IComponentHandler,
     IComponentHandler2, IComponentHandler2Trait, IComponentHandlerTrait, IComponentTrait,
     IConnectionPoint, IConnectionPointTrait, IEditController, IEditControllerTrait, IEventList,
-    IHostApplication, IHostApplicationTrait, IParameterChanges, BusDirection, IoModes_, MediaType,
-    MediaTypes_, ProcessContext, ProcessContext_, ProcessData, ProcessModes_, ProcessSetup,
-    SpeakerArr, SpeakerArrangement, String128, SymbolicSampleSizes_,
+    IHostApplication, IHostApplicationTrait, IParameterChanges, IParameterChangesTrait,
+    IParamValueQueue, IParamValueQueueTrait, BusDirection, IoModes_, MediaType, MediaTypes_,
+    ParameterInfo, ParameterInfo_, ProcessContext, ProcessContext_, ProcessData, ProcessModes_,
+    ProcessSetup, SpeakerArr, SpeakerArrangement, String128, SymbolicSampleSizes_,
 };
 use vst3::Steinberg::{
-    FUnknown, IPluginBaseTrait, IPluginFactory, IPluginFactory2, IPluginFactory2Trait,
-    IPluginFactoryTrait, PClassInfo, PClassInfo2, PFactoryInfo, TUID,
-    kInvalidArgument, kNotImplemented, kResultOk, tresult,
+    FUnknown, IBStream, IBStreamTrait, IPluginBaseTrait, IPluginFactory, IPluginFactory2,
+    IPluginFactory2Trait, IPluginFactoryTrait, PClassInfo, PClassInfo2, PFactoryInfo, TUID,
+    kInvalidArgument, kNotImplemented, kResultFalse, kResultOk, tresult,
 };
 use vst3::{Class, ComPtr, ComRef, ComWrapper};
 
@@ -145,6 +150,11 @@ fn text<const N: usize>(value: &[c_char; N]) -> String {
     String::from_utf8_lossy(&bytes).into_owned()
 }
 
+fn wide_text(value: &String128) -> String {
+    let units: Vec<u16> = value.iter().take_while(|&&c| c != 0).copied().collect();
+    String::from_utf16_lossy(&units)
+}
+
 fn write_wide(value: &str, output: &mut [u16]) {
     output.fill(0);
     for (dst, src) in output.iter_mut().zip(value.encode_utf16()) {
@@ -236,6 +246,377 @@ impl IComponentHandler2Trait for Handler {
     unsafe fn finishGroupEdit(&self) -> tresult { kResultOk }
 }
 
+const QUEUE_CAPACITY: usize = MAX_CHANGES;
+const POINT_CAPACITY: usize = MAX_CHANGES + BLOCK + 1;
+const MAX_STATE_BYTES: usize = 64 * 1024 * 1024;
+
+#[derive(Clone, Copy, Default)]
+struct Point {
+    offset: i32,
+    value: f64,
+}
+
+/// A fixed-capacity queue lent to the audio thread. Its ComWrapper remains in
+/// `Instance`, so the final COM release and Arc drop happen on the owner thread.
+struct ParamValueQueue {
+    id: UnsafeCell<u32>,
+    points: UnsafeCell<[Point; POINT_CAPACITY]>,
+    len: UnsafeCell<usize>,
+}
+
+// SAFETY: only the single audio stage mutates these cells while processing.
+// The owner does not access a queue until that stage has been retired.
+unsafe impl Sync for ParamValueQueue {}
+
+impl ParamValueQueue {
+    fn new() -> Self {
+        Self {
+            id: UnsafeCell::new(0),
+            points: UnsafeCell::new([Point { offset: 0, value: 0.0 }; POINT_CAPACITY]),
+            len: UnsafeCell::new(0),
+        }
+    }
+
+    fn reset(&self) {
+        unsafe {
+            *self.id.get() = 0;
+            *self.len.get() = 0;
+        }
+    }
+
+    fn push(&self, offset: i32, value: f64) -> Option<usize> {
+        if offset < 0 || offset >= BLOCK as i32 || !value.is_finite() {
+            return None;
+        }
+        unsafe {
+            let len = *self.len.get();
+            if len == POINT_CAPACITY {
+                return None;
+            }
+            (*self.points.get())[len] = Point { offset, value };
+            *self.len.get() = len + 1;
+            Some(len)
+        }
+    }
+}
+
+impl Class for ParamValueQueue {
+    type Interfaces = (IParamValueQueue,);
+}
+
+impl IParamValueQueueTrait for ParamValueQueue {
+    unsafe fn getParameterId(&self) -> u32 {
+        unsafe { *self.id.get() }
+    }
+
+    unsafe fn getPointCount(&self) -> i32 {
+        unsafe { *self.len.get() as i32 }
+    }
+
+    unsafe fn getPoint(&self, index: i32, offset: *mut i32, value: *mut f64) -> tresult {
+        if index < 0 || offset.is_null() || value.is_null() {
+            return kInvalidArgument;
+        }
+        unsafe {
+            let len = *self.len.get();
+            if index as usize >= len {
+                return kInvalidArgument;
+            }
+            let point = (*self.points.get())[index as usize];
+            *offset = point.offset;
+            *value = point.value;
+        }
+        kResultOk
+    }
+
+    unsafe fn addPoint(&self, offset: i32, value: f64, index: *mut i32) -> tresult {
+        let Some(point) = self.push(offset, value) else {
+            return kResultFalse;
+        };
+        if let Some(index) = unsafe { index.as_mut() } {
+            *index = point as i32;
+        }
+        kResultOk
+    }
+}
+
+struct ParameterChanges {
+    queues: [ComWrapper<ParamValueQueue>; QUEUE_CAPACITY],
+    len: UnsafeCell<usize>,
+}
+
+// SAFETY: as above, only the audio stage mutates the queue list and its cells.
+unsafe impl Sync for ParameterChanges {}
+
+impl ParameterChanges {
+    fn new() -> Self {
+        Self {
+            queues: std::array::from_fn(|_| ComWrapper::new(ParamValueQueue::new())),
+            len: UnsafeCell::new(0),
+        }
+    }
+
+    fn reset(&self) {
+        unsafe { *self.len.get() = 0; }
+        for queue in &self.queues {
+            queue.reset();
+        }
+    }
+
+    fn queue(&self, id: u32) -> Option<(usize, &ComWrapper<ParamValueQueue>)> {
+        unsafe {
+            let len = *self.len.get();
+            for index in 0..len {
+                let queue = &self.queues[index];
+                if *queue.id.get() == id {
+                    return Some((index, queue));
+                }
+            }
+            if len == QUEUE_CAPACITY {
+                return None;
+            }
+            let queue = &self.queues[len];
+            queue.reset();
+            *queue.id.get() = id;
+            *self.len.get() = len + 1;
+            Some((len, queue))
+        }
+    }
+
+    fn add_point(&self, id: u32, offset: i32, value: f64) -> bool {
+        self.queue(id).and_then(|(_, queue)| queue.push(offset, value)).is_some()
+    }
+}
+
+impl Class for ParameterChanges {
+    type Interfaces = (IParameterChanges,);
+}
+
+impl IParameterChangesTrait for ParameterChanges {
+    unsafe fn getParameterCount(&self) -> i32 {
+        unsafe { *self.len.get() as i32 }
+    }
+
+    unsafe fn getParameterData(&self, index: i32) -> *mut IParamValueQueue {
+        if index < 0 || index as usize >= unsafe { *self.len.get() } {
+            return ptr::null_mut();
+        }
+        self.queues[index as usize]
+            .as_com_ref::<IParamValueQueue>()
+            .expect("queue interface")
+            .as_ptr()
+    }
+
+    unsafe fn addParameterData(&self, id: *const u32, index: *mut i32) -> *mut IParamValueQueue {
+        let Some(id) = (unsafe { id.as_ref() }) else {
+            return ptr::null_mut();
+        };
+        let Some((queue_index, queue)) = self.queue(*id) else {
+            return ptr::null_mut();
+        };
+        if let Some(index) = unsafe { index.as_mut() } {
+            *index = queue_index as i32;
+        }
+        queue.as_com_ref::<IParamValueQueue>().expect("queue interface").as_ptr()
+    }
+}
+
+#[derive(Default)]
+struct MemoryState {
+    bytes: Vec<u8>,
+    position: usize,
+}
+
+/// Owner-thread IBStream used for VST3 state calls. No stream is exposed to the
+/// audio callback, so growing this Vec cannot violate the real-time contract.
+#[derive(Default)]
+struct MemoryStream {
+    state: UnsafeCell<MemoryState>,
+}
+
+impl MemoryStream {
+    fn from_bytes(bytes: &[u8]) -> Self {
+        Self {
+            state: UnsafeCell::new(MemoryState { bytes: bytes.to_vec(), position: 0 }),
+        }
+    }
+
+    fn bytes(&self) -> Vec<u8> {
+        unsafe { (*self.state.get()).bytes.clone() }
+    }
+}
+
+impl Class for MemoryStream {
+    type Interfaces = (IBStream,);
+}
+
+impl IBStreamTrait for MemoryStream {
+    unsafe fn read(
+        &self,
+        buffer: *mut c_void,
+        num_bytes: i32,
+        num_read: *mut i32,
+    ) -> tresult {
+        if num_bytes < 0 || num_bytes as usize > MAX_STATE_BYTES
+            || (num_bytes > 0 && buffer.is_null())
+        {
+            return kInvalidArgument;
+        }
+        unsafe {
+            let state = &mut *self.state.get();
+            let available = state.bytes.len().saturating_sub(state.position);
+            let count = available.min(num_bytes as usize);
+            if count > 0 {
+                ptr::copy_nonoverlapping(
+                    state.bytes[state.position..].as_ptr(),
+                    buffer.cast::<u8>(),
+                    count,
+                );
+                state.position += count;
+            }
+            if let Some(num_read) = num_read.as_mut() {
+                *num_read = count as i32;
+            }
+        }
+        kResultOk
+    }
+
+    unsafe fn write(
+        &self,
+        buffer: *mut c_void,
+        num_bytes: i32,
+        num_written: *mut i32,
+    ) -> tresult {
+        if num_bytes < 0 || num_bytes as usize > MAX_STATE_BYTES
+            || (num_bytes > 0 && buffer.is_null())
+        {
+            return kInvalidArgument;
+        }
+        unsafe {
+            let state = &mut *self.state.get();
+            let end = state.position.saturating_add(num_bytes as usize);
+            if end > MAX_STATE_BYTES {
+                return kInvalidArgument;
+            }
+            if end > state.bytes.len() {
+                state.bytes.resize(end, 0);
+            }
+            if num_bytes > 0 {
+                ptr::copy_nonoverlapping(
+                    buffer.cast::<u8>(),
+                    state.bytes[state.position..].as_mut_ptr(),
+                    num_bytes as usize,
+                );
+            }
+            state.position = end;
+            if let Some(num_written) = num_written.as_mut() {
+                *num_written = num_bytes;
+            }
+        }
+        kResultOk
+    }
+
+    unsafe fn seek(&self, position: i64, mode: i32, result: *mut i64) -> tresult {
+        unsafe {
+            let state = &mut *self.state.get();
+            let base = match mode {
+                0 => 0_i128,
+                1 => state.position as i128,
+                2 => state.bytes.len() as i128,
+                _ => return kInvalidArgument,
+            };
+            let next = base + i128::from(position);
+            if next < 0 || next > MAX_STATE_BYTES as i128 {
+                return kInvalidArgument;
+            }
+            state.position = next as usize;
+            if let Some(result) = result.as_mut() {
+                *result = next as i64;
+            }
+        }
+        kResultOk
+    }
+
+    unsafe fn tell(&self, position: *mut i64) -> tresult {
+        let Some(position) = (unsafe { position.as_mut() }) else {
+            return kInvalidArgument;
+        };
+        *position = unsafe { (*self.state.get()).position as i64 };
+        kResultOk
+    }
+}
+
+fn stream_ptr(stream: &ComWrapper<MemoryStream>) -> *mut IBStream {
+    stream.as_com_ref::<IBStream>().expect("stream interface").as_ptr()
+}
+
+const STATE_MAGIC: &[u8; 8] = b"LEVVST3\0";
+const STATE_VERSION: u32 = 1;
+const COMPONENT_STATE: u32 = 1;
+const CONTROLLER_STATE: u32 = 2;
+const STATE_HEADER: usize = 24;
+
+fn encode_state(
+    component: Option<Vec<u8>>,
+    controller: Option<Vec<u8>>,
+) -> Result<Option<Vec<u8>>, String> {
+    if component.is_none() && controller.is_none() {
+        return Ok(None);
+    }
+    let component_len = component.as_ref().map_or(0, Vec::len);
+    let controller_len = controller.as_ref().map_or(0, Vec::len);
+    let total = STATE_HEADER.checked_add(component_len).and_then(|n| n.checked_add(controller_len))
+        .ok_or("VST3 state is too large")?;
+    if total > MAX_STATE_BYTES || component_len > u32::MAX as usize || controller_len > u32::MAX as usize {
+        return Err("VST3 state is too large".into());
+    }
+    let mut bytes = Vec::with_capacity(total);
+    bytes.extend_from_slice(STATE_MAGIC);
+    bytes.extend_from_slice(&STATE_VERSION.to_le_bytes());
+    let flags = u32::from(component.is_some()) * COMPONENT_STATE
+        + u32::from(controller.is_some()) * CONTROLLER_STATE;
+    bytes.extend_from_slice(&flags.to_le_bytes());
+    bytes.extend_from_slice(&(component_len as u32).to_le_bytes());
+    bytes.extend_from_slice(&(controller_len as u32).to_le_bytes());
+    if let Some(component) = component {
+        bytes.extend_from_slice(&component);
+    }
+    if let Some(controller) = controller {
+        bytes.extend_from_slice(&controller);
+    }
+    Ok(Some(bytes))
+}
+
+fn decode_state(bytes: &[u8]) -> Result<(Option<&[u8]>, Option<&[u8]>), String> {
+    if bytes.len() < STATE_HEADER || &bytes[..8] != STATE_MAGIC {
+        return Err("invalid VST3 state envelope".into());
+    }
+    let word = |offset: usize| u32::from_le_bytes(bytes[offset..offset + 4].try_into().expect("word"));
+    if word(8) != STATE_VERSION {
+        return Err("unsupported VST3 state version".into());
+    }
+    let flags = word(12);
+    if flags & !(COMPONENT_STATE | CONTROLLER_STATE) != 0 {
+        return Err("invalid VST3 state flags".into());
+    }
+    let component_len = word(16) as usize;
+    let controller_len = word(20) as usize;
+    if (flags & COMPONENT_STATE == 0 && component_len != 0)
+        || (flags & CONTROLLER_STATE == 0 && controller_len != 0)
+    {
+        return Err("invalid VST3 state lengths".into());
+    }
+    let component_end = STATE_HEADER.checked_add(component_len).ok_or("invalid VST3 state")?;
+    let end = component_end.checked_add(controller_len).ok_or("invalid VST3 state")?;
+    if end != bytes.len() || end > MAX_STATE_BYTES {
+        return Err("invalid VST3 state length".into());
+    }
+    let component = (flags & COMPONENT_STATE != 0)
+        .then_some(&bytes[STATE_HEADER..component_end]);
+    let controller = (flags & CONTROLLER_STATE != 0).then_some(&bytes[component_end..end]);
+    Ok((component, controller))
+}
+
 struct ClassInfo {
     cid: TUID,
     name: String,
@@ -311,6 +692,45 @@ fn create_instance<I: Interface>(factory: &ComPtr<IPluginFactory>, cid: &TUID, i
     unsafe { ComPtr::from_raw(raw as *mut I) }.ok_or_else(|| format!("the VST3 factory returned no {name}"))
 }
 
+fn read_params(controller: Option<&ComPtr<IEditController>>) -> Result<Vec<Param>, String> {
+    let Some(controller) = controller else { return Ok(Vec::new()) };
+    let count = unsafe { controller.getParameterCount() };
+    if !(0..=4096).contains(&count) {
+        return Err("the VST3 controller returned an invalid parameter count".into());
+    }
+    let mut params = Vec::new();
+    for index in 0..count {
+        let mut raw: ParameterInfo = unsafe { std::mem::zeroed() };
+        if unsafe { controller.getParameterInfo(index, &mut raw) } != kResultOk {
+            return Err(format!("the VST3 controller did not describe parameter {index}"));
+        }
+        if raw.flags & ParameterInfo_::ParameterFlags_::kIsHidden != 0 {
+            continue;
+        }
+        let id = ClapId::from_raw(raw.id)
+            .ok_or("a VST3 parameter uses the host's reserved ID")?;
+        if !raw.defaultNormalizedValue.is_finite()
+            || !(0.0..=1.0).contains(&raw.defaultNormalizedValue)
+        {
+            return Err(format!("VST3 parameter {} has an invalid default", raw.id));
+        }
+        let title = wide_text(&raw.title);
+        params.push(Param {
+            id,
+            modulatable: false,
+            per_voice: false,
+            name: if title.is_empty() { wide_text(&raw.shortTitle) } else { title },
+            group: String::new(),
+            min: 0.0,
+            max: 1.0,
+            default: raw.defaultNormalizedValue,
+            stepped: raw.stepCount > 0,
+            read_only: raw.flags & ParameterInfo_::ParameterFlags_::kIsReadOnly != 0,
+        });
+    }
+    Ok(params)
+}
+
 struct Instance {
     component: ComPtr<IComponent>,
     processor: ComPtr<IAudioProcessor>,
@@ -318,6 +738,7 @@ struct Instance {
     separate_controller: bool,
     _host: ComWrapper<HostApplication>,
     handler: ComWrapper<Handler>,
+    parameter_changes: ComWrapper<ParameterChanges>,
     _module: Module,
     component_initialized: bool,
     controller_initialized: bool,
@@ -331,6 +752,56 @@ impl Instance {
     }
     fn handler_ptr(&self) -> *mut IComponentHandler {
         self.handler.as_com_ref::<IComponentHandler>().expect("handler interface").as_ptr()
+    }
+
+    fn restore_state(&mut self, bytes: &[u8]) -> Result<(), String> {
+        let (component_bytes, controller_bytes) = decode_state(bytes)?;
+        if let Some(bytes) = component_bytes {
+            let stream = ComWrapper::new(MemoryStream::from_bytes(bytes));
+            let result = unsafe { self.component.setState(stream_ptr(&stream)) };
+            if result != kResultOk {
+                return Err(format!("VST3 component state restore failed (0x{result:08x})"));
+            }
+        }
+        if let Some(bytes) = controller_bytes {
+            let controller = self.controller.as_ref()
+                .ok_or("the VST3 state has controller data but no controller")?;
+            // Steinberg requires component state to be offered to the controller
+            // before the controller's own state, even for an integrated controller.
+            let component = ComWrapper::new(MemoryStream::from_bytes(component_bytes.unwrap_or_default()));
+            let result = unsafe { controller.setComponentState(stream_ptr(&component)) };
+            if result != kResultOk {
+                return Err(format!("VST3 controller component-state restore failed (0x{result:08x})"));
+            }
+            let controller_state = ComWrapper::new(MemoryStream::from_bytes(bytes));
+            let result = unsafe { controller.setState(stream_ptr(&controller_state)) };
+            if result != kResultOk {
+                return Err(format!("VST3 controller state restore failed (0x{result:08x})"));
+            }
+        }
+        Ok(())
+    }
+
+    fn save_state(&self) -> Result<Option<Vec<u8>>, String> {
+        let component_stream = ComWrapper::new(MemoryStream::default());
+        let component_result = unsafe { self.component.getState(stream_ptr(&component_stream)) };
+        let component = match component_result {
+            kResultOk => Some(component_stream.bytes()),
+            kNotImplemented => None,
+            result => return Err(format!("VST3 component state save failed (0x{result:08x})")),
+        };
+        let controller = if let Some(controller) = &self.controller {
+            let stream = ComWrapper::new(MemoryStream::default());
+            let result = unsafe { controller.getState(stream_ptr(&stream)) };
+            match result {
+                kResultOk => Some(stream.bytes()),
+                kNotImplemented => None,
+                result => return Err(format!("VST3 controller state save failed (0x{result:08x})")),
+            }
+        } else {
+            None
+        };
+        encode_state(component, controller)
     }
 
     fn initialize(&mut self) -> Result<(), String> {
@@ -448,6 +919,11 @@ impl Drop for Instance {
 pub struct Plugin {
     instance: Instance,
     retired: rtrb::Consumer<Box<Stage>>,
+    changes: rtrb::Producer<(u32, f64)>,
+    applied: Arc<AtomicU64>,
+    sent: u64,
+    edits: BTreeMap<u32, (u64, f64)>,
+    params: Vec<Param>,
     failed: Arc<AtomicBool>,
     alive: Arc<()>,
     latency: u32,
@@ -455,8 +931,6 @@ pub struct Plugin {
 
 impl Plugin {
     pub fn load(path: &Path, id: &str, state: Option<&[u8]>, edits: &[(u32, f64)], rate: u32, offline: bool) -> Result<(Self, Stage), String> {
-        if state.is_some() { return Err("VST3 saved state is not implemented yet".into()); }
-        if !edits.is_empty() { return Err("VST3 parameter restore is not implemented yet".into()); }
         let cid = parse_cid(id)?;
         let module = Module::open(path)?;
         let factory = module.factory()?;
@@ -486,6 +960,7 @@ impl Plugin {
             separate_controller,
             _host: ComWrapper::new(HostApplication),
             handler: ComWrapper::new(Handler::default()),
+            parameter_changes: ComWrapper::new(ParameterChanges::new()),
             _module: module,
             component_initialized: false,
             controller_initialized: false,
@@ -493,13 +968,94 @@ impl Plugin {
             processing: false,
         };
         instance.initialize()?;
+        if let Some(state) = state {
+            instance.restore_state(state)?;
+        }
+        let params = read_params(instance.controller.as_ref())?;
+        for &(raw, value) in edits {
+            ClapId::from_raw(raw).ok_or("invalid VST3 parameter ID")?;
+            if !value.is_finite() {
+                return Err("invalid VST3 parameter value".into());
+            }
+            let controller = instance.controller.as_ref()
+                .ok_or("this VST3 effect has no controller for parameter restore")?;
+            let result = unsafe { controller.setParamNormalized(raw, value.clamp(0.0, 1.0)) };
+            if result != kResultOk {
+                return Err(format!("VST3 parameter restore failed for {raw} (0x{result:08x})"));
+            }
+        }
         let latency = instance.configure(rate, offline)?;
         let failed = Arc::new(AtomicBool::new(false));
         let alive = Arc::new(());
+        let applied = Arc::new(AtomicU64::new(0));
+        let (changes, receiver) = rtrb::RingBuffer::new(MAX_CHANGES);
         let (sender, retired) = rtrb::RingBuffer::new(1);
-        let mut stage = Stage::new(&mut instance, rate, offline, latency, Arc::clone(&failed), Arc::clone(&alive));
+        let mut stage = Stage::new(
+            &instance, rate, offline, latency, receiver, Arc::clone(&applied),
+            Arc::clone(&failed), Arc::clone(&alive),
+        );
         stage.retirement = Some(sender);
-        Ok((Self { instance, retired, failed, alive, latency }, stage))
+        let edits = edits.iter().map(|&(id, value)| (id, (0, value.clamp(0.0, 1.0)))).collect();
+        Ok((Self {
+            instance, retired, changes, applied, sent: 0, edits, params,
+            failed, alive, latency,
+        }, stage))
+    }
+
+    pub fn params(&self) -> &[Param] { &self.params }
+
+    pub fn value(&mut self, index: usize) -> Option<f64> {
+        let id = self.params.get(index)?.id.get();
+        let controller = self.instance.controller.as_ref()?;
+        let value = unsafe { controller.getParamNormalized(id) };
+        value.is_finite().then_some(value)
+    }
+
+    pub fn value_text(&mut self, index: usize, value: f64) -> Option<String> {
+        let id = self.params.get(index)?.id.get();
+        if !value.is_finite() { return None; }
+        let controller = self.instance.controller.as_ref()?;
+        let mut buffer = [0_u16; 128];
+        let result = unsafe { controller.getParamStringByValue(id, value.clamp(0.0, 1.0), &mut buffer) };
+        (result == kResultOk).then(|| wide_text(&buffer))
+    }
+
+    /// Queue a normalized value for the next audio block and update the
+    /// controller on the owner thread. False means the edit was not accepted.
+    pub fn set(&mut self, index: usize, value: f64) -> bool {
+        let Some(param) = self.params.get(index).cloned() else { return false };
+        if !value.is_finite() || param.read_only { return false; }
+        let value = value.clamp(param.min, param.max);
+        let Some(controller) = self.instance.controller.as_ref() else { return false };
+        let id = param.id.get();
+        let previous = unsafe { controller.getParamNormalized(id) };
+        if unsafe { controller.setParamNormalized(id, value) } != kResultOk { return false; }
+        if self.changes.push((id, value)).is_err() {
+            unsafe { controller.setParamNormalized(id, previous) };
+            return false;
+        }
+        self.sent += 1;
+        self.edits.insert(id, (self.sent, value));
+        true
+    }
+
+    pub fn audition(&self, target: Option<(u32, f32, f32)>) -> bool { target.is_none() }
+    pub fn modulate(&self, target: Option<(u32, f32)>) -> bool { target.is_none() }
+
+    /// Sample the acknowledgement BEFORE reading state. If a block completes
+    /// during save, replaying the same absolute value on load is harmless.
+    pub fn snapshot(&mut self) -> Result<(Option<Vec<u8>>, Vec<(u32, f64)>), String> {
+        let applied = self.applied.load(Ordering::Acquire);
+        let state = self.instance.save_state()?;
+        if state.is_some() {
+            self.edits.retain(|_, (seq, _)| *seq > applied);
+        }
+        Ok((state, self.edits.iter().map(|(&id, &(_, value))| (id, value)).collect()))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn save(&mut self) -> Result<Option<Vec<u8>>, String> {
+        self.instance.save_state()
     }
 
     pub fn collect_retired(&mut self) -> bool {
@@ -520,13 +1076,55 @@ struct AudioPtr<T>(*mut T);
 // CLAP backend. No pointer is released or dereferenced after the stage stops.
 unsafe impl<T> Send for AudioPtr<T> {}
 
+type Curve = (u32, Vec<(f64, f64)>, Option<usize>);
+
+/// Fill borrowed, fixed-capacity queues from beat-stamped curves. The transport
+/// for every frame is retained by `push_with_cv`, so points within a block keep
+/// their exact sample offset. This function performs no allocation or locking.
+fn queue_curves(
+    queues: &ParameterChanges,
+    curves: &mut [Curve],
+    transports: &[Transport; BLOCK],
+    start: Transport,
+) -> bool {
+    for (id, points, last) in curves {
+        if points.is_empty() {
+            *last = None;
+            continue;
+        }
+        let mut next = points.partition_point(|point| point.0 <= start.beat);
+        if next > 0 && *last != Some(next - 1) {
+            if !queues.add_point(*id, 0, points[next - 1].1) {
+                return false;
+            }
+            *last = Some(next - 1);
+        }
+        for (frame, transport) in transports.iter().enumerate() {
+            while next < points.len() && points[next].0 <= transport.beat {
+                if !queues.add_point(*id, frame as i32, points[next].1) {
+                    return false;
+                }
+                *last = Some(next);
+                next += 1;
+            }
+        }
+    }
+    true
+}
+
 /// The audio-thread half of a VST3 instance.
 pub struct Stage {
     processor: AudioPtr<IAudioProcessor>,
+    parameter_changes: AudioPtr<ParameterChanges>,
+    parameter_changes_com: AudioPtr<IParameterChanges>,
     input: [Vec<f32>; 2],
     output: [Vec<f32>; 2],
     ready: [[f32; 2]; BLOCK],
     filled: usize,
+    changes: rtrb::Consumer<(u32, f64)>,
+    applied: Arc<AtomicU64>,
+    curves: Vec<Curve>,
+    transports: [Transport; BLOCK],
     block_start: Transport,
     steady_time: u64,
     sample_rate: f64,
@@ -539,13 +1137,31 @@ pub struct Stage {
 }
 
 impl Stage {
-    fn new(instance: &Instance, rate: u32, offline: bool, latency: u32, failed: Arc<AtomicBool>, alive: Arc<()>) -> Self {
+    fn new(
+        instance: &Instance,
+        rate: u32,
+        offline: bool,
+        latency: u32,
+        changes: rtrb::Consumer<(u32, f64)>,
+        applied: Arc<AtomicU64>,
+        failed: Arc<AtomicBool>,
+        alive: Arc<()>,
+    ) -> Self {
         Self {
             processor: AudioPtr(instance.processor.as_ptr()),
+            parameter_changes: AudioPtr(&*instance.parameter_changes as *const ParameterChanges as *mut ParameterChanges),
+            parameter_changes_com: AudioPtr(
+                instance.parameter_changes.as_com_ref::<IParameterChanges>()
+                    .expect("parameter changes interface").as_ptr(),
+            ),
             input: std::array::from_fn(|_| vec![0.0; BLOCK]),
             output: std::array::from_fn(|_| vec![0.0; BLOCK]),
             ready: [[0.0; 2]; BLOCK],
             filled: 0,
+            changes,
+            applied,
+            curves: Vec::new(),
+            transports: [Transport::default(); BLOCK],
             block_start: Transport::default(),
             steady_time: 0,
             sample_rate: f64::from(rate),
@@ -561,9 +1177,10 @@ impl Stage {
     pub fn output(&self) -> [f32; 2] { self.ready[self.filled] }
 
     pub fn push_with_cv(&mut self, input: [f32; 2], transport: Transport, volts: f32) {
-        // CV modulation arrives with the parameter backend, not this audio slice.
+        // CV modulation remains outside the VST3 slice.
         let _ = volts;
         if self.filled == 0 { self.block_start = transport; }
+        self.transports[self.filled] = transport;
         self.input[0][self.filled] = input[0];
         self.input[1][self.filled] = input[1];
         self.filled += 1;
@@ -573,9 +1190,37 @@ impl Stage {
         }
     }
 
+    pub fn add_curve(&mut self, id: ClapId, points: Vec<(f64, f64)>) -> Result<(), String> {
+        if points.iter().any(|&(beat, value)| !beat.is_finite() || beat < 0.0 || !value.is_finite())
+            || points.windows(2).any(|pair| pair[0].0 >= pair[1].0)
+        {
+            return Err("VST3 automation needs finite, strictly increasing beat positions".into());
+        }
+        if !points.is_empty() && self.curves.len() == QUEUE_CAPACITY {
+            return Err("too many VST3 automation curves".into());
+        }
+        self.curves.push((id.get(), points, None));
+        Ok(())
+    }
+
     fn run(&mut self) {
         self.ready = [[0.0; 2]; BLOCK];
         if self.failed.load(Ordering::Relaxed) || !self.running { return; }
+        let queues = unsafe { &*self.parameter_changes.0 };
+        queues.reset();
+        let mut count = 0;
+        for _ in 0..MAX_CHANGES {
+            let Ok((id, value)) = self.changes.pop() else { break };
+            if !queues.add_point(id, 0, value) {
+                self.failed.store(true, Ordering::Relaxed);
+                return;
+            }
+            count += 1;
+        }
+        if !queue_curves(queues, &mut self.curves, &self.transports, self.block_start) {
+            self.failed.store(true, Ordering::Relaxed);
+            return;
+        }
         for channel in &mut self.output { channel.fill(0.0); }
         let mut input_ptrs = [self.input[0].as_mut_ptr(), self.input[1].as_mut_ptr()];
         let mut output_ptrs = [self.output[0].as_mut_ptr(), self.output[1].as_mut_ptr()];
@@ -614,14 +1259,14 @@ impl Stage {
             numOutputs: 1,
             inputs: &mut input_bus,
             outputs: &mut output_bus,
-            inputParameterChanges: ptr::null_mut::<IParameterChanges>(),
+            inputParameterChanges: self.parameter_changes_com.0,
             outputParameterChanges: ptr::null_mut::<IParameterChanges>(),
             inputEvents: ptr::null_mut::<IEventList>(),
             outputEvents: ptr::null_mut::<IEventList>(),
             processContext: &mut context,
         };
-        // SAFETY: all descriptors and channel pointers remain valid for this
-        // synchronous call. The owner keeps the COM interfaces alive.
+        // SAFETY: all descriptors, queue storage and channel pointers remain
+        // valid for this synchronous call. The owner keeps every COM object alive.
         let result = unsafe {
             ComRef::from_raw(self.processor.0).expect("processor pointer").process(&mut data)
         };
@@ -629,6 +1274,9 @@ impl Stage {
         if result != kResultOk {
             self.failed.store(true, Ordering::Relaxed);
             return;
+        }
+        if count > 0 {
+            self.applied.fetch_add(count, Ordering::Release);
         }
         for (index, out) in self.ready.iter_mut().enumerate() {
             *out = [self.output[0][index], self.output[1][index]]
@@ -640,12 +1288,14 @@ impl Stage {
     pub fn latency(&self) -> u32 { self.latency }
 
     pub fn reset(&mut self) {
-        // VST3 has no processing-reset call in this slice. Clear the bridge;
-        // activation itself remains owned by `Instance` on the control thread.
+        // Activation itself remains owned by `Instance` on the control thread.
         self.filled = 0;
         self.steady_time = 0;
         self.running = true;
         self.ready.fill([0.0; 2]);
+        self.transports.fill(Transport::default());
+        for (_, _, last) in &mut self.curves { *last = None; }
+        unsafe { &*self.parameter_changes.0 }.reset();
         for channel in &mut self.input { channel.fill(0.0); }
         for channel in &mut self.output { channel.fill(0.0); }
     }
