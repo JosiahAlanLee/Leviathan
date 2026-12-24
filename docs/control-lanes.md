@@ -78,7 +78,7 @@ those actions in order. Visual feedback Reset is available in both editors.
 
 ## Free running and composition modes
 
-Each patch module's inspector has **Free running** and **Follow composition** modes. The card header shows FREE or SEQ. Existing projects load modules as Free running.
+Each patch module's inspector has **Free running** and **Follow composition** modes. The card header shows FREE or SEQ. Plugins are the exception: they always keep running when the song stops, so their tails ring out. Existing projects load modules as Free running.
 
 The Visual clock selector is available in the Scene deck and when a visual control column is selected. Composition mode uses the audio transport's fixed visual clock. Pausing holds its simulation, and restarting establishes a new simulation epoch and clears its feedback history. Free running mode retains the independent visual workflow.
 

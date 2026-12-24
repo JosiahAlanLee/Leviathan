@@ -187,8 +187,11 @@ pub fn test_capture() -> Option<&'static (std::path::PathBuf, std::sync::atomic:
 #[derive(Default, Clone, Copy)]
 pub(crate) struct Gates {
     held: u8,
+    /// Pitch last sent for each held lane, so a tie can move it.
+    pitch: [f32; NUM_LANES],
 }
 impl Gates {
+    /// Emits 1 for a new note, 0 for its release and 6 for a new pitch on a tie.
     pub(crate) fn step(
         &mut self,
         cv: &CvFrame,
@@ -207,12 +210,37 @@ impl Gates {
                     emit(0, i, 0., 0.);
                     self.held &= !bit;
                 }
-                if attack {
+                let tied = held && gate && !attack && cv.pitch_v[i] != self.pitch[i];
+                if attack || tied {
+                    self.pitch[i] = cv.pitch_v[i];
                     let hz = 440. * 2f32.powf(cv.pitch_v[i] + (c.pitch_zero as f32 - 69.) / 12.);
-                    emit(1, i, hz, (cv.velocity_v[i] / c.v_high).clamp(0., 1.));
+                    emit(if attack { 1 } else { 6 }, i, hz, (cv.velocity_v[i] / c.v_high).clamp(0., 1.));
+                }
+                if attack {
                     self.held |= bit;
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ties_move_the_held_note_without_a_new_attack() {
+        let c = EngineConfig::default();
+        let mut gates = Gates::default();
+        let mut sent = Vec::new();
+        let mut cv = CvFrame { run_v: 10., ..Default::default() };
+        // Attack, hold, tie up an octave, hold, release with a stray pitch.
+        for (gate, pitch) in [(10., 0.), (10., 0.), (10., 1.), (10., 1.), (0., 2.), (0., 3.)] {
+            cv.gate_v[2] = gate;
+            cv.pitch_v[2] = pitch;
+            gates.step(&cv, false, 4, &c, |k, i, f, _| sent.push((k, i, f)));
+        }
+        assert_eq!(sent.iter().map(|s| (s.0, s.1)).collect::<Vec<_>>(), [(1, 2), (6, 2), (0, 2)]);
+        assert!((sent[1].2 / sent[0].2 - 2.).abs() < 1e-5);
     }
 }

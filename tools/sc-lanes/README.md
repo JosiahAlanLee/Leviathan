@@ -47,7 +47,7 @@ Set `LEV_SC_AUDIO_CPU` to an allowed logical CPU number to put the scsynth and L
 
 ### Preset bank and long releases
 
-Compile voices.scd with presets.scd beside it. Run `python3 run.py --list-presets` to see the bundled names. The mixer board lists compiled voices. Set `LEV_SC_DEF=rcModal` to override a saved selection on launch. Selecting a voice affects subsequent triggers and lets existing tails finish. A saved project stores one selection. Switching voices during a take does not record a voice-change timeline. Use the decay control to shorten overlapping releases on busy material.
+Compile voices.scd with presets.scd beside it. Run `python3 run.py --list-presets` to see the bundled names. The mixer board lists compiled voices. Set `LEV_SC_DEF=rcModal` to override a saved selection on launch. Selecting a voice affects subsequent triggers and lets existing tails finish. A tied note changes the held voice's `freq` without a new attack. A saved project stores one selection. Switching voices during a take does not record a voice-change timeline. Use the decay control to shorten overlapping releases on busy material.
 
 Both live and offline servers request 64 MiB of real-time memory for the delay lines. The launcher surfaces rejected OSC commands even when JACK continues running. The example hardware stress runner is separate from normal lane playback. No hardware ports are changed by compiling the bank.
 

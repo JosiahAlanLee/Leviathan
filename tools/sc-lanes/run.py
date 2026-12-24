@@ -584,6 +584,10 @@ def run(stack):
             node += 1
             send("/s_new", name, node, 0, 100, "offset", offset)
             notes += 1
+        elif k == 6:
+            # A tie: the held voice changes pitch without a new attack.
+            if i in held:
+                send("/n_set", held[i], "freq", f)
         elif mask & (1 << i):
             if i in held:
                 send("/n_set", held.pop(i), "gate", 0.0)

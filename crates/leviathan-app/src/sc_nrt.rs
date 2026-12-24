@@ -162,6 +162,8 @@ fn score(
             |k, i, f, v| {
                 if k == 0 {
                     messages.push(packet("/n_set", &[I(nodes[i]), S("gate"), F(0.)]));
+                } else if k == 6 {
+                    messages.push(packet("/n_set", &[I(nodes[i]), S("freq"), F(f)]));
                 } else {
                     node += 1;
                     nodes[i] = node;
