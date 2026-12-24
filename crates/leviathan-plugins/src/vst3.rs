@@ -157,13 +157,24 @@ fn write_wide(value: &str, output: &mut [u16]) {
 /// hexadecimal word order instead, so the same ID works on every OS.
 fn cid_hex(cid: &TUID) -> String {
     use std::fmt::Write as _;
+    let byte = |index: usize| cid[index] as u8;
+    #[cfg(windows)]
+    let words = [
+        u32::from_le_bytes([byte(0), byte(1), byte(2), byte(3)]),
+        u32::from_be_bytes([byte(5), byte(4), byte(7), byte(6)]),
+        u32::from_be_bytes([byte(8), byte(9), byte(10), byte(11)]),
+        u32::from_be_bytes([byte(12), byte(13), byte(14), byte(15)]),
+    ];
+    #[cfg(not(windows))]
+    let words = [
+        u32::from_be_bytes([byte(0), byte(1), byte(2), byte(3)]),
+        u32::from_be_bytes([byte(4), byte(5), byte(6), byte(7)]),
+        u32::from_be_bytes([byte(8), byte(9), byte(10), byte(11)]),
+        u32::from_be_bytes([byte(12), byte(13), byte(14), byte(15)]),
+    ];
     let mut id = String::with_capacity(32);
-    for word in cid.chunks_exact(4) {
-        let mut bytes = [0_u8; 4];
-        for (destination, &source) in bytes.iter_mut().zip(word) {
-            *destination = source as u8;
-        }
-        let _ = write!(id, "{:08X}", u32::from_ne_bytes(bytes));
+    for word in words {
+        let _ = write!(id, "{word:08X}");
     }
     id
 }
