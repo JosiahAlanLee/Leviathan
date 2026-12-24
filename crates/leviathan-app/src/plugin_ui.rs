@@ -168,6 +168,8 @@ struct Live {
     /// The control last moved. Shown until the plugin has caught up.
     moved: Option<(usize, f64, Instant)>,
     unsaved: Option<Instant>,
+    /// Why the plugin's own window last failed to open.
+    window_error: Option<String>,
 }
 
 #[derive(Default)]
@@ -233,7 +235,10 @@ impl PluginRack {
         #[cfg(target_os = "linux")]
         self.canvas.invalidate();
         // `parked` halves drop here, before the plugins they belong to.
-        self.closing.extend(std::mem::take(&mut self.live).into_values().map(|live| live.plugin));
+        self.closing.extend(std::mem::take(&mut self.live).into_values().map(|mut live| {
+            live.plugin.close_editor();
+            live.plugin
+        }));
     }
 
     /// Read every running plugin's settings, so a save includes the latest.
@@ -286,7 +291,7 @@ impl PluginRack {
             };
             match loaded {
                 Ok((plugin, stage)) => {
-                    let mut live = Live { plugin, parked: None, moved: None, unsaved: Some(Instant::now()) };
+                    let mut live = Live { plugin, parked: None, moved: None, unsaved: Some(Instant::now()), window_error: None };
                     #[cfg(target_os = "linux")]
                     let stage = {
                         let mut stage = stage;
@@ -318,7 +323,10 @@ impl PluginRack {
                 // Controls only take effect when the plugin processes.
                 for _ in 0..BLOCK { stage.push([0.0; 2], Transport::default()); }
             }
-            let dirty = live.plugin.idle();
+            let was_open = live.plugin.editor_open();
+            let mut dirty = live.plugin.idle();
+            // Not every editor reports its changes, so look once it closes.
+            dirty |= was_open && !live.plugin.editor_open();
             if let Some(stored) = self.stored.get(&node) {
                 // Revalidate after a parameter rescan, even with the inspector closed.
                 if stored.modulation.is_some() { live.plugin.modulate(stored.modulation); }
@@ -337,7 +345,8 @@ impl PluginRack {
         }
         if !self.live.is_empty() || !self.closing.is_empty() {
             // Plugins expect their main-thread time even when the user is idle.
-            ctx.request_repaint_after(Duration::from_millis(if std::env::var_os("LEV_EDITOR_3").is_some(){12}else{50}));
+            ctx.request_repaint_after(Duration::from_millis(if std::env::var_os("LEV_EDITOR_3").is_some(){12}
+                else if self.live.values().any(|live| live.plugin.editor_open()) {16} else {50}));
         }
         commands
     }
@@ -346,7 +355,8 @@ impl PluginRack {
         self.capture_node(node);
         #[cfg(target_os = "linux")]
         self.canvas.invalidate();
-        if let Some(live) = self.live.remove(&node) {
+        if let Some(mut live) = self.live.remove(&node) {
+            live.plugin.close_editor();
             if live.parked.is_none() {
                 commands.push(AudioCommand::RemovePlugin(node));
             }
@@ -444,6 +454,22 @@ impl PluginRack {
             let latency = live.plugin.latency();
             ui.small(format!("Delay: {latency} samples ({:.1} ms). Parallel audio paths are aligned automatically.",
                 f64::from(latency) * 1000.0 / f64::from(self.device.0.max(1))));
+            if live.plugin.has_editor() {
+                let open = live.plugin.editor_open();
+                if ui.button(if open { "Close plugin window" } else { "Open plugin window" }).clicked() {
+                    live.window_error = None;
+                    if open {
+                        live.plugin.close_editor();
+                        live.unsaved = Some(Instant::now());
+                    } else {
+                        let name = self.stored.get(&node).map_or("Plugin", |stored| stored.name.as_str());
+                        live.window_error = live.plugin.open_editor(&format!("{name} · #{node}")).err();
+                    }
+                }
+                if let Some(error) = &live.window_error {
+                    ui.small(format!("The window did not open: {error}. The controls below still work."));
+                }
+            }
             if let Some(stored) = self.stored.get_mut(&node) {
                 if live.plugin.output_count() > 1 || stored.output_port.is_some() {
                     let old = stored.output_port;
@@ -483,7 +509,7 @@ impl PluginRack {
             }
             controls(ui, live, &mut self.filter);
             if live.plugin.format() == VST3 {
-                ui.small("VST3 native editors and macro learning are not implemented yet.");
+                ui.small("VST3 macro learning is not implemented yet.");
             }
         }
         if reload {
@@ -493,7 +519,8 @@ impl PluginRack {
             self.capture_node(node);
             #[cfg(target_os = "linux")]
         self.canvas.invalidate();
-        if let Some(live) = self.live.remove(&node) {
+        if let Some(mut live) = self.live.remove(&node) {
+                live.plugin.close_editor();
                 self.closing.push(live.plugin);
             }
         }
