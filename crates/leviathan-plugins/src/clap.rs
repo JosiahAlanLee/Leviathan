@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: BSD-3-Clause
 //! CLAP loading, parameters and state, through `clack-host`.
-use crate::stage::{Ports, Stage, BLOCK};
+use crate::stage::{Ports, ClapStage, BLOCK};
 use crate::Info;
 use clack_extensions::audio_ports::{AudioPortFlags, AudioPortInfoBuffer, PluginAudioPorts};
 use clack_extensions::latency::{HostLatency, HostLatencyImpl, PluginLatency};
@@ -114,6 +114,7 @@ pub(crate) fn describe(path: &Path) -> Result<Vec<Info>, String> {
             id: d.id()?.to_str().ok()?.to_owned(),
             name: text(d.name()),
             vendor: text(d.vendor()),
+            format: crate::CLAP.into(),
             path: path.to_owned(),
             // Not every effect says so, but instruments and note tools do.
             effect: d.features().any(|f| f.to_bytes() == b"audio-effect")
@@ -126,7 +127,7 @@ pub(crate) fn describe(path: &Path) -> Result<Vec<Info>, String> {
 pub struct Param {
     pub id: ClapId,
     pub modulatable: bool,
-    per_voice: bool,
+    pub(crate) per_voice: bool,
     pub name: String,
     /// The plugin's own grouping, such as "Filter/Envelope". May be empty.
     pub group: String,
@@ -142,7 +143,7 @@ pub struct Plugin {
     feedback: Option<rtrb::Consumer<(f64, u32, f64)>>,
     #[cfg(target_os="linux")] editor: bool,
     pub output_count: usize,
-    retired: rtrb::Consumer<Box<Stage>>,
+    retired: rtrb::Consumer<Box<ClapStage>>,
     instance: PluginInstance<Host>,
     applied: Arc<AtomicU64>,
     modulation: Arc<AtomicU64>,
@@ -159,17 +160,11 @@ pub struct Plugin {
 }
 
 impl Plugin {
-    /// Load plugin `id` from `path`, optionally with saved state. `offline`
-    /// tells the plugin it is rendering a file rather than playing live.
-    pub fn load(path: &Path, id: &str, state: Option<&[u8]>, rate: u32, offline: bool) -> Result<(Self, Stage), String> {
-        Self::load_with_edits(path, id, state, &[], rate, offline)
-    }
-
-    pub fn load_with_edits(path: &Path, id: &str, state: Option<&[u8]>, edits: &[(u32, f64)], rate: u32, offline: bool) -> Result<(Self, Stage), String> {
+    pub fn load_with_edits(path: &Path, id: &str, state: Option<&[u8]>, edits: &[(u32, f64)], rate: u32, offline: bool) -> Result<(Self, ClapStage), String> {
         Self::start(&open(path)?, id, state, edits, rate, offline)
     }
 
-    pub(crate) fn start(entry: &PluginEntry, id: &str, state: Option<&[u8]>, edits: &[(u32, f64)], rate: u32, offline: bool) -> Result<(Self, Stage), String> {
+    pub(crate) fn start(entry: &PluginEntry, id: &str, state: Option<&[u8]>, edits: &[(u32, f64)], rate: u32, offline: bool) -> Result<(Self, ClapStage), String> {
         let host = HostInfo::new("Leviathan", "Leviathan", "https://github.com/JosiahAlanLee/Leviathan", env!("CARGO_PKG_VERSION"))
             .map_err(|e| e.to_string())?;
         let id = CString::new(id).map_err(|_| "the plugin ID is not valid")?;
@@ -221,7 +216,7 @@ impl Plugin {
         let (changes, receiver) = rtrb::RingBuffer::new(QUEUE);
         let failed = Arc::new(AtomicBool::new(false));
         let alive = Arc::new(());
-        let mut stage = Stage::new(processor.into(), inputs, outputs, receiver, Arc::clone(&failed), Arc::clone(&alive));
+        let mut stage = ClapStage::new(processor.into(), inputs, outputs, receiver, Arc::clone(&failed), Arc::clone(&alive));
         let (sender, retired) = rtrb::RingBuffer::new(1);
         stage.retirement = Some(sender);
         stage.sample_rate = rate.max(1) as f32;

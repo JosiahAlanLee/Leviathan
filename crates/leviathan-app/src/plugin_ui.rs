@@ -8,7 +8,7 @@ use crate::audio::AudioCommand;
 use crate::project::Project;
 use eframe::egui;
 use leviathan_dsp::patchbay::{PatchGraph, PatchModule, MAX_PATCH_NODES};
-use leviathan_plugins::{Info, Plugin, Scan, Stage, Transport, BLOCK};
+use leviathan_plugins::{Info, Plugin, Scan, Stage, Transport, BLOCK, VST3};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::sync::mpsc;
@@ -65,14 +65,26 @@ impl StoredPlugin {
     }
 
     fn load(&self, rate: u32, offline: bool) -> Result<(Plugin, Box<Stage>), String> {
-        if self.format != CLAP {
+        if self.format != CLAP && self.format != VST3 {
             return Err(format!("{} uses the {:?} format, which this version cannot load.", self.name, self.format));
+        }
+        if self.format == VST3 {
+            if self.modulation.is_some() || !self.macro_ranges.is_empty()
+                || (!self.motion_bypassed && !self.motion.is_empty()) {
+                return Err(format!("{} uses VST3 modulation, which is not implemented yet.", self.name));
+            }
+            if self.output_port.is_some_and(|port| port != 0) {
+                return Err(format!("{} uses an auxiliary VST3 output, which is not implemented yet.", self.name));
+            }
         }
         let state = if self.state.is_empty() { None } else {
             Some(crate::pcm::decode_bytes(&self.state).map_err(|e| format!("{} has damaged settings: {e}", self.name))?)
         };
         let mut problem = format!("{} is not installed ({}).", self.name, self.file);
         for path in leviathan_plugins::find(&self.file) {
+            if leviathan_plugins::format_for_path(&path) != Some(self.format.as_str()) {
+                continue;
+            }
             match Plugin::load_with_edits(&path, &self.id, state.as_deref(), &self.edits, rate, offline) {
                 Ok((plugin, mut stage)) => {
                     if self.output_port.is_some_and(|port| !stage.select_output(port)) {
@@ -103,14 +115,16 @@ impl StoredPlugin {
                             } else { None };
                             points.push((beat, native));
                         }
-                        stage.set_motion(points);
+                        stage.set_motion(points)
+                            .map_err(|error| format!("{} cannot restore its motion: {error}", self.name))?;
                     }
                     if offline || !canvas {
                         for (&id,points) in &self.curves {
                             let Some(p)=plugin.params().iter().find(|p|p.id.get()==id && !p.read_only) else {
                                 drop(stage);return Err(format!("{} missing automated parameter {id}",self.name));
                             };
-                            stage.add_curve(p.id,points.iter().map(|&(b,v)|(b,v.clamp(p.min,p.max))).collect());
+                            stage.add_curve(p.id,points.iter().map(|&(b,v)|(b,v.clamp(p.min,p.max))).collect())
+                                .map_err(|error| format!("{} cannot restore its automation: {error}", self.name))?;
                         }
                     }
                     return Ok((plugin, Box::new(stage)));
@@ -195,7 +209,7 @@ impl PluginRack {
     pub fn choose(&mut self, node: u16, info: &Info) {
         self.stored.insert(node, StoredPlugin {
             node,
-            format: CLAP.into(),
+            format: info.format.clone(),
             id: info.id.clone(),
             name: info.name.clone(),
             file: info.path.file_name().unwrap_or_default().to_string_lossy().into_owned(),
@@ -356,7 +370,7 @@ impl PluginRack {
         match &self.catalog {
             Catalog::Unread => rescan = true,
             Catalog::Reading(_) => {
-                ui.horizontal(|ui| { ui.spinner(); ui.label("Looking for CLAP plugins…"); });
+                ui.horizontal(|ui| { ui.spinner(); ui.label("Looking for CLAP and VST3 plugins…"); });
                 ui.ctx().request_repaint_after(Duration::from_millis(100));
             }
             Catalog::Ready(scan) => {
@@ -367,12 +381,13 @@ impl PluginRack {
                     egui::ScrollArea::vertical().max_height(420.0).show(ui, |ui| {
                         for info in scan.plugins.iter().filter(|p| p.effect) {
                             if !format!("{} {}", info.name, info.vendor).to_lowercase().contains(&filter) { continue; }
-                            let label = if info.vendor.is_empty() { info.name.clone() } else { format!("{} · {}", info.name, info.vendor) };
+                            let vendor = if info.vendor.is_empty() { String::new() } else { format!(" · {}", info.vendor) };
+                            let label = format!("{} · {}{}", info.name, info.format.to_uppercase(), vendor);
                             if ui.button(label).clicked() { picked = Some(info.clone()); }
                         }
                     });
                 } else {
-                    ui.label("No CLAP effects found.");
+                    ui.label("No CLAP or VST3 effects found.");
                 }
                 let instruments = scan.plugins.len() - effects;
                 if instruments > 0 {
@@ -430,13 +445,13 @@ impl PluginRack {
             ui.small(format!("Delay: {latency} samples ({:.1} ms). Parallel audio paths are aligned automatically.",
                 f64::from(latency) * 1000.0 / f64::from(self.device.0.max(1))));
             if let Some(stored) = self.stored.get_mut(&node) {
-                if live.plugin.output_count > 1 || stored.output_port.is_some() {
+                if live.plugin.output_count() > 1 || stored.output_port.is_some() {
                     let old = stored.output_port;
                     egui::ComboBox::from_id_salt(("audio_port", node))
                         .selected_text(old.map_or_else(|| "Main output".to_owned(), |i| format!("Output {}", i+1)))
                         .show_ui(ui, |ui| {
                             ui.selectable_value(&mut stored.output_port, None, "Main output");
-                            for port in 0..live.plugin.output_count {
+                            for port in 0..live.plugin.output_count() {
                                 ui.selectable_value(&mut stored.output_port, Some(port), format!("Output {}", port+1));
                             }
                         });
@@ -467,6 +482,9 @@ impl PluginRack {
                 }
             }
             controls(ui, live, &mut self.filter);
+            if live.plugin.format() == VST3 {
+                ui.small("VST3 modulation and native editors are not implemented yet.");
+            }
         }
         if reload {
             self.errors.remove(&node);
@@ -563,6 +581,31 @@ mod tests {
         assert_eq!(plugin.curves[&3], [(0., 1.), (1., 0.)]);
         plugin.motion[1].0 = 0.;
         assert!(crate::project::encode(loaded).is_err());
+    }
+
+    #[test]
+    fn vst3_format_and_unsupported_project_settings_are_explicit() {
+        let info = Info {
+            id: "0123456789ABCDEF0123456789ABCDEF".into(),
+            name: "VST3 test".into(),
+            vendor: String::new(),
+            format: VST3.into(),
+            path: "LeviathanTestGain.vst3".into(),
+            effect: true,
+        };
+        let mut rack = PluginRack::default();
+        rack.choose(5, &info);
+        let mut stored = rack.stored[&5].clone();
+        assert_eq!(stored.format, VST3);
+        stored.modulation = Some((3, 0.5));
+        let error = stored.load(48_000, false).err().unwrap();
+        assert!(error.contains("modulation"), "{error}");
+        stored.modulation = None;
+        stored.state = "AQID".into();
+        stored.edits = vec![(3, 0.5)];
+        stored.curves.insert(3, vec![(0.0, 0.5), (1.0, 1.0)]);
+        let error = stored.load(48_000, false).err().unwrap();
+        assert!(error.contains("not installed"), "{error}");
     }
 
     #[test]

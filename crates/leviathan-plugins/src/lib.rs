@@ -7,22 +7,53 @@
 //! plugins expect. Drop the `Stage` before its `Plugin`; see
 //! [`Plugin::stage_alive`].
 //!
-//! Only CLAP is implemented. The public types carry nothing CLAP-specific, so
-//! other formats can be added behind them.
+//! CLAP and the stereo VST3 slice sit behind the same public types. VST3
+//! parameters, saved state and sample-offset automation are supported;
+//! modulation and native editors are not implemented yet.
 
 mod clap;
+mod format;
 mod scan;
 mod stage;
+mod vst3;
 #[cfg(feature = "test-plugin")]
 mod test_gain;
 #[cfg(all(test, feature = "test-plugin"))]
 mod clap_tests;
 
-pub use clap::{Param, Plugin};
+pub use clap::Param;
+pub use format::{Plugin, Stage};
 pub use scan::{child_scan, find, installed, scan, Scan};
-pub use stage::{Stage, Transport, BLOCK};
+pub use stage::{Transport, BLOCK};
 #[cfg(feature = "test-plugin")]
 pub use test_gain::load_test_gain;
+
+pub const CLAP: &str = "clap";
+pub const VST3: &str = "vst3";
+
+/// The format identified by a plugin bundle's extension.
+pub fn format_for_path(path: &std::path::Path) -> Option<&'static str> {
+    let extension = path.extension()?;
+    if extension.eq_ignore_ascii_case(CLAP) {
+        Some(CLAP)
+    } else if extension.eq_ignore_ascii_case("vst3") {
+        Some(VST3)
+    } else {
+        None
+    }
+}
+
+/// Describe one file without loading its audio processor. Runs plugin code;
+/// interactive callers should use the isolated [`scan`] instead.
+pub fn describe(path: &std::path::Path) -> Result<Vec<Info>, String> {
+    match format_for_path(path) {
+        Some(CLAP) => clap::describe(path),
+        Some(VST3) => vst3::describe(path),
+        _ => Err("unsupported plugin file extension".into()),
+    }
+}
+
+fn default_format() -> String { CLAP.into() }
 
 /// What a plugin says about itself, plus the file it came from.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -32,6 +63,8 @@ pub struct Info {
     pub name: String,
     #[serde(default)]
     pub vendor: String,
+    #[serde(default = "default_format")]
+    pub format: String,
     pub path: std::path::PathBuf,
     /// False for instruments and note processors, which need notes to do anything.
     #[serde(default)]

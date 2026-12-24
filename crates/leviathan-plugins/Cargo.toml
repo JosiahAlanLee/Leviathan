@@ -4,10 +4,12 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "Third-party audio plugin hosting for Leviathan (CLAP)"
+description = "Third-party audio plugin hosting for Leviathan (CLAP and VST3)"
 
 [dependencies]
 clack-host = "0.2"
+libloading = "0.8"
+vst3 = "0.3"
 clack-plugin = { version = "0.2", optional = true }
 clack-extensions = { version = "0.2", features = ["clack-host", "audio-ports", "latency", "log", "params", "render", "state", "thread-check"] }
 rtrb.workspace = true
