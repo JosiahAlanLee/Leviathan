@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: BSD-3-Clause
-//! A resource-free stereo VST3 effect for host integration tests.
+//! Resource-free VST3 plug-ins for host integration tests.
 //! One normalized Gain parameter defaults to 0.5: left is multiplied by the
 //! parameter and right by half of it. State, sample-offset automation and
 //! modulation are intentionally small and deterministic so the host can test
@@ -11,6 +11,9 @@
 //! saved state, and controller edits that reach the processor only as
 //! parameter changes. On Linux it also has an editor with nothing to draw: once
 //! attached, a timer asks for a resize, and the resize moves the Gain knob.
+//!
+//! "Leviathan Mono Test Gain" insists on one channel each way, and
+//! "Leviathan Test Synth" (see `synth`) plays notes.
 #![allow(non_snake_case)]
 
 use std::ffi::{c_char, c_void};
@@ -31,11 +34,14 @@ use vst3::Steinberg::{
 };
 use vst3::{uid, Class, ComRef, ComWrapper};
 
+mod synth;
 #[cfg(target_os = "linux")]
 mod view;
 
 const CID: TUID = uid(0x4C655674, 0x65737447, 0x61696E00, 0x00000001);
 const AWKWARD_CID: TUID = uid(0x4C655674, 0x65737447, 0x61696E00, 0x00000002);
+const SYNTH_CID: TUID = uid(0x4C655674, 0x65737447, 0x61696E00, 0x00000003);
+const MONO_CID: TUID = uid(0x4C655674, 0x65737447, 0x61696E00, 0x00000004);
 const GAIN_ID: u32 = 7;
 const STATE_MAGIC: &[u8; 8] = b"LVGAIN01";
 
@@ -97,10 +103,11 @@ struct Gain {
     #[cfg(target_os = "linux")]
     handler: std::sync::Mutex<Option<vst3::ComPtr<IComponentHandler>>>,
     awkward: bool,
+    mono: bool,
 }
 
 impl Gain {
-    fn new(awkward: bool) -> Self {
+    fn new(awkward: bool, mono: bool) -> Self {
         let half = || AtomicU64::new(0.5_f64.to_bits());
         Self {
             gain: half(),
@@ -109,11 +116,17 @@ impl Gain {
             #[cfg(target_os = "linux")]
             handler: Default::default(),
             awkward,
+            mono,
         }
     }
 
     fn buses(&self) -> i32 {
         if self.awkward { 2 } else { 1 }
+    }
+
+    /// Channels on each main bus.
+    fn channels(&self) -> i32 {
+        if self.mono { 1 } else { 2 }
     }
 
     /// The value the controller half shows.
@@ -206,7 +219,7 @@ impl IComponentTrait for Gain {
         bus.direction = direction;
         // The awkward extra input is mono and its extra output stereo.
         let side = index == 1;
-        bus.channelCount = if side && direction == BusDirections_::kInput as i32 { 1 } else { 2 };
+        bus.channelCount = if side && direction == BusDirections_::kInput as i32 { 1 } else { self.channels() };
         copy_wide(
             if direction == BusDirections_::kInput as i32 { "Stereo In" } else { "Stereo Out" },
             &mut bus.name,
@@ -355,7 +368,7 @@ impl IAudioProcessorTrait for Gain {
         outputs: *mut SpeakerArrangement,
         num_outs: i32,
     ) -> tresult {
-        if self.awkward {
+        if self.awkward || self.mono {
             return kResultFalse;
         }
         if num_ins != 1 || num_outs != 1 || inputs.is_null() || outputs.is_null() {
@@ -379,7 +392,7 @@ impl IAudioProcessorTrait for Gain {
         {
             return kInvalidArgument;
         }
-        let mono = index == 1 && direction == BusDirections_::kInput as i32;
+        let mono = self.mono || (index == 1 && direction == BusDirections_::kInput as i32);
         unsafe { *arrangement = if mono { SpeakerArr::kMono } else { SpeakerArr::kStereo } };
         kResultOk
     }
@@ -413,7 +426,7 @@ impl IAudioProcessorTrait for Gain {
         }
         let input = unsafe { &*data.inputs };
         let output = unsafe { &*data.outputs };
-        if input.numChannels != 2 || output.numChannels != 2 {
+        if input.numChannels != self.channels() || output.numChannels != self.channels() {
             return kInvalidArgument;
         }
         let input_channels = unsafe {
@@ -427,15 +440,12 @@ impl IAudioProcessorTrait for Gain {
         {
             return kInvalidArgument;
         }
-        let left_in = unsafe { slice::from_raw_parts(input_channels[0], frames) };
-        let right_in = unsafe { slice::from_raw_parts(input_channels[1], frames) };
-        let left_out = unsafe { slice::from_raw_parts_mut(output_channels[0], frames) };
-        let right_out = unsafe { slice::from_raw_parts_mut(output_channels[1], frames) };
         let mut gain = self.processed_value();
         for frame in 0..frames {
             gain = unsafe { automated_gain(data.inputParameterChanges, frame as i32, gain) };
-            left_out[frame] = left_in[frame] * gain as f32;
-            right_out[frame] = right_in[frame] * (gain * 0.5) as f32;
+            for (&input, &output, scale) in input_channels.iter().zip(output_channels).zip([1.0, 0.5]).map(|((i, o), s)| (i, o, s)) {
+                unsafe { *output.add(frame) = *input.add(frame) * (gain * scale) as f32 };
+            }
         }
         // Parameter points are processing input, not a controller edit. Keep
         // the owner-visible base value unchanged for state and route removal.
@@ -500,9 +510,11 @@ unsafe fn automated_gain(changes: *mut IParameterChanges, frame: i32, mut gain: 
 }
 
 struct Factory;
-const CLASSES: [(TUID, &str); 2] = [
+const CLASSES: [(TUID, &str); 4] = [
     (CID, "Leviathan Stereo Test Gain"),
     (AWKWARD_CID, "Leviathan Awkward Test Gain"),
+    (SYNTH_CID, "Leviathan Test Synth"),
+    (MONO_CID, "Leviathan Mono Test Gain"),
 ];
 impl Class for Factory {
     type Interfaces = (IPluginFactory, IPluginFactory2);
@@ -548,7 +560,10 @@ impl IPluginFactoryTrait for Factory {
         if !CLASSES.iter().any(|class| class.0 == cid) {
             return kInvalidArgument;
         }
-        let instance = ComWrapper::new(Gain::new(cid == AWKWARD_CID))
+        if cid == SYNTH_CID {
+            return unsafe { synth::create(iid as *const TUID, obj) };
+        }
+        let instance = ComWrapper::new(Gain::new(cid == AWKWARD_CID, cid == MONO_CID))
             .to_com_ptr::<FUnknown>()
             .expect("gain interface");
         let pointer = instance.as_ptr();
@@ -569,7 +584,7 @@ impl IPluginFactory2Trait for Factory {
         copy_bytes("Audio Module Class", &mut info.category);
         copy_bytes(name, &mut info.name);
         info.classFlags = 0;
-        copy_bytes("Fx|Test", &mut info.subCategories);
+        copy_bytes(if cid == SYNTH_CID { "Instrument|Synth" } else { "Fx|Test" }, &mut info.subCategories);
         copy_bytes("Leviathan", &mut info.vendor);
         copy_bytes("1.1.0", &mut info.version);
         copy_bytes("3.7", &mut info.sdkVersion);

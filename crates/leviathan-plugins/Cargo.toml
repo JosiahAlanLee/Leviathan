@@ -11,7 +11,7 @@ clack-host = "0.2"
 libloading = "0.8"
 vst3 = "0.3"
 clack-plugin = { version = "0.2", optional = true }
-clack-extensions = { version = "0.2", features = ["clack-host", "audio-ports", "latency", "log", "params", "render", "state", "thread-check"] }
+clack-extensions = { version = "0.2", features = ["clack-host", "audio-ports", "latency", "log", "note-ports", "params", "render", "state", "thread-check"] }
 rtrb.workspace = true
 serde = { workspace = true, features = ["std"] }
 serde_json.workspace = true

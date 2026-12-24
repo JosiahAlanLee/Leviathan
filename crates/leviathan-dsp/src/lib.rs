@@ -1718,6 +1718,8 @@ pub struct SynthRack {
     voices: [VoiceState; NUM_LANES],
     droid_parts: [droid_graph::Part; NUM_LANES],
     audible_mask: u8,
+    /// Lanes retriggered from outside the score, for the patch host.
+    host_retriggers: u8,
     channels: [LaneChannel; NUM_LANES],
     lane_slew: f32,
     master: MasterBus,
@@ -1822,6 +1824,7 @@ impl SynthRack {
             }),
             droid_parts: Default::default(),
             audible_mask: ALL_LANES_AUDIBLE,
+            host_retriggers: 0,
             live: [[0.;2];NUM_LANES],
             live_mask: 0,
             replace_mask: 0,
@@ -2330,6 +2333,7 @@ impl SynthRack {
     }
 
     pub fn retrigger_lanes(&mut self, lanes: u8) {
+        self.host_retriggers |= lanes;
         for (lane, voice) in self.voices.iter_mut().enumerate() {
             if lanes & (1 << lane) != 0 {
                 voice.prev_gate = false;
@@ -2956,6 +2960,7 @@ impl SynthRack {
         // A return cannot retroactively change an earlier legacy source tap.
         let mut patch_aux = [0.0; 2];
         if let Some(host) = samples.patch_host {
+            host.set_lane_state(self.audible_mask, core::mem::take(&mut self.host_retriggers));
             let aux = host.process_frame_with_return(cv,cv.bpm,self.sample_rate,&mut lane_pre_fader,kit_sum,&self.sample_bank,samples.extended_sampler,active_morph,samples.droid_memory,samples.canvas,samples.shader_return.map(|(word, clk)| bytebus_lab::BusSignal::clocked(word, clk)));
             patch_aux = aux;
             if !self.master.buses.enabled() {

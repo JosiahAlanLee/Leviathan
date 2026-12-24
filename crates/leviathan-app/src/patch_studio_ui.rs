@@ -2969,6 +2969,29 @@ impl PatchStudioUi {
         true
     }
 
+    pub(crate) fn add_plugin(&mut self, info: &leviathan_plugins::Info) -> bool {
+        if !self.add_module(PatchModule::Plugin) { return false; }
+        let node = self.graph.nodes[usize::from(self.graph.node_count) - 1].id;
+        self.plugins.choose(node, info);
+        if info.instrument { self.start_instrument(node); }
+        true
+    }
+
+    /// Make a new plugin instrument audible at once: the selected tracker lane
+    /// plays it and hears it back.
+    fn start_instrument(&mut self, node_id: u16) {
+        let lane = self.tracker_lane.min(NUM_LANES - 1);
+        self.plugins.play_from(node_id, lane);
+        self.graph.enabled = true;
+        self.status_msg = if self.connect(
+            PatchSource::NodeOut { node_id, port: 0 }, PatchDest::LaneAudioReturn(lane as u8),
+        ) {
+            format!("Lane {} now plays this instrument. Choose more lanes below for chords.", lane + 1)
+        } else {
+            format!("Lane {} plays this instrument. Connect its Out to hear it.", lane + 1)
+        };
+    }
+
     fn load_preset(&mut self, mut graph: PatchGraph, selected: u16) -> bool {
         graph.voicings = self.graph.voicings;
         self.next_node_id = self.next_node_id.max(next_id_after_graph(&self.graph));
@@ -3299,11 +3322,7 @@ impl PatchStudioUi {
             #[cfg(not(target_os = "android"))]
             ui.menu_button("+ Plugins", |ui| {
                 if let Some(info) = self.plugins.menu(ui) {
-                    if self.add_module(PatchModule::Plugin) {
-                        let node = self.graph.nodes[usize::from(self.graph.node_count) - 1].id;
-                        self.plugins.choose(node, &info);
-                        actions.graph_changed = true;
-                    }
+                    actions.graph_changed |= self.add_plugin(&info);
                     ui.close_menu();
                 }
             });

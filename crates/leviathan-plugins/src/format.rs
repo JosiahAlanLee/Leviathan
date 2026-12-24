@@ -3,7 +3,8 @@
 use crate::clap;
 use crate::stage::ClapStage;
 use crate::vst3;
-use crate::{format_for_path, Param, Transport, CLAP, VST3};
+use crate::{format_for_path, Param, Transport, Voice, CLAP, VST3};
+use std::sync::atomic::Ordering;
 use clack_host::utils::ClapId;
 use std::path::Path;
 
@@ -119,6 +120,16 @@ impl Plugin {
         match &self.0 { PluginInner::Clap(p) => p.output_count, PluginInner::Vst3(_) => 1 }
     }
 
+    /// Whether the plugin listens to notes. Some effects do too.
+    pub fn takes_notes(&self) -> bool {
+        match &self.0 { PluginInner::Clap(p) => p.takes_notes, PluginInner::Vst3(p) => p.takes_notes }
+    }
+    /// Choose the tracker lanes that play it, one bit each. Takes effect at once.
+    pub fn set_lanes(&self, lanes: u8) {
+        match &self.0 { PluginInner::Clap(p) => &p.lanes, PluginInner::Vst3(p) => &p.lanes }
+            .store(lanes, Ordering::Relaxed);
+    }
+
     /// Whether to offer the plugin's own window. Opening it can still fail.
     pub fn has_editor(&mut self) -> bool {
         match &mut self.0 {
@@ -176,6 +187,22 @@ impl Stage {
             StageInner::Clap(s) => s.push_with_cv(input, transport, volts),
             StageInner::Vst3(s) => s.push_with_cv(input, transport, volts),
         }
+    }
+    /// The lanes chosen with [`Plugin::set_lanes`], or none if it ignores notes.
+    pub fn lanes(&self) -> u8 {
+        if !self.takes_notes() { return 0; }
+        match &self.0 { StageInner::Clap(s) => &s.lanes, StageInner::Vst3(s) => &s.lanes }.load(Ordering::Relaxed)
+    }
+    pub fn takes_notes(&self) -> bool {
+        match &self.0 {
+            StageInner::Clap(s) => s.note_input != crate::stage::NoteInput::None,
+            StageInner::Vst3(s) => s.takes_notes(),
+        }
+    }
+    /// Report a voice (see [`crate::VOICES`]) for the frame about to be pushed.
+    /// Do it every frame: notes start and stop as its gate and pitch change.
+    pub fn play(&mut self, index: usize, voice: Voice) {
+        match &mut self.0 { StageInner::Clap(s) => s.play(index, voice), StageInner::Vst3(s) => s.play(index, voice) }
     }
     pub fn set_motion(&mut self, points: Vec<(f64, Option<(u32, f32, f32)>)>) -> Result<(), String> {
         match &mut self.0 {

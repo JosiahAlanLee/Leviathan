@@ -10,7 +10,7 @@ use leviathan_dsp::pickup_loop_capacity;
 use leviathan_dsp::sampler::{ExtendedMemory, SampleBank};
 use leviathan_dsp::seance::SeanceRow;
 use leviathan_dsp::patchbay::MAX_PLUGIN_SLOTS;
-use leviathan_plugins::{Stage, Transport};
+use leviathan_plugins::{Stage, Transport, Voice};
 use std::cell::RefCell;
 
 #[path = "patch_alignment.rs"]
@@ -41,6 +41,8 @@ pub(crate) struct PatchHostBox {
     plugins: RefCell<Plugins>,
     storage: RefCell<Storage>,
     cable_key: std::cell::Cell<u64>,
+    /// Audible lanes, and lanes retriggered from outside the score.
+    lanes: std::cell::Cell<(u8, u8)>,
 }
 impl PatchHostBox {
     pub(crate) fn new(rate: f32) -> Self {
@@ -57,6 +59,7 @@ impl PatchHostBox {
         Self {
             plugins: Default::default(),
             cable_key: Default::default(),
+            lanes: std::cell::Cell::new((u8::MAX, 0)),
             storage: RefCell::new(Storage { state, rows, loop_storage, delay_storage, alignment: alignment::Alignment::new() }),
         }
     }
@@ -192,6 +195,7 @@ impl PatchHost for PatchHostBox {
     ) -> [f32; 2] {
         self.process_frame_with_memory(cv, bpm, rate, lanes, kit, bank, extended, morph, None)
     }
+    fn set_lane_state(&self, audible: u8, retrigger: u8) { self.lanes.set((audible, retrigger)); }
     fn process_frame_with_memory(
         &self, cv: &CvFrame, bpm: f64, rate: f32,
         lanes: &mut [[f32; 2]; NUM_LANES], kit: [f32; 2], bank: &SampleBank,
@@ -214,6 +218,12 @@ impl PatchHost for PatchHostBox {
         }
         for (node, stage) in plugins.stages.iter().flatten() {
             state.set_plugin_return(*node, Some(stage.output()));
+            // A lane given to a plugin no longer plays its built-in voice.
+            if stage.lanes() != 0 && state.plugin_active(*node) {
+                for (lane, audio) in lanes.iter_mut().enumerate() {
+                    if stage.lanes() & (1 << lane) != 0 { *audio = [0.0; 2]; }
+                }
+            }
         }
         let aux = state.step_frame_aligned(
             cv, bpm, rate, lanes, kit, bank, extended, rows, loop_storage, delay_storage, morph, memory, None,
@@ -221,6 +231,24 @@ impl PatchHost for PatchHostBox {
         );
         let transport = Transport { bpm, beat: cv.beat, playing: cv.run_v > 2.5 };
         for (node, stage) in plugins.stages.iter_mut().flatten() {
+            if stage.takes_notes() {
+                let jacks = state.plugin_note(*node);
+                stage.play(0, Voice {
+                    pitch_v: jacks.pitch_v, gate: jacks.gate,
+                    velocity_v: jacks.velocity_v, retrigger: jacks.retrigger,
+                });
+                let (audible, retrigger) = self.lanes.get();
+                let playing = if state.plugin_active(*node) { stage.lanes() & audible } else { 0 };
+                for lane in 0..NUM_LANES {
+                    let bit = 1 << lane;
+                    stage.play(1 + lane, Voice {
+                        pitch_v: cv.pitch_v[lane],
+                        gate: playing & bit != 0 && cv.gate_v[lane] > 2.5 && cv.velocity_v[lane] > 0.0,
+                        velocity_v: cv.velocity_v[lane],
+                        retrigger: (cv.retrigger_mask | retrigger) & bit != 0,
+                    });
+                }
+            }
             stage.push_with_cv(state.plugin_send(*node), transport, state.plugin_cv(*node));
         }
         aux
@@ -328,6 +356,62 @@ mod tests {
                 assert_eq!(aux, [0.25 * impulse; 2]);
             }
         }
+    }
+    #[test]
+    fn lanes_and_jacks_play_an_instrument_in_time_with_dry_lanes() {
+        use leviathan_dsp::patchbay::PatchModule;
+        let (plugin, stage) = leviathan_plugins::load_test_synth(false);
+        plugin.set_lanes(1 << 2);
+        let host = PatchHostBox::new(48000.);
+        let mut graph = PatchGraph { node_count: 1, cable_count: 3, aux_gain: 1., ..Default::default() };
+        graph.nodes[0].id = 5;
+        graph.nodes[0].module = PatchModule::Plugin;
+        graph.cables[..3].copy_from_slice(&[
+            PatchCable { source: PatchSource::NodeOut { node_id: 5, port: 0 }, dest: PatchDest::LaneAudioReturn(2) },
+            PatchCable { source: PatchSource::LanePitch(0), dest: PatchDest::NodeIn { node_id: 5, port: 2 } },
+            PatchCable { source: PatchSource::LaneGate(0), dest: PatchDest::NodeIn { node_id: 5, port: 3 } },
+        ]);
+        host.set_graph(&graph).unwrap();
+        host.install_plugin(5, Box::new(stage));
+        let bank = SampleBank::new();
+        let delay = plugin.latency() as usize;
+        // Each frame: does lane 3 play, does the jack play, is lane 3 audible?
+        let play = |frames: usize, lane: bool, jack: bool, audible: u8, retrigger: u8| {
+            let mut last = [[0.; 2]; NUM_LANES];
+            for frame in 0..frames {
+                let mut cv = CvFrame { run_v: 10., ..Default::default() };
+                cv.pitch_v[2] = 1.;
+                cv.velocity_v[2] = 5.;
+                cv.gate_v[2] = if lane { 10. } else { 0. };
+                cv.gate_v[0] = if jack { 10. } else { 0. };
+                last = [[0.; 2]; NUM_LANES];
+                last[1] = if lane { [0.5; 2] } else { [0.; 2] };
+                last[2] = [0.25; 2];
+                host.set_lane_state(audible, if frame == 0 { retrigger } else { 0 });
+                host.process_frame(&cv, 120., 48000., &mut last, [0.; 2], &bank, None);
+            }
+            last
+        };
+        let note = [72. / 128., 0.5];
+        play(100, false, false, 255, 0);
+        // The dry lane and the plugin start on the same frame, and lane 3's
+        // own voice is gone.
+        let before = play(delay, true, false, 255, 0);
+        assert_eq!((before[1], before[2]), ([0.; 2], [0.; 2]));
+        let after = play(1, true, false, 255, 0);
+        assert_eq!((after[1], after[2]), ([0.5; 2], note));
+        // A retrigger replaces the note instead of stacking a second one.
+        assert_eq!(play(delay + 1, true, false, 255, 4)[2], note);
+        assert_eq!(play(delay + 1, true, false, !4, 0)[2], [0.; 2], "a muted lane lets go");
+        let both = play(delay + 1, true, true, 255, 0)[2];
+        assert!((both[0] - 132. / 128.).abs() < 1e-6 && (both[1] - 1.3).abs() < 1e-6, "{both:?}");
+        plugin.set_lanes(0);
+        let jack = play(delay + 1, true, true, 255, 0)[2];
+        assert_eq!(jack, [60. / 128. + 0.25, 0.8 + 0.25], "lane 3 has its own voice back");
+        graph.nodes[0].bypassed = true;
+        plugin.set_lanes(1 << 2);
+        host.set_graph(&graph).unwrap();
+        assert_eq!(play(delay + 1, true, false, 255, 0)[2], [0.25; 2], "bypass returns the built-in voice");
     }
     #[test]
     fn tracker_cv_modulates_gain_and_disconnect_releases_it() {

@@ -7,13 +7,14 @@
 //! plugins expect. Drop the `Stage` before its `Plugin`; see
 //! [`Plugin::stage_alive`].
 //!
-//! CLAP and the stereo VST3 slice sit behind the same public types. VST3
-//! parameters, saved state, sample-offset automation and CV modulation are
-//! supported. Native editors open in their own window on Linux only.
+//! CLAP and VST3 sit behind the same public types: effects and instruments,
+//! parameters, saved state, sample-offset automation and notes, and CV
+//! modulation. Native editors open in their own window on Linux only.
 
 mod clap;
 mod curve_update;
 mod format;
+mod notes;
 mod scan;
 mod stage;
 mod vst3;
@@ -21,15 +22,20 @@ mod vst3;
 mod window;
 #[cfg(feature = "test-plugin")]
 mod test_gain;
+#[cfg(feature = "test-plugin")]
+mod test_synth;
 #[cfg(all(test, feature = "test-plugin"))]
 mod clap_tests;
 
 pub use clap::Param;
 pub use format::{Plugin, Stage};
+pub use notes::{Voice, VOICES};
 pub use scan::{child_scan, find, installed, scan, Scan};
 pub use stage::{Transport, BLOCK};
 #[cfg(feature = "test-plugin")]
 pub use test_gain::load_test_gain;
+#[cfg(feature = "test-plugin")]
+pub use test_synth::load_test_synth;
 
 pub const CLAP: &str = "clap";
 pub const VST3: &str = "vst3";
@@ -72,4 +78,7 @@ pub struct Info {
     /// False for instruments and note processors, which need notes to do anything.
     #[serde(default)]
     pub effect: bool,
+    /// Makes sound from notes.
+    #[serde(default)]
+    pub instrument: bool,
 }
