@@ -9,12 +9,14 @@
 //! like shipping plug-ins the host once refused or restored wrongly: extra
 //! buses, refused optional calls, an out-of-range default, a controller with no
 //! saved state, and controller edits that reach the processor only as
-//! parameter changes.
+//! parameter changes. On Linux it also has an editor with nothing to draw: once
+//! attached, a timer asks for a resize, and the resize moves the Gain knob.
 #![allow(non_snake_case)]
 
 use std::ffi::{c_char, c_void};
 use std::slice;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
 use vst3::Steinberg::Vst::{
     BusDirections_, BusInfo, BusInfo_, BusTypes_, IAudioProcessor, IAudioProcessorTrait,
     IComponent, IComponentHandler, IComponentHandlerTrait, IComponentTrait, IEditController, IEditControllerTrait,
@@ -28,6 +30,9 @@ use vst3::Steinberg::{
     kInvalidArgument, kNotImplemented, kResultFalse, kResultOk, tresult,
 };
 use vst3::{uid, Class, ComRef, ComWrapper};
+
+#[cfg(target_os = "linux")]
+mod view;
 
 const CID: TUID = uid(0x4C655674, 0x65737447, 0x61696E00, 0x00000001);
 const AWKWARD_CID: TUID = uid(0x4C655674, 0x65737447, 0x61696E00, 0x00000002);
@@ -88,14 +93,23 @@ struct Gain {
     /// Current processing value, including automation and modulation points.
     processed_gain: AtomicU64,
     /// What the awkward class's controller shows.
-    shown: AtomicU64,
+    shown: Arc<AtomicU64>,
+    #[cfg(target_os = "linux")]
+    handler: std::sync::Mutex<Option<vst3::ComPtr<IComponentHandler>>>,
     awkward: bool,
 }
 
 impl Gain {
     fn new(awkward: bool) -> Self {
         let half = || AtomicU64::new(0.5_f64.to_bits());
-        Self { gain: half(), processed_gain: half(), shown: half(), awkward }
+        Self {
+            gain: half(),
+            processed_gain: half(),
+            shown: Arc::new(half()),
+            #[cfg(target_os = "linux")]
+            handler: Default::default(),
+            awkward,
+        }
     }
 
     fn buses(&self) -> i32 {
@@ -313,6 +327,10 @@ impl IEditControllerTrait for Gain {
     }
     unsafe fn setComponentHandler(&self, handler: *mut IComponentHandler) -> tresult {
         if self.awkward {
+            #[cfg(target_os = "linux")]
+            {
+                *self.handler.lock().unwrap() = unsafe { ComRef::from_raw(handler) }.map(|handler| handler.to_com_ptr());
+            }
             // Many plug-ins announce themselves like this while loading.
             if let Some(handler) = unsafe { ComRef::from_raw(handler) } {
                 unsafe { handler.restartComponent(RestartFlags_::kLatencyChanged as i32) };
@@ -321,6 +339,10 @@ impl IEditControllerTrait for Gain {
         kResultOk
     }
     unsafe fn createView(&self, _name: *const c_char) -> *mut IPlugView {
+        #[cfg(target_os = "linux")]
+        if self.awkward {
+            return view::create(self.handler.lock().unwrap().clone(), Arc::clone(&self.shown));
+        }
         std::ptr::null_mut()
     }
 }

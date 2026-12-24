@@ -140,8 +140,11 @@ pub struct Param {
 
 /// A running plugin, owned by the thread that loaded it.
 pub struct Plugin {
+    pub(crate) updates: crate::curve_update::Writer<ClapId>,
     feedback: Option<rtrb::Consumer<(f64, u32, f64)>>,
     #[cfg(target_os="linux")] editor: bool,
+    /// The window an editor was given, unless Canvas supplied the parent.
+    #[cfg(target_os="linux")] window: Option<crate::window::HostWindow>,
     pub output_count: usize,
     retired: rtrb::Consumer<Box<ClapStage>>,
     instance: PluginInstance<Host>,
@@ -221,9 +224,13 @@ impl Plugin {
         stage.retirement = Some(sender);
         stage.sample_rate = rate.max(1) as f32;
         stage.latency = latency.saturating_add(BLOCK as u32);
+        let (updates, rx) = crate::curve_update::pair();
+        stage.updates = Some(rx);
         let mut plugin = Self {
+            updates,
             feedback: None,
             #[cfg(target_os="linux")] editor:false,
+            #[cfg(target_os="linux")] window:None,
             audition: stage.audition.clone(), audition_hz: stage.audition_hz.clone(),
             output_count: stage.outputs_count(),
             retired, modulation: stage.modulation.clone(), applied: stage.applied.clone(),
@@ -232,6 +239,14 @@ impl Plugin {
         };
         for &(id, value) in edits { plugin.edits.insert(id, (0, value)); }
         plugin.read_params();
+        if !offline {
+            let (tx, feedback) = rtrb::RingBuffer::new(QUEUE);
+            let mut per_voice: Vec<_> = plugin.params.iter().filter(|p| p.per_voice)
+                .map(|p| p.id.get()).collect();
+            per_voice.sort_unstable();
+            stage.feedback = Some(crate::stage::Feedback { tx, beat: 0., per_voice });
+            plugin.feedback = Some(feedback);
+        }
         Ok((plugin, stage))
     }
 
@@ -351,7 +366,7 @@ impl Plugin {
     /// Give the plugin its main-thread time. Call about once per UI frame.
     /// Returns true if its settings changed on their own.
     pub fn idle(&mut self) -> bool {
-        #[cfg(target_os="linux")] if self.editor {self.pump();}
+        #[cfg(target_os="linux")] if self.editor {self.pump(); self.follow_window();}
         if self.requests.callback.swap(false, Ordering::AcqRel) {
             self.instance.call_on_main_thread_callback();
         }

@@ -4,6 +4,10 @@ Read [AGENTS.md](AGENTS.md) before picking up a ticket for `#![no_std]`, lock-fr
 
 The [UI specification](docs/UI_SPEC.md) records the desktop workflow pass and the decisions to validate for future grid, sample, and performance controls.
 
+## Native plug-in automation
+
+2026-12-24 · codex/native-window-motion at `50e628c`. Recovered #350 and added [native window recording](docs/PLUGINS.md#recording-plugin-controls) in Patch Studio. No new shortcuts or AudioCommand variants.
+
 ## FPGA oscillator
 
 2026-12-24 · Local on codex/native-fof at d78092a. Per-voice Muse banks in PERC and Canvas. No new shortcuts or AudioCommand variants.
@@ -29,6 +33,10 @@ The [UI specification](docs/UI_SPEC.md) records the desktop workflow pass and th
 2026-12-23 · Local on codex/native-fof at `2df4278`. Long grains, P6 vowel morph and cross-lane audio excitation including Aquifer Probes Dry. No new shortcuts or AudioCommand variants.
 
 Local on codex/native-fof at `f026a1f`. [PERC guide](docs/PERCUSSION_REVIEW.md#membrane-fof) covers three formants, tracker locks and native WAV rendering. No new shortcuts or AudioCommand variants.
+
+## Plugin windows
+
+- **Status**: In review on `claude/plugin-windows`, on top of [PR #349](https://github.com/JosiahAlanLee/Leviathan/pull/349). VST3 and CLAP effects open their own X11 windows from the Patch Studio inspector on Linux, and VST3 editor changes now reach the audio thread. macOS, Windows, high-density scaling and recording editor movements remain. No new keyboard shortcuts or `AudioCommand` variants. See [the plugin guide](docs/PLUGINS.md#plugin-windows).
 
 ## Stereo VST3 hosting
 

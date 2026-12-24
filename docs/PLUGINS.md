@@ -1,10 +1,10 @@
 # Third-party plugins
 
 Patch Studio can run CLAP effects and the stereo VST3 effect slice on Linux,
-Windows and macOS. Instruments, plugin windows and Audio Units are not
-supported yet. VST3 normalized parameters, saved state, sample-offset automation
-and CV modulation are available; auxiliary buses, macro learning and native
-editors remain follow-up work. Leviathan rejects saved projects that need
+Windows and macOS. On Linux, effects can also open their own windows. Instruments
+and Audio Units are not supported yet. VST3 normalized parameters, saved state, sample-offset automation
+and CV modulation are available; auxiliary buses and macro learning remain
+follow-up work. Leviathan rejects saved projects that need
 unsupported features rather than silently discarding those settings.
 
 ## Using one
@@ -17,6 +17,37 @@ unsupported features rather than silently discarding those settings.
 3. Select the module to change its CLAP or normalized VST3 parameters.
    Double-click a slider to reset it. VST3 value text comes from the plug-in's
    own controller when available.
+4. On Linux, choose **Open plugin window** for the effect's own controls.
+
+## Plugin windows
+
+Each effect can have its own window open at the same time as the inspector, and
+the two stay in step. Settings changed there are heard straight away and saved with
+the project. Closing the window keeps the effect running; removing or reloading the
+effect closes its window. Effects without a window keep using the inspector.
+
+Windows are X11 windows, so a Wayland desktop shows them through XWayland. They are
+not scaled for high-density displays yet. Native windows are currently available on Linux.
+
+### Recording plugin controls
+
+Open the effect window and click **Record window automation** in its Patch
+Studio inspector. Start playback or arm during playback. Move a knob in the
+plugin. You can arm several effects. Click **Finish automation**, stop the
+transport, rewind or close the editor to finish. Save the project to keep
+the take. Canvas is optional.
+
+During recording the armed effect yields its previous parameter automation
+to the editor. The first change replaces that parameter's whole curve with
+its starting value at beat zero and the new moves. Untouched curves survive.
+A project stores up to 64 curves per effect. Only writable global parameters
+reported by the plugin are eligible. CLAP reports native values and VST3
+reports normalized values. Edits are stamped at the processing block and
+same-block changes coalesce. Playback and WAV export use the saved curves.
+A plugin may play changes without animating its own controls on replay.
+
+Leviathan runs a plugin's window on its interface thread. A window that hangs will
+hang Leviathan's interface too, though X11 errors from a plugin no longer end the program.
 
 A patch can hold eight plugins, including bypassed ones.
 
@@ -43,8 +74,8 @@ Effects with sidechains or extra outputs load too, but only the main stereo pair
 connected: a sidechain hears silence, and extra outputs are discarded.
 
 This slice deliberately refuses instruments, effects whose main buses are not stereo
-(such as the mono versions in some suites), 64-bit processing, macro learning and
-native editors. On Linux it has been tried offline with free plug-ins from Airwindows,
+(such as the mono versions in some suites), 64-bit processing and macro
+learning. On Linux it has been tried offline with free plug-ins from Airwindows,
 CHOW, LSP, NIH-plug and Surge XT, but not with commercial ones. Leviathan opens both
 `.vst3` folders and single-file `.vst3` plug-ins on Linux and Windows. On macOS, the bundle executable must currently have the
 same name as the `.vst3` bundle, and `bundleEntry` receives a null bundle reference,

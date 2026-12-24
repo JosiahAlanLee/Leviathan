@@ -161,6 +161,83 @@ pub(crate) fn prepare_offline(project: &Project, rate: u32) -> Result<(Vec<Plugi
     Ok((plugins, stages))
 }
 
+#[cfg(target_os = "linux")]
+#[derive(Default)]
+struct WindowTake {
+    base: BTreeMap<u32, f64>,
+    touched: std::collections::BTreeSet<u32>,
+    last: Option<f64>,
+}
+
+#[cfg(target_os = "linux")]
+impl WindowTake {
+    fn point(&mut self, spec: &mut StoredPlugin, beat: f64, id: u32, value: f64) {
+        let Some(&start) = self.base.get(&id) else { return };
+        if !beat.is_finite() || beat < 0. || !value.is_finite() { return; }
+        if !self.touched.contains(&id) {
+            if start == value || (spec.curves.len() >= 64 && !spec.curves.contains_key(&id)) {
+                return;
+            }
+            self.touched.insert(id);
+            spec.curves.insert(id, vec![(0., start)]);
+        }
+        let Some(points) = spec.curves.get_mut(&id) else { return };
+        if let Some(prev) = points.last_mut() {
+            if beat < prev.0 || prev.1 == value { return; }
+            if beat == prev.0 {
+                prev.1 = value;
+                return;
+            }
+        }
+        points.push((beat, value));
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl Live {
+    fn arm_window(&mut self) {
+        while self.plugin.editor_change().is_some() {}
+        let mut take = WindowTake::default();
+        for i in 0..self.plugin.params().len() {
+            let p = &self.plugin.params()[i];
+            if p.read_only { continue; }
+            let (id, lo, hi) = (p.id.get(), p.min, p.max);
+            if let Some(v) = self.plugin.value(i).filter(|v| v.is_finite()) {
+                take.base.insert(id, v.clamp(lo, hi));
+            }
+        }
+        // Suspend earlier automation while writing. Canvas also yields this node.
+        let _ = self.plugin.replace_curves(&BTreeMap::new());
+        self.take = Some(take);
+    }
+
+    fn finish_window(&mut self, spec: &StoredPlugin) {
+        self.take = None;
+        self.unsaved = Some(Instant::now());
+        if std::env::var("LEVIATHAN_CANVAS").as_deref() != Ok("1") {
+            if let Err(error) = self.plugin.replace_curves(&spec.curves) {
+                self.window_error = Some(error);
+            }
+        }
+    }
+
+    fn record_window(&mut self, spec: &mut StoredPlugin, (beat, playing): (f64, bool)) {
+        let Some(take) = &mut self.take else { return };
+        let rewind = take.last.is_some_and(|last| beat < last);
+        while let Some((at, id, v)) = self.plugin.editor_change() {
+            if !playing || rewind { continue; }
+            if let Some(p) = self.plugin.params().iter().find(|p| p.id.get() == id && !p.read_only) {
+                take.point(spec, at, id, v.clamp(p.min, p.max));
+            }
+        }
+        if rewind || (!playing && take.last.is_some()) || !self.plugin.editor_open() {
+            self.finish_window(spec);
+        } else if playing {
+            take.last = Some(beat);
+        }
+    }
+}
+
 struct Live {
     plugin: Plugin,
     /// Kept here only while there is no audio device to run it.
@@ -168,6 +245,10 @@ struct Live {
     /// The control last moved. Shown until the plugin has caught up.
     moved: Option<(usize, f64, Instant)>,
     unsaved: Option<Instant>,
+    /// Why the plugin's own window last failed to open.
+    window_error: Option<String>,
+    #[cfg(target_os = "linux")]
+    take: Option<WindowTake>,
 }
 
 #[derive(Default)]
@@ -233,7 +314,10 @@ impl PluginRack {
         #[cfg(target_os = "linux")]
         self.canvas.invalidate();
         // `parked` halves drop here, before the plugins they belong to.
-        self.closing.extend(std::mem::take(&mut self.live).into_values().map(|live| live.plugin));
+        self.closing.extend(std::mem::take(&mut self.live).into_values().map(|mut live| {
+            live.plugin.close_editor();
+            live.plugin
+        }));
     }
 
     /// Read every running plugin's settings, so a save includes the latest.
@@ -286,7 +370,7 @@ impl PluginRack {
             };
             match loaded {
                 Ok((plugin, stage)) => {
-                    let mut live = Live { plugin, parked: None, moved: None, unsaved: Some(Instant::now()) };
+                    let mut live = Live { plugin, parked: None, moved: None, unsaved: Some(Instant::now()), window_error: None, #[cfg(target_os = "linux")] take: None };
                     #[cfg(target_os = "linux")]
                     let stage = {
                         let mut stage = stage;
@@ -318,7 +402,14 @@ impl PluginRack {
                 // Controls only take effect when the plugin processes.
                 for _ in 0..BLOCK { stage.push([0.0; 2], Transport::default()); }
             }
-            let dirty = live.plugin.idle();
+            let was_open = live.plugin.editor_open();
+            let mut dirty = live.plugin.idle();
+            #[cfg(target_os = "linux")]
+            if let Some(spec) = self.stored.get_mut(&node) {
+                live.record_window(spec, self.canvas.clock);
+            }
+            // Not every editor reports its changes, so look once it closes.
+            dirty |= was_open && !live.plugin.editor_open();
             if let Some(stored) = self.stored.get(&node) {
                 // Revalidate after a parameter rescan, even with the inspector closed.
                 if stored.modulation.is_some() { live.plugin.modulate(stored.modulation); }
@@ -332,12 +423,19 @@ impl PluginRack {
         }
         #[cfg(target_os = "linux")]
         self.canvas.tick(ctx, &mut self.live, &mut self.stored, graph);
+        #[cfg(target_os = "linux")]
+        if !self.canvas.connected() {
+            for live in self.live.values_mut().filter(|l| l.take.is_none()) {
+                while live.plugin.editor_change().is_some() {}
+            }
+        }
         for node in settled {
             self.capture_node(node);
         }
         if !self.live.is_empty() || !self.closing.is_empty() {
             // Plugins expect their main-thread time even when the user is idle.
-            ctx.request_repaint_after(Duration::from_millis(if std::env::var_os("LEV_EDITOR_3").is_some(){12}else{50}));
+            ctx.request_repaint_after(Duration::from_millis(if std::env::var_os("LEV_EDITOR_3").is_some(){12}
+                else if self.live.values().any(|live| live.plugin.editor_open()) {16} else {50}));
         }
         commands
     }
@@ -346,7 +444,8 @@ impl PluginRack {
         self.capture_node(node);
         #[cfg(target_os = "linux")]
         self.canvas.invalidate();
-        if let Some(live) = self.live.remove(&node) {
+        if let Some(mut live) = self.live.remove(&node) {
+            live.plugin.close_editor();
             if live.parked.is_none() {
                 commands.push(AudioCommand::RemovePlugin(node));
             }
@@ -444,6 +543,35 @@ impl PluginRack {
             let latency = live.plugin.latency();
             ui.small(format!("Delay: {latency} samples ({:.1} ms). Parallel audio paths are aligned automatically.",
                 f64::from(latency) * 1000.0 / f64::from(self.device.0.max(1))));
+            if live.plugin.has_editor() {
+                let open = live.plugin.editor_open();
+                if ui.button(if open { "Close plugin window" } else { "Open plugin window" }).clicked() {
+                    live.window_error = None;
+                    if open {
+                        live.plugin.close_editor();
+                        live.unsaved = Some(Instant::now());
+                    } else {
+                        let name = self.stored.get(&node).map_or("Plugin", |stored| stored.name.as_str());
+                        live.window_error = live.plugin.open_editor(&format!("{name} · #{node}")).err();
+                    }
+                }
+                #[cfg(target_os = "linux")]
+                if live.plugin.editor_open() {
+                    if let Some(take) = &live.take {
+                        ui.small(format!("{} · {} parameters", if self.canvas.clock.1 { "Recording" } else { "Armed" }, take.touched.len()));
+                        if ui.button("Finish automation").clicked() {
+                            if let Some(spec) = self.stored.get(&node) { live.finish_window(spec); }
+                        }
+                    } else if ui.button("Record window automation").on_hover_text(
+                        "Start playback and move controls. Replaces only touched curves. Stop, rewind or close to finish."
+                    ).clicked() {
+                        live.arm_window();
+                    }
+                }
+                if let Some(error) = &live.window_error {
+                    ui.small(format!("The window did not open: {error}. The controls below still work."));
+                }
+            }
             if let Some(stored) = self.stored.get_mut(&node) {
                 if live.plugin.output_count() > 1 || stored.output_port.is_some() {
                     let old = stored.output_port;
@@ -483,7 +611,7 @@ impl PluginRack {
             }
             controls(ui, live, &mut self.filter);
             if live.plugin.format() == VST3 {
-                ui.small("VST3 native editors and macro learning are not implemented yet.");
+                ui.small("VST3 macro learning is not implemented yet.");
             }
         }
         if reload {
@@ -493,7 +621,8 @@ impl PluginRack {
             self.capture_node(node);
             #[cfg(target_os = "linux")]
         self.canvas.invalidate();
-        if let Some(live) = self.live.remove(&node) {
+        if let Some(mut live) = self.live.remove(&node) {
+                live.plugin.close_editor();
                 self.closing.push(live.plugin);
             }
         }
@@ -560,6 +689,25 @@ mod tests {
             file: "leviathan-test-absent.clap".into(), state: "AQID".into(), edits: vec![(3, 0.5)], modulation: Some((3, -0.25)), output_port: None, motion: vec![], motion_bypassed: false, curves:Default::default(), macro_ranges:Default::default(),
         }];
         project
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn window_take_keeps_other_parameters_and_coalesces_block_edits() {
+        let mut song = plugin_project();
+        let spec = &mut song.instruments.patch_studio.plugins[0];
+        spec.curves.insert(9, vec![(0., 0.1)]);
+        spec.curves.insert(3, vec![(0., 0.2)]);
+        let mut take = WindowTake::default();
+        take.base.insert(3, 0.5);
+        take.point(spec, 1., 3, 0.5);
+        assert!(take.touched.is_empty());
+        for (b, v) in [(1., 0.3), (1., 0.8), (2., 0.8), (3., 0.4), (4., f64::NAN)] {
+            take.point(spec, b, 3, v);
+        }
+        assert_eq!(spec.curves[&3], [(0., 0.5), (1., 0.8), (3., 0.4)]);
+        assert_eq!(spec.curves[&9], [(0., 0.1)]);
+        assert!(spec.valid_motion());
     }
 
     #[test]

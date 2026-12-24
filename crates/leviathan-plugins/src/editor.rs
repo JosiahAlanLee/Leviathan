@@ -6,10 +6,16 @@ use std::{
     time::{Duration, Instant},
 };
 
+const EMBEDDED: GuiConfiguration = GuiConfiguration { api_type: GuiApiType::X11, is_floating: false };
+
 #[derive(Default)]
 pub(super) struct Pump {
     timers: Mutex<Vec<(u32, Duration, Instant)>>,
     fds: Mutex<BTreeMap<i32, FdFlags>>,
+    /// Set while the editor has a window of its own, which can change size.
+    windowed: AtomicBool,
+    resize: Mutex<Option<(u32, u32)>>,
+    closed: AtomicBool,
 }
 impl HostTimerImpl for Main {
     fn register_timer(&self, ms: u32) -> Result<TimerId, HostError> {
@@ -43,8 +49,13 @@ impl HostPosixFdImpl for Main {
 }
 impl HostGuiImpl for Shared {
     fn resize_hints_changed(&self) {}
-    fn request_resize(&self, _: GuiSize) -> Result<(), HostError> {
-        Err(HostError::Message("Fixed Canvas slot"))
+    fn request_resize(&self, size: GuiSize) -> Result<(), HostError> {
+        let pump = &self.requests.pump;
+        if !pump.windowed.load(Ordering::Acquire) {
+            return Err(HostError::Message("Fixed Canvas slot"));
+        }
+        *pump.resize.lock().unwrap() = Some((size.width, size.height));
+        Ok(())
     }
     fn request_show(&self) -> Result<(), HostError> {
         Err(HostError::Message("Use Canvas"))
@@ -52,23 +63,91 @@ impl HostGuiImpl for Shared {
     fn request_hide(&self) -> Result<(), HostError> {
         Err(HostError::Message("Use Canvas"))
     }
-    fn closed(&self, _: bool) {}
+    fn closed(&self, _: bool) { self.requests.pump.closed.store(true, Ordering::Release); }
 }
 impl Plugin {
-    pub fn attach_editor(&mut self, parent: u64, stage: &mut ClapStage) -> Result<(u32, u32), String> {
+    pub fn has_editor(&mut self) -> bool {
+        let h = self.instance.plugin_handle();
+        h.get_extension::<PluginGui>().is_some_and(|gui| gui.is_api_supported(&h, EMBEDDED))
+    }
+
+    /// Open the editor in a window of its own, sized to fit it.
+    pub fn open_editor(&mut self, title: &str) -> Result<(), String> {
+        if self.editor { return Ok(()); }
+        let h = self.instance.plugin_handle();
+        let gui = h.get_extension::<PluginGui>().ok_or("this plug-in has no window of its own")?;
+        if !gui.is_api_supported(&h, EMBEDDED) {
+            return Err("this plug-in's window does not support X11".into());
+        }
+        let pump = &self.requests.pump;
+        pump.closed.store(false, Ordering::Release);
+        *pump.resize.lock().unwrap() = None;
+        gui.create(&h, EMBEDDED).map_err(|e| e.to_string())?;
+        pump.windowed.store(true, Ordering::Release);
+        let result = (|| {
+            let size = gui.get_size(&h).map_or((640, 480), |size| (size.width, size.height));
+            let window = crate::window::HostWindow::open(title, size, gui.can_resize(&h))?;
+            // `close_editor` destroys the editor before this window.
+            unsafe { gui.set_parent(&h, Window::from_x11_handle(window.id() as _)) }.map_err(|e| e.to_string())?;
+            // Embedded editors are often visible already and refuse this.
+            let _ = gui.show(&h);
+            Ok(window)
+        })();
+        match result {
+            Ok(window) => {
+                self.window = Some(window);
+                self.editor = true;
+                Ok(())
+            }
+            Err(error) => {
+                gui.destroy(&h);
+                self.requests.pump.windowed.store(false, Ordering::Release);
+                Err(error)
+            }
+        }
+    }
+
+    pub fn editor_open(&self) -> bool { self.window.is_some() }
+
+    pub fn close_editor(&mut self) {
+        if !std::mem::take(&mut self.editor) { return; }
+        let window = self.window.take();
+        if let Some(window) = &window { window.hide(|| self.pump()); }
+        let h = self.instance.plugin_handle();
+        if let Some(gui) = h.get_extension::<PluginGui>() {
+            let _ = gui.hide(&h);
+            gui.destroy(&h);
+        }
+        self.requests.pump.windowed.store(false, Ordering::Release);
+    }
+
+    pub(super) fn follow_window(&mut self) {
+        let Some(window) = &self.window else { return };
+        let happened = window.poll();
+        let pump = &self.requests.pump;
+        if happened.closed || pump.closed.swap(false, Ordering::AcqRel) {
+            self.close_editor();
+            return;
+        }
+        let asked = pump.resize.lock().unwrap().take();
+        if let Some(size) = asked { window.resize(size); }
+        let h = self.instance.plugin_handle();
+        if let (Some((width, height)), None, Some(gui)) = (happened.resized, asked, h.get_extension::<PluginGui>()) {
+            let size = GuiSize { width, height };
+            let _ = gui.set_size(&h, gui.adjust_size(&h, size).unwrap_or(size));
+        }
+    }
+
+    pub fn attach_editor(&mut self, parent: u64, _stage: &mut ClapStage) -> Result<(u32, u32), String> {
         if parent == 0 || self.editor {
             return Err("Invalid editor slot".into());
         }
         let h = self.instance.plugin_handle();
         let gui = h.get_extension::<PluginGui>().ok_or("No native editor")?;
-        let cfg = GuiConfiguration {
-            api_type: GuiApiType::X11,
-            is_floating: false,
-        };
-        if !gui.is_api_supported(&h, cfg) {
+        if !gui.is_api_supported(&h, EMBEDDED) {
             return Err("X11 embedding unsupported".into());
         }
-        gui.create(&h, cfg).map_err(|e| e.to_string())?;
+        gui.create(&h, EMBEDDED).map_err(|e| e.to_string())?;
         let result = (|| {
             let size = gui.get_size(&h).ok_or("No initial editor size")?;
             // The dedicated Canvas launcher owns the mapped X11 child for this session.
@@ -80,12 +159,6 @@ impl Plugin {
         if result.is_err() {
             gui.destroy(&h)
         } else {
-            let (tx, feedback) = rtrb::RingBuffer::new(QUEUE);
-            let mut per_voice: Vec<_> = self.params.iter().filter(|p| p.per_voice)
-                .map(|p| p.id.get()).collect();
-            per_voice.sort_unstable();
-            stage.feedback = Some(crate::stage::Feedback { tx, beat: 0., per_voice });
-            self.feedback = Some(feedback);
             self.editor = true;
         }
         result
@@ -106,47 +179,34 @@ impl Plugin {
             }
         }
         if let Some(ext) = h.get_extension::<PluginPosixFd>() {
-            let fds = pump.fds.lock().unwrap().clone();
-            for (fd, flags) in fds {
-                let mut p = libc::pollfd {
-                    fd,
-                    events: 0,
-                    revents: 0,
-                };
-                if flags.contains(FdFlags::READ) {
-                    p.events |= libc::POLLIN;
-                }
-                if flags.contains(FdFlags::WRITE) {
-                    p.events |= libc::POLLOUT;
-                }
-                // One stack-backed poll descriptor, nonblocking.
-                if unsafe { libc::poll(&mut p, 1, 0) } > 0 {
+            // Until all are quiet: some toolkits take one event per call.
+            let give_up = Instant::now() + crate::window::EVENT_BUDGET;
+            loop {
+                let mut quiet = true;
+                let fds = pump.fds.lock().unwrap().clone();
+                for (fd, flags) in fds {
+                    if !pump.fds.lock().unwrap().contains_key(&fd) { continue; }
+                    let mut events = 0;
+                    if flags.contains(FdFlags::READ) { events |= libc::POLLIN; }
+                    if flags.contains(FdFlags::WRITE) { events |= libc::POLLOUT; }
+                    let found = crate::window::ready(fd, events);
                     let mut ready = FdFlags::empty();
-                    if p.revents & libc::POLLIN != 0 {
+                    if found & libc::POLLIN != 0 {
                         ready |= FdFlags::READ;
+                        // Being writable is the normal state, and not worth waiting on.
+                        quiet = false;
                     }
-                    if p.revents & libc::POLLOUT != 0 {
-                        ready |= FdFlags::WRITE;
-                    }
-                    if p.revents & (libc::POLLERR | libc::POLLHUP) != 0 {
-                        ready |= FdFlags::ERROR;
-                    }
-                    if !ready.is_empty() {
-                        ext.on_fd(&h, fd, ready)
-                    }
+                    if found & libc::POLLOUT != 0 { ready |= FdFlags::WRITE; }
+                    if found & (libc::POLLERR | libc::POLLHUP) != 0 { ready |= FdFlags::ERROR; }
+                    if !ready.is_empty() { ext.on_fd(&h, fd, ready); }
                 }
+                if quiet || Instant::now() >= give_up { break; }
             }
         }
     }
 }
 impl Drop for Plugin {
     fn drop(&mut self) {
-        if self.editor {
-            let h = self.instance.plugin_handle();
-            if let Some(gui) = h.get_extension::<PluginGui>() {
-                let _ = gui.hide(&h);
-                gui.destroy(&h);
-            }
-        }
+        self.close_editor();
     }
 }

@@ -4,7 +4,7 @@
 //! This slice plays one main stereo input and output bus with 32-bit samples
 //! (sidechains and other extra buses stay silent), normalized parameters, saved
 //! component/controller state, sample-offset automation and CV modulation.
-//! Events, auxiliary routing and editors remain follow-up work. COM activation,
+//! Editors open on Linux. Events and auxiliary routing remain follow-up work. COM activation,
 //! connection and destruction stay on the owner thread; the audio stage only
 //! borrows processor and preallocated queue pointers.
 #![allow(non_snake_case)]
@@ -19,7 +19,8 @@ use std::ffi::{c_char, c_void};
 use std::path::{Path, PathBuf};
 use std::ptr;
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU64, Ordering};
-use std::sync::Arc;
+use std::sync::mpsc::{sync_channel, Receiver, SyncSender};
+use std::sync::{Arc, Mutex};
 use vst3::com_scrape_types::Interface;
 use vst3::Steinberg::Vst::{
     AudioBusBuffers, AudioBusBuffers__type0, BusDirections_, BusInfo, BusTypes_,
@@ -241,6 +242,10 @@ fn parse_cid(id: &str) -> Result<TUID, String> {
     Ok(vst3::uid(words[0], words[1], words[2], words[3]))
 }
 
+#[cfg(target_os = "linux")]
+#[path = "vst3_editor.rs"]
+mod editor;
+
 struct HostApplication;
 impl Class for HostApplication { type Interfaces = (IHostApplication,); }
 impl IHostApplicationTrait for HostApplication {
@@ -255,17 +260,31 @@ impl IHostApplicationTrait for HostApplication {
     }
 }
 
-#[derive(Default)]
 struct Handler {
+    /// Edits made by the plug-in itself, waiting for `Plugin::idle`. The format
+    /// allows them on the owner thread only, but some editors send them from a
+    /// drawing thread. `try_send` never blocks or allocates on any of them.
+    edits: SyncSender<(u32, f64)>,
+    edited: Mutex<Option<Receiver<(u32, f64)>>>,
     dirty: AtomicBool,
     restart: AtomicI32,
+}
+impl Default for Handler {
+    fn default() -> Self {
+        let (edits, edited) = sync_channel(1024);
+        Self {
+            edits, edited: Mutex::new(Some(edited)),
+            dirty: AtomicBool::default(), restart: AtomicI32::default(),
+        }
+    }
 }
 impl Class for Handler { type Interfaces = (IComponentHandler, IComponentHandler2); }
 impl IComponentHandlerTrait for Handler {
     unsafe fn beginEdit(&self, _id: u32) -> tresult { kResultOk }
-    unsafe fn performEdit(&self, _id: u32, value: f64) -> tresult {
-        if value.is_finite() { self.dirty.store(true, Ordering::Release); }
-        kResultOk
+    unsafe fn performEdit(&self, id: u32, value: f64) -> tresult {
+        if !value.is_finite() { return kInvalidArgument; }
+        self.dirty.store(true, Ordering::Release);
+        if self.edits.try_send((id, value.clamp(0.0, 1.0))).is_ok() { kResultOk } else { kResultFalse }
     }
     unsafe fn endEdit(&self, _id: u32) -> tresult { kResultOk }
     unsafe fn restartComponent(&self, flags: i32) -> tresult {
@@ -1000,9 +1019,16 @@ impl Drop for Instance {
 
 /// The owner-thread half of a VST3 instance.
 pub struct Plugin {
+    /// First, so that a window closes before its plug-in does.
+    #[cfg(target_os = "linux")]
+    editor: Option<editor::Editor>,
+    edited: Receiver<(u32, f64)>,
+    waiting: BTreeMap<u32, f64>,
     instance: Instance,
     retired: rtrb::Consumer<Box<Stage>>,
-    changes: rtrb::Producer<(u32, f64)>,
+    changes: rtrb::Producer<(u32, f64, bool)>,
+    pub(crate) updates: crate::curve_update::Writer<u32>,
+    pub(crate) feedback: rtrb::Consumer<(f64, u32, f64)>,
     applied: Arc<AtomicU64>,
     modulation: Arc<AtomicU64>,
     audition: Arc<AtomicU64>,
@@ -1080,6 +1106,8 @@ impl Plugin {
         let (latency, channels) = instance.configure(rate, offline)?;
         // Loading is over, so requests made during it are already satisfied.
         instance.handler.restart.store(0, Ordering::Release);
+        let edited = instance.handler.edited.lock().ok().and_then(|mut edited| edited.take())
+            .ok_or("the VST3 edit queue is unavailable")?;
         let failed = Arc::new(AtomicBool::new(false));
         let alive = Arc::new(());
         let applied = Arc::new(AtomicU64::new(0));
@@ -1090,15 +1118,22 @@ impl Plugin {
             Arc::clone(&failed), Arc::clone(&alive),
         );
         stage.retirement = Some(sender);
+        let (updates, rx) = crate::curve_update::pair();
+        stage.updates = Some(rx);
+        let (tx, feedback) = rtrb::RingBuffer::new(1024);
+        stage.feedback = Some(tx);
         // The controller has these values already; the processor only hears of
         // them through parameter changes, so they stay pending until played.
         let sent = edits.len() as u64;
         let edits = edits.iter().zip(1..).map(|(&(id, value), sequence)| {
             let value = value.clamp(0.0, 1.0);
-            changes.push((id, value)).expect("the queue has room for every saved edit");
+            changes.push((id, value, false)).expect("the queue has room for every saved edit");
             (id, (sequence, value))
         }).collect();
         Ok((Self {
+            #[cfg(target_os = "linux")]
+            editor: None,
+            updates, feedback, edited, waiting: BTreeMap::new(),
             instance, retired, changes, applied,
             modulation: stage.modulation.clone(),
             audition: stage.audition.clone(),
@@ -1135,7 +1170,7 @@ impl Plugin {
         let id = param.id.get();
         let previous = unsafe { controller.getParamNormalized(id) };
         if unsafe { controller.setParamNormalized(id, value) } != kResultOk { return false; }
-        if self.changes.push((id, value)).is_err() {
+        if self.changes.push((id, value, false)).is_err() {
             unsafe { controller.setParamNormalized(id, previous) };
             return false;
         }
@@ -1194,7 +1229,46 @@ impl Plugin {
         drop(self.retired.pop());
         !self.stage_alive()
     }
-    pub fn idle(&mut self) -> bool { self.instance.handler.dirty.swap(false, Ordering::AcqRel) }
+    /// Run the editor and pass on what it changed. True if settings changed.
+    pub fn idle(&mut self) -> bool {
+        #[cfg(target_os = "linux")]
+        if self.editor.as_ref().is_some_and(|editor| !editor.run()) {
+            self.close_editor();
+        }
+        self.forward_edits();
+        self.instance.handler.dirty.swap(false, Ordering::AcqRel)
+    }
+
+    /// The controller already shows these. The processor hears of them only
+    /// through parameter changes. What doesn't fit waits for the next call.
+    fn forward_edits(&mut self) {
+        // A drag sends many values per frame; only the newest of each matters.
+        self.waiting.extend(self.edited.try_iter());
+        while let Some((&id, &value)) = self.waiting.first_key_value() {
+            if self.params.iter().any(|param| param.id.get() == id && !param.read_only) {
+                if self.changes.push((id, value, true)).is_err() { break; }
+                self.sent += 1;
+                self.edits.insert(id, (self.sent, value));
+            }
+            self.waiting.pop_first();
+        }
+    }
+
+    pub fn has_editor(&self) -> bool { cfg!(target_os = "linux") && self.instance.controller.is_some() }
+
+    #[cfg(target_os = "linux")]
+    pub fn open_editor(&mut self, title: &str) -> Result<(), String> {
+        if self.editor.is_none() {
+            let controller = self.instance.controller.as_ref().ok_or("this plug-in has no window of its own")?;
+            self.editor = Some(editor::Editor::open(controller, title)?);
+        }
+        Ok(())
+    }
+    #[cfg(target_os = "linux")]
+    pub fn editor_open(&self) -> bool { self.editor.is_some() }
+    #[cfg(target_os = "linux")]
+    pub fn close_editor(&mut self) { self.editor = None; }
+
     /// Value and title changes need no reload; the inspector reads those live.
     pub fn wants_restart(&self) -> bool {
         const RELOAD: i32 = (RestartFlags_::kReloadComponent | RestartFlags_::kIoChanged
@@ -1378,12 +1452,14 @@ pub struct Stage {
     output: Buses,
     ready: [[f32; 2]; BLOCK],
     filled: usize,
-    changes: rtrb::Consumer<(u32, f64)>,
+    changes: rtrb::Consumer<(u32, f64, bool)>,
     applied: Arc<AtomicU64>,
     modulation: Arc<AtomicU64>,
     audition: Arc<AtomicU64>,
     audition_hz: Arc<AtomicU32>,
     curves: Vec<Curve>,
+    updates: Option<crate::curve_update::Reader<u32>>,
+    feedback: Option<rtrb::Producer<(f64, u32, f64)>>,
     /// Sorted normalized base values, prepared before the stage moves threads.
     values: Vec<(u32, f64)>,
     transports: [Transport; BLOCK],
@@ -1412,7 +1488,7 @@ impl Stage {
         rate: u32,
         offline: bool,
         latency: u32,
-        changes: rtrb::Consumer<(u32, f64)>,
+        changes: rtrb::Consumer<(u32, f64, bool)>,
         applied: Arc<AtomicU64>,
         failed: Arc<AtomicBool>,
         alive: Arc<()>,
@@ -1442,7 +1518,7 @@ impl Stage {
             modulation: Arc::new(AtomicU64::new(u64::MAX)),
             audition: Arc::new(AtomicU64::new(u64::MAX)),
             audition_hz: Arc::default(),
-            curves: Vec::new(),
+            curves: Vec::new(), updates: None, feedback: None,
             values,
             transports: [Transport::default(); BLOCK],
             block_start: Transport::default(),
@@ -1510,6 +1586,7 @@ impl Stage {
     fn run(&mut self) {
         self.ready = [[0.0; 2]; BLOCK];
         if self.failed.load(Ordering::Relaxed) || !self.running { return; }
+        if let Some(rx) = &mut self.updates { rx.swap(&mut self.curves); }
         let queues = unsafe { &*self.parameter_changes.0 };
         queues.reset();
 
@@ -1559,7 +1636,12 @@ impl Stage {
         let mut written = [false; BLOCK];
         let mut count = 0;
         for _ in 0..MAX_CHANGES {
-            let Ok((id, value)) = self.changes.pop() else { break };
+            let Ok((id, value, editor)) = self.changes.pop() else { break };
+            if editor {
+                if let Some(tx) = &mut self.feedback {
+                    let _ = tx.push((self.block_start.beat, id, value));
+                }
+            }
             if !queue_base_point(
                 queues, &mut self.values, &mut written, id, 0, value, route, &self.cv,
             ) {

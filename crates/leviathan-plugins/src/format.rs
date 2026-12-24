@@ -47,7 +47,7 @@ impl Plugin {
     }
 
     pub fn editor_change(&mut self) -> Option<(f64, u32, f64)> {
-        match &mut self.0 { PluginInner::Clap(p) => p.editor_change(), PluginInner::Vst3(_) => None }
+        match &mut self.0 { PluginInner::Clap(p) => p.editor_change(), PluginInner::Vst3(p) => p.feedback.pop().ok() }
     }
     pub fn params(&self) -> &[Param] {
         match &self.0 { PluginInner::Clap(p) => p.params(), PluginInner::Vst3(p) => p.params() }
@@ -77,7 +77,30 @@ impl Plugin {
     pub fn collect_retired(&mut self) -> bool {
         match &mut self.0 { PluginInner::Clap(p) => p.collect_retired(), PluginInner::Vst3(p) => p.collect_retired() }
     }
+    /// Refresh a validated project take without reopening the editor.
+    pub fn replace_curves(&mut self, curves: &std::collections::BTreeMap<u32, Vec<(f64, f64)>>) -> Result<(), String> {
+        if curves.len() > crate::stage::MAX_CHANGES { return Err("Too many curves".into()); }
+        let mut bank = Vec::with_capacity(curves.len());
+        for (&id, points) in curves {
+            let p = self.params().iter().find(|p| p.id.get() == id && !p.read_only)
+                .ok_or("Missing automation target")?;
+            if points.is_empty() || points.windows(2).any(|w| w[0].0 >= w[1].0)
+                || points.iter().any(|&(b,v)| !b.is_finite() || b < 0. || !v.is_finite()) {
+                return Err("Invalid automation point".into());
+            }
+            bank.push((p.id, points.iter().map(|&(b,v)| (b,v.clamp(p.min,p.max))).collect(), None));
+        }
+        match &mut self.0 {
+            PluginInner::Clap(p) => p.updates.submit(bank),
+            PluginInner::Vst3(p) => p.updates.submit(bank.into_iter().map(|(id,v,i)| (id.get(),v,i)).collect()),
+        }
+        Ok(())
+    }
     pub fn idle(&mut self) -> bool {
+        match &mut self.0 {
+            PluginInner::Clap(p) => p.updates.poll(),
+            PluginInner::Vst3(p) => p.updates.poll(),
+        }
         match &mut self.0 { PluginInner::Clap(p) => p.idle(), PluginInner::Vst3(p) => p.idle() }
     }
     pub fn wants_restart(&self) -> bool {
@@ -95,6 +118,38 @@ impl Plugin {
     pub fn output_count(&self) -> usize {
         match &self.0 { PluginInner::Clap(p) => p.output_count, PluginInner::Vst3(_) => 1 }
     }
+
+    /// Whether to offer the plugin's own window. Opening it can still fail.
+    pub fn has_editor(&mut self) -> bool {
+        match &mut self.0 {
+            #[cfg(target_os = "linux")]
+            PluginInner::Clap(p) => p.has_editor(),
+            #[cfg(not(target_os = "linux"))]
+            PluginInner::Clap(_) => false,
+            PluginInner::Vst3(p) => p.has_editor(),
+        }
+    }
+
+    /// Open the plugin's own window. `idle` runs it and notices when the user
+    /// closes it; call that often while `editor_open`.
+    #[cfg(target_os = "linux")]
+    pub fn open_editor(&mut self, title: &str) -> Result<(), String> {
+        match &mut self.0 { PluginInner::Clap(p) => p.open_editor(title), PluginInner::Vst3(p) => p.open_editor(title) }
+    }
+    #[cfg(target_os = "linux")]
+    pub fn editor_open(&self) -> bool {
+        match &self.0 { PluginInner::Clap(p) => p.editor_open(), PluginInner::Vst3(p) => p.editor_open() }
+    }
+    #[cfg(target_os = "linux")]
+    pub fn close_editor(&mut self) {
+        match &mut self.0 { PluginInner::Clap(p) => p.close_editor(), PluginInner::Vst3(p) => p.close_editor() }
+    }
+    #[cfg(not(target_os = "linux"))]
+    pub fn open_editor(&mut self, _title: &str) -> Result<(), String> { Err("plugin windows only open on Linux so far".into()) }
+    #[cfg(not(target_os = "linux"))]
+    pub fn editor_open(&self) -> bool { false }
+    #[cfg(not(target_os = "linux"))]
+    pub fn close_editor(&mut self) {}
 
     #[cfg(target_os = "linux")]
     pub fn attach_editor(&mut self, parent: u64, stage: &mut Stage) -> Result<(u32, u32), String> {
