@@ -66,8 +66,25 @@ fn collect(folder: &Path, depth: usize, found: &mut Vec<PathBuf>) {
     }
 }
 
-/// Every installed plugin file, without opening any.
+/// Every installed plugin, without opening any.
 pub fn installed() -> Vec<PathBuf> {
+    let mut found = files();
+    found.extend(units());
+    found
+}
+
+/// Audio Units, from the system's list and under the file names `au` gives them.
+fn units() -> Vec<PathBuf> {
+    #[cfg(target_os = "macos")]
+    let mut found = crate::au::installed();
+    #[cfg(not(target_os = "macos"))]
+    let mut found: Vec<PathBuf> = Vec::new();
+    found.sort();
+    found.dedup();
+    found
+}
+
+fn files() -> Vec<PathBuf> {
     let mut found = Vec::new();
     for folder in folders() {
         collect(&folder, 0, &mut found);
@@ -80,7 +97,8 @@ pub fn installed() -> Vec<PathBuf> {
 /// Installed files with this name. Projects save the file name, not the
 /// folder, so they move between machines and do not reveal the author's paths.
 pub fn find(file: &str) -> Vec<PathBuf> {
-    installed().into_iter().filter(|path| path.file_name() == Some(OsStr::new(file))).collect()
+    let all = if format_for_path(Path::new(file)) == Some(crate::AU) { units() } else { files() };
+    all.into_iter().filter(|path| path.file_name() == Some(OsStr::new(file))).collect()
 }
 
 /// The child process's whole job: describe one file on stdout.
@@ -144,7 +162,9 @@ pub fn scan(program: &Path, flag: &str) -> Scan {
         for _ in 0..WORKERS.min(files.len()) {
             scope.spawn(|| {
                 while let Some(path) = files.get(next.fetch_add(1, Ordering::Relaxed)) {
-                    let outcome = scan_file(program, flag, path);
+                    // The system describes Audio Units without running their code.
+                    let outcome = if format_for_path(path) == Some(crate::AU) { crate::describe(path) }
+                        else { scan_file(program, flag, path) };
                     let mut result = result.lock().unwrap_or_else(|e| e.into_inner());
                     match outcome {
                         Ok(plugins) => result.plugins.extend(plugins),
@@ -178,5 +198,7 @@ mod tests {
         assert_eq!(format_for_path(Path::new("a.clap")), Some(crate::CLAP));
         assert_eq!(format_for_path(Path::new("a.VST3")), Some(crate::VST3));
         assert_eq!(format_for_path(Path::new("a.dll")), None);
+        assert_eq!(format_for_path(Path::new("aumu dls  appl.audiounit")), Some(crate::AU));
+        assert_eq!(format_for_path(Path::new("folder/aumu dls  appl.audiounit")), None);
     }
 }

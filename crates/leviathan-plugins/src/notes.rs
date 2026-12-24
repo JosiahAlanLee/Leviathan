@@ -34,6 +34,18 @@ pub(crate) struct Note {
     pub shared: bool,
 }
 
+impl Note {
+    /// The same note as a MIDI message on channel 1. None for a release that
+    /// would also silence another voice on the same key.
+    pub fn midi(&self) -> Option<[u8; 3]> {
+        match (self.on, self.shared) {
+            (true, _) => Some([0x90, self.key, (self.velocity * 127.0).round() as u8]),
+            (false, true) => None,
+            (false, false) => Some([0x80, self.key, 0]),
+        }
+    }
+}
+
 /// Turns held voltages into a block's worth of note events, without allocating.
 pub(crate) struct Notes {
     held: [Option<(u8, i32)>; VOICES],

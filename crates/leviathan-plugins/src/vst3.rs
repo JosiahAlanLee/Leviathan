@@ -10,6 +10,7 @@
 //! borrows processor and preallocated queue pointers.
 #![allow(non_snake_case)]
 
+use crate::automation::{Automation, Base, EditWriter, Edits, Points, Routes};
 use crate::clap::Param;
 use crate::stage::{Transport, BLOCK, MAX_CHANGES};
 use crate::notes::{Notes, Voice, MAX_NOTES};
@@ -20,8 +21,8 @@ use std::collections::BTreeMap;
 use std::ffi::{c_char, c_void};
 use std::path::{Path, PathBuf};
 use std::ptr;
-use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU64, AtomicU8, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, AtomicU8, Ordering};
+use std::sync::Arc;
 use vst3::com_scrape_types::Interface;
 use vst3::Steinberg::Vst::{
     AudioBusBuffers, AudioBusBuffers__type0, BusDirections_, BusInfo, BusTypes_, Event, Event_,
@@ -320,32 +321,11 @@ impl IHostApplicationTrait for HostApplication {
     }
 }
 
-// The host and native editor share the producer, never the audio consumer.
-// Preallocate the snapshot slots so performEdit needs no heap work.
-struct EditWriter {
-    changes: rtrb::Producer<(u32, f64, bool)>,
-    sent: u64,
-    values: BTreeMap<u32, (u64, f64)>,
-}
-
 #[derive(Default)]
 struct Handler {
-    writer: Mutex<Option<EditWriter>>,
+    edits: Edits,
     dirty: AtomicBool,
     restart: AtomicI32,
-}
-impl Handler {
-    fn enqueue(&self, id: u32, value: f64, editor: bool) -> bool {
-        // Some controllers call from their own drawing thread. Never wait
-        // for the UI or invoke plug-in code while holding the producer.
-        let Ok(mut guard) = self.writer.try_lock() else { return false };
-        let Some(writer) = guard.as_mut() else { return false };
-        let Some(slot) = writer.values.get_mut(&id) else { return false };
-        if writer.changes.push((id, value, editor)).is_err() { return false; }
-        writer.sent += 1;
-        *slot = (writer.sent, value);
-        true
-    }
 }
 impl Class for Handler { type Interfaces = (IComponentHandler, IComponentHandler2); }
 impl IComponentHandlerTrait for Handler {
@@ -353,7 +333,7 @@ impl IComponentHandlerTrait for Handler {
     unsafe fn performEdit(&self, id: u32, value: f64) -> tresult {
         if !value.is_finite() { return kInvalidArgument; }
         self.dirty.store(true, Ordering::Release);
-        if self.enqueue(id, value.clamp(0.0, 1.0), true) { kResultOk } else { kResultFalse }
+        if self.edits.enqueue(id, value.clamp(0.0, 1.0), true) { kResultOk } else { kResultFalse }
     }
     unsafe fn endEdit(&self, _id: u32) -> tresult { kResultOk }
     unsafe fn restartComponent(&self, flags: i32) -> tresult {
@@ -371,7 +351,6 @@ impl IComponentHandler2Trait for Handler {
     unsafe fn finishGroupEdit(&self) -> tresult { kResultOk }
 }
 
-const CURVE_CAPACITY: usize = MAX_CHANGES;
 // A block can carry a full batch of edits and a full set of curves. Two extra
 // queues let it restore an old route and establish a new one.
 const QUEUE_CAPACITY: usize = MAX_CHANGES * 2 + 2;
@@ -511,9 +490,11 @@ impl ParameterChanges {
             Some((len, queue))
         }
     }
+}
 
-    fn add_point(&self, id: u32, offset: i32, value: f64) -> bool {
-        self.queue(id).and_then(|(_, queue)| queue.push(offset, value)).is_some()
+impl Points for &ParameterChanges {
+    fn add(&mut self, id: u32, frame: usize, value: f64) -> bool {
+        self.queue(id).and_then(|(_, queue)| queue.push(frame as i32, value)).is_some()
     }
 }
 
@@ -1182,11 +1163,9 @@ pub struct Plugin {
     instance: Instance,
     retired: rtrb::Consumer<Box<Stage>>,
     pub(crate) updates: crate::curve_update::Writer<u32>,
-    pub(crate) feedback: rtrb::Consumer<(f64, u32, f64)>,
+    feedback: rtrb::Consumer<(f64, u32, f64)>,
     applied: Arc<AtomicU64>,
-    modulation: Arc<AtomicU64>,
-    audition: Arc<AtomicU64>,
-    audition_hz: Arc<AtomicU32>,
+    routes: Routes,
     params: Vec<Param>,
     pub(crate) takes_notes: bool,
     pub(crate) lanes: Arc<AtomicU8>,
@@ -1266,15 +1245,15 @@ impl Plugin {
         let applied = Arc::new(AtomicU64::new(0));
         let (mut changes, receiver) = rtrb::RingBuffer::new(MAX_CHANGES + edits.len());
         let (sender, retired) = rtrb::RingBuffer::new(1);
+        let (updates, rx) = crate::curve_update::pair();
+        let (tx, feedback) = rtrb::RingBuffer::new(1024);
+        let routes = Routes::default();
+        let automation = Automation::new(base_values(&instance, &params), rate, receiver, routes.clone(), rx, tx);
         let mut stage = Stage::new(
-            &instance, channels, main_input, &params, rate, offline, latency, receiver, Arc::clone(&applied),
+            &instance, channels, main_input, automation, rate, offline, latency, Arc::clone(&applied),
             Arc::clone(&failed), Arc::clone(&alive),
         );
         stage.retirement = Some(sender);
-        let (updates, rx) = crate::curve_update::pair();
-        stage.updates = Some(rx);
-        let (tx, feedback) = rtrb::RingBuffer::new(1024);
-        stage.feedback = Some(tx);
         // The controller has these values already; the processor only hears of
         // them through parameter changes, so they stay pending until played.
         let sent = edits.len() as u64;
@@ -1286,21 +1265,19 @@ impl Plugin {
         for param in params.iter().filter(|p| !p.read_only) {
             values.entry(param.id.get()).or_insert((0, 0.0));
         }
-        *instance.handler.writer.lock().map_err(|_| "VST3 edit queue unavailable")? =
+        *instance.handler.edits.0.lock().map_err(|_| "VST3 edit queue unavailable")? =
             Some(EditWriter { changes, sent, values });
         Ok((Self {
             editor: None,
             plugin_loop: cfg!(target_os = "linux") && id.eq_ignore_ascii_case("ABCDEF019182FAEB43686F774A646F78"),
             updates, feedback,
-            instance, retired, applied,
-            modulation: stage.modulation.clone(),
-            audition: stage.audition.clone(),
-            audition_hz: stage.audition_hz.clone(),
+            instance, retired, applied, routes,
             takes_notes: stage.takes_notes(), lanes: stage.lanes.clone(),
             params, failed, alive, latency,
         }, stage))
     }
 
+    pub fn editor_change(&mut self) -> Option<(f64, u32, f64)> { self.feedback.pop().ok() }
     pub fn params(&self) -> &[Param] { &self.params }
 
     pub fn value(&mut self, index: usize) -> Option<f64> {
@@ -1329,41 +1306,15 @@ impl Plugin {
         let id = param.id.get();
         let previous = unsafe { controller.getParamNormalized(id) };
         if unsafe { controller.setParamNormalized(id, value) } != kResultOk { return false; }
-        if !self.instance.handler.enqueue(id, value, false) {
+        if !self.instance.handler.edits.enqueue(id, value, false) {
             unsafe { controller.setParamNormalized(id, previous) };
             return false;
         }
         true
     }
 
-    /// Temporary normalized modulation (zero Hz holds the offset, otherwise
-    /// sine) on this instance. None restores the patch route.
-    pub fn audition(&self, target: Option<(u32, f32, f32)>) -> bool {
-        let route = target.and_then(|(id, depth, hz)| {
-            let param = self.params.iter().find(|p| p.id.get() == id && p.modulatable)?;
-            let span = (param.max - param.min) as f32 * depth.clamp(-1., 1.);
-            if !span.is_finite() || !hz.is_finite() { return None; }
-            self.audition_hz.store(
-                (if hz == 0. { 0. } else { hz.clamp(0.05, 12.) }).to_bits(),
-                Ordering::Relaxed,
-            );
-            Some((u64::from(id) << 32) | u64::from(span.to_bits()))
-        });
-        self.audition.store(route.unwrap_or(u64::MAX), Ordering::Release);
-        target.is_none() || route.is_some()
-    }
-
-    /// Publish one stable parameter ID and signed normalized depth together.
-    /// A full-scale (10 V) input adds depth to the normalized base value.
-    pub fn modulate(&self, target: Option<(u32, f32)>) -> bool {
-        let route = target.and_then(|(id, depth)| {
-            let param = self.params.iter().find(|p| p.id.get() == id && p.modulatable)?;
-            let span = (param.max - param.min) as f32 * depth.clamp(-1., 1.);
-            span.is_finite().then_some((u64::from(id) << 32) | u64::from(span.to_bits()))
-        });
-        self.modulation.store(route.unwrap_or(u64::MAX), Ordering::Release);
-        target.is_none() || route.is_some()
-    }
+    pub fn audition(&self, target: Option<(u32, f32, f32)>) -> bool { self.routes.audition(&self.params, target) }
+    pub fn modulate(&self, target: Option<(u32, f32)>) -> bool { self.routes.modulate(&self.params, target) }
 
     /// Sample the acknowledgement BEFORE reading state. If a block completes
     /// during save, replaying the same absolute value on load is harmless.
@@ -1371,11 +1322,7 @@ impl Plugin {
         let applied = self.applied.load(Ordering::Acquire);
         let state = self.instance.save_state()?;
         let cutoff = if state.is_some() { applied } else { 0 };
-        let guard = self.instance.handler.writer.lock().map_err(|_| "VST3 edit queue unavailable")?;
-        let writer = guard.as_ref().ok_or("VST3 edit queue missing")?;
-        let pending = writer.values.iter().filter_map(|(&id, &(seq, value))|
-            (seq > cutoff).then_some((id, value))).collect();
-        Ok((state, pending))
+        Ok((state, self.instance.handler.edits.pending(cutoff)?))
     }
 
     #[cfg(test)]
@@ -1425,113 +1372,15 @@ struct AudioPtr<T>(*mut T);
 // CLAP backend. No pointer is released or dereferenced after the stage stops.
 unsafe impl<T> Send for AudioPtr<T> {}
 
-type Curve = (u32, Vec<(f64, f64)>, Option<usize>);
-type ModRoute = (u32, f32);
-
-fn base_value(values: &[(u32, f64)], id: u32) -> Option<f64> {
-    values.binary_search_by_key(&id, |&(candidate, _)| candidate)
-        .ok().map(|index| values[index].1)
-}
-
-fn set_base_value(values: &mut [(u32, f64)], id: u32, value: f64) {
-    if let Ok(index) = values.binary_search_by_key(&id, |&(candidate, _)| candidate) {
-        values[index].1 = value;
-    }
-}
-
-/// Queue one absolute base point, adding this frame's CV offset when the
-/// parameter is the active modulation target. All storage is borrowed.
-fn queue_base_point(
-    queues: &ParameterChanges,
-    values: &mut [(u32, f64)],
-    written: &mut [bool; BLOCK],
-    id: u32,
-    offset: i32,
-    value: f64,
-    route: Option<ModRoute>,
-    cv: &[f32; BLOCK],
-) -> bool {
-    if offset < 0 || offset >= BLOCK as i32 || !value.is_finite() {
-        return false;
-    }
-    let value = value.clamp(0.0, 1.0);
-    set_base_value(values, id, value);
-    let frame = offset as usize;
-    let value = if let Some((_, span)) = route.filter(|(target, _)| *target == id) {
-        written[frame] = true;
-        value + f64::from(cv[frame] * span / 10.0)
-    } else {
-        value
-    };
-    queues.add_point(id, offset, value.clamp(0.0, 1.0))
-}
-
-/// Schedule base automation and modulation in frame order. The transport for
-/// every frame is retained by `push_with_cv`, so points within a block keep
-/// their exact sample offset. This function performs no allocation or locking.
-fn queue_curves(
-    queues: &ParameterChanges,
-    curves: &mut [Curve],
-    values: &mut [(u32, f64)],
-    transports: &[Transport; BLOCK],
-    start: Transport,
-    route: Option<ModRoute>,
-    cv: &[f32; BLOCK],
-    previous_target: Option<u32>,
-    written: &mut [bool; BLOCK],
-) -> bool {
-    let mut next = [0_usize; CURVE_CAPACITY];
-    for (index, (_, points, last)) in curves.iter_mut().enumerate() {
-        if index == CURVE_CAPACITY {
-            return false;
-        }
-        if points.is_empty() {
-            *last = None;
-        } else {
-            next[index] = points.partition_point(|point| point.0 <= start.beat);
-        }
-    }
-    for frame in 0..BLOCK {
-        for (index, (id, points, last)) in curves.iter_mut().enumerate() {
-            if frame == 0 && next[index] > 0 && *last != Some(next[index] - 1) {
-                let value = points[next[index] - 1].1;
-                if !queue_base_point(queues, values, written, *id, 0, value, route, cv) {
-                    return false;
-                }
-                *last = Some(next[index] - 1);
-            }
-            while next[index] < points.len()
-                && points[next[index]].0 <= transports[frame].beat
-            {
-                let value = points[next[index]].1;
-                if !queue_base_point(
-                    queues, values, written, *id, frame as i32, value, route, cv,
-                ) {
-                    return false;
-                }
-                *last = Some(next[index]);
-                next[index] += 1;
-            }
-        }
-        if frame == 0 {
-            if let Some(old) = previous_target.filter(|old| Some(*old) != route.map(|route| route.0)) {
-                let Some(base) = base_value(values, old) else { return false };
-                if !queues.add_point(old, 0, base) {
-                    return false;
-                }
-            }
-        }
-        if let Some((id, span)) = route {
-            if !written[frame] && (frame == 0 || cv[frame] != cv[frame - 1]) {
-                let Some(base) = base_value(values, id) else { return false };
-                let value = base + f64::from(cv[frame] * span / 10.0);
-                if !queues.add_point(id, frame as i32, value.clamp(0.0, 1.0)) {
-                    return false;
-                }
-            }
-        }
-    }
-    true
+/// Normalized values as the controller shows them. Runs on the owner thread.
+fn base_values(instance: &Instance, params: &[Param]) -> Vec<Base> {
+    params.iter().map(|param| {
+        let value = instance.controller.as_ref().map_or(param.default, |controller| {
+            unsafe { controller.getParamNormalized(param.id.get()) }
+        });
+        let value = if value.is_finite() { value.clamp(0.0, 1.0) } else { param.default };
+        Base { id: param.id.get(), value, min: 0.0, max: 1.0 }
+    }).collect()
 }
 
 const MAX_BUSES: i32 = 64;
@@ -1598,26 +1447,10 @@ pub struct Stage {
     output: Buses,
     ready: [[f32; 2]; BLOCK],
     filled: usize,
-    changes: rtrb::Consumer<(u32, f64, bool)>,
     applied: Arc<AtomicU64>,
-    modulation: Arc<AtomicU64>,
-    audition: Arc<AtomicU64>,
-    audition_hz: Arc<AtomicU32>,
-    curves: Vec<Curve>,
-    updates: Option<crate::curve_update::Reader<u32>>,
-    feedback: Option<rtrb::Producer<(f64, u32, f64)>>,
-    /// Sorted normalized base values, prepared before the stage moves threads.
-    values: Vec<(u32, f64)>,
-    transports: [Transport; BLOCK],
-    block_start: Transport,
+    automation: Automation,
     steady_time: u64,
     sample_rate: f64,
-    phase: f32,
-    /// Prepared off the audio thread. None restores the patch CV route.
-    motion: Vec<(f64, Option<(u32, f32, f32)>)>,
-    amount: f32,
-    previous_target: Option<u32>,
-    cv: [f32; BLOCK],
     process_mode: i32,
     running: bool,
     failed: Arc<AtomicBool>,
@@ -1631,24 +1464,14 @@ impl Stage {
         instance: &Instance,
         channels: [Vec<usize>; 2],
         main_input: bool,
-        params: &[Param],
+        automation: Automation,
         rate: u32,
         offline: bool,
         latency: u32,
-        changes: rtrb::Consumer<(u32, f64, bool)>,
         applied: Arc<AtomicU64>,
         failed: Arc<AtomicBool>,
         alive: Arc<()>,
     ) -> Self {
-        // Stage construction still runs on the owner thread. Later lookups only
-        // binary-search this preallocated table on the audio thread.
-        let mut values: Vec<(u32, f64)> = params.iter().map(|param| {
-            let value = instance.controller.as_ref().map_or(param.default, |controller| {
-                unsafe { controller.getParamNormalized(param.id.get()) }
-            });
-            (param.id.get(), if value.is_finite() { value.clamp(0.0, 1.0) } else { param.default })
-        }).collect();
-        values.sort_unstable_by_key(|&(id, _)| id);
         Self {
             processor: AudioPtr(instance.processor.as_ptr()),
             parameter_changes: AudioPtr(&*instance.parameter_changes as *const ParameterChanges as *mut ParameterChanges),
@@ -1667,22 +1490,10 @@ impl Stage {
             output: Buses::new(&channels[1]),
             ready: [[0.0; 2]; BLOCK],
             filled: 0,
-            changes,
             applied,
-            modulation: Arc::new(AtomicU64::new(u64::MAX)),
-            audition: Arc::new(AtomicU64::new(u64::MAX)),
-            audition_hz: Arc::default(),
-            curves: Vec::new(), updates: None, feedback: None,
-            values,
-            transports: [Transport::default(); BLOCK],
-            block_start: Transport::default(),
+            automation,
             steady_time: 0,
             sample_rate: f64::from(rate),
-            phase: 0.0,
-            motion: Vec::new(),
-            amount: 0.0,
-            previous_target: None,
-            cv: [0.0; BLOCK],
             process_mode: if offline { ProcessModes_::kOffline as i32 } else { ProcessModes_::kRealtime as i32 },
             running: true,
             failed,
@@ -1702,9 +1513,7 @@ impl Stage {
     }
 
     pub fn push_with_cv(&mut self, input: [f32; 2], transport: Transport, volts: f32) {
-        self.cv[self.filled] = if volts.is_finite() { volts.clamp(-10.0, 10.0) } else { 0.0 };
-        if self.filled == 0 { self.block_start = transport; }
-        self.transports[self.filled] = transport;
+        self.automation.frame(self.filled, transport, volts);
         match &mut self.input.samples[..self.main_input] {
             [mono] => mono[self.filled] = (input[0] + input[1]) * 0.5,
             [left, right] => {
@@ -1720,121 +1529,22 @@ impl Stage {
         }
     }
 
-    /// Install validated beat positions and normalized modulation spans.
     pub fn set_motion(&mut self, points: Vec<(f64, Option<(u32, f32, f32)>)>) -> Result<(), String> {
-        if points.windows(2).any(|pair| pair[0].0 >= pair[1].0)
-            || points.iter().any(|(beat, route)| !beat.is_finite() || *beat < 0.0
-                || route.is_some_and(|(id, span, hz)| id == u32::MAX
-                    || base_value(&self.values, id).is_none() || !span.is_finite()
-                    || !hz.is_finite() || (hz != 0.0 && !(0.05..=12.0).contains(&hz))))
-        {
-            return Err("VST3 motion needs finite, strictly increasing beats and valid routes".into());
-        }
-        self.motion = points;
-        Ok(())
+        self.automation.set_motion(points)
     }
-
     pub fn add_curve(&mut self, id: ClapId, points: Vec<(f64, f64)>) -> Result<(), String> {
-        if points.iter().any(|&(beat, value)| !beat.is_finite() || beat < 0.0 || !value.is_finite())
-            || points.windows(2).any(|pair| pair[0].0 >= pair[1].0)
-        {
-            return Err("VST3 automation needs finite, strictly increasing beat positions".into());
-        }
-        if self.curves.iter().any(|(existing, _, _)| *existing == id.get()) {
-            return Err("a VST3 parameter has more than one automation curve".into());
-        }
-        if self.curves.len() == CURVE_CAPACITY {
-            return Err("too many VST3 automation curves".into());
-        }
-        self.curves.push((id.get(), points, None));
-        Ok(())
+        self.automation.add_curve(id.get(), points)
     }
 
     fn run(&mut self) {
         self.ready = [[0.0; 2]; BLOCK];
         if self.failed.load(Ordering::Relaxed) || !self.running { self.notes.clear(); return; }
-        if let Some(rx) = &mut self.updates { rx.swap(&mut self.curves); }
-        let queues = unsafe { &*self.parameter_changes.0 };
+        let mut queues = unsafe { &*self.parameter_changes.0 };
         queues.reset();
-
-        // Temporary audition supersedes patch CV only on this instance. The
-        // generated buffer already includes the native span, so its route uses
-        // a unit multiplier just like the CLAP stage.
-        let mut preview = self.audition.load(Ordering::Acquire);
-        let mut hz = f32::from_bits(self.audition_hz.load(Ordering::Relaxed));
-        if preview == u64::MAX && !self.motion.is_empty() {
-            let end = self.motion.partition_point(|(beat, _)| *beat <= self.block_start.beat);
-            if let Some((id, span, rate)) = end.checked_sub(1).and_then(|index| self.motion[index].1) {
-                preview = (u64::from(id) << 32) | u64::from(span.to_bits());
-                hz = rate;
-            }
-        }
-        let encoded = if preview == u64::MAX {
-            self.amount = 0.0;
-            self.phase = 0.0;
-            self.modulation.load(Ordering::Acquire)
-        } else {
-            let sample_rate = self.sample_rate as f32;
-            let speed = hz / sample_rate;
-            let span = f32::from_bits(preview as u32);
-            if self.previous_target != Some((preview >> 32) as u32) {
-                self.amount = 0.0;
-            }
-            let slew = 1.0 / (0.010 * sample_rate);
-            for cv in &mut self.cv {
-                self.amount += slew * (span - self.amount);
-                *cv = if speed == 0.0 {
-                    self.amount * 10.0
-                } else {
-                    self.amount * (5.0 - 5.0 * (std::f32::consts::TAU * self.phase).cos())
-                };
-                self.phase = (self.phase + speed).fract();
-            }
-            (preview & 0xffff_ffff_0000_0000) | u64::from(1_f32.to_bits())
-        };
-        let route = if encoded == u64::MAX {
-            None
-        } else {
-            let id = (encoded >> 32) as u32;
-            let span = f32::from_bits(encoded as u32);
-            (id != u32::MAX && span.is_finite()).then_some((id, span))
-        };
-
-        let mut written = [false; BLOCK];
-        let mut count = 0;
-        // Separate successive edits of the same knob by a processing block.
-        // Distinct knobs may still land together. Never defer host-only batches.
-        let mut editor_ids = [0; MAX_CHANGES];
-        let mut editors = 0;
-        for _ in 0..MAX_CHANGES {
-            let Ok(&(id, _, editor)) = self.changes.peek() else { break };
-            if editor {
-                if editor_ids[..editors].contains(&id) { break; }
-                editor_ids[editors] = id;
-                editors += 1;
-            }
-            let Ok((id, value, editor)) = self.changes.pop() else { break };
-            if editor {
-                if let Some(tx) = &mut self.feedback {
-                    let _ = tx.push((self.block_start.beat, id, value));
-                }
-            }
-            if !queue_base_point(
-                queues, &mut self.values, &mut written, id, 0, value, route, &self.cv,
-            ) {
-                self.failed.store(true, Ordering::Relaxed);
-                return;
-            }
-            count += 1;
-        }
-        if !queue_curves(
-            queues, &mut self.curves, &mut self.values, &self.transports,
-            self.block_start, route, &self.cv, self.previous_target, &mut written,
-        ) {
+        let Some(count) = self.automation.schedule(&mut queues) else {
             self.failed.store(true, Ordering::Relaxed);
             return;
-        }
-        self.previous_target = route.map(|route| route.0);
+        };
         // A plug-in may scribble on an unused input, so silence those every block.
         for channel in &mut self.input.samples[self.main_input..] { channel.fill(0.0); }
         for channel in &mut self.output.samples { channel.fill(0.0); }
@@ -1842,7 +1552,7 @@ impl Stage {
         self.output.reset_descriptors();
         if let Some(events) = unsafe { self.events.0.as_ref() } { events.fill(&self.notes); }
         self.notes.clear();
-        let start = self.block_start;
+        let start = self.automation.start();
         let tempo = if start.bpm > 0.0 { start.bpm } else { 120.0 };
         let mut context: ProcessContext = unsafe { std::mem::zeroed() };
         context.state = (ProcessContext_::StatesAndFlags_::kTempoValid
@@ -1905,13 +1615,7 @@ impl Stage {
         self.steady_time = 0;
         self.running = true;
         self.ready.fill([0.0; 2]);
-        self.transports.fill(Transport::default());
-        self.phase = 0.0;
-        self.amount = 0.0;
-        self.cv.fill(0.0);
-        // Keep previous_target so removing a route across a seek still restores
-        // the old parameter's unmodulated base value at the next block's zero.
-        for (_, _, last) in &mut self.curves { *last = None; }
+        self.automation.reset();
         unsafe { &*self.parameter_changes.0 }.reset();
         for channel in &mut self.input.samples { channel.fill(0.0); }
         for channel in &mut self.output.samples { channel.fill(0.0); }

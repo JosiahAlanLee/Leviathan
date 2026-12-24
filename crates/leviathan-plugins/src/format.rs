@@ -4,6 +4,8 @@ use crate::clap;
 use crate::stage::ClapStage;
 use crate::vst3;
 use crate::{format_for_path, Param, Transport, Voice, CLAP, VST3};
+#[cfg(target_os = "macos")]
+use crate::{au, AU};
 use std::sync::atomic::Ordering;
 use clack_host::utils::ClapId;
 use std::path::Path;
@@ -12,19 +14,40 @@ pub struct Plugin(PluginInner);
 enum PluginInner {
     Clap(clap::Plugin),
     Vst3(vst3::Plugin),
+    #[cfg(target_os = "macos")]
+    Au(au::Plugin),
 }
 
 pub struct Stage(StageInner);
 enum StageInner {
     Clap(ClapStage),
     Vst3(vst3::Stage),
+    #[cfg(target_os = "macos")]
+    Au(au::Stage),
+}
+
+/// The same call on whichever format is inside.
+macro_rules! each {
+    ($inner:ident, $value:expr, $it:ident => $call:expr) => {
+        match $value {
+            $inner::Clap($it) => $call,
+            $inner::Vst3($it) => $call,
+            #[cfg(target_os = "macos")]
+            $inner::Au($it) => $call,
+        }
+    };
 }
 
 impl Plugin {
     pub(crate) fn from_clap(plugin: clap::Plugin) -> Self { Self(PluginInner::Clap(plugin)) }
 
     pub fn format(&self) -> &'static str {
-        match &self.0 { PluginInner::Clap(_) => CLAP, PluginInner::Vst3(_) => VST3 }
+        match &self.0 {
+            PluginInner::Clap(_) => CLAP,
+            PluginInner::Vst3(_) => VST3,
+            #[cfg(target_os = "macos")]
+            PluginInner::Au(_) => AU,
+        }
     }
 
     /// Load a plugin from its bundle. The owner thread retains all COM and
@@ -43,40 +66,45 @@ impl Plugin {
                 let (plugin, stage) = vst3::Plugin::load(path, id, state, edits, rate, offline)?;
                 Ok((Self(PluginInner::Vst3(plugin)), Stage(StageInner::Vst3(stage))))
             }
+            #[cfg(target_os = "macos")]
+            Some(AU) => {
+                let (plugin, stage) = au::Plugin::load(id, state, edits, rate, offline)?;
+                Ok((Self(PluginInner::Au(plugin)), Stage(StageInner::Au(stage))))
+            }
             _ => Err("unsupported plugin file extension".into()),
         }
     }
 
     pub fn editor_change(&mut self) -> Option<(f64, u32, f64)> {
-        match &mut self.0 { PluginInner::Clap(p) => p.editor_change(), PluginInner::Vst3(p) => p.feedback.pop().ok() }
+        each!(PluginInner, &mut self.0, p => p.editor_change())
     }
     pub fn params(&self) -> &[Param] {
-        match &self.0 { PluginInner::Clap(p) => p.params(), PluginInner::Vst3(p) => p.params() }
+        each!(PluginInner, &self.0, p => p.params())
     }
     pub fn audition(&self, target: Option<(u32, f32, f32)>) -> bool {
-        match &self.0 { PluginInner::Clap(p) => p.audition(target), PluginInner::Vst3(p) => p.audition(target) }
+        each!(PluginInner, &self.0, p => p.audition(target))
     }
     pub fn value(&mut self, index: usize) -> Option<f64> {
-        match &mut self.0 { PluginInner::Clap(p) => p.value(index), PluginInner::Vst3(p) => p.value(index) }
+        each!(PluginInner, &mut self.0, p => p.value(index))
     }
     pub fn value_text(&mut self, index: usize, value: f64) -> Option<String> {
-        match &mut self.0 { PluginInner::Clap(p) => p.value_text(index, value), PluginInner::Vst3(p) => p.value_text(index, value) }
+        each!(PluginInner, &mut self.0, p => p.value_text(index, value))
     }
     pub fn modulate(&self, target: Option<(u32, f32)>) -> bool {
-        match &self.0 { PluginInner::Clap(p) => p.modulate(target), PluginInner::Vst3(p) => p.modulate(target) }
+        each!(PluginInner, &self.0, p => p.modulate(target))
     }
     pub fn set(&mut self, index: usize, value: f64) -> bool {
-        match &mut self.0 { PluginInner::Clap(p) => p.set(index, value), PluginInner::Vst3(p) => p.set(index, value) }
+        each!(PluginInner, &mut self.0, p => p.set(index, value))
     }
     pub fn snapshot(&mut self) -> Result<(Option<Vec<u8>>, Vec<(u32, f64)>), String> {
-        match &mut self.0 { PluginInner::Clap(p) => p.snapshot(), PluginInner::Vst3(p) => p.snapshot() }
+        each!(PluginInner, &mut self.0, p => p.snapshot())
     }
     #[cfg(test)]
     pub(crate) fn save(&mut self) -> Result<Option<Vec<u8>>, String> {
-        match &mut self.0 { PluginInner::Clap(p) => p.save(), PluginInner::Vst3(p) => p.save() }
+        each!(PluginInner, &mut self.0, p => p.save())
     }
     pub fn collect_retired(&mut self) -> bool {
-        match &mut self.0 { PluginInner::Clap(p) => p.collect_retired(), PluginInner::Vst3(p) => p.collect_retired() }
+        each!(PluginInner, &mut self.0, p => p.collect_retired())
     }
     /// Refresh a validated project take without reopening the editor.
     pub fn replace_curves(&mut self, curves: &std::collections::BTreeMap<u32, Vec<(f64, f64)>>) -> Result<(), String> {
@@ -94,60 +122,55 @@ impl Plugin {
         match &mut self.0 {
             PluginInner::Clap(p) => p.updates.submit(bank),
             PluginInner::Vst3(p) => p.updates.submit(bank.into_iter().map(|(id,v,i)| (id.get(),v,i)).collect()),
+            #[cfg(target_os = "macos")]
+            PluginInner::Au(p) => p.updates.submit(bank.into_iter().map(|(id,v,i)| (id.get(),v,i)).collect()),
         }
         Ok(())
     }
     pub fn idle(&mut self) -> bool {
-        match &mut self.0 {
-            PluginInner::Clap(p) => p.updates.poll(),
-            PluginInner::Vst3(p) => p.updates.poll(),
-        }
-        match &mut self.0 { PluginInner::Clap(p) => p.idle(), PluginInner::Vst3(p) => p.idle() }
+        each!(PluginInner, &mut self.0, p => p.updates.poll());
+        each!(PluginInner, &mut self.0, p => p.idle())
     }
     pub fn wants_restart(&self) -> bool {
-        match &self.0 { PluginInner::Clap(p) => p.wants_restart(), PluginInner::Vst3(p) => p.wants_restart() }
+        each!(PluginInner, &self.0, p => p.wants_restart())
     }
     pub fn failed(&self) -> bool {
-        match &self.0 { PluginInner::Clap(p) => p.failed(), PluginInner::Vst3(p) => p.failed() }
+        each!(PluginInner, &self.0, p => p.failed())
     }
     pub fn latency(&self) -> u32 {
-        match &self.0 { PluginInner::Clap(p) => p.latency(), PluginInner::Vst3(p) => p.latency() }
+        each!(PluginInner, &self.0, p => p.latency())
     }
     pub fn stage_alive(&self) -> bool {
-        match &self.0 { PluginInner::Clap(p) => p.stage_alive(), PluginInner::Vst3(p) => p.stage_alive() }
+        each!(PluginInner, &self.0, p => p.stage_alive())
     }
     pub fn output_count(&self) -> usize {
-        match &self.0 { PluginInner::Clap(p) => p.output_count, PluginInner::Vst3(_) => 1 }
+        if let PluginInner::Clap(p) = &self.0 { p.output_count } else { 1 }
     }
 
     /// Whether the plugin listens to notes. Some effects do too.
     pub fn takes_notes(&self) -> bool {
-        match &self.0 { PluginInner::Clap(p) => p.takes_notes, PluginInner::Vst3(p) => p.takes_notes }
+        each!(PluginInner, &self.0, p => p.takes_notes)
     }
     /// Choose the tracker lanes that play it, one bit each. Takes effect at once.
     pub fn set_lanes(&self, lanes: u8) {
-        match &self.0 { PluginInner::Clap(p) => &p.lanes, PluginInner::Vst3(p) => &p.lanes }
-            .store(lanes, Ordering::Relaxed);
+        each!(PluginInner, &self.0, p => p.lanes.store(lanes, Ordering::Relaxed))
     }
 
     /// Whether to offer the plugin's own window. Opening it can still fail.
     pub fn has_editor(&mut self) -> bool {
-        match &mut self.0 {
-            PluginInner::Clap(p) => p.has_editor(),
-            PluginInner::Vst3(p) => p.has_editor(),
-        }
+        each!(PluginInner, &mut self.0, p => p.has_editor())
     }
 
     /// Open the plugin's own window, from the interface thread. `idle` runs it and notices when the user
     /// closes it; call that often while `editor_open`.
     pub fn open_editor(&mut self, title: &str) -> Result<(), String> {
-        match &mut self.0 { PluginInner::Clap(p) => p.open_editor(title), PluginInner::Vst3(p) => p.open_editor(title) }
+        each!(PluginInner, &mut self.0, p => p.open_editor(title))
     }
     pub fn editor_open(&self) -> bool {
-        match &self.0 { PluginInner::Clap(p) => p.editor_open(), PluginInner::Vst3(p) => p.editor_open() }
+        each!(PluginInner, &self.0, p => p.editor_open())
     }
     pub fn close_editor(&mut self) {
-        match &mut self.0 { PluginInner::Clap(p) => p.close_editor(), PluginInner::Vst3(p) => p.close_editor() }
+        each!(PluginInner, &mut self.0, p => p.close_editor())
     }
 
     #[cfg(target_os = "linux")]
@@ -165,64 +188,64 @@ impl Stage {
     pub(crate) fn from_clap(stage: ClapStage) -> Self { Self(StageInner::Clap(stage)) }
 
     pub fn output(&self) -> [f32; 2] {
-        match &self.0 { StageInner::Clap(s) => s.output(), StageInner::Vst3(s) => s.output() }
+        each!(StageInner, &self.0, s => s.output())
     }
     pub fn push(&mut self, input: [f32; 2], transport: Transport) {
         self.push_with_cv(input, transport, 0.0);
     }
     pub fn push_with_cv(&mut self, input: [f32; 2], transport: Transport, volts: f32) {
-        match &mut self.0 {
-            StageInner::Clap(s) => s.push_with_cv(input, transport, volts),
-            StageInner::Vst3(s) => s.push_with_cv(input, transport, volts),
-        }
+        each!(StageInner, &mut self.0, s => s.push_with_cv(input, transport, volts))
     }
     /// The lanes chosen with [`Plugin::set_lanes`], or none if it ignores notes.
     pub fn lanes(&self) -> u8 {
         if !self.takes_notes() { return 0; }
-        match &self.0 { StageInner::Clap(s) => &s.lanes, StageInner::Vst3(s) => &s.lanes }.load(Ordering::Relaxed)
+        each!(StageInner, &self.0, s => s.lanes.load(Ordering::Relaxed))
     }
     pub fn takes_notes(&self) -> bool {
         match &self.0 {
             StageInner::Clap(s) => s.note_input != crate::stage::NoteInput::None,
             StageInner::Vst3(s) => s.takes_notes(),
+            #[cfg(target_os = "macos")]
+            StageInner::Au(s) => s.takes_notes(),
         }
     }
     /// Report a voice (see [`crate::VOICES`]) for the frame about to be pushed.
     /// Do it every frame: notes start and stop as its gate and pitch change.
     pub fn play(&mut self, index: usize, voice: Voice) {
-        match &mut self.0 { StageInner::Clap(s) => s.play(index, voice), StageInner::Vst3(s) => s.play(index, voice) }
+        each!(StageInner, &mut self.0, s => s.play(index, voice))
     }
     pub fn set_motion(&mut self, points: Vec<(f64, Option<(u32, f32, f32)>)>) -> Result<(), String> {
         match &mut self.0 {
             StageInner::Clap(s) => { s.set_motion(points); Ok(()) }
             StageInner::Vst3(s) => s.set_motion(points),
+            #[cfg(target_os = "macos")]
+            StageInner::Au(s) => s.set_motion(points),
         }
     }
     pub fn add_curve(&mut self, id: ClapId, points: Vec<(f64, f64)>) -> Result<(), String> {
         match &mut self.0 {
             StageInner::Clap(s) => { s.add_curve(id, points); Ok(()) }
             StageInner::Vst3(s) => s.add_curve(id, points),
+            #[cfg(target_os = "macos")]
+            StageInner::Au(s) => s.add_curve(id, points),
         }
     }
     pub fn failed(&self) -> bool {
-        match &self.0 { StageInner::Clap(s) => s.failed(), StageInner::Vst3(s) => s.failed() }
+        each!(StageInner, &self.0, s => s.failed())
     }
     pub fn select_output(&mut self, port: usize) -> bool {
-        match &mut self.0 { StageInner::Clap(s) => s.select_output(port), StageInner::Vst3(_) => port == 0 }
+        if let StageInner::Clap(s) = &mut self.0 { s.select_output(port) } else { port == 0 }
     }
     pub fn latency(&self) -> u32 {
-        match &self.0 { StageInner::Clap(s) => s.latency(), StageInner::Vst3(s) => s.latency() }
+        each!(StageInner, &self.0, s => s.latency())
     }
     pub fn reset(&mut self) {
-        match &mut self.0 { StageInner::Clap(s) => s.reset(), StageInner::Vst3(s) => s.reset() }
+        each!(StageInner, &mut self.0, s => s.reset())
     }
     pub fn retire(self: Box<Self>) {
-        match self.0 {
-            StageInner::Clap(stage) => Box::new(stage).retire(),
-            StageInner::Vst3(stage) => Box::new(stage).retire(),
-        }
+        each!(StageInner, self.0, stage => Box::new(stage).retire())
     }
     pub fn stop(&mut self) {
-        match &mut self.0 { StageInner::Clap(s) => s.stop(), StageInner::Vst3(s) => s.stop() }
+        each!(StageInner, &mut self.0, s => s.stop())
     }
 }

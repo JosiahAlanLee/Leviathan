@@ -40,6 +40,10 @@ Local on codex/native-fof at `f026a1f`. [PERC guide](docs/PERCUSSION_REVIEW.md#m
 
 - **Status**: In review on `claude/plugin-windows`, on top of [PR #349](https://github.com/JosiahAlanLee/Leviathan/pull/349). VST3 and CLAP effects open their own X11 windows from the Patch Studio inspector on Linux, and VST3 editor changes now reach the audio thread. macOS, Windows, high-density scaling and recording editor movements remain. No new keyboard shortcuts or `AudioCommand` variants. See [the plugin guide](docs/PLUGINS.md#plugin-windows).
 
+## Audio Units
+
+- **Status**: Local on `claude/audio-units`, on top of plugin windows and instruments. macOS effects and instruments with notes, parameters, automation, Mod CV, saved state, transport and windows. **Type-checked only**: it has never run on a Mac. CI has a macOS step that plays Apple's built-in units. Units that need asynchronous loading, which includes many version 3 ones, are not supported. No new keyboard shortcuts or `AudioCommand` variants. See [the plugin guide](docs/PLUGINS.md#audio-units).
+
 ## Plugin windows on Windows and macOS
 
 - **Status**: In review on `claude/plugin-windows-win-mac`, on top of plugin instruments. The same window controls and automation recording as Linux. Not tried on a real Windows or Mac desktop yet.

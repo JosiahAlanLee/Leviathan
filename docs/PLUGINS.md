@@ -1,8 +1,7 @@
 # Third-party plugins
 
 Patch Studio can run CLAP and VST3 instruments and effects on Linux,
-Windows and macOS. Plugins can also open their own windows.
-Audio Units are not supported yet. VST3 normalized parameters, saved state, sample-offset automation
+Windows and macOS, and [Audio Units](#audio-units) on macOS. Plugins can also open their own windows. VST3 normalized parameters, saved state, sample-offset automation
 and CV modulation are available; auxiliary buses and macro learning remain
 follow-up work. Leviathan rejects saved projects that need
 unsupported features rather than silently discarding those settings.
@@ -11,10 +10,10 @@ unsupported features rather than silently discarding those settings.
 
 1. Open Patch Studio (**F8**) and choose **+ Plugins**. The first time,
    Leviathan looks through the standard CLAP and VST3 folders and any folders
-   in `CLAP_PATH` and `VST3_PATH`.
+   in `CLAP_PATH` and `VST3_PATH`. On macOS it also asks the system for its Audio Units.
 2. Pick an effect and wire its In and Out like any other module, or pick an
-   [instrument](#playing-an-instrument). The menu marks each as CLAP or VST3.
-3. Select the module to change its CLAP or normalized VST3 parameters.
+   [instrument](#playing-an-instrument). The menu marks each as CLAP, VST3 or Audio Unit.
+3. Select the module to change its parameters (normalized ones for VST3).
    Double-click a slider to reset it. VST3 value text comes from the plug-in's
    own controller when available.
 4. Choose **Open plugin window** for the effect's own controls.
@@ -41,7 +40,7 @@ plugin's sound returns through the lane's mixer channel.
 Pitches round to the nearest semitone, and everything plays on MIDI channel 1.
 Pitch bend, aftertouch, sustain and other MIDI controllers are not sent. An instrument's
 **In** is only heard if the plugin has an audio input. CLAP instruments with several
-outputs let you choose one; VST3 plays the main output.
+outputs let you choose one; VST3 and Audio Units play the main output.
 
 If an instrument that a project needs is missing, its lanes fall back to their own voices.
 
@@ -68,9 +67,9 @@ During recording the armed effect yields its previous parameter automation
 to the editor. The first change replaces that parameter's whole curve with
 its starting value at beat zero and the new moves. Untouched curves survive.
 A project stores up to 64 curves per effect. Only writable global parameters
-reported by the plugin are eligible. CLAP reports native values and VST3
+reported by the plugin are eligible. CLAP and Audio Units report native values and VST3
 reports normalized values. Edits are stamped at the processing block and
-CLAP can coalesce changes within a block. Successive VST3 editor changes
+CLAP can coalesce changes within a block. Successive VST3 and Audio Unit editor changes
 to one parameter get separate processing blocks. Playback and WAV export
 use the saved curves.
 
@@ -129,13 +128,40 @@ is a gain that insists on mono.
 Surge XT 1.3.4 was also played offline on Linux in both formats: single notes, chords,
 legato, release and seek.
 
+## Audio Units
+
+**This has only been type-checked so far, never run on a Mac.** CI on macOS has
+tests for it that use Apple's own delay, low-pass filter and DLS synthesizer.
+
+macOS keeps a list of installed units, so there are no folders to search and nothing
+is run to list them. Effects, music effects and instruments appear in **+ Plugins**.
+A project stores a unit under its type, subtype and maker codes, such as
+`aumu dls  appl`, and only opens it on a Mac.
+
+- **Audio.** One main mono or stereo bus each way with 32-bit samples. Sidechains hear
+  silence and extra outputs are not played.
+- **Notes** go out as MIDI on channel 1 at their exact sample, to instruments and music effects.
+- **Parameters** use the unit's own ranges, units and value names. Curves and Mod CV move
+  a parameter within a block if the unit says it can ramp. Otherwise Mod CV moves
+  once per 64-sample block, and a curve step may land up to a block early.
+- **Mod CV.** An Audio Unit cannot tell a modulated value from its setting. Leviathan remembers
+  the setting, shows it in the inspector and saves it with the project. The unit's own
+  window does not follow CV or curves.
+- **Settings** are the unit's own preset data, stored as a binary property list.
+- **Window.** The unit's Cocoa view, or the system's plain list of controls if it has none.
+  Moves made there are saved and can be recorded.
+
+Many version 3 units, the kind that come inside an app, can only be loaded asynchronously. Leviathan
+does not do that yet. It counts them at the bottom of the menu as plugins it cannot use.
+Units that only generate sound, process MIDI or work offline are not listed.
+
 ## Modulating a parameter
 
 Connect a tracker velocity, LFO or envelope to **Mod CV**. In the effect's
 inspector, choose a **Mod CV destination** and adjust **Depth at 10 V**.
 One parameter per effect can receive modulation. For CLAP, the menu lists
 writable parameters that advertise native modulation. For VST3, it lists
-automatable, writable normalized parameters. Some effects have no targets.
+automatable, writable normalized parameters, and for Audio Units, writable ones that may change in real time. Some effects have no targets.
 
 Depth is signed. At +10 V, a depth of −0.25 subtracts a quarter of the
 parameter range from the knob setting. VST3 offsets are normalized and the
@@ -175,7 +201,7 @@ shows a load error. Reload an effect if it requests a latency change.
 
 ## When a plugin misbehaves
 
-Each file is examined in a separate process, so one that crashes or hangs while
+Each CLAP or VST3 file is examined in a separate process, so one that crashes or hangs while
 being listed is skipped and named at the bottom of the menu. Once loaded, a
 plugin runs inside Leviathan, and a crash there takes Leviathan with it.
 
