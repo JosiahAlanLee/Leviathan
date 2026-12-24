@@ -1652,6 +1652,9 @@ pub struct MixTaps {
 }
 
 pub struct SynthRack {
+    live: [[f32;2];NUM_LANES],
+    live_mask: u8,
+    replace_mask: u8,
     mixer_eq: eq::MixerEq,
     mixer_drive: drive::MixerDrive,
     lane_drive: [drive::Drive; NUM_LANES],
@@ -1765,6 +1768,9 @@ impl SynthRack {
             }),
             droid_parts: Default::default(),
             audible_mask: ALL_LANES_AUDIBLE,
+            live: [[0.;2];NUM_LANES],
+            live_mask: 0,
+            replace_mask: 0,
             channels: DEFAULT_LANE_CHANNELS,
             lane_slew: 1.0 / (1.0 + sample_rate * 0.004),
             master => |slot| MasterBus::init(slot, sample_rate),
@@ -2191,6 +2197,13 @@ impl SynthRack {
 
     pub fn set_note_release_lanes(&mut self, lanes: u8) {
         self.note_release_lanes = lanes & ALL_LANES_AUDIBLE;
+    }
+
+    /// Stereo source injection before sweeps, splice, patchbay and lane inserts.
+    pub fn set_live_returns(&mut self, frame:[[f32;2];NUM_LANES], mask:u8, replace:u8) {
+        self.live=frame;
+        self.live_mask=mask;
+        self.replace_mask=replace & mask;
     }
 
     pub fn set_lane_audible_mask(&mut self, mask: u8) {
@@ -2789,6 +2802,11 @@ impl SynthRack {
                 let processed = cz_layers.as_deref_mut().unwrap().chorus(lane, cz_stream, current_is_cz);
                 voice[0] += processed[0];
                 voice[1] += processed[1];
+            }
+            if self.live_mask & bit != 0 {
+                if self.replace_mask & bit != 0 {voice=[0.;2];}
+                voice[0]+=self.live[lane][0];
+                voice[1]+=self.live[lane][1];
             }
             if let Some(sweep) = self.sweeps[lane] {
                 let beat = (cv_for_lanes.run_v > 2.5).then_some(cv_for_lanes.beat);

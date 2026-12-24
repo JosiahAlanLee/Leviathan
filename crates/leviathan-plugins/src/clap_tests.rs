@@ -78,6 +78,22 @@ fn retire_burst_without_polling() {
 }
 
 #[test]
+fn recorded_offsets_start_on_their_beat_then_restore_patch_cv() {
+    let (mut plugin, mut stage) = load(None);
+    assert!(plugin.modulate(Some((3, -0.25))));
+    stage.set_motion(vec![(1., Some((3, 0.5, 0.))), (2., None)]);
+    for beat in [0., 1., 2.] {
+        for _ in 0..BLOCK*32 {
+            stage.push_with_cv([1.;2], Transport { beat, bpm:120., playing:true }, 10.);
+        }
+        if beat == 1. { assert!(stage.output()[0] > 1.4); }
+        else { assert_eq!(stage.output()[0], 0.5); }
+    }
+    assert_eq!(plugin.value(0), Some(1.));
+    drop(stage);
+}
+
+#[test]
 fn signed_cv_preserves_base_value_and_sample_offsets() {
     let (mut plugin, mut stage) = load(None);
     assert!(plugin.modulate(Some((3, -0.25))));

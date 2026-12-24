@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: BSD-3-Clause
 //! Third-party plugins behind Patch Studio's `Plugin` nodes: the menu of what
 //! is installed, their parameters, and their place in the project file.
+#[cfg(target_os = "linux")]
+#[path = "canvas_rack.rs"]
+mod canvas_rack;
 use crate::audio::AudioCommand;
 use crate::project::Project;
 use eframe::egui;
@@ -36,9 +39,23 @@ pub struct StoredPlugin {
     pub edits: Vec<(u32, f64)>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub modulation: Option<(u32, f32)>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_port: Option<usize>,
+    /// Beat, then optional (stable CLAP parameter ID, normalized depth, Hz).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub motion: Vec<(f64, Option<(u32, f32, f32)>)>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub motion_bypassed: bool,
 }
 
 impl StoredPlugin {
+    pub fn valid_motion(&self) -> bool {
+        self.motion.windows(2).all(|w| w[0].0 < w[1].0)
+            && self.motion.iter().all(|(beat, route)| beat.is_finite() && *beat >= 0.
+                && route.is_none_or(|(id,d,h)| id != u32::MAX && (-1.0..=1.).contains(&d)
+                    && (h == 0. || (0.05..=12.).contains(&h))))
+    }
+
     fn load(&self, rate: u32, offline: bool) -> Result<(Plugin, Box<Stage>), String> {
         if self.format != CLAP {
             return Err(format!("{} uses the {:?} format, which this version cannot load.", self.name, self.format));
@@ -49,7 +66,11 @@ impl StoredPlugin {
         let mut problem = format!("{} is not installed ({}).", self.name, self.file);
         for path in leviathan_plugins::find(&self.file) {
             match Plugin::load_with_edits(&path, &self.id, state.as_deref(), &self.edits, rate, offline) {
-                Ok((plugin, stage)) => {
+                Ok((plugin, mut stage)) => {
+                    if self.output_port.is_some_and(|port| !stage.select_output(port)) {
+                        drop(stage);
+                        return Err(format!("{} has no such output port.", self.name));
+                    }
                     if stage.latency() as usize > crate::patch_host::MAX_STAGE {
                         drop(stage);
                         return Err(format!("{} needs {} samples of delay. The host supports {} per plugin.",
@@ -58,6 +79,23 @@ impl StoredPlugin {
                     if !plugin.modulate(self.modulation) {
                         drop(stage);
                         return Err(format!("{} no longer supports the saved Mod CV target.", self.name));
+                    }
+                    // Canvas handles live overdubs. Otherwise the stage reads the
+                    // immutable take directly from its own block transport.
+                    let canvas = cfg!(target_os="linux") && std::env::var("LEVIATHAN_CANVAS").as_deref()==Ok("1");
+                    if !self.motion_bypassed && (offline || !canvas) {
+                        let mut points = Vec::with_capacity(self.motion.len());
+                        for &(beat, route) in &self.motion {
+                            let native = if let Some((id, depth, hz)) = route {
+                                let Some(p) = plugin.params().iter().find(|p| p.id.get()==id && p.modulatable) else {
+                                    drop(stage);
+                                    return Err(format!("{} cannot modulate saved parameter {id}", self.name));
+                                };
+                                Some((id, (p.max-p.min) as f32 * depth, hz))
+                            } else { None };
+                            points.push((beat, native));
+                        }
+                        stage.set_motion(points);
                     }
                     return Ok((plugin, Box::new(stage)));
                 }
@@ -112,6 +150,8 @@ enum Catalog {
 
 #[derive(Default)]
 pub struct PluginRack {
+    #[cfg(target_os = "linux")]
+    canvas: canvas_rack::Link,
     /// Everything chosen this session, so undoing a delete brings it back.
     stored: BTreeMap<u16, StoredPlugin>,
     live: BTreeMap<u16, Live>,
@@ -125,6 +165,17 @@ pub struct PluginRack {
 }
 
 impl PluginRack {
+    #[cfg(target_os="linux")]
+    #[cfg(debug_assertions)]
+    pub fn motion_finished(&self) -> bool {
+        self.canvas.finished()
+    }
+
+    #[cfg(target_os="linux")]
+    pub fn transport(&mut self, cv: &leviathan_core::CvFrame) {
+        self.canvas.clock = (cv.beat, cv.run_v > 2.5);
+    }
+
     pub fn choose(&mut self, node: u16, info: &Info) {
         self.stored.insert(node, StoredPlugin {
             node,
@@ -132,7 +183,7 @@ impl PluginRack {
             id: info.id.clone(),
             name: info.name.clone(),
             file: info.path.file_name().unwrap_or_default().to_string_lossy().into_owned(),
-            state: String::new(), edits: Vec::new(), modulation: None,
+            state: String::new(), edits: Vec::new(), modulation: None, output_port: None, motion: vec![], motion_bypassed: false,
         });
     }
 
@@ -149,6 +200,8 @@ impl PluginRack {
     }
 
     fn close_all(&mut self) {
+        #[cfg(target_os = "linux")]
+        self.canvas.invalidate();
         // `parked` halves drop here, before the plugins they belong to.
         self.closing.extend(std::mem::take(&mut self.live).into_values().map(|live| live.plugin));
     }
@@ -237,6 +290,8 @@ impl PluginRack {
                 settled.push(node);
             }
         }
+        #[cfg(target_os = "linux")]
+        self.canvas.tick(ctx, &self.live, &mut self.stored, graph);
         for node in settled {
             self.capture_node(node);
         }
@@ -249,6 +304,8 @@ impl PluginRack {
 
     fn unload(&mut self, node: u16, commands: &mut Vec<AudioCommand>) {
         self.capture_node(node);
+        #[cfg(target_os = "linux")]
+        self.canvas.invalidate();
         if let Some(live) = self.live.remove(&node) {
             if live.parked.is_none() {
                 commands.push(AudioCommand::RemovePlugin(node));
@@ -347,6 +404,18 @@ impl PluginRack {
             ui.small(format!("Delay: {latency} samples ({:.1} ms). Parallel audio paths are aligned automatically.",
                 f64::from(latency) * 1000.0 / f64::from(self.device.0.max(1))));
             if let Some(stored) = self.stored.get_mut(&node) {
+                if live.plugin.output_count > 1 || stored.output_port.is_some() {
+                    let old = stored.output_port;
+                    egui::ComboBox::from_id_salt(("audio_port", node))
+                        .selected_text(old.map_or_else(|| "Main output".to_owned(), |i| format!("Output {}", i+1)))
+                        .show_ui(ui, |ui| {
+                            ui.selectable_value(&mut stored.output_port, None, "Main output");
+                            for port in 0..live.plugin.output_count {
+                                ui.selectable_value(&mut stored.output_port, Some(port), format!("Output {}", port+1));
+                            }
+                        });
+                    reload |= old != stored.output_port;
+                }
                 let params = live.plugin.params();
                 if params.iter().any(|p| p.modulatable) || stored.modulation.is_some() {
                     let route = &mut stored.modulation;
@@ -378,7 +447,9 @@ impl PluginRack {
             // `poll` sees it missing and loads it again with its settings. The
             // audio thread swaps the old half out when the new one arrives.
             self.capture_node(node);
-            if let Some(live) = self.live.remove(&node) {
+            #[cfg(target_os = "linux")]
+        self.canvas.invalidate();
+        if let Some(live) = self.live.remove(&node) {
                 self.closing.push(live.plugin);
             }
         }
@@ -442,9 +513,25 @@ mod tests {
         project.instruments.patch_studio = crate::patch_studio_ui::PatchSettings::from_graph(&graph, Default::default());
         project.instruments.patch_studio.plugins = vec![StoredPlugin {
             node: 5, format: CLAP.into(), id: "test.absent".into(), name: "Absent".into(),
-            file: "leviathan-test-absent.clap".into(), state: "AQID".into(), edits: vec![(3, 0.5)], modulation: Some((3, -0.25)),
+            file: "leviathan-test-absent.clap".into(), state: "AQID".into(), edits: vec![(3, 0.5)], modulation: Some((3, -0.25)), output_port: None, motion: vec![], motion_bypassed: false,
         }];
         project
+    }
+
+    #[test]
+    fn embedded_performances_roundtrip_and_reject_bad_beats() {
+        let mut song = plugin_project();
+        let points = vec![(0., Some((3, -0.45, 0.))), (1.25, Some((5, 0.3, 1.2))), (2., None)];
+        song.instruments.patch_studio.plugins[0].motion = points.clone();
+        let sc = serde_json::from_str::<crate::sc_snapshot::Snapshot>(r#"{"active":true,"replace":true,"double":false,"lane":"6","color":20,"decay":30,"gain":5,"air":40,"depth":0,"rate":1,"def":"rcMix","play_motion":true,"motion":[[0,20,30,40,5,0,1]]}"#).unwrap();
+        song.instruments.supercollider = Some(Box::new(sc.clone()));
+        let bytes = crate::project::encode(song).unwrap();
+        let mut loaded = crate::project::decode(&bytes).unwrap();
+        assert_eq!(loaded.instruments.supercollider.as_deref(), Some(&sc));
+        let plugin = &mut loaded.instruments.patch_studio.plugins[0];
+        assert_eq!(plugin.motion, points);
+        plugin.motion[1].0 = 0.;
+        assert!(crate::project::encode(loaded).is_err());
     }
 
     #[test]

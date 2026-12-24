@@ -2284,6 +2284,7 @@ impl PatchSettings {
 
     pub fn is_valid(&self) -> bool {
         self.version == 1
+            && self.plugins.iter().all(|p| p.valid_motion())
             && self.next_node_id <= u16::MAX as u32 + 1
             && (self.next_node_id == 0 || self.nodes.iter().all(|n| u32::from(n.id) < self.next_node_id))
             && self.nodes.len() <= MAX_PATCH_NODES

@@ -162,6 +162,10 @@ impl ExportUi {
             if optical_enabled {
                 ui.colored_label(ui.visuals().error_fg_color, crate::export::LIVE_OPTICAL_EXPORT_MESSAGE);
             }
+            #[cfg(target_os="linux")]
+            if std::env::var_os("LEV_SC_STATE").is_some() {
+                ui.small("SuperCollider uses the saved Canvas take when Play motion is on. Finish recording before export.");
+            }
             egui::Grid::new("wav_export_settings")
                 .num_columns(2)
                 .show(ui, |ui| {
