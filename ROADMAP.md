@@ -4,6 +4,10 @@ Read [AGENTS.md](AGENTS.md) before picking up a ticket for `#![no_std]`, lock-fr
 
 The [UI specification](docs/UI_SPEC.md) records the desktop workflow pass and the decisions to validate for future grid, sample, and performance controls.
 
+## Triadex Muse
+
+2026-12-23 · Local on codex/native-fof at `38a35f3`. [Muse lamp matrix](docs/PERCUSSION_REVIEW.md#triadex-muse) adds eight shared PERC routes and Linux Canvas controls. No new shortcuts or AudioCommand variants.
+
 ## Scanned synthesis
 
 2026-12-23 · Local on codex/native-fof at `e1a915c`. [Scanned PERC](docs/PERCUSSION_REVIEW.md#scanned) supports five meshes, four scan paths and Linux Canvas controls. No new shortcuts or AudioCommand variants.
