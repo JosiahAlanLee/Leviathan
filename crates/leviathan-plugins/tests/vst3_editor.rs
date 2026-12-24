@@ -26,8 +26,12 @@ fn an_editor_runs_on_the_host_loop_and_its_knob_reaches_the_audio() {
         }
         assert!(dirty, "opening {opening} reported the change");
         for _ in 0..BLOCK * 2 {
-            stage.push([4.0, 4.0], Transport::default());
+            stage.push([4.0, 4.0], Transport { beat: 2.25, playing: true, bpm: 120. });
+
         }
+        let id = plugin.params()[0].id.get();
+        assert_eq!(plugin.editor_change(), Some((2.25, id, 0.25)));
+        assert_eq!(plugin.editor_change(), None, "host writes must not echo");
         assert_eq!(stage.output(), [1.0, 0.5], "the audio follows the editor");
         assert!(plugin.snapshot().unwrap().1.is_empty());
         plugin.close_editor();

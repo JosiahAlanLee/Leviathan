@@ -138,7 +138,7 @@ impl Plugin {
         }
     }
 
-    pub fn attach_editor(&mut self, parent: u64, stage: &mut ClapStage) -> Result<(u32, u32), String> {
+    pub fn attach_editor(&mut self, parent: u64, _stage: &mut ClapStage) -> Result<(u32, u32), String> {
         if parent == 0 || self.editor {
             return Err("Invalid editor slot".into());
         }
@@ -159,12 +159,6 @@ impl Plugin {
         if result.is_err() {
             gui.destroy(&h)
         } else {
-            let (tx, feedback) = rtrb::RingBuffer::new(QUEUE);
-            let mut per_voice: Vec<_> = self.params.iter().filter(|p| p.per_voice)
-                .map(|p| p.id.get()).collect();
-            per_voice.sort_unstable();
-            stage.feedback = Some(crate::stage::Feedback { tx, beat: 0., per_voice });
-            self.feedback = Some(feedback);
             self.editor = true;
         }
         result

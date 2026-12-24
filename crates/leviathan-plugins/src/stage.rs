@@ -60,6 +60,7 @@ impl clack_host::events::io::OutputEventBuffer for Feedback {
 }
 
 pub struct ClapStage {
+    pub(crate) updates: Option<crate::curve_update::Reader<ClapId>>,
     pub(crate) feedback: Option<Feedback>,
     curves: Vec<(ClapId,Vec<(f64,f64)>,Option<usize>)>,
     // Declared first so it is dropped before `alive`, which reports it gone.
@@ -98,7 +99,7 @@ impl ClapStage {
     ) -> Self {
         Self {
             processor, inputs, outputs,
-            feedback:None, curves:Vec::new(),
+            updates: None, feedback:None, curves:Vec::new(),
             ready: [[0.0; 2]; BLOCK],
             filled: 0,
             changes,
@@ -164,6 +165,7 @@ impl ClapStage {
         if self.failed.load(Ordering::Relaxed) {
             return;
         }
+        if let Some(rx) = &mut self.updates { rx.swap(&mut self.curves); }
         self.events.clear();
         let mut count = 0;
         for _ in 0..MAX_CHANGES {

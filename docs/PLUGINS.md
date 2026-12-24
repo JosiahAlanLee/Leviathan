@@ -27,8 +27,24 @@ the project. Closing the window keeps the effect running; removing or reloading 
 effect closes its window. Effects without a window keep using the inspector.
 
 Windows are X11 windows, so a Wayland desktop shows them through XWayland. They are
-not scaled for high-density displays yet. Movements made in a plugin window are not
-recorded as automation. macOS and Windows still need their own version.
+not scaled for high-density displays yet. Native windows are currently available on Linux.
+
+### Recording plugin controls
+
+Open the effect window and click **Record window automation** in its Patch
+Studio inspector. Start playback or arm during playback. Move a knob in the
+plugin. You can arm several effects. Click **Finish automation**, stop the
+transport, rewind or close the editor to finish. Save the project to keep
+the take. Canvas is optional.
+
+During recording the armed effect yields its previous parameter automation
+to the editor. The first change replaces that parameter's whole curve with
+its starting value at beat zero and the new moves. Untouched curves survive.
+A project stores up to 64 curves per effect. Only writable global parameters
+reported by the plugin are eligible. CLAP reports native values and VST3
+reports normalized values. Edits are stamped at the processing block and
+same-block changes coalesce. Playback and WAV export use the saved curves.
+A plugin may play changes without animating its own controls on replay.
 
 Leviathan runs a plugin's window on its interface thread. A window that hangs will
 hang Leviathan's interface too, though X11 errors from a plugin no longer end the program.

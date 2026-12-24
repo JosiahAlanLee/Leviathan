@@ -140,6 +140,7 @@ pub struct Param {
 
 /// A running plugin, owned by the thread that loaded it.
 pub struct Plugin {
+    pub(crate) updates: crate::curve_update::Writer<ClapId>,
     feedback: Option<rtrb::Consumer<(f64, u32, f64)>>,
     #[cfg(target_os="linux")] editor: bool,
     /// The window an editor was given, unless Canvas supplied the parent.
@@ -223,7 +224,10 @@ impl Plugin {
         stage.retirement = Some(sender);
         stage.sample_rate = rate.max(1) as f32;
         stage.latency = latency.saturating_add(BLOCK as u32);
+        let (updates, rx) = crate::curve_update::pair();
+        stage.updates = Some(rx);
         let mut plugin = Self {
+            updates,
             feedback: None,
             #[cfg(target_os="linux")] editor:false,
             #[cfg(target_os="linux")] window:None,
@@ -235,6 +239,14 @@ impl Plugin {
         };
         for &(id, value) in edits { plugin.edits.insert(id, (0, value)); }
         plugin.read_params();
+        if !offline {
+            let (tx, feedback) = rtrb::RingBuffer::new(QUEUE);
+            let mut per_voice: Vec<_> = plugin.params.iter().filter(|p| p.per_voice)
+                .map(|p| p.id.get()).collect();
+            per_voice.sort_unstable();
+            stage.feedback = Some(crate::stage::Feedback { tx, beat: 0., per_voice });
+            plugin.feedback = Some(feedback);
+        }
         Ok((plugin, stage))
     }
 

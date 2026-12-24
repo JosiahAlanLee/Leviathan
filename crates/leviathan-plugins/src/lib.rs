@@ -12,6 +12,7 @@
 //! supported. Native editors open in their own window on Linux only.
 
 mod clap;
+mod curve_update;
 mod format;
 mod scan;
 mod stage;

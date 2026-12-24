@@ -64,6 +64,10 @@ struct Worker {
     current: Option<Routing>,
 }
 impl Link {
+    pub(super) fn connected(&self) -> bool {
+        self.worker.is_some()
+    }
+
     #[cfg(debug_assertions)]
     pub(super) fn finished(&self) -> bool {
         self.recording.is_empty() && self.worker.as_ref().is_some_and(|w| !w.armed)
@@ -210,6 +214,10 @@ impl Link {
             let Some(spec) = stored.get_mut(&node) else {
                 continue;
             };
+            if l.take.is_some() {
+                self.sent.retain(|&(n, _), _| n != node);
+                continue;
+            }
             let plugin = &mut l.plugin;
             if (learn || (w.armed && running)) && !self.initial.keys().any(|k| k.0 == node) {
                 for i in 0..plugin.params().len() {
@@ -223,7 +231,7 @@ impl Link {
             while let Some(change) = plugin.editor_change() {
                 changes.push(change);
             }
-            if learn {
+            if learn && spec.format == CLAP {
                 for &(_, id, v) in &changes {
                     let Some(&start) = self.initial.get(&(node, id)) else {
                         continue;
@@ -519,7 +527,7 @@ mod tests {
                 parked: None,
                 moved: None,
                 unsaved: None,
-                window_error: None,
+                window_error: None, take: None,
             },
         );
         let mut link = Link::default();
@@ -596,7 +604,7 @@ fn canvas_track_audition() {
                     parked: None,
                     moved: None,
                     unsaved: None,
-                    window_error: None,
+                    window_error: None, take: None,
                 },
             );
         }
@@ -653,7 +661,7 @@ fn canvas_xy_audition() {
                     parked: None,
                     moved: None,
                     unsaved: None,
-                    window_error: None,
+                    window_error: None, take: None,
                 },
             );
         }

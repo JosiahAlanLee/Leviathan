@@ -1026,7 +1026,9 @@ pub struct Plugin {
     waiting: BTreeMap<u32, f64>,
     instance: Instance,
     retired: rtrb::Consumer<Box<Stage>>,
-    changes: rtrb::Producer<(u32, f64)>,
+    changes: rtrb::Producer<(u32, f64, bool)>,
+    pub(crate) updates: crate::curve_update::Writer<u32>,
+    pub(crate) feedback: rtrb::Consumer<(f64, u32, f64)>,
     applied: Arc<AtomicU64>,
     modulation: Arc<AtomicU64>,
     audition: Arc<AtomicU64>,
@@ -1116,18 +1118,22 @@ impl Plugin {
             Arc::clone(&failed), Arc::clone(&alive),
         );
         stage.retirement = Some(sender);
+        let (updates, rx) = crate::curve_update::pair();
+        stage.updates = Some(rx);
+        let (tx, feedback) = rtrb::RingBuffer::new(1024);
+        stage.feedback = Some(tx);
         // The controller has these values already; the processor only hears of
         // them through parameter changes, so they stay pending until played.
         let sent = edits.len() as u64;
         let edits = edits.iter().zip(1..).map(|(&(id, value), sequence)| {
             let value = value.clamp(0.0, 1.0);
-            changes.push((id, value)).expect("the queue has room for every saved edit");
+            changes.push((id, value, false)).expect("the queue has room for every saved edit");
             (id, (sequence, value))
         }).collect();
         Ok((Self {
             #[cfg(target_os = "linux")]
             editor: None,
-            edited, waiting: BTreeMap::new(),
+            updates, feedback, edited, waiting: BTreeMap::new(),
             instance, retired, changes, applied,
             modulation: stage.modulation.clone(),
             audition: stage.audition.clone(),
@@ -1164,7 +1170,7 @@ impl Plugin {
         let id = param.id.get();
         let previous = unsafe { controller.getParamNormalized(id) };
         if unsafe { controller.setParamNormalized(id, value) } != kResultOk { return false; }
-        if self.changes.push((id, value)).is_err() {
+        if self.changes.push((id, value, false)).is_err() {
             unsafe { controller.setParamNormalized(id, previous) };
             return false;
         }
@@ -1240,7 +1246,7 @@ impl Plugin {
         self.waiting.extend(self.edited.try_iter());
         while let Some((&id, &value)) = self.waiting.first_key_value() {
             if self.params.iter().any(|param| param.id.get() == id && !param.read_only) {
-                if self.changes.push((id, value)).is_err() { break; }
+                if self.changes.push((id, value, true)).is_err() { break; }
                 self.sent += 1;
                 self.edits.insert(id, (self.sent, value));
             }
@@ -1446,12 +1452,14 @@ pub struct Stage {
     output: Buses,
     ready: [[f32; 2]; BLOCK],
     filled: usize,
-    changes: rtrb::Consumer<(u32, f64)>,
+    changes: rtrb::Consumer<(u32, f64, bool)>,
     applied: Arc<AtomicU64>,
     modulation: Arc<AtomicU64>,
     audition: Arc<AtomicU64>,
     audition_hz: Arc<AtomicU32>,
     curves: Vec<Curve>,
+    updates: Option<crate::curve_update::Reader<u32>>,
+    feedback: Option<rtrb::Producer<(f64, u32, f64)>>,
     /// Sorted normalized base values, prepared before the stage moves threads.
     values: Vec<(u32, f64)>,
     transports: [Transport; BLOCK],
@@ -1480,7 +1488,7 @@ impl Stage {
         rate: u32,
         offline: bool,
         latency: u32,
-        changes: rtrb::Consumer<(u32, f64)>,
+        changes: rtrb::Consumer<(u32, f64, bool)>,
         applied: Arc<AtomicU64>,
         failed: Arc<AtomicBool>,
         alive: Arc<()>,
@@ -1510,7 +1518,7 @@ impl Stage {
             modulation: Arc::new(AtomicU64::new(u64::MAX)),
             audition: Arc::new(AtomicU64::new(u64::MAX)),
             audition_hz: Arc::default(),
-            curves: Vec::new(),
+            curves: Vec::new(), updates: None, feedback: None,
             values,
             transports: [Transport::default(); BLOCK],
             block_start: Transport::default(),
@@ -1578,6 +1586,7 @@ impl Stage {
     fn run(&mut self) {
         self.ready = [[0.0; 2]; BLOCK];
         if self.failed.load(Ordering::Relaxed) || !self.running { return; }
+        if let Some(rx) = &mut self.updates { rx.swap(&mut self.curves); }
         let queues = unsafe { &*self.parameter_changes.0 };
         queues.reset();
 
@@ -1627,7 +1636,12 @@ impl Stage {
         let mut written = [false; BLOCK];
         let mut count = 0;
         for _ in 0..MAX_CHANGES {
-            let Ok((id, value)) = self.changes.pop() else { break };
+            let Ok((id, value, editor)) = self.changes.pop() else { break };
+            if editor {
+                if let Some(tx) = &mut self.feedback {
+                    let _ = tx.push((self.block_start.beat, id, value));
+                }
+            }
             if !queue_base_point(
                 queues, &mut self.values, &mut written, id, 0, value, route, &self.cv,
             ) {
