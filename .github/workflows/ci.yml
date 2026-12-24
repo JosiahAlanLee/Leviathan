@@ -94,6 +94,8 @@ jobs:
       - name: Preserve temporary Linux compiler diagnostics
         if: runner.os == 'Linux' && failure()
         shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           {
             echo '## Temporary Linux compiler diagnostics'
@@ -101,6 +103,6 @@ jobs:
             cargo build --workspace --all-targets 2>&1 || true
             echo '```'
           } > ci-compiler-diagnostics.txt
-          gh pr comment 344 --repo JosiahAlanLee/Leviathan --body-file ci-compiler-diagnostics.txt
+          gh api repos/JosiahAlanLee/Leviathan/issues/344/comments -f body=@ci-compiler-diagnostics.txt
 
 
