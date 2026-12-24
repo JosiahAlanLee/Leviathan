@@ -160,12 +160,6 @@ pub struct Plugin {
 }
 
 impl Plugin {
-    /// Load plugin `id` from `path`, optionally with saved state. `offline`
-    /// tells the plugin it is rendering a file rather than playing live.
-    pub fn load(path: &Path, id: &str, state: Option<&[u8]>, rate: u32, offline: bool) -> Result<(Self, ClapStage), String> {
-        Self::load_with_edits(path, id, state, &[], rate, offline)
-    }
-
     pub fn load_with_edits(path: &Path, id: &str, state: Option<&[u8]>, edits: &[(u32, f64)], rate: u32, offline: bool) -> Result<(Self, ClapStage), String> {
         Self::start(&open(path)?, id, state, edits, rate, offline)
     }

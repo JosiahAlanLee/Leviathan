@@ -128,12 +128,6 @@ impl ClapStage {
         self.ready[self.filled]
     }
 
-    /// Give the plugin the current frame's input, after reading [`Self::output`].
-    /// Every [`BLOCK`]th call runs the plugin. Does not allocate.
-    pub fn push(&mut self, input: [f32; 2], transport: Transport) {
-        self.push_with_cv(input, transport, 0.);
-    }
-
     pub fn push_with_cv(&mut self, input: [f32; 2], transport: Transport, volts: f32) {
         self.cv[self.filled] = if volts.is_finite() { volts.clamp(-10., 10.) } else { 0. };
         if self.filled == 0 {

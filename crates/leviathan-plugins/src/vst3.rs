@@ -153,8 +153,8 @@ fn write_wide(value: &str, output: &mut [u16]) {
     if let Some(last) = output.last_mut() { *last = 0; }
 }
 
-/// VST3 stores four native-endian 32-bit words. Projects use the canonical
-/// hexadecimal word order instead, so the same ID works on every OS.
+/// VST3 stores four 32-bit words with platform-specific byte layout. Projects
+/// use the canonical hexadecimal word order instead, so IDs work on every OS.
 fn cid_hex(cid: &TUID) -> String {
     use std::fmt::Write as _;
     let byte = |index: usize| cid[index] as u8;

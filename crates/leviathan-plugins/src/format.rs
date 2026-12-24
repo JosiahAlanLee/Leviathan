@@ -70,6 +70,7 @@ impl Plugin {
     pub fn snapshot(&mut self) -> Result<(Option<Vec<u8>>, Vec<(u32, f64)>), String> {
         match &mut self.0 { PluginInner::Clap(p) => p.snapshot(), PluginInner::Vst3(_) => Ok((None, Vec::new())) }
     }
+    #[cfg(test)]
     pub(crate) fn save(&mut self) -> Result<Option<Vec<u8>>, String> {
         match &mut self.0 { PluginInner::Clap(p) => p.save(), PluginInner::Vst3(_) => Ok(None) }
     }
