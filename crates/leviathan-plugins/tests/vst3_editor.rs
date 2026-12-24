@@ -25,7 +25,8 @@ fn run_events() {
 #[cfg(target_os = "macos")]
 fn run_events() {
     use objc2_core_foundation::{kCFRunLoopDefaultMode, CFRunLoop};
-    CFRunLoop::run_in_mode(unsafe { kCFRunLoopDefaultMode }, 0.002, false);
+    // The real event loop also empties the autorelease pool every time round.
+    objc2::rc::autoreleasepool(|_| CFRunLoop::run_in_mode(unsafe { kCFRunLoopDefaultMode }, 0.002, false));
 }
 
 /// Click the close button of the open window.
@@ -42,8 +43,10 @@ fn click_close() {
 #[cfg(target_os = "macos")]
 fn click_close() {
     let app = objc2_app_kit::NSApplication::sharedApplication(objc2::MainThreadMarker::new().unwrap());
-    let window = app.windows().iter().find(|window| window.title().to_string() == "Test editor").unwrap();
-    window.performClose(None);
+    // Windows closed earlier can stay listed until AppKit lets go of them.
+    let windows: Vec<_> = app.windows().iter().filter(|window| window.title().to_string() == "Test editor").collect();
+    println!("{} windows, visible: {:?}", windows.len(), windows.iter().map(|window| window.isVisible()).collect::<Vec<_>>());
+    windows.iter().find(|window| window.isVisible()).expect("a visible window").performClose(None);
 }
 
 fn main() {
