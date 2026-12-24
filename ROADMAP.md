@@ -4,6 +4,10 @@ Read [AGENTS.md](AGENTS.md) before picking up a ticket for `#![no_std]`, lock-fr
 
 The [UI specification](docs/UI_SPEC.md) records the desktop workflow pass and the decisions to validate for future grid, sample, and performance controls.
 
+## Stereo VST3 hosting
+
+- **Status**: Draft first slice on `feat/vst3-stereo-host`. Discovery, one stereo input/output bus, 32-bit processing, transport, latency and owner-thread teardown are implemented behind the format-neutral plugin API. Parameters, state, modulation, automation, auxiliary buses and native editors remain unsupported and produce explicit errors. An original stereo test effect runs in Linux, macOS and Windows CI. No new keyboard shortcuts or `AudioCommand` variants. See [the plugin guide and limits](docs/PLUGINS.md#current-vst3-scope).
+
 ## Native CLAP editors in Canvas
 
 In review on `codex/native-clap-editors` at `2c09a4f`. [Linux editor board](tools/sc-lanes/EDITORS.md) covers X11 embedding, macro learning and project-backed knob automation. No new keyboard shortcuts or `AudioCommand` variants.

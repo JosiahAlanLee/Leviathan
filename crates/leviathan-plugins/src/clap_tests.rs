@@ -14,7 +14,7 @@ fn run(stage: &mut Stage, frames: usize) -> Vec<[f32; 2]> {
 #[test]
 fn editor_curve_follows_playback_and_rewinds() {
     let (plugin, mut stage) = load(None);
-    stage.add_curve(plugin.params()[0].id, vec![(0., 0.5), (1., 1.5)]);
+    stage.add_curve(plugin.params()[0].id, vec![(0., 0.5), (1., 1.5)]).unwrap();
     for (beat, expected) in [(0., 0.5), (0.99, 0.5), (1., 1.5), (0., 0.5)] {
         for _ in 0..BLOCK * 4 {
             stage.push([1.; 2], Transport { beat, bpm: 120., playing: true });
@@ -94,7 +94,7 @@ fn retire_burst_without_polling() {
 fn recorded_offsets_start_on_their_beat_then_restore_patch_cv() {
     let (mut plugin, mut stage) = load(None);
     assert!(plugin.modulate(Some((3, -0.25))));
-    stage.set_motion(vec![(1., Some((3, 0.5, 0.))), (2., None)]);
+    stage.set_motion(vec![(1., Some((3, 0.5, 0.))), (2., None)]).unwrap();
     for beat in [0., 1., 2.] {
         for _ in 0..BLOCK*32 {
             stage.push_with_cv([1.;2], Transport { beat, bpm:120., playing:true }, 10.);

@@ -59,7 +59,7 @@ impl clack_host::events::io::OutputEventBuffer for Feedback {
     }
 }
 
-pub struct Stage {
+pub struct ClapStage {
     pub(crate) feedback: Option<Feedback>,
     curves: Vec<(ClapId,Vec<(f64,f64)>,Option<usize>)>,
     // Declared first so it is dropped before `alive`, which reports it gone.
@@ -88,10 +88,10 @@ pub struct Stage {
     pub(crate) applied: Arc<AtomicU64>,
     pub(crate) latency: u32,
     // Exactly one producer and one retirement per stage. Taken before sending.
-    pub(crate) retirement: Option<rtrb::Producer<Box<Stage>>>,
+    pub(crate) retirement: Option<rtrb::Producer<Box<ClapStage>>>,
 }
 
-impl Stage {
+impl ClapStage {
     pub(crate) fn new(
         processor: PluginAudioProcessor<Host>, inputs: Ports, outputs: Ports,
         changes: rtrb::Consumer<(ClapId, f64)>, failed: Arc<AtomicBool>, alive: Arc<()>,
@@ -333,7 +333,7 @@ impl Stage {
     }
 }
 
-impl Drop for Stage {
+impl Drop for ClapStage {
     fn drop(&mut self) {
         // Offline workers own their stage to completion, including error exits.
         self.stop();
