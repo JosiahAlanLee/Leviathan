@@ -18,7 +18,6 @@ mod notes;
 mod scan;
 mod stage;
 mod vst3;
-#[cfg(target_os = "linux")]
 mod window;
 #[cfg(feature = "test-plugin")]
 mod test_gain;

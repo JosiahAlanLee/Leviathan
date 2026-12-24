@@ -1,33 +1,38 @@
 // SPDX-License-Identifier: BSD-3-Clause
-//! A VST3 editor in its own X11 window. Everything here runs on the owner
+//! A VST3 editor in its own window. Everything here runs on the owner
 //! thread, driven by `Plugin::idle`.
 use super::*;
-use crate::window::{ready, HostWindow, EVENT_BUDGET};
-use std::cell::RefCell;
+use crate::window::HostWindow;
 use std::rc::Rc;
-use std::time::{Duration, Instant};
-use vst3::Steinberg::Linux::{
-    IEventHandler, IEventHandlerTrait, IRunLoop, IRunLoopTrait, ITimerHandler, ITimerHandlerTrait,
-};
+#[cfg(target_os = "linux")]
+use run_loop::*;
 use vst3::Steinberg::Vst::ViewType::kEditor;
 use vst3::Steinberg::{
-    kPlatformTypeX11EmbedWindowID, IPlugFrame, IPlugFrameTrait, IPlugView, IPlugViewTrait, ViewRect,
+    kPlatformTypeHWND, kPlatformTypeNSView, kPlatformTypeX11EmbedWindowID, FIDString, IPlugFrame,
+    IPlugFrameTrait, IPlugView, IPlugViewContentScaleSupport, IPlugViewContentScaleSupportTrait,
+    IPlugViewTrait, ViewRect,
 };
 
-struct Timer {
-    handler: ComPtr<ITimerHandler>,
-    period: Duration,
-    due: Instant,
+#[cfg(target_os = "linux")]
+#[path = "vst3_run_loop.rs"]
+mod run_loop;
+
+/// What `HostWindow::parent` is, in VST3's terms.
+fn platform() -> FIDString {
+    if cfg!(windows) { kPlatformTypeHWND } else if cfg!(target_os = "macos") { kPlatformTypeNSView } else { kPlatformTypeX11EmbedWindowID }
 }
 
 /// The host side of the view: resize requests, and the event loop that plug-ins
-/// ask this same object for on Linux.
+/// ask this same object for on Linux. Other systems have one of their own.
 struct Frame {
     window: Rc<HostWindow>,
-    timers: RefCell<Vec<Timer>>,
-    events: RefCell<Vec<(ComPtr<IEventHandler>, i32)>>,
+    #[cfg(target_os = "linux")]
+    run_loop: RunLoop,
 }
+#[cfg(target_os = "linux")]
 impl Class for Frame { type Interfaces = (IPlugFrame, IRunLoop); }
+#[cfg(not(target_os = "linux"))]
+impl Class for Frame { type Interfaces = (IPlugFrame,); }
 
 impl IPlugFrameTrait for Frame {
     unsafe fn resizeView(&self, view: *mut IPlugView, size: *mut ViewRect) -> tresult {
@@ -51,68 +56,10 @@ impl IPlugFrameTrait for ResizeOnly {
     }
 }
 
-impl IRunLoopTrait for Frame {
-    unsafe fn registerEventHandler(&self, handler: *mut IEventHandler, fd: i32) -> tresult {
-        let Some(handler) = (unsafe { ComRef::from_raw(handler) }) else { return kInvalidArgument };
-        self.events.borrow_mut().push((handler.to_com_ptr(), fd));
-        kResultOk
-    }
-    unsafe fn unregisterEventHandler(&self, handler: *mut IEventHandler) -> tresult {
-        let gone = take(&self.events, |(known, _)| known.as_ptr() == handler);
-        if gone.is_empty() { kInvalidArgument } else { kResultOk }
-    }
-    unsafe fn registerTimer(&self, handler: *mut ITimerHandler, milliseconds: u64) -> tresult {
-        let Some(handler) = (unsafe { ComRef::from_raw(handler) }) else { return kInvalidArgument };
-        let period = Duration::from_millis(milliseconds.clamp(1, 60_000));
-        self.timers.borrow_mut().push(Timer { handler: handler.to_com_ptr(), period, due: Instant::now() + period });
-        kResultOk
-    }
-    unsafe fn unregisterTimer(&self, handler: *mut ITimerHandler) -> tresult {
-        let gone = take(&self.timers, |timer| timer.handler.as_ptr() == handler);
-        if gone.is_empty() { kInvalidArgument } else { kResultOk }
-    }
-}
-
-/// Remove matches and hand them back, so that a plug-in's destructor never runs
-/// while the list is borrowed.
-fn take<T>(list: &RefCell<Vec<T>>, matches: impl Fn(&T) -> bool) -> Vec<T> {
-    let mut list = list.borrow_mut();
-    let (gone, kept) = list.drain(..).partition(|item| matches(item));
-    *list = kept;
-    gone
-}
-
 impl Frame {
-    /// Handlers may register and unregister from inside their own callbacks, so
-    /// nothing stays borrowed during a call and each one is checked just before.
     fn run(&self) {
-        // Some toolkits take one event per call, so keep going until all are
-        // quiet. Otherwise a drag would lag behind whenever the host draws slowly.
-        let give_up = Instant::now() + EVENT_BUDGET;
-        loop {
-            let mut quiet = true;
-            let events: Vec<_> = self.events.borrow().clone();
-            for (handler, fd) in events {
-                let registered = self.events.borrow().iter()
-                    .any(|(known, known_fd)| known.as_ptr() == handler.as_ptr() && *known_fd == fd);
-                if registered && ready(fd, libc::POLLIN) != 0 {
-                    unsafe { handler.onFDIsSet(fd) };
-                    quiet = false;
-                }
-            }
-            if quiet || Instant::now() >= give_up { break; }
-        }
-        let now = Instant::now();
-        let mut due = Vec::new();
-        for timer in self.timers.borrow_mut().iter_mut().filter(|timer| timer.due <= now) {
-            // A late timer fires once, not once for every period missed.
-            timer.due = now + timer.period;
-            due.push(timer.handler.clone());
-        }
-        for handler in due {
-            let registered = self.timers.borrow().iter().any(|timer| timer.handler.as_ptr() == handler.as_ptr());
-            if registered { unsafe { handler.onTimer() }; }
-        }
+        #[cfg(target_os = "linux")]
+        self.run_loop.run();
     }
 }
 
@@ -134,14 +81,16 @@ impl Editor {
         // SAFETY: createView returns a reference that this value now owns.
         let view = unsafe { ComPtr::from_raw(controller.createView(kEditor)) }
             .ok_or("this plug-in has no window of its own")?;
-        if unsafe { view.isPlatformTypeSupported(kPlatformTypeX11EmbedWindowID) } != kResultOk {
-            return Err("this plug-in's window does not support X11".into());
+        if unsafe { view.isPlatformTypeSupported(platform()) } != kResultOk {
+            return Err("this plug-in's window does not work on this system".into());
         }
         let resizable = unsafe { view.canResize() } == kResultOk;
         let size = measure(&view).unwrap_or((640, 480));
         let window = Rc::new(HostWindow::open(title, size, resizable)?);
         let frame = ComWrapper::new(Frame {
-            window: Rc::clone(&window), timers: RefCell::default(), events: RefCell::default(),
+            window: Rc::clone(&window),
+            #[cfg(target_os = "linux")]
+            run_loop: RunLoop::default(),
         });
         let resize_only = plugin_loop.then(|| ComWrapper::new(ResizeOnly(frame.clone())));
         let mut editor = Self { view, frame, resize_only, window, attached: false };
@@ -151,8 +100,10 @@ impl Editor {
         }.expect("frame interface").as_ptr();
         // Plug-ins look for the event loop here, so it must come before attached().
         unsafe { editor.view.setFrame(frame) };
-        let parent = editor.window.id() as usize as *mut c_void;
-        if unsafe { editor.view.attached(parent, kPlatformTypeX11EmbedWindowID) } != kResultOk {
+        if let (Some(scale), Some(view)) = (HostWindow::scale(), editor.view.cast::<IPlugViewContentScaleSupport>()) {
+            unsafe { view.setContentScaleFactor(scale as f32) };
+        }
+        if unsafe { editor.view.attached(editor.window.parent(), platform()) } != kResultOk {
             return Err("the plug-in could not open its window".into());
         }
         editor.attached = true;

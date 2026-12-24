@@ -1,16 +1,33 @@
-//! Linux CLAP event pump. Run only on the instance's owner thread.
+//! CLAP editors and their timers. Run only on the instance's owner thread.
 use super::*;
-use clack_extensions::{gui::*, posix_fd::*, timer::*};
+use clack_extensions::{gui::*, timer::*};
+#[cfg(target_os = "linux")]
+use clack_extensions::posix_fd::*;
 use std::{
     sync::Mutex,
     time::{Duration, Instant},
 };
 
-const EMBEDDED: GuiConfiguration = GuiConfiguration { api_type: GuiApiType::X11, is_floating: false };
+const EMBEDDED: GuiConfiguration = GuiConfiguration {
+    api_type: if cfg!(windows) { GuiApiType::WIN32 } else if cfg!(target_os = "macos") { GuiApiType::COCOA } else { GuiApiType::X11 },
+    is_floating: false,
+};
+
+/// # Safety
+/// `parent` must be a window of the `EMBEDDED` type that outlives the editor.
+unsafe fn embed<'a>(parent: *mut std::ffi::c_void) -> Window<'static, 'a> {
+    #[cfg(windows)]
+    return unsafe { Window::from_win32_hwnd(parent) };
+    #[cfg(target_os = "macos")]
+    return unsafe { Window::from_cocoa_nsview(parent) };
+    #[cfg(not(any(windows, target_os = "macos")))]
+    Window::from_x11_handle(parent as usize as _)
+}
 
 #[derive(Default)]
 pub(super) struct Pump {
     timers: Mutex<Vec<(u32, Duration, Instant)>>,
+    #[cfg(target_os = "linux")]
     fds: Mutex<BTreeMap<i32, FdFlags>>,
     /// Set while the editor has a window of its own, which can change size.
     windowed: AtomicBool,
@@ -34,6 +51,7 @@ impl HostTimerImpl for Main {
         Ok(())
     }
 }
+#[cfg(target_os = "linux")]
 impl HostPosixFdImpl for Main {
     fn register_fd(&self, fd: i32, flags: FdFlags) -> Result<(), HostError> {
         self.requests.pump.fds.lock().unwrap().insert(fd, flags);
@@ -67,6 +85,7 @@ impl HostGuiImpl for Shared {
 }
 impl Plugin {
     pub fn has_editor(&mut self) -> bool {
+        if !crate::window::AVAILABLE { return false; }
         let h = self.instance.plugin_handle();
         h.get_extension::<PluginGui>().is_some_and(|gui| gui.is_api_supported(&h, EMBEDDED))
     }
@@ -77,7 +96,7 @@ impl Plugin {
         let h = self.instance.plugin_handle();
         let gui = h.get_extension::<PluginGui>().ok_or("this plug-in has no window of its own")?;
         if !gui.is_api_supported(&h, EMBEDDED) {
-            return Err("this plug-in's window does not support X11".into());
+            return Err("this plug-in's window does not work on this system".into());
         }
         let pump = &self.requests.pump;
         pump.closed.store(false, Ordering::Release);
@@ -85,10 +104,12 @@ impl Plugin {
         gui.create(&h, EMBEDDED).map_err(|e| e.to_string())?;
         pump.windowed.store(true, Ordering::Release);
         let result = (|| {
+            // Only where sizes are in pixels. The plug-in may know better.
+            if let Some(scale) = crate::window::HostWindow::scale() { let _ = gui.set_scale(&h, scale); }
             let size = gui.get_size(&h).map_or((640, 480), |size| (size.width, size.height));
             let window = crate::window::HostWindow::open(title, size, gui.can_resize(&h))?;
             // `close_editor` destroys the editor before this window.
-            unsafe { gui.set_parent(&h, Window::from_x11_handle(window.id() as _)) }.map_err(|e| e.to_string())?;
+            unsafe { gui.set_parent(&h, embed(window.parent())) }.map_err(|e| e.to_string())?;
             // Embedded editors are often visible already and refuse this.
             let _ = gui.show(&h);
             Ok(window)
@@ -138,6 +159,7 @@ impl Plugin {
         }
     }
 
+    #[cfg(target_os = "linux")]
     pub fn attach_editor(&mut self, parent: u64, _stage: &mut ClapStage) -> Result<(u32, u32), String> {
         if parent == 0 || self.editor {
             return Err("Invalid editor slot".into());
@@ -178,6 +200,7 @@ impl Plugin {
                 ext.on_timer(&h, TimerId(id));
             }
         }
+        #[cfg(target_os = "linux")]
         if let Some(ext) = h.get_extension::<PluginPosixFd>() {
             // Until all are quiet: some toolkits take one event per call.
             let give_up = Instant::now() + crate::window::EVENT_BUDGET;

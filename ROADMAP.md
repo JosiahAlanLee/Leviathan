@@ -40,6 +40,10 @@ Local on codex/native-fof at `f026a1f`. [PERC guide](docs/PERCUSSION_REVIEW.md#m
 
 - **Status**: In review on `claude/plugin-windows`, on top of [PR #349](https://github.com/JosiahAlanLee/Leviathan/pull/349). VST3 and CLAP effects open their own X11 windows from the Patch Studio inspector on Linux, and VST3 editor changes now reach the audio thread. macOS, Windows, high-density scaling and recording editor movements remain. No new keyboard shortcuts or `AudioCommand` variants. See [the plugin guide](docs/PLUGINS.md#plugin-windows).
 
+## Plugin windows on Windows and macOS
+
+- **Status**: In review on `claude/plugin-windows-win-mac`, on top of plugin instruments. The same window controls and automation recording as Linux. Not tried on a real Windows or Mac desktop yet.
+
 ## Plugin instruments
 
 - **Status**: In review on `claude/plugin-instruments`, on top of [PR #352](https://github.com/JosiahAlanLee/Leviathan/pull/352). Tracker lanes and V/Oct, Gate and Vel jacks play CLAP and VST3 instruments, one voice per lane, with sample-accurate notes. VST3 plug-ins with mono main buses now load. Pitch bend, MIDI controllers and extra VST3 outputs remain. No new keyboard shortcuts or `AudioCommand` variants. See [the plugin guide](docs/PLUGINS.md#playing-an-instrument).

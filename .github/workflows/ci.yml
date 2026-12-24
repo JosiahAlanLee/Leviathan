@@ -97,6 +97,10 @@ jobs:
         if: runner.os == 'Linux'
         run: xvfb-run -a -s "-screen 0 1280x1024x24 -noreset" cargo test -p leviathan-plugins --test vst3_editor -- --ignored
 
+      - name: Open the VST3 test effect's editor
+        if: runner.os != 'Linux'
+        run: cargo test -p leviathan-plugins --test vst3_editor -- --ignored
+
       - name: Repeat with a single-file VST3
         if: runner.os != 'macOS'
         shell: bash

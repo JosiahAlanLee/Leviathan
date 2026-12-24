@@ -55,6 +55,9 @@ type FactoryFn = unsafe extern "system" fn() -> *mut IPluginFactory;
 struct Module {
     _library: PlatformLibrary,
     exit: Option<SimpleFn>,
+    /// Released last, after `exit`.
+    #[cfg(target_os = "macos")]
+    _bundle: Option<Bundle>,
 }
 
 impl Module {
@@ -93,13 +96,14 @@ impl Module {
             }
         }
         #[cfg(target_os = "macos")]
+        let bundle = Bundle::open(path).filter(|_| path.is_dir());
+        #[cfg(target_os = "macos")]
         {
             let entry = unsafe { library.get::<EntryFn>(b"bundleEntry\0") }.ok().map(|s| *s);
             if let Some(entry) = entry {
-                // SAFETY: the symbol has the VST3 bundleEntry signature. A null
-                // bundle reference is sufficient for resource-free plug-ins;
-                // resource-using bundles remain a documented first-slice limit.
-                if !unsafe { entry(ptr::null_mut()) } {
+                // SAFETY: the symbol has the VST3 bundleEntry signature, and the
+                // reference is a CFBundle, or null for a bare library.
+                if !unsafe { entry(bundle.as_ref().map_or(ptr::null_mut(), |bundle| bundle.0.as_ptr())) } {
                     return Err("bundleEntry rejected the plug-in".into());
                 }
             }
@@ -113,7 +117,12 @@ impl Module {
         let exit = unsafe { library.get::<SimpleFn>(b"bundleExit\0") }.ok().map(|s| *s);
         #[cfg(not(any(target_os = "windows", target_os = "linux", target_os = "macos")))]
         let exit = None;
-        Ok(Self { _library: library, exit })
+        Ok(Self {
+            _library: library,
+            exit,
+            #[cfg(target_os = "macos")]
+            _bundle: bundle,
+        })
     }
 
     fn factory(&self) -> Result<ComPtr<IPluginFactory>, String> {
@@ -138,12 +147,63 @@ impl Drop for Module {
 
 #[cfg(target_os = "macos")]
 fn binary_path(path: &Path) -> Result<PathBuf, String> {
-    if path.is_dir() {
-        let name = path.file_stem().unwrap_or_default();
-        Ok(path.join("Contents/MacOS").join(name))
-    } else {
-        Ok(path.to_owned())
+    if !path.is_dir() { return Ok(path.to_owned()); }
+    // Info.plist names the executable. Without one, it shares the bundle's name.
+    Ok(Bundle::open(path).and_then(|bundle| bundle.executable())
+        .unwrap_or_else(|| path.join("Contents/MacOS").join(path.file_stem().unwrap_or_default())))
+}
+
+/// A macOS bundle reference, which plug-ins use to find their own resources.
+#[cfg(target_os = "macos")]
+struct Bundle(ptr::NonNull<c_void>);
+
+#[cfg(target_os = "macos")]
+#[link(name = "CoreFoundation", kind = "framework")]
+unsafe extern "C" {
+    fn CFURLCreateFromFileSystemRepresentation(allocator: *const c_void, path: *const u8, length: isize, folder: u8) -> *mut c_void;
+    fn CFURLGetFileSystemRepresentation(url: *const c_void, absolute: u8, path: *mut u8, room: isize) -> u8;
+    fn CFBundleCreate(allocator: *const c_void, url: *const c_void) -> *mut c_void;
+    fn CFBundleCopyExecutableURL(bundle: *const c_void) -> *mut c_void;
+    fn CFRelease(object: *const c_void);
+}
+
+#[cfg(target_os = "macos")]
+impl Bundle {
+    fn open(path: &Path) -> Option<Self> {
+        use std::os::unix::ffi::OsStrExt;
+        let path = path.canonicalize().ok()?;
+        let bytes = path.as_os_str().as_bytes();
+        // SAFETY: the path outlives the call, and what is created is released once.
+        unsafe {
+            let url = CFURLCreateFromFileSystemRepresentation(ptr::null(), bytes.as_ptr(), bytes.len() as isize, 1);
+            if url.is_null() { return None; }
+            let bundle = CFBundleCreate(ptr::null(), url);
+            CFRelease(url);
+            ptr::NonNull::new(bundle).map(Self)
+        }
     }
+
+    fn executable(&self) -> Option<PathBuf> {
+        use std::os::unix::ffi::OsStringExt;
+        let mut path = vec![0; 4096];
+        // SAFETY: the buffer and its size match, and the URL is released once.
+        let found = unsafe {
+            let url = CFBundleCopyExecutableURL(self.0.as_ptr());
+            if url.is_null() { return None; }
+            let found = CFURLGetFileSystemRepresentation(url, 1, path.as_mut_ptr(), path.len() as isize);
+            CFRelease(url);
+            found
+        };
+        if found == 0 { return None; }
+        path.truncate(path.iter().position(|&byte| byte == 0)?);
+        Some(std::ffi::OsString::from_vec(path).into())
+    }
+}
+
+#[cfg(target_os = "macos")]
+impl Drop for Bundle {
+    // SAFETY: this value owns one reference.
+    fn drop(&mut self) { unsafe { CFRelease(self.0.as_ptr()) } }
 }
 #[cfg(not(target_os = "macos"))]
 fn binary_path(path: &Path) -> Result<PathBuf, String> {
@@ -243,7 +303,6 @@ fn parse_cid(id: &str) -> Result<TUID, String> {
     Ok(vst3::uid(words[0], words[1], words[2], words[3]))
 }
 
-#[cfg(target_os = "linux")]
 #[path = "vst3_editor.rs"]
 mod editor;
 
@@ -1118,9 +1177,7 @@ impl Drop for Instance {
 /// The owner-thread half of a VST3 instance.
 pub struct Plugin {
     /// First, so that a window closes before its plug-in does.
-    #[cfg(target_os = "linux")]
     editor: Option<editor::Editor>,
-    #[cfg(target_os = "linux")]
     plugin_loop: bool,
     instance: Instance,
     retired: rtrb::Consumer<Box<Stage>>,
@@ -1232,10 +1289,8 @@ impl Plugin {
         *instance.handler.writer.lock().map_err(|_| "VST3 edit queue unavailable")? =
             Some(EditWriter { changes, sent, values });
         Ok((Self {
-            #[cfg(target_os = "linux")]
             editor: None,
-            #[cfg(target_os = "linux")]
-            plugin_loop: id.eq_ignore_ascii_case("ABCDEF019182FAEB43686F774A646F78"),
+            plugin_loop: cfg!(target_os = "linux") && id.eq_ignore_ascii_case("ABCDEF019182FAEB43686F774A646F78"),
             updates, feedback,
             instance, retired, applied,
             modulation: stage.modulation.clone(),
@@ -1335,16 +1390,14 @@ impl Plugin {
     }
     /// Pump the native editor. Processor edits can also arrive between calls.
     pub fn idle(&mut self) -> bool {
-        #[cfg(target_os = "linux")]
         if self.editor.as_ref().is_some_and(|editor| !editor.run()) {
             self.close_editor();
         }
         self.instance.handler.dirty.swap(false, Ordering::AcqRel)
     }
 
-    pub fn has_editor(&self) -> bool { cfg!(target_os = "linux") && self.instance.controller.is_some() }
+    pub fn has_editor(&self) -> bool { crate::window::AVAILABLE && self.instance.controller.is_some() }
 
-    #[cfg(target_os = "linux")]
     pub fn open_editor(&mut self, title: &str) -> Result<(), String> {
         if self.editor.is_none() {
             let controller = self.instance.controller.as_ref().ok_or("this plug-in has no window of its own")?;
@@ -1352,9 +1405,7 @@ impl Plugin {
         }
         Ok(())
     }
-    #[cfg(target_os = "linux")]
     pub fn editor_open(&self) -> bool { self.editor.is_some() }
-    #[cfg(target_os = "linux")]
     pub fn close_editor(&mut self) { self.editor = None; }
 
     /// Value and title changes need no reload; the inspector reads those live.

@@ -35,7 +35,8 @@ use vst3::Steinberg::{
 use vst3::{uid, Class, ComRef, ComWrapper};
 
 mod synth;
-#[cfg(target_os = "linux")]
+#[cfg(any(windows, target_os = "macos"))]
+mod native;
 mod view;
 
 const CID: TUID = uid(0x4C655674, 0x65737447, 0x61696E00, 0x00000001);
@@ -100,7 +101,6 @@ struct Gain {
     processed_gain: AtomicU64,
     /// What the awkward class's controller shows.
     shown: Arc<AtomicU64>,
-    #[cfg(target_os = "linux")]
     handler: std::sync::Mutex<Option<vst3::ComPtr<IComponentHandler>>>,
     awkward: bool,
     mono: bool,
@@ -113,7 +113,6 @@ impl Gain {
             gain: half(),
             processed_gain: half(),
             shown: Arc::new(half()),
-            #[cfg(target_os = "linux")]
             handler: Default::default(),
             awkward,
             mono,
@@ -340,10 +339,7 @@ impl IEditControllerTrait for Gain {
     }
     unsafe fn setComponentHandler(&self, handler: *mut IComponentHandler) -> tresult {
         if self.awkward {
-            #[cfg(target_os = "linux")]
-            {
-                *self.handler.lock().unwrap() = unsafe { ComRef::from_raw(handler) }.map(|handler| handler.to_com_ptr());
-            }
+            *self.handler.lock().unwrap() = unsafe { ComRef::from_raw(handler) }.map(|handler| handler.to_com_ptr());
             // Many plug-ins announce themselves like this while loading.
             if let Some(handler) = unsafe { ComRef::from_raw(handler) } {
                 unsafe { handler.restartComponent(RestartFlags_::kLatencyChanged as i32) };
@@ -352,7 +348,6 @@ impl IEditControllerTrait for Gain {
         kResultOk
     }
     unsafe fn createView(&self, _name: *const c_char) -> *mut IPlugView {
-        #[cfg(target_os = "linux")]
         if self.awkward {
             return view::create(self.handler.lock().unwrap().clone(), Arc::clone(&self.shown));
         }
@@ -604,8 +599,9 @@ extern "system" fn ExitDll() -> bool {
 }
 #[cfg(target_os = "macos")]
 #[no_mangle]
-extern "system" fn bundleEntry(_bundle: *mut c_void) -> bool {
-    true
+extern "system" fn bundleEntry(bundle: *mut c_void) -> bool {
+    // Editors with images or fonts find them through this.
+    !bundle.is_null()
 }
 #[cfg(target_os = "macos")]
 #[no_mangle]

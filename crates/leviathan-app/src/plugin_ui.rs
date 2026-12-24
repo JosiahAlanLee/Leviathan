@@ -167,7 +167,6 @@ pub(crate) fn prepare_offline(project: &Project, rate: u32) -> Result<(Vec<Plugi
     Ok((plugins, stages))
 }
 
-#[cfg(target_os = "linux")]
 #[derive(Default)]
 struct WindowTake {
     base: BTreeMap<u32, f64>,
@@ -175,7 +174,6 @@ struct WindowTake {
     last: Option<f64>,
 }
 
-#[cfg(target_os = "linux")]
 impl WindowTake {
     fn point(&mut self, spec: &mut StoredPlugin, beat: f64, id: u32, value: f64) {
         let Some(&start) = self.base.get(&id) else { return };
@@ -199,7 +197,6 @@ impl WindowTake {
     }
 }
 
-#[cfg(target_os = "linux")]
 impl Live {
     fn arm_window(&mut self) {
         while self.plugin.editor_change().is_some() {}
@@ -253,7 +250,6 @@ struct Live {
     unsaved: Option<Instant>,
     /// Why the plugin's own window last failed to open.
     window_error: Option<String>,
-    #[cfg(target_os = "linux")]
     take: Option<WindowTake>,
 }
 
@@ -269,6 +265,8 @@ enum Catalog {
 pub struct PluginRack {
     #[cfg(target_os = "linux")]
     canvas: canvas_rack::Link,
+    /// The beat, and whether the song is playing.
+    clock: (f64, bool),
     /// Everything chosen this session, so undoing a delete brings it back.
     stored: BTreeMap<u16, StoredPlugin>,
     live: BTreeMap<u16, Live>,
@@ -288,9 +286,12 @@ impl PluginRack {
         self.canvas.finished()
     }
 
-    #[cfg(target_os="linux")]
     pub fn transport(&mut self, cv: &leviathan_core::CvFrame) {
-        self.canvas.clock = (cv.beat, cv.run_v > 2.5);
+        self.clock = (cv.beat, cv.run_v > 2.5);
+        #[cfg(target_os = "linux")]
+        {
+            self.canvas.clock = self.clock;
+        }
     }
 
     pub fn choose(&mut self, node: u16, info: &Info) {
@@ -381,7 +382,7 @@ impl PluginRack {
             };
             match loaded {
                 Ok((plugin, stage)) => {
-                    let mut live = Live { plugin, parked: None, moved: None, unsaved: Some(Instant::now()), window_error: None, #[cfg(target_os = "linux")] take: None };
+                    let mut live = Live { plugin, parked: None, moved: None, unsaved: Some(Instant::now()), window_error: None, take: None };
                     #[cfg(target_os = "linux")]
                     let stage = {
                         let mut stage = stage;
@@ -415,9 +416,8 @@ impl PluginRack {
             }
             let was_open = live.plugin.editor_open();
             let mut dirty = live.plugin.idle();
-            #[cfg(target_os = "linux")]
             if let Some(spec) = self.stored.get_mut(&node) {
-                live.record_window(spec, self.canvas.clock);
+                live.record_window(spec, self.clock);
             }
             // Not every editor reports its changes, so look once it closes.
             dirty |= was_open && !live.plugin.editor_open();
@@ -435,7 +435,10 @@ impl PluginRack {
         #[cfg(target_os = "linux")]
         self.canvas.tick(ctx, &mut self.live, &mut self.stored, graph);
         #[cfg(target_os = "linux")]
-        if !self.canvas.connected() {
+        let canvas = self.canvas.connected();
+        #[cfg(not(target_os = "linux"))]
+        let canvas = false;
+        if !canvas {
             for live in self.live.values_mut().filter(|l| l.take.is_none()) {
                 while live.plugin.editor_change().is_some() {}
             }
@@ -571,10 +574,9 @@ impl PluginRack {
                         live.window_error = live.plugin.open_editor(&format!("{name} · #{node}")).err();
                     }
                 }
-                #[cfg(target_os = "linux")]
                 if live.plugin.editor_open() {
                     if let Some(take) = &live.take {
-                        ui.small(format!("{} · {} parameters", if self.canvas.clock.1 { "Recording" } else { "Armed" }, take.touched.len()));
+                        ui.small(format!("{} · {} parameters", if self.clock.1 { "Recording" } else { "Armed" }, take.touched.len()));
                         if ui.button("Finish automation").clicked() {
                             if let Some(spec) = self.stored.get(&node) { live.finish_window(spec); }
                         }
@@ -721,7 +723,6 @@ mod tests {
         project
     }
 
-    #[cfg(target_os = "linux")]
     #[test]
     fn window_take_keeps_other_parameters_and_coalesces_block_edits() {
         let mut song = plugin_project();
