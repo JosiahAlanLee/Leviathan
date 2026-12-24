@@ -18,6 +18,8 @@ mod opm_ui;
 mod jungle_ui;
 mod splice_ui;
 mod perc_ui;
+#[cfg(target_os = "linux")]
+mod scan_canvas;
 mod patch_studio_ui;
 mod plugin_ui;
 mod sc_snapshot;
@@ -352,6 +354,8 @@ struct LeviathanApp {
     opm_ui: opm_ui::OpmUi,
     jungle_ui: jungle_ui::JungleUi,
     splice_ui: splice_ui::SpliceUi,
+    #[cfg(target_os = "linux")]
+    scan_canvas: scan_canvas::Link,
     perc_ui: perc_ui::PercUi,
     patch_studio_ui: Box<patch_studio_ui::PatchStudioUi>,
     droid_memory_ui: droid_memory_host::MemoryUi,
@@ -556,6 +560,8 @@ impl LeviathanApp {
             opm_ui: opm_ui::OpmUi::default(),
             jungle_ui: jungle_ui::JungleUi::default(),
             splice_ui: splice_ui::SpliceUi::default(),
+            #[cfg(target_os = "linux")]
+            scan_canvas: Default::default(),
             perc_ui: perc_ui::PercUi::default(),
             patch_studio_ui: Box::default(),
             droid_memory_ui: droid_memory_host::MemoryUi::default(),
@@ -3817,6 +3823,10 @@ impl eframe::App for LeviathanApp {
         }
         if !modal_open && self.splice_ui.draw(ctx, &mut self.instruments.splice) {
             self.send_audio(AudioCommand::SetSplice(self.instruments.splice));
+        }
+        #[cfg(target_os = "linux")]
+        if self.scan_canvas.tick(ctx, &mut self.instruments.perc) {
+            self.send_audio(AudioCommand::SetPerc(self.instruments.perc));
         }
         if !modal_open && self.perc_ui.draw(ctx, &mut self.instruments.perc) {
             self.send_audio(AudioCommand::SetPerc(self.instruments.perc));

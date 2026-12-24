@@ -80,6 +80,7 @@ mod sid;
 mod perc;
 pub mod bessel_membrane;
 pub mod fof;
+pub mod scanned;
 pub mod beater_impulse;
 pub mod dual_av_osc;
 pub mod murzin_ans;
@@ -660,6 +661,7 @@ impl ChipBackend {
 pub enum PercLaneMode {
     #[default]
     Classic,
+    Scanned { patch: scanned::Patch, macro_depth: f32 },
     Fof { params: fof::Params, macro_depth: f32 },
     BesselMembrane {
         params: bessel_membrane::MembraneParams,
@@ -676,6 +678,7 @@ impl PercLaneMode {
         let clean_depth = |d: f32| if d.is_finite() { d.clamp(0.0, 1.0) } else { 0.75 };
         match self {
             Self::Classic => Self::Classic,
+            Self::Scanned { patch, macro_depth } => Self::Scanned {patch: patch.sanitized(), macro_depth: clean_depth(macro_depth)},
             Self::Fof { params, macro_depth } => Self::Fof {
                 params: params.sanitized(),
                 macro_depth: clean_depth(macro_depth),
@@ -699,6 +702,7 @@ impl PercLaneMode {
 #[derive(Clone, Debug)]
 enum PercBackend {
     Classic(perc::Voice),
+    Scanned(scanned::ScannedVoice),
     Fof(fof::Voice),
     Bessel(bessel_membrane::CompactMembraneVoice),
     Beater(beater_impulse::BeaterVoice),
@@ -713,6 +717,7 @@ impl Default for PercBackend {
 impl PercBackend {
     fn reset_for_mode(&mut self, mode: PercLaneMode) {
         *self = match mode {
+            PercLaneMode::Scanned { .. } => Self::Scanned(scanned::ScannedVoice::zeroed()),
             PercLaneMode::Fof { .. } => Self::Fof(fof::Voice::default()),
             PercLaneMode::Classic => Self::Classic(perc::Voice::default()),
             PercLaneMode::BesselMembrane { .. } => {
@@ -728,6 +733,7 @@ impl PercBackend {
     fn step(
         &mut self,
         mode: PercLaneMode,
+        gate: bool,
         hz: f32,
         sample_rate: f32,
         trigger: Option<f32>,
@@ -740,6 +746,11 @@ impl PercBackend {
     ) -> f32 {
         let defaults = MachineKind::ElectroPerc.spec().default_params();
         match mode {
+            PercLaneMode::Scanned { patch, macro_depth } => {
+                if !matches!(self, Self::Scanned(_)) { self.reset_for_mode(mode); }
+                let Self::Scanned(v) = self else { unreachable!() };
+                v.play(hz, sample_rate, gate, trigger, patch, params, &defaults, macro_depth)
+            }
             PercLaneMode::Fof { params: base, macro_depth } => {
                 if !matches!(self, Self::Fof(_)) {
                     *self = Self::Fof(fof::Voice::default());
@@ -1152,7 +1163,7 @@ impl VoiceState {
                 MachineKind::VastFunSynth => self.vast.step(hz, sample_rate, trigger, &params),
                 MachineKind::VastTriple => self.vast_k26.step(hz, sample_rate, gate, trigger, &params),
                 MachineKind::ElectroPerc => {
-                    self.perc.step(self.perc_mode, hz, sample_rate, trigger, bus_word, &params, &mut self.rng, lane, &cv.controls, morph)
+                    self.perc.step(self.perc_mode, gate, hz, sample_rate, trigger, bus_word, &params, &mut self.rng, lane, &cv.controls, morph)
                 }
                 MachineKind::WestCoastLpg => self.west.step(hz, sample_rate, gate, trigger, &params),
                 MachineKind::OtisTranswave => {
@@ -4649,6 +4660,7 @@ mod tests {
     #[test]
     fn percussion_step_locks_apply_only_with_macro_depth_and_reset_deterministically() {
         for mut mode in [
+            PercLaneMode::Scanned { patch: scanned::Patch { values:scanned::BASE, mesh:2, path:2 }, macro_depth:0.8 },
             PercLaneMode::Fof { params: fof::Params::default(), macro_depth: 0.8 },
             PercLaneMode::BesselMembrane { params: bessel_membrane::MembranePreset::TightFieldSnare.params(), macro_depth: 0.8 },
             PercLaneMode::BeaterImpulse { params: beater_impulse::BeaterPreset::SubPunchClick.params(), macro_depth: 0.8 },
@@ -4677,7 +4689,7 @@ mod tests {
             assert_eq!(base, render(false));
             assert_ne!(base, render(true));
             match &mut mode {
-                PercLaneMode::Fof { macro_depth, .. } | PercLaneMode::BesselMembrane { macro_depth, .. } | PercLaneMode::BeaterImpulse { macro_depth, .. } => *macro_depth = 0.0,
+                PercLaneMode::Scanned { macro_depth, .. } | PercLaneMode::Fof { macro_depth, .. } | PercLaneMode::BesselMembrane { macro_depth, .. } | PercLaneMode::BeaterImpulse { macro_depth, .. } => *macro_depth = 0.0,
                 PercLaneMode::Classic => unreachable!(),
             }
             assert!(rack.set_perc_lane_mode(0, mode));

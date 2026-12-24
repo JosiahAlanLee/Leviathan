@@ -5436,13 +5436,15 @@ mod tests {
             project.instruments.perc.test_beater(1, BeaterPreset::XorGlitchTick);
             project.instruments.perc.lanes[3].engine = crate::perc_ui::Engine::Fof;
             project.instruments.perc.lanes[3].fof_values[2] = 2890.;
-            project.instruments.perc.lanes[3].fof_source = 1;
+            project.instruments.perc.lanes[4].engine = crate::perc_ui::Engine::Scanned;
+            project.instruments.perc.lanes[4].scan_values[4] = 0.22;
+            project.instruments.perc.lanes[3].fof_source = 5;
             project.instruments.perc.lanes[3].fof_blend = 0.8;
             project.instruments.perc.lanes[3].fof_morph = true;
             project.instruments.perc.lanes[3].fof_long = true;
             // A configured backend on another machine must still work on PERC-locked steps.
             project.instruments.perc.test_beater(2, BeaterPreset::SubPunchClick);
-            for lane in 0..4 {
+            for lane in 0..5 {
                 project.lane_patches[lane] = LanePatch::for_machine(
                     if lane == 2 { MachineKind::KickDrum } else { MachineKind::ElectroPerc }
                 );

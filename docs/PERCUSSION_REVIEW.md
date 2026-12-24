@@ -18,7 +18,7 @@ not establish acoustic, hardware or external plug-in parity.
 ## Using the engines
 
 Choose **Electro Percussion / PERC** for a lane or a step override, then open
-**Percussion model…** in the Voice / Trig inspector. Select Classic, Membrane FOF, Bessel membrane
+**Percussion model…** in the Voice / Trig inspector. Select Classic, Scanned, Membrane FOF, Bessel membrane
 or Beater impulse. Preset and model edits remain a draft until **Apply to lane**;
 **Revert** restores the stored lane configuration. The window scrolls its model
 controls while keeping Apply and Revert visible.
@@ -35,6 +35,33 @@ fracture rebound. Its transient excites a two-mode body. **Click decay** shows t
 actual exponential time constant, `0.45 + 17.5 × knob²` milliseconds; it is not a
 finite click duration. Feedback is inactive for Hard Sync and its model-editor
 control is disabled in that mode.
+
+### Scanned
+
+Choose **Scanned** in the PERC editor and apply it to a lane. A strike
+moves a mesh of 128 masses. The solver advances at 1500 Hz while the note
+pitch sets how fast the scanner reads the shape. Each lane has one mesh.
+Subsequent strikes add energy to the same mesh. Bow pressure follows the
+gate. Output is mono before mixer pan.
+
+Try Möbius ring with Figure eight. The seam reverses displacement and
+velocity across its two ends. The scan path sets where the pickup reads.
+P0–P3 adjust coupling, centering, hardening and damping. P4 is bow pressure.
+P5 warps Figure eight or changes the height of the Lissajous orbit.
+P6 and P7 set the position and width of the next strike. Macro depth
+controls how far lane knobs and locks move these base values.
+
+For a vocal sound, put Scanned on lane 8 and turn its fader to zero.
+Use the same triggers on lane 2 with Membrane FOF. Select Lane 8 as its
+exciter, full external mix, gain 3, long grains and vowel morph. Lock
+P6 on lane 2 to articulate vowels independently of the mesh.
+
+On Linux start Symbios Canvas and launch Leviathan with
+`LEVIATHAN_CANVAS=1`. Each Scanned lane gets a board. The pad controls
+coupling horizontally and scan warp vertically. Use the selectors to
+change the mesh and path. Save the project to retain the current values.
+Live pad gestures are not recorded as automation. Use tracker locks for
+repeatable changes. Native WAV export supports the mesh. Heavy does not.
 
 ### Membrane FOF
 

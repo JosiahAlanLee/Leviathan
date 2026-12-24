@@ -7,7 +7,7 @@ use eframe::egui;
 use leviathan_core::NUM_LANES;
 use leviathan_dsp::beater_impulse::{BeaterAlgebra, BeaterParams, BeaterPreset};
 use leviathan_dsp::bessel_membrane::{MembraneParams, MembranePreset};
-use leviathan_dsp::fof;
+use leviathan_dsp::{fof, scanned};
 use leviathan_dsp::{MachineKind, MachineSpec, PercLaneMode, SynthRack};
 use serde::{Deserialize, Serialize};
 
@@ -19,6 +19,7 @@ pub enum Engine {
     BesselMembrane,
     BeaterImpulse,
     Fof,
+    Scanned,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -182,6 +183,9 @@ pub struct LanePercSettings {
     pub macro_depth: f32,
     pub membrane: StoredMembrane,
     pub beater: StoredBeater,
+    pub scan_values: [f32;8],
+    pub scan_mesh: u8,
+    pub scan_path: u8,
     pub fof_values: [f32; 8],
     pub fof_radius: f32,
     pub fof_long: bool,
@@ -198,6 +202,7 @@ impl Default for LanePercSettings {
             macro_depth: 0.75,
             membrane: StoredMembrane::default(),
             beater: StoredBeater::default(),
+            scan_values: scanned::BASE, scan_mesh: 2, scan_path: 2,
             fof_values: fof::BASE,
             fof_radius: fof::Params::default().radius,
             fof_long: false, fof_morph: false, fof_source: 0,
@@ -226,6 +231,10 @@ impl LanePercSettings {
     pub fn runtime(self) -> PercLaneMode {
         match self.engine {
             Engine::Classic => PercLaneMode::Classic,
+            Engine::Scanned => PercLaneMode::Scanned {
+                patch: scanned::Patch { values:self.scan_values, mesh:self.scan_mesh, path:self.scan_path },
+                macro_depth:self.macro_depth,
+            },
             Engine::Fof => PercLaneMode::Fof {
                 params: self.formants(),
                 macro_depth: self.macro_depth,
@@ -244,6 +253,8 @@ impl LanePercSettings {
     pub fn is_valid(self) -> bool {
         self.macro_depth.is_finite()
             && (0.0..=1.0).contains(&self.macro_depth)
+            && self.scan_mesh < 5 && self.scan_path < 4
+            && self.scan_values.iter().all(|v| (0.0..=1.0).contains(v))
             && self.formants() == self.formants().sanitized()
             && MembraneParams::from(self.membrane).is_valid()
             && BeaterParams::from(self.beater).is_valid()
@@ -279,6 +290,7 @@ impl PercSettings {
     pub fn active_summary(&self, lane: usize) -> Option<&'static str> {
         match self.lanes.get(lane)?.engine {
             Engine::Classic => None,
+            Engine::Scanned => Some("Scanned · strike the mesh and scan its shape at note pitch."),
             Engine::Fof => Some("Membrane FOF · pitch strikes the membrane. Lock F1–F3 and their levels independently."),
             Engine::BesselMembrane => Some(
                 "Bessel membrane · macro knobs and step locks offset the stored model. Compact mono lane voice; separate center/rim pickups are available in Modular Studio.",
@@ -322,6 +334,7 @@ pub fn macro_spec(machine: MachineKind, engine: Engine) -> MachineSpec {
     if machine == MachineKind::ElectroPerc {
         let names = match engine {
             Engine::Classic => return spec,
+            Engine::Scanned => scanned::LABELS,
             Engine::Fof => ["F1 Hz", "F2 Hz", "F3 Hz", "F1 level", "F2 level", "F3 level", "Bandwidth", "Skin decay"],
             Engine::BesselMembrane => [
                 "Decay", "Strike radius", "Air cavity", "Snare", "Rim asymmetry",
@@ -355,6 +368,7 @@ impl PercUi {
         let Some(stored) = settings.lanes.get(lane) else { return; };
         let label = match stored.engine {
             Engine::Classic => "Percussion model…",
+            Engine::Scanned => "Percussion: Scanned…",
             Engine::Fof => "Percussion: Membrane FOF…",
             Engine::BesselMembrane => "Percussion: Bessel membrane…",
             Engine::BeaterImpulse => "Percussion: Beater impulse…",
@@ -383,6 +397,7 @@ impl PercUi {
                 ui.horizontal_wrapped(|ui| {
                     for (engine, label) in [
                         (Engine::Classic, "Classic"),
+                        (Engine::Scanned, "Scanned"),
                         (Engine::Fof, "Membrane FOF"),
                         (Engine::BesselMembrane, "Bessel membrane"),
                         (Engine::BeaterImpulse, "Beater impulse"),
@@ -407,6 +422,24 @@ impl PercUi {
                 let height = (ui.available_height() - 44.0).max(100.0);
                 egui::ScrollArea::vertical().max_height(height).show(ui, |ui| {
                     match self.draft.engine {
+                        Engine::Scanned => {
+                            ui.label("128 nodes · note pitch sets scan rate · bow follows gate");
+                            ui.horizontal_wrapped(|ui| {
+                                for (i,name) in scanned::MESHES.iter().enumerate() {
+                                    ui.selectable_value(&mut self.draft.scan_mesh, i as u8, *name);
+                                }
+                            });
+                            ui.horizontal_wrapped(|ui| {
+                                for (i,name) in scanned::PATHS.iter().enumerate() {
+                                    ui.selectable_value(&mut self.draft.scan_path, i as u8, *name);
+                                }
+                            });
+                            ui.small("Scan warp affects Figure eight and Lissajous. Strike and width apply on the next note.");
+                            for (label,value) in scanned::LABELS.iter().zip(&mut self.draft.scan_values) {
+                                control(ui,label,value,0.0..=1.0);
+                            }
+                            control(ui,"Macro depth",&mut self.draft.macro_depth,0.0..=1.0);
+                        }
                         Engine::Fof => draw_fof(ui, &mut self.draft, lane),
                         Engine::Classic => {
                             crate::audio_widgets::section_card(ui, "Classic ElectroPerc", crate::ui_style::ACCENT_CYAN, |ui| {
@@ -838,7 +871,7 @@ mod tests {
 
     #[test]
     fn macro_labels_follow_percussion_engine_without_changing_defaults() {
-        for engine in [Engine::Classic, Engine::BesselMembrane, Engine::BeaterImpulse, Engine::Fof] {
+        for engine in [Engine::Classic, Engine::BesselMembrane, Engine::BeaterImpulse, Engine::Fof, Engine::Scanned] {
             let spec = macro_spec(MachineKind::ElectroPerc, engine);
             assert_eq!(spec.default_params(), MachineKind::ElectroPerc.spec().default_params());
             assert_eq!(macro_spec(MachineKind::AcidLead, engine), *MachineKind::AcidLead.spec());
