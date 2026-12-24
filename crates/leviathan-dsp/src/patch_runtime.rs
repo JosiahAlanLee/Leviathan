@@ -1316,10 +1316,10 @@ impl PatchState {
                     [value, value]
                 }
             };
-            // A Free processor can keep running while a Composition source is
+            // A Free processor or a plugin can keep running while a Composition source is
             // paused. Fade that boundary as audio, while retaining unscaled
             // internal wires between Composition nodes for exact resumption.
-            let gain = if self.graph.nodes[node].run_mode == RunMode::Free {
+            let gain = if self.graph.nodes[node].run_mode == RunMode::Free || matches!(self.graph.nodes[node].module, PatchModule::Plugin) {
                 input.node_index.filter(|&source| self.graph.nodes[usize::from(source)].run_mode == RunMode::Composition)
                     .map_or(1.0, |source| self.nodes[usize::from(source)].run_gain)
             } else { 1.0 };
@@ -1678,7 +1678,9 @@ impl PatchState {
                 }
             }
             let fade_step = 1.0 / (sr * 0.004).max(1.0);
-            if def.run_mode == RunMode::Composition && cv.run_v <= 2.5 {
+            // A plugin cannot be frozen mid-block, so let its tail ring out instead.
+            let holds = !matches!(def.module, PatchModule::Plugin);
+            if def.run_mode == RunMode::Composition && cv.run_v <= 2.5 && holds {
                 if matches!(def.module, PatchModule::DisorderResonator { .. })
                     && (overlay.reset || def.bypassed)
                 {
@@ -3316,6 +3318,41 @@ mod runtime_tests {
                 let (sent, heard) = if bypassed { ([0.0; 2], [0.25, -0.5]) } else { ([0.25, -0.5], [0.125, 0.0625]) };
                 assert_eq!((state.plugin_send(4), lanes[1]), (sent, heard));
                 assert_eq!(state.plugin_send(5), [0.0; 2]);
+            }
+        });
+    }
+
+    /// A stopped song leaves a plugin running, fed silence rather than the
+    /// frozen last sample of the paused modules before it.
+    #[test]
+    fn composition_plugins_ring_out_after_the_song_stops() {
+        with_host(|state, rows| {
+            let mut graph = PatchGraph { node_count: 2, cable_count: 3, aux_gain: 1.0, ..Default::default() };
+            graph.nodes[0].id = 1;
+            graph.nodes[0].module = PatchModule::Vca { gain_db: 0.0, exponential: false };
+            graph.nodes[1].id = 2;
+            graph.nodes[1].module = PatchModule::Plugin;
+            for node in &mut graph.nodes[..2] { node.run_mode = RunMode::Composition; }
+            graph.cables[0] = PatchCable {
+                source: PatchSource::LaneAudio(0), dest: PatchDest::NodeIn { node_id: 1, port: 0 },
+            };
+            graph.cables[1] = PatchCable {
+                source: PatchSource::NodeOut { node_id: 1, port: 0 }, dest: PatchDest::NodeIn { node_id: 2, port: 0 },
+            };
+            graph.cables[2] = PatchCable {
+                source: PatchSource::NodeOut { node_id: 2, port: 0 }, dest: PatchDest::LaneAudioReturn(1),
+            };
+            state.set_graph(graph, rows).unwrap();
+            let bank = SampleBank::new();
+            for frame in 0..1024 {
+                let cv = CvFrame { run_v: if frame < 512 { 10.0 } else { 0.0 }, ..Default::default() };
+                let mut lanes = [[0.0; 2]; NUM_LANES];
+                lanes[0] = [0.25; 2];
+                state.set_plugin_return(2, Some([0.125; 2]));
+                state.step_frame(&cv, 120.0, 48000.0, &mut lanes, [0.0; 2], &bank, None, rows);
+                if frame > 0 { assert_eq!(lanes[1], [0.125; 2], "tail cut at {frame}"); }
+                if frame == 511 { assert!(state.plugin_send(2)[0] > 0.2); }
+                if frame > 800 { assert_eq!(state.plugin_send(2), [0.0; 2]); }
             }
         });
     }
