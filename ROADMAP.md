@@ -6,7 +6,7 @@ The [UI specification](docs/UI_SPEC.md) records the desktop workflow pass and th
 
 ## Stereo VST3 hosting
 
-- **Status**: Draft parameters/state/automation slice implemented on `feat/vst3-parameters-state` in [PR #344](https://github.com/JosiahAlanLee/Leviathan/pull/344), with code verified at `4a8308d87a47ad4e05a6f8441f643015ca3e0945`. Discovery, one stereo input/output bus, 32-bit processing, transport, latency, normalized parameters, versioned component/controller state, sample-offset automation and owner-thread teardown are implemented behind the format-neutral plugin API. Modulation/Motion CV, auxiliary buses, instruments and native editors remain unsupported and produce explicit errors. The original test effect passes workspace and runtime integration tests on Linux, macOS and Windows CI; commercial plug-ins and on-device testing remain unverified. No new keyboard shortcuts or `AudioCommand` variants. See [the plugin guide and limits](docs/PLUGINS.md#current-vst3-scope).
+- **Status**: Parameters/state/automation slice merged in [PR #344](https://github.com/JosiahAlanLee/Leviathan/pull/344) at `73bd39830706075b6beebfd63ed185bfe17c5f2d`, with code verified at `4a8308d87a47ad4e05a6f8441f643015ca3e0945`. Discovery, one stereo input/output bus, 32-bit processing, transport, latency, normalized parameters, versioned component/controller state, sample-offset automation and owner-thread teardown are implemented behind the format-neutral plugin API. Modulation/Motion CV, auxiliary buses, instruments and native editors remain unsupported and produce explicit errors. The original test effect passes workspace and runtime integration tests on Linux, macOS and Windows CI at the verified code revision; commercial plug-ins and on-device testing remain unverified. No new keyboard shortcuts or `AudioCommand` variants. See [the plugin guide and limits](docs/PLUGINS.md#current-vst3-scope).
 
 ## Native CLAP editors in Canvas
 
@@ -497,3 +497,281 @@ The original branch-stack verification passed all four Linux gates with zero war
     - Register 8 `MachineSpec` macros (`0.0..=1.0`): `P0 Decay` (`0.32`), `P1 Mode` (`0.10`), `P2 BodyTune` (`0.45`), `P3 Snappy` (`0.55`), `P4 MetalSpread` (`0.50`), `P5 BandTone` (`0.58`), `P6 Drive` (`0.30`), `P7 PitchEnv` (`0.40`).
     - Zero heap allocations, zero external crates, and `<= 128` bytes per-voice state; retrigger cleanly on `T11` `retrig` ratchets (`1..=4`).
   - **Acceptance Criteria**:
+    - Unit tests in `perc.rs` verifying distinct non-silent bounded waveforms across all 4 `Mode` regions (`Snare`, `Clap` multi-burst envelope peaks, `Rimshot`, `Metallic Hat` high-frequency zero-crossing density), unconditional `is_finite()` stability across MIDI notes `0..=127`, `MachineSpec` slug/badge registration, `--no-default-features` `#![no_std]` compilation, and `0` workspace compiler warnings.
+
+### `T20` – Clean-Room `WestCoastLpg` Complex TZFM + Wavefolder + Vactrol LPG Voice (`WEST`)
+  - **Status**: `IMPLEMENTED` (`c125d5b`). Select `WEST` in Lane Patch or Step Lock for through-zero FM, folding, and the vactrol LPG.
+  - **Owned Files**: new `crates/leviathan-dsp/src/west.rs`, plus enum/table registration in `crates/leviathan-dsp/src/spec.rs` & `crates/leviathan-dsp/src/lib.rs`
+  - **Goal**: Add `MachineKind::WestCoastLpg` (`slug: "west"`, `badge: "WEST"`), a `#![no_std]` West Coast dual-oscillator through-zero linear FM, 5-stage wavefolder, ring/AM modulator, and asymmetric vactrol Low-Pass Gate voice.
+  - **Scope & Constraints**:
+    - Implement modulator + carrier oscillators supporting signed through-zero phase/frequency modulation (`P3 TzfmDepth`, `P4 ModRatio` spanning harmonic ratios and fine detune) and `1005`-style balanced ring/AM blend (`P5 RingMix`), feeding a DC-biased (`P2 Symmetry`) 5-stage sinusoidal/Lockhart-inspired wavefolder (`P1 FoldDrive`).
+    - Model a coupled vactrol Low-Pass Gate (`P6 LpgMode`: `Lowpass`, `Combo LP+VCA`, `VCA-only`) with fast strike transient (`P7 Strike` ping) and nonlinear decelerating vactrol photoresistor release tail (`P0 VactrolDecay`) that simultaneously darkens cutoff and attenuates gain without zipper or DC drift.
+    - Register 8 `MachineSpec` macros (`0.0..=1.0`): `P0 VactrolDecay` (`0.40`), `P1 FoldDrive` (`0.35`), `P2 Symmetry` (`0.50`), `P3 TzfmDepth` (`0.25`), `P4 ModRatio` (`0.50`), `P5 RingMix` (`0.00`), `P6 LpgMode` (`0.50`), `P7 Strike` (`0.60`).
+    - Zero heap allocations and `<= 160` bytes per-voice state.
+  - **Acceptance Criteria**:
+    - Unit tests in `west.rs` verifying zero-mean/bounded output (`[-1.2, 1.2]`) under extreme `FoldDrive = 1.0` + `TzfmDepth = 1.0`, monotonic harmonic overtone increase as `FoldDrive` sweeps `0.0 -> 1.0`, coupled high-frequency rolloff during vactrol tail decay in `Combo` mode, `--no-default-features` `#![no_std]` compilation, and `0` compiler warnings.
+
+### `T21` – Clean-Room ByteBus FIR and R-2R Voice (`BBUS`)
+
+- **Status** — Implemented (`78c99f1`). Select `BBUS` in Lane Patch or Step Lock. **Fixed ByteBus word** in the row inspector allows an explicit `0x00`.
+- **Source and clock** — `ByteBusReceiver` distinguishes standalone, current tracker data, and clocked input. The tracker supplies its current byte at row and gate timing, including changes within one transport clock pulse. A clocked input acquires on rising edges and holds through a stopped clock. Any published byte, including `0x00`, is valid. The deterministic standalone generator takes over when no word is available.
+- **Persistence** — `AutomationRow::byte_override` defaults to false for old projects. Legacy zero rows follow the lane gate mask and legacy nonzero rows retain their fixed byte. Live playback and offline WAV use the same routing.
+- **Voice** — A 32-bit phase accumulator drives an eight-stage XOR/XNOR register and an eight-tap bipolar FIR. Process every crossed slot, including wrap, at sixteen slots per note cycle. The offset-binary ladder models resistor skew, sample-and-hold, slew, and a decaying major-carry transient. The sub path blends one and two octaves down. All voice state stays within 96 bytes.
+- **Macros** — `Decay` 0.38, `BusMask` 0.45, `FirTilt` 0.30, `R2rSkew` 0.20, `ClockHold` 0.15, `Cutoff` 0.60, `SlewGlitch` 0.30, `SubBit` 0.35.
+- **Acceptance** — Verify a clocked zero word, held data through clock gaps, tracker changes at 8× speed, multi-slot phase advances, bounded DAC output over all 256 codes, carry decay, legacy project loading, and sample-for-sample live/WAV parity.
+- **Converter follow-up** — See T25 for the independent converter profiles. Existing voices retain their current signal paths.
+
+### `T22` – Clean-Room `OtisTranswave` Fixed-Point Wavetable Scanner (`OTIS`, `OtisLab` Archetype)
+  - **Status**: `IMPLEMENTED` (`c125d5b`). Select `OTIS` in Lane Patch or Step Lock for four generated transwave banks and three scan modes.
+  - **Owned Files**: new `crates/leviathan-dsp/src/otis.rs`, plus enum/table registration in `crates/leviathan-dsp/src/spec.rs` & `crates/leviathan-dsp/src/lib.rs`
+  - **Goal**: Add `MachineKind::OtisTranswave` (`slug: "otis"`, `badge: "OTIS"`), a `#![no_std]` `ES5505` / Ensoniq-inspired fixed-point (`Q20.12`) transwave frame-scanning synthesizer with dual-pole `K1`/`K2` digital filtering drawn from the `BSD-3-Clause`-clean `OtisLab` behavioral model.
+  - **Scope & Constraints**:
+    - Generate or store compact procedural/constexpr single-cycle transwave banks (4 tables × 16 frames × 128 `i16` samples = `16 KiB` static/shared ROM, **not** duplicated per `VoiceState`) covering formant sweep, metallic bell partials, pulse-width cascade, and digital sync harmonics.
+    - Drive phase accumulation using `u32` `Q20.12` fixed-point fractional addressing with configurable sample-rate grit (`P6 FixedGrit`), smooth bilinear interpolation across adjacent wavetable frames (`P2 FramePos` modulated by envelope/LFO `P3 ScanDepth` in `Fwd`, `Bidir`, or `OneShot` `P7 LoopMode`), and cascade `ES5505`-inspired `K1`/`K2` digital filter poles (`P4 K1Cutoff`, `P5 K2Reso`).
+    - Register 8 `MachineSpec` macros (`0.0..=1.0`): `P0 Decay` (`0.48`), `P1 TableSel` (`0.00`), `P2 FramePos` (`0.20`), `P3 ScanDepth` (`0.55`), `P4 K1Cutoff` (`0.65`), `P5 K2Reso` (`0.30`), `P6 FixedGrit` (`0.25`), `P7 LoopMode` (`0.50`).
+  - **Acceptance Criteria**:
+    - Unit tests in `otis.rs` verifying smooth artifact-free frame interpolation across all 4 wavetable banks, `Q20.12` phase wraparound accuracy over 100,000+ samples without drift or overflow, `core::mem::size_of::<SynthRack>() < 262_144`, `--no-default-features` `#![no_std]` compilation, and `0` compiler warnings.
+
+### `T23` – Shared `SpoonBenderBus` Stereo Frequency-Shifter, Freeze & Diffused FDN Send (`BEND`)
+  - **Status**: `IMPLEMENTED` (`c125d5b`). `SetBenderParams` updates the shared BEND bus. Stem export writes its return to `bend.wav` when a lane has a send. Offline renders start with an empty tank.
+  - **Owned Files**: new `crates/leviathan-dsp/src/bender.rs`, `crates/leviathan-dsp/src/master.rs`, `crates/leviathan-dsp/src/lib.rs`, `crates/leviathan-app/src/lane_mix.rs`, `crates/leviathan-app/src/mixer_ui.rs`, `crates/leviathan-app/src/master_ui.rs`, `crates/leviathan-app/src/project.rs`, `crates/leviathan-app/src/audio.rs`, `crates/leviathan-app/src/export.rs`, `crates/leviathan-app/src/main.rs`
+  - **Goal**: Bring the spatial character of `Spoon Bender` and `Séance` into Leviathan as a shared `#![no_std]` stereo auxiliary send bus (`fx_send` per lane -> Hilbert dome frequency shifter + diffused 4-line Hadamard FDN tank with infinite `Freeze` toggle) on `MasterBus` so all lanes share one compact fixed-point/float delay pool.
+  - **Scope & Constraints**:
+    - Implement a `#![no_std]` stereo dome allpass Hilbert network (6th-order IIR 90-degree quadrature pair + quadrature sine/cosine ring oscillator for clean single-sideband up/down Hz shifting `-200 Hz..+200 Hz`) feeding a 4-line Hadamard feedback delay network (`<= 64 KiB` total static delay memory inside `MasterBus`, keeping `size_of::<SynthRack>() < 262_144`) with loop damping and clickless `Freeze` recirculation (`gain = 1.0`, input muted).
+    - Extend `LaneChannel` with `#[serde(default)] pub fx_send: f32` (`0.0` default so pre-`T23` `.leviathan.json` files load unchanged) and add `BenderParams { shift_norm: f32, feedback: f32, decay: f32, freeze: bool }` persisted in `Project` (`#[serde(default)]`), synced lock-free via `AudioCommand::SetBenderParams`, rendered identically in offline `export.rs` (including wet stem option), and exposed in `mixer_ui.rs` + `master_ui.rs`.
+  - **Acceptance Criteria**:
+    - Unit tests verifying single-sideband Hilbert frequency shift shifts a `440 Hz` sine upward/downward cleanly, `Freeze` sustains bounded finite energy (`[-1.0, 1.0]`) over 5+ seconds without runaway blowup, pre-`T23` `.leviathan.json` projects deserialize with `fx_send == 0.0` and neutral bus defaults, `size_of::<SynthRack>() < 262_144`, `--no-default-features` `#![no_std]` check passes, and workspace builds with `0` warnings.
+
+### `T24` – OTIS Twin Transwaves and Series Filters
+
+- **Status** — `IMPLEMENTED` (`bc0c65c`). Select `OT2` in Lane Patch or Step Lock. Existing `otis` patches and numeric step locks at ID `12` retain the T22 sound and macro meanings.
+- **Twin transwaves** — Use two independent phase accumulators with Q20.12 addressing and bilinear frame/phase interpolation. Oscillator B counter-scans the selected bank and offers detuned unison, fifth, and octave ranges. Provide a true single-reader setting and smooth the blend. Generate a shared 16 KiB ROM with formant, bell, PWM/sync, and sub-fold banks. Use generated waveforms and behavioral references.
+- **Filters** — Use F1 for the low-pass ceiling with asymmetric coefficient slew. F2 below center introduces a Fizmo-inspired resonant four-pole low-pass, center uses a neutral three-pole low-pass, and above center adds a high-pass floor. The prototype's three-pole LP plus two-pole HP is a Leviathan voicing. The ASR-10 manual documents four-pole splits of 3+1 or 2+2 for hardware comparisons.
+- **Macros** — `Decay` 0.48, `TableSel` 0.00, `FramePos` 0.20, `ScanDepth` 0.55, `FilterF1` 0.68, `FilterF2` 0.35, `TwinSpread` 0.42, `ModeGrit` 0.45. `ModeGrit` selects OneShot, Bidir, or FwdWrap with a grit range within each zone.
+- **Acceptance** — Verify that the two frame readers travel in opposite directions in Bidir mode and preserve phase accuracy over 128,000 samples. Measure the resonant and bass-cut responses. Check wrap and mode transitions for discontinuities, keep per-lane state within 96 bytes and `SynthRack` under 262,144 bytes, and verify existing OTIS project and WAV behavior.
+- **Behavioral references** — [FIZMO User’s Guide](https://www.vintagesynth.com/sites/default/files/2017-05/FIZMO_Users_Guide.pdf) and [ASR-10 Musician’s Manual](https://ensoniq.manymanuals.com/digital-pianos/asr-10/instruction-manual-11191/208).
+
+## Wave 6 (T25–T27 — Converter Profiles, Formant FM, and Triple VAST)
+
+### `T25` – Converter Word Formats and DAC Coloration
+
+- **Status** — `IMPLEMENTED` (`ff633b4`). The shared `leviathan_dsp::dac` stage has no tracker controls or new audio commands.
+- **Word formats** — The YM3012 serial codec uses a 10-bit offset-binary mantissa and exponent codes 1–7. It reconstructs signed integer PCM for audio processing. The linear profile truncates signed PCM to 4–16 bits. The 8-bit R-2R profile reuses the ladder transfer. BBUS keeps its existing ladder timing, slew, and carry transient.
+- **Provisional CZ** — The 40 kHz profile has selectable instantaneous or syllabic range tracking and an optional range-gain mismatch. The companding law and gain mismatch are modeling choices pending hardware measurements.
+- **Clock and filters** — The YM profile defaults to the YM2151/OPM example rate of approximately 55.93 kHz. At lower host rates it updates once per host sample. A one-pole input prefilter attenuates some content that would fold at a reduced latch rate. An independent output filter smooths the held steps.
+- **Acceptance** — Verify serial fields at exponent boundaries, signed round trips across all 65,536 PCM values, linear bit-depth vectors, CZ range tracking, and independent input and output filter behavior. Keep the inline state within 32 bytes.
+- **Behavioral references** — [YM3012 datasheet](https://bitsavers.org/components/yamaha/YM3012_199204.pdf), [YM2151 application manual](https://map.grauw.nl/resources/sound/yamaha_ym2151_synthesis.pdf), and [DAC Stage behavioral specification](https://github.com/JosiahAlanLee/DSP_Emulation/blob/main/docs/DAC_STAGE_SPEC.md).
+
+### `T26` – FS77 Formant FM and Wavetable Phase Modulation
+
+- **Status** — `IMPLEMENTED` (`e70d8a3`). Select `FS77` in Lane Patch or Step Lock. The saved slug is `fs77` and the numeric lock ID is `15`.
+- **FM and wavetable modulation** — Four operator slots use seven procedural spectral shapes, four routing algorithms, and two-sample feedback averaging. `WaveRcm` blends in sample-based phase modulation from a read-only tap of the existing OTIS table. The four-operator routing and shapes are Leviathan designs inspired by the SY77 and FS1R.
+- **Vowel sequencing** — `FormantHz` sweeps two grain carriers through /u/, /o/, /a/, /e/, and /i/. The carrier rates stay in Hz while the fundamental determines the harmonic spacing. `SkirtUnv` widens the voiced spectral envelope and adds a band-pass noise transient centered near F2. Tracker locks sequence the vowel control.
+- **Filters and converter color** — `ResoDac` blends a resonant low-pass cascade below center into a high-pass/low-pass cascade above center. Provisional CZ coloration blends in below 0.30 and YM3012 coloration above 0.55, with a 5 ms slew and separate converter histories. These are Leviathan voicing choices. Yamaha's SY77 service manual describes a YM3029 and PCM56P output stage.
+- **Macros** — `Decay` 0.45, `FmIndex` 0.38, `WaveRcm` 0.25, `FormantHz` 0.42, `SkirtUnv` 0.30, `AlgRatio` 0.35, `FilterCut` 0.68, `ResoDac` 0.32.
+- **Acceptance** — Verify voiced and unvoiced responses, vowel centers over multiple octaves, audible wavetable modulation, bounded feedback, and smooth converter transitions. Save and reload a project using the lane patch and ID-15 step locks, verify audible WAV stems, and compare live and offline master samples. Keep voice state within 128 bytes and the rack under 262,144 bytes.
+- **Behavioral references** — [SY77 operating manual](https://chrisarndt.de/files/yamaha/sy77/SY77%20-%20Operating%20Manual%20-%20Complete.pdf), [SY77 service manual](https://manualzz.com/doc/24299236/yamaha-sy77-music-synthesizer-service-manual), and [FS1R owner's manual](https://usa.yamaha.com/files/download/other_assets/5/333335/FS1RE1.PDF).
+
+### `T27` – K26 Triple VAST
+
+- **Status** — `IMPLEMENTED` (`67d54c8`). Select `K26` in Lane Patch or Step Lock. The saved slug is `k26` and the numeric lock ID is `16`. The original VAST voice remains at ID `9`.
+- **Source and prefilter** — `SourceKey` selects PolyBLEP detuned saws, windowed hard sync, a nine-partial drawbar mix, or the existing generated OTIS wavetables. Within each zone the macro adjusts timbre. `PreTilt` moves from low-pass through dry to band-pass before the nonlinear stage. A pad gives the shaper headroom.
+- **Nonlinear block** — `TripleAlg` selects sinusoidal shaping, signed 16-bit wrap, distortion with high-frequency emphasis, or two-pole all-pass and ring modulation. Position within a zone sets drive. Block changes crossfade with a 5 ms time constant and preserve the outgoing block's drive. A DC blocker follows the shaper.
+- **Postfilter** — Two low-pass stages shape the post-shaper spectrum. `PostReso` adds resonance below center. Above center it blends in two series all-pass sections for phaser notches.
+- **Recursive FUNs** — `FunEq` selects a logistic map, feedback sine, quantizer, leaky diode, sample-and-hold, or slew limiter. FUN1 feeds FUN2. The two evaluate at 500 Hz from the note envelope and LFO signals 135° apart. These equations and the fixed three-stage routing are Leviathan voicings inspired by the K2600.
+- **Macros** — `Decay` 0.48, `SourceKey` 0.25, `PreTilt` 0.52, `TripleAlg` 0.30, `FunEq` 0.35, `FunDepth` 0.46, `PostCut` 0.64, `PostReso` 0.36.
+- **Acceptance** — Exercise all sixteen source and shaper combinations, measure the prefilter and phaser responses, check held-note block transitions and bounded FUN recursion, and verify project round trips and live/WAV parity. Voice state fits in 128 bytes and `SynthRack` stays under 262,144 bytes. The voice shares the existing OTIS tables.
+- **Behavioral references** — [K2600 v2 Musician’s Guide supplement](https://www.manualslib.com/manual/399279/Kurzweil-K2600-V2-0-Musicians-Guide-Supplement-Rev-A.html?page=9), [K2600 Musician’s Guide chapter on FUNs](https://www.manualslib.com/manual/399273/Kurzweil-K2600-Musicians-Guide-Rev-A-Part-Number-910330-Chap-17.html), and [K2661 Musician’s Guide](https://kurzweil.com/wp-content/uploads/2019/10/MG_K2661.pdf).
+
+## Wave 7 (T28–T31 — Resampling and Rack Workflows)
+
+Capture a lane or effects return, replay the take in the tracker, then reuse it as a transwave or Vastish source. Land T28 first and share its sample store across T29 and T30. T31's clock and table logic can start independently. Sequence changes to the shared renderer. The source comparison uses DSP_Emulation `a369a4a` and Gorgon `22b8d4f`. [Rack instrument sources](https://github.com/JosiahAlanLee/DSP_Emulation/tree/a369a4a16898068be769622231241722dc674e0f/vcv) · [Gorgon preview manifest](https://github.com/JosiahAlanLee/Gorgon/blob/22b8d4f0d61e5955deae42f726d57a763b0d8968/docs/PREVIEW_RELEASE.md)
+
+Use the public behavioral references and original Rust under the [clean-room policy](CLEANROOM.md). Keep the DSP crate `#![no_std]`, the audio callback lock-free and allocation-free, and saved machine IDs, parameter locks, and sample banks compatible. Features that affect playback must use the same render path in the app and offline WAV export.
+
+### `T28` – Beat-Synced Capture to a Project Sample Slot
+
+- **Status** — Implemented in [`00e3af3c9`](https://github.com/JosiahAlanLee/Leviathan/commit/00e3af3c95d7384d22b5087faf6789b992f94cf3). Adds `ArmCapture`, `CancelCapture`, and `InstallTake` to `AudioCommand`.
+- **Capture** — Choose a lane's stereo signal after mute, level and pan, or the stereo BEND return before the master limiter. Arm for a transport beat boundary and record a bounded number of beats using the sample-clock transport. Take each source from the same render pass as the master.
+- **Playback and persistence** — A completed take becomes a project sample with its channel count and original sample rate. Make it selectable in `SMPL` and addressable across its full length. The first hit after publication plays the new take. Any hit already sounding retains its original audio and region until it ends or retriggers. Preserve the four existing WAV banks and their saved mappings. Make new slot selection opt-in so existing step locks resolve as before.
+- **Real-time path** — Size and allocate capture storage before arming. Publish completed takes as one state change and reclaim retired storage away from the callback. Keep file I/O and bulk PCM copies off the callback. Cancel an incomplete take on a transport stop, seek, project change, or capacity failure. Keep the previous take available.
+- **Acceptance** — Verify beat boundaries across block sizes and pattern transitions, stereo and source isolation, retrigger during slot replacement, cancel or overflow recovery, and project save/reopen. Capture and play a four-beat take at 120 BPM and 48 kHz through its final frame, past the current sampler's 16-bit integer address range. Compare live playback and offline master and stems from the same completed 96,000-frame take. Check that legacy banks still render with the same pitch and regions.
+- **Behavioral references** — [Otis Capture](https://github.com/JosiahAlanLee/DSP_Emulation/blob/a369a4a16898068be769622231241722dc674e0f/vcv/otislab/docs/CAPTURE.md) · [Spoon Bender capture](https://github.com/JosiahAlanLee/DSP_Emulation/blob/a369a4a16898068be769622231241722dc674e0f/vcv/spoonbender/docs/MANUAL.md#capture-the-recent-past)
+
+### `T29` – Scan Transwaves from Project Samples
+
+- **Status** — Implemented in [`00e3af3c9`](https://github.com/JosiahAlanLee/Leviathan/commit/00e3af3c95d7384d22b5087faf6789b992f94cf3). `SetRackRouting` selects the capture source, trim, and frame length.
+- **Scope** — Divide a selected sample region into equal-length frames and make it a source for the OTIS family alongside the generated tables. Select frames with position and, when T31 lands, a clocked byte. Retain the playback phase across frame changes and provide a short blend between equal-length frames.
+- **Acceptance** — Use a captured sample with distinguishable frames to check first and last frame selection, incomplete trailing frames, and switching without phase reset. Verify project round-trip and live/WAV parity. Keep existing OTIS and OT2 patches compatible.
+- **Behavioral reference** — [OTIS window scanning and ByteBus frame selection](https://github.com/JosiahAlanLee/DSP_Emulation/blob/a369a4a16898068be769622231241722dc674e0f/vcv/otislab/docs/MANUAL.md#window-scanning-and-frame-stepping)
+
+### `T30` – Vastish Sample and Audio Processing
+
+- **Status** — Implemented in [`00e3af3c9`](https://github.com/JosiahAlanLee/Leviathan/commit/00e3af3c95d7384d22b5087faf6789b992f94cf3). `SetRackRouting` selects a gated sample or gate-free lane input for VAST's four algorithms.
+- **Scope** — Let a VAST processor read a project sample or a routed lane and process it through selectable blocks. Start with one source and one processor per route. A sample uses the note gate. A continuous audio route can run gate-free. Three independently configured Vastish stages, the full block catalog and patchable modulation outputs are follow-ups.
+- **Acceptance** — Feed the same take into `SMPL` and the VAST processor. Check gated and gate-free rendering, route validation for cycles, and export through the same routing used for playback.
+- **Behavioral references** — [Vastish audio input](https://github.com/JosiahAlanLee/DSP_Emulation/blob/a369a4a16898068be769622231241722dc674e0f/vcv/vastish/docs/AUDIO_IN.md) · [Vastish chain](https://github.com/JosiahAlanLee/DSP_Emulation/blob/a369a4a16898068be769622231241722dc674e0f/vcv/vastish/docs/CHAIN.md)
+
+### `T31` – Route ByteBus Words Through Register and Lookup
+
+- **Status** — Implemented in [`00e3af3c9`](https://github.com/JosiahAlanLee/Leviathan/commit/00e3af3c95d7384d22b5087faf6789b992f94cf3). `SetRackRouting` enables either destination and selects one of four Lookup maps and a reset seed.
+- **Scope** — Route the tracker hit mask or fixed row byte through a clocked Register and a one-input Lookup. Add the OTIS frame destination once T29 is available. Expose clock and reset behavior and treat `00` as valid data. The existing DSP clocked receiver can supply a clocked word when an input path is added.
+- **Acceptance** — Compare bypass with existing BBUS playback and test latch timing, reset, a fixed zero word, repeated clock strobes, and project save/reload. Compare the routed words and audio in live playback and offline export.
+- **Behavioral reference** — [ByteBusLab modules and clock contracts](https://github.com/JosiahAlanLee/DSP_Emulation/blob/a369a4a16898068be769622231241722dc674e0f/vcv/bytebus/README.md)
+
+### Rack Follow-Ups
+
+| Area | Remaining functions |
+|---|---|
+| **OTIS and BEND** | [Wave 8](#wave-8-t32t35--otiskit-seeded-rework-and-spoonbender-echo--esp) shipped OtisKit, reverse playback, seeded REWORK, clock-ratio Echo, and ESP. See [Wave 9](#proposed-wave-9) for frame export to Lookup and retrospective capture. External stereo input and saved kit patch selection remain follow-ups. [OtisLab](https://github.com/JosiahAlanLee/DSP_Emulation/tree/a369a4a16898068be769622231241722dc674e0f/vcv/otislab/docs) · [Spoon Bender](https://github.com/JosiahAlanLee/DSP_Emulation/blob/a369a4a16898068be769622231241722dc674e0f/vcv/spoonbender/docs/MANUAL.md) |
+| **CZish and DAC Stage** | Per-cycle wave alternation, six eight-stage envelopes and single-tone SysEx. Apply the existing T25 converter profiles as an insert, then add variable clock rates, HOLD and CLEAN reconstruction, and encoded-word publication and XOR masking. [CZishLab](https://github.com/JosiahAlanLee/DSP_Emulation/blob/a369a4a16898068be769622231241722dc674e0f/vcv/czish/README.md) |
+| **PVX** | Reuse audio routing for a filter insert. Add independent AR/ADSR envelopes, filter and envelope taps, and selectable oversampling with FIR decimation. [PVX](https://github.com/JosiahAlanLee/DSP_Emulation/blob/a369a4a16898068be769622231241722dc674e0f/vcv/pvx/README.md) |
+| **Séance** | A spectral audio send with phase-preserving Freeze and Wipe first, then seeded Scramble, two-source Cross, and Bridge's eight-band activity and mask. Test dry-path latency compensation and render parity. [Séance](https://github.com/JosiahAlanLee/DSP_Emulation/blob/a369a4a16898068be769622231241722dc674e0f/vcv/seance/docs/MANUAL.md) |
+| **ByteBus and GorgonBridge** | [Wave 9](#proposed-wave-9) starts with independent native routes and a Rack loopback. Rack also has a live ByteBus overlay for FILL and lane mutes, four-channel audio capture, and Ping latency measurement. [ByteBusLab](https://github.com/JosiahAlanLee/DSP_Emulation/blob/a369a4a16898068be769622231241722dc674e0f/vcv/bytebus/README.md) · [GorgonBridge manual](https://github.com/JosiahAlanLee/Gorgon/blob/22b8d4f0d61e5955deae42f726d57a763b0d8968/rack/docs/MANUAL.md) |
+
+## Wave 8 (T32–T35 — OtisKit, Seeded REWORK, and SpoonBender Echo / ESP)
+
+The [Wave 8 implementation PR](https://github.com/JosiahAlanLee/Leviathan/pull/22) adds clock-ratio stereo Echo and ESP coloration to the BEND return, an eight-slot OtisKit and seeded REWORK for captured audio. Beat-synced BEND captures can feed the shared stereo take or an individual kit slot.
+
+Follow the [clean-room policy](CLEANROOM.md). Keep the core and DSP crates buildable with `--no-default-features`. Allocate kit PCM and long echo storage on the host before the audio callback, and reclaim retired PCM on the host. Keep the callback allocation-free and lock-free, and preserve the `SynthRack` size guard below 262,144 bytes. Live playback, capture, and WAV/stem export use the same renderer.
+
+### Sample storage and project compatibility
+
+- **Sample budget** — The 8 MiB project limit includes up to 1,048,320 mono frames across the eight kit slots and 192,000 stereo frames for the shared take. Version 2 stores these as base64 signed 16-bit little-endian PCM with frame counts and source rates. Version 1 numeric capture PCM still loads. The workspace test saves, reloads and exports a project at the kit and take limits, with all four VarSampler banks and sixteen patterns.
+- **Ownership** — Publish immutable PCM by generation at a callback boundary. A sounding voice and its retrigger fade retain the generation they started with. The next hit reads the current generation. The UI retains ownership of live and retired PCM. Tests cover both the DSP fade and replacement of all eight slots while the audio side retains two generations per slot.
+- **Legacy rendering** — Echo defaults to off (`echo_mix = 0.0`), Space to its Wave 7 level (`space_mix = 1.0`), and ESP to `Off`. A project with BEND send and captured-sample playback rendered identically to Wave 7 commit [`1641232`](https://github.com/JosiahAlanLee/Leviathan/commit/1641232e44256feed0bbd6bd20cde543163b2aad). The [export test](crates/leviathan-app/src/export.rs) preserves the fixture construction and PCM fingerprints for the master, all six lane stems and BEND return on Linux x86-64.
+
+### Desktop workflow review
+
+The Song, Samples and Mixer decks rendered offscreen at 1280×840 and 1024×720. The native interaction and listening walkthrough is open. Use *Trace Current* and *Water Table* for the Wave 7 baseline, then repeat the relevant steps with a Wave 8 kit and echo session on the target display and audio device.
+
+- Start and cue a chain, jump between lanes and step locks, and edit while playing. Observe whether the tracker selection, actual playback pattern, and keyboard focus are clear throughout.
+- Capture to a slot, audition and replace it, then run REWORK. Check how the app communicates the target, input source, armed and recording states, a job in progress, and which take is actually playing.
+- Compare transport and ByteBus echo sync, read the effective time when a limit applies, engage Freeze, and export the chain with stems. Check whether the routing and export status are easy to find without losing the pattern position.
+
+Use what the walkthrough shows about panel order, keyboard navigation, and playback feedback to decide where the new controls belong.
+
+The Copper Relay walkthrough identified two display gaps addressed in the Voice / Trig deck. OTIS Twin's stored Mode/Grit value is decoded into scan mode and grit percentage. OtisKit shows the hit's velocity gain in dB alongside its MIDI velocity. Output peak checks measure clipping at the output. Use isolated stems to review deliberate voice coloration and changes in balance across sections.
+
+### Original voice gate follow-up
+
+- **Status** — Implemented in [771226b](https://github.com/JosiahAlanLee/Leviathan/commit/771226b4b1f4695c939d609f48c49f9292983a15). Voice / Trig (F2) sends `SetNoteGates` for the project mode and per-lane one-shot choice.
+- **Behavior** — The tracker signals a new attack on a continuous gate when the active step changes. KICK, FM4, SUB, AIR, ACID and CHRD use a 4 ms envelope time constant after gate-off, with full decay on lanes set to one-shot. New projects start with note gates enabled. Project files saved before this option retain their previous playback until it is enabled.
+
+### Timbre rendering follow-up
+
+- **Status** — Implemented in [dcf0e3f](https://github.com/JosiahAlanLee/Leviathan/commit/dcf0e3fdca33dacee1fe452c1be06aaf4486b077). Voice / Trig (F2) shows the BBUS, OTIS and oversampling controls for the machine selected by the current tab and labels each control's scope.
+- **Behavior** — FM4 and FS77 start with fresh filter history when oversampling changes. OtisKit band-limits clean output in both conversion directions. OTIS and OTIS Twin preserve the average grit update rate across host rates.
+
+### Routing follow-up
+
+- **Status** — Implemented in [f8de1ad](https://github.com/JosiahAlanLee/Leviathan/commit/f8de1ad824854ff5ebb570d7641918911e9ac5c6). Routing (F4) shows the lane patch and the selected step's machine. It offers lane sources for a VAST patch or step lock and sends `SetRackRouting` for lane-wide edits.
+- **Verification** — The headless walkthrough chooses a lane source for a VAST step on a KICK lane during playback, moves to a KICK step and reloads the route from a saved project.
+
+### `T32` – SpoonBender Clock-Ratio Stereo Echo and Dual Mix
+
+- **Status** — Implemented in [11168fe](https://github.com/JosiahAlanLee/Leviathan/commit/11168fe5e50df66c0cbe5590f385df102cc083d5). The Mixer sends `SetEchoParams`. Reset and seek clear the measured ByteBus period.
+- **Signal path** — Put stereo Echo before the BEND tank. Feed Space with `input * (1 - echo_mix) + echo_wet * echo_mix`. Return `echo_wet * echo_mix * (1 - space_mix) + space_wet * space_mix`. Allocate the long delay on the host. Two seconds at 96 kHz needs 192,000 stereo frames plus any interpolation guard frames. The BEND capture and stem both receive the combined return before the master limiter.
+- **Timing** — Provide exponential free time from 1 ms to 2 s and a 50 ms time glide. In sync mode use ratios `1/4`, `1/3`, `1/2`, `2/3`, `3/4`, `1`, `3/2`, `2`, `3`, and `4`. Transport mode uses the quarter-note period from the sample clock. ByteBus mode measures rising-edge intervals in samples. At 120 BPM, `1×` is 500 ms in transport mode and 125 ms on the default four-pulse-per-quarter ByteBus clock. Use free time until two edges establish a period, hold the last estimate through a clock pause, and clear it on transport reset or clock-source change. When a ratio hits the 2 s or ESP memory cap, keep the selected ratio visible and show the effective clamped time.
+- **Feedback** — Use a 40 Hz high-pass, TONE tilt/low-pass, a two-pole Butterworth guard low-pass at `min(18 kHz, 0.4 × Fs)`, a soft-limited 0–110% feedback gain, and SPREAD crossfeed from stereo to ping-pong. Use Hilbert frequency shifting over ±200 Hz. `LOOP` shifts once per pass through the feedback path. `POST` shifts each outgoing echo once, after the feedback split. The legacy Space shifter keeps its existing behavior on the legacy path.
+- **Acceptance** — Verify all ratios against both clock sources at multiple tempos, including startup, reset, tempo change, and both time caps. Test 110% feedback for finite, bounded output and decay after reducing feedback. Use successive repeats to check that the Hz offset accumulates in LOOP and stays fixed in POST. Compare live audio, BEND capture, and WAV/stem output for the same settings.
+- **Behavioral references** — [Spoon Bender specification](https://github.com/JosiahAlanLee/DSP_Emulation/blob/a369a4a16898068be769622231241722dc674e0f/vcv/spoonbender/SPEC.md) · [Spoon Bender manual](https://github.com/JosiahAlanLee/DSP_Emulation/blob/a369a4a16898068be769622231241722dc674e0f/vcv/spoonbender/docs/MANUAL.md)
+
+### `T33` – SpoonBender Fixed-Point ESP Coloration and Chip Rates
+
+- **Status** — Implemented in [11168fe](https://github.com/JosiahAlanLee/Leviathan/commit/11168fe5e50df66c0cbe5590f385df102cc083d5). ESP rate and memory budget are part of `SetEchoParams`.
+- **Scope** — Provide `Off` and three ESP processing rates (`10 MHz / {336, 224, 128}`, approximately 29,761.9 Hz, 44,642.9 Hz, and 78,125.0 Hz). Convert the processed signal with compile-time polyphase windowed-sinc coefficients and keep direct mix terms at the host rate. Floor and saturate summing nodes and coefficients to signed 24-bit Q23 (`−8,388,608` through `8,388,607`) and floor echo, diffuser, and tank writes to signed 16-bit Q15. The optional 64K-word limit covers the two echo lines, with 32,768 words per channel and about 1.10 s, 0.73 s, and 0.42 s at the three rates. Apply a 5 Hz DC blocker to the ESP wet output.
+- **Freeze** — Once fully engaged, freeze the Space tank with unity feedback, damping bypassed, and injection muted. Preserve full precision inside the frozen loop and quantize the output tap only. Echo continues according to its own settings.
+- **Acceptance** — Test Q23 endpoints, Q15 flooring for negative values, the three memory caps, and suppression of the idle DC limit cycle below −96 dBFS. Measure frozen wet-output drift below 0.5 dB over 30 seconds at excitation amplitudes 0.3, 0.003, and 0.0003. Run the legacy PCM fixture and check live/WAV parity with ESP on at each rate.
+- **Behavioral references** — [ESP number formats and Freeze](https://github.com/JosiahAlanLee/DSP_Emulation/blob/a369a4a16898068be769622231241722dc674e0f/vcv/spoonbender/SPEC.md#62-esp) · [Validation](https://github.com/JosiahAlanLee/DSP_Emulation/blob/a369a4a16898068be769622231241722dc674e0f/vcv/spoonbender/SPEC.md#9-validation)
+
+### `T34` – OtisKit Eight-Slot Sample Kit Machine
+
+- **Status** — Implemented in [11168fe](https://github.com/JosiahAlanLee/Leviathan/commit/11168fe5e50df66c0cbe5590f385df102cc083d5). Machine `17` is `okit`. The Samples deck (F5) uses `SetKit`, `SetKitControls` and `Audition`.
+- **Scope** — Give each OtisKit lane eight mono one-shot slots and one playback voice per slot. Different slots overlap freely. A same-slot retrigger fades the old hit over 1.5 ms. Borrow host PCM with its source rate and generation. Use the source rate to compensate tuning so unity pitch plays at the recorded speed. Offer 29.8, 44.6, and 78.1 kHz chip clocks, 9-bit linear interpolation or drop-sample playback, a two-pole K1 filter, and a 72 dB log VCA with a −80 dB stop floor.
+- **Controls** — The kit editor provides Tune (±24 semitones), Decay (20 ms to 10 s to −60 dB, with full one-shot at maximum), Level, Filter, Start, and Reverse. Start leaves at least two frames, and reverse plays from the end down to Start. Support WAV, folder, factory, and T28 capture loading. The lane selects tracker or ByteBus slot addressing. Specify the tracker note-to-slot map and its pitch reference so the slot choice and the 1 V/oct pitch are predictable. In ByteBus mode use bits 0–2 of the T31 latched and mapped word on the hit. Support step offsets for Slot, Tune, Decay, Filter, Start, Reverse, Clock, and Level, plus voice-calibration trim.
+- **Acceptance** — Test overlap across all eight slots, retrigger with an old generation still sounding, forward and reverse bounds on two-frame slices, tracker and routed ByteBus selection including `00`, and pitch with files at different source rates. Verify save/reopen, live/WAV stem parity, and the rack size guard.
+- **Behavioral reference** — [OtisKit specification](https://github.com/JosiahAlanLee/DSP_Emulation/blob/a369a4a16898068be769622231241722dc674e0f/vcv/otislab/docs/KIT.md)
+
+### `T35` – Deterministic Seeded REWORK Slice Mutator
+
+- **Status** — Implemented in [11168fe](https://github.com/JosiahAlanLee/Leviathan/commit/11168fe5e50df66c0cbe5590f385df102cc083d5). The Samples deck previews with `Audition` and publishes committed PCM with `InstallTake` or `SetKit`.
+- **Scope** — Mutate a half-open PCM slice using caller-supplied scratch storage. Use xorshift32 with default seed `0x41535210` and a nonzero guard, grain length `round(2^(11 - 7 × smoothness))`, quarter-grain hop with a one-sample minimum, Hann-windowed circular scatter, and seam blending of `8 + 120 × smoothness` samples. Apply dry/wet amount, RMS power matching bounded to `[0.25, 4.0]`, and a cosine edge taper of `min(n / 4, 64)` samples. Share one grain schedule and one gain across both channels of a stereo take.
+- **Publication and persistence** — Run REWORK off the callback on an OtisKit slot or the T28 capture region used by SMPL, OTIS, and OT2. Before publishing, verify the project, target, and input generation still match the request. Discard a stale result and let the newer PCM stand. Existing voices finish with the old generation. Save the committed PCM and restore it directly on reopen so the mutation is applied once.
+- **Acceptance** — Verify bit-exact output for identical input PCM, region, seed, smoothness, and amount under `--no-default-features`. Cover amount zero, short regions, seam and edge continuity, stereo correlation, and bounded gain. Test that completion after capture, reload, or a newer mutation cannot overwrite the current sample. Compare reopened PCM and live/WAV output.
+- **Behavioral reference** — [OtisLab REWORK](https://github.com/JosiahAlanLee/DSP_Emulation/blob/a369a4a16898068be769622231241722dc674e0f/vcv/otislab/docs/MANUAL.md#rework)
+
+## Clocked shader return prototype
+
+- **Status** — Implemented in [83fa9d0](https://github.com/JosiahAlanLee/Leviathan/commit/83fa9d0a4754af9dc519a678152b2a74fd6e3ef2). Scene (F6) sends `SetShaderRoute`, `ShaderReply`, `ClearShaderField`, `RecordShaderTake` and `FinishShaderTake`. Routing (F4) shows the input and held return for the destination lane.
+- **Instrument** — Sample eight points from the feedback field and latch the byte on the next audio-owned ByteBus edge. A single OT2 lane reads the return as a frame address. Route the held byte back through Lookup to close the loop. Record the held words against the cued transport so WAV and stem export can replay them without a graphics context.
+- **Recorded modular return** — Implemented in [`2489b0d`](https://github.com/JosiahAlanLee/Leviathan/commit/2489b0d2cc3f2b4689db327c62714185c987e4a9). **Export WAV…** can write a ten-channel CV file from the same replay frames that drive OT2. The file carries eight data bits, a one-sample publication clock, and a separate reset alongside the stereo master.
+- **Live modular return** — Implemented in [`55756ba`](https://github.com/JosiahAlanLee/Leviathan/commit/55756ba870a25e263008b76051222a1fe0903211). Set `LEVIATHAN_SHADER_CV_OUT` to a named float output device. The audio callback sends the stereo master on channels 1–2 and the ten CV signals on channels 3–12. OT2 and the output use the same latched word on the same sample.
+- **Next steps** — Verify reception in [Rack loopback](#rack-loopback), then add [clocked modular input](#2-clocked-modular-input) to shader Lookup.
+
+## Proposed Wave 9
+
+T31 shares one held Register/Lookup word across BBUS, captured-frame scanning, and OtisKit. Shader return can override the OT2 frame address on its selected lane. Independent routes let a kit phrase and a transwave scan run at different rates. Use the existing [clean-room references](CLEANROOM.md), store route settings in core, keep the bounded evaluator in `#![no_std]` DSP, and run the same evaluator for playback and export. [Shared route](crates/leviathan-dsp/src/lib.rs#L1322) · [ByteBusLab contracts](https://github.com/JosiahAlanLee/DSP_Emulation/blob/a369a4a16898068be769622231241722dc674e0f/vcv/bytebus/README.md)
+
+Close out the [ESP edge-case pass](https://github.com/JosiahAlanLee/Leviathan/pull/50). When revisiting the merged tests, prime the delay before checking echo reset, require a nonzero retrigger after the sampler halts, and hold decay fixed while sweeping Bender feedback.
+
+### 1. Independent routes and Counter
+
+- **Configuration** — Give each of two routes a transport clock divider, reset seed, source, and one lane destination. Start with Tracker Word through Register, or a looping Counter with increment, modulus 2–256, and carry on wrap. Reuse the T31 Lookup maps. In Routing (F4), show the held hex word and the selected owner of each OT2 or OtisKit destination. Offer shader return as an owner for OT2. Unassigned destinations use their saved T31 settings. Apply a route edit at the audio command boundary and preserve the sibling route's phase. [Counter behavior](https://github.com/JosiahAlanLee/DSP_Emulation/blob/a369a4a16898068be769622231241722dc674e0f/vcv/bytebus/docs/COUNTER.md#counting)
+- **Timing** — Deliver the word to the destination on the publication sample. Represent the word, its validity, and the publication event independently. Hold through pause, continue through ordinary chain wraps, and reseed on project load, explicit reset, or seek. If a route reset and clock coincide, publish the seed and advance at the next pulse.
+- **Resume case** — In T31, pausing on a high clock, editing `2A` to `B7`, and resuming in the same pulse can latch the edit immediately. Shader return deduplicates by pulse ordinal. Gorgon can explicitly republish on resume. Count each native transport pulse once, and keep received publications distinct from the native count. [T31 register](crates/leviathan-dsp/src/byte_route.rs#L12) · [Shader clock](crates/leviathan-app/src/shader_bus.rs#L198) · [Gorgon publication contract](https://github.com/JosiahAlanLee/Gorgon/blob/22b8d4f0d61e5955deae42f726d57a763b0d8968/spec/bytebus-output.md#acquisition-and-publication)
+
+Build one editable demo with a programmed kick and bass and two routes seeded at `00`. OtisKit reads the held slot on each programmed hit.
+
+| Destination | Clock | Counter |
+|---|---|---|
+| OT2 frame position | Every transport pulse | Increment 16, modulus 256 |
+| OtisKit slot | Every second transport pulse | Increment 1, modulus 6 |
+
+The 16- and 12-pulse phrases realign after 48 pulses, three bars at 4 PPQN in 4/4. Check the expected words and carries, valid and repeated `00` publications, same-pulse resume, reset, seek, and mixed-rate chain wraps. Change one divider during playback and check the other route's phase. Save and reopen the demo, compare the live and exported word and audio traces at 44.1, 48, and 96 kHz, and run the legacy PCM fixture.
+
+### Rack loopback
+
+Run this alongside the first native route PR. Record a live take through a Rack receiver, then send its bounced CV WAV through the same receiver at the same sample rate. PR #44 measured exact `0`/`1` rails and 88 one-sample clocks at the 48 kHz PipeWire sink. Compare decoded words, clock width, and reset strobes on the receiving side after measuring the loopback latency. Include repeated words, `00`, pause, and transport wraps. Record missed pulses and test the intended physical interface separately. A direct physical mapping needs eight data lines, clock, and reset. [PipeWire measurement](https://github.com/JosiahAlanLee/Leviathan/pull/44) · [Playback setup](docs/REFERENCE.md#replay-the-return-in-rack)
+
+### 2. Clocked modular input
+
+Give shader Lookup the first modular input source. Latch on the received clock and consume the held word on Leviathan's transport clock. Record accepted words and resets on the song timeline so the same OT2 addresses can be replayed from a saved project in WAV export. Validate the channel map and clock rate at stream setup, and keep input buffering bounded.
+
+Test valid `00`, repeated publications, a stopped source clock, stream loss, and a fresh connection. Define the coincident reset/publication case at the input boundary. The CV replay contract clears the receiver before latching a valid publication on that sample. Use Adapter or Converter profiles where the measured device needs format conversion, bit remapping, or voltage calibration. Gorgon's score mute and FILL input is a separate destination with its own timing rules. [CV replay contract](docs/REFERENCE.md#replay-the-return-in-rack) · [Adapter](https://github.com/JosiahAlanLee/DSP_Emulation/blob/a369a4a16898068be769622231241722dc674e0f/vcv/bytebus/docs/ADAPTER.md) · [Score bus input](https://github.com/JosiahAlanLee/Gorgon/blob/22b8d4f0d61e5955deae42f726d57a763b0d8968/spec/bus-io.md)
+
+### 3. ByteBus processor ports
+
+| Order | Port | Playable acceptance |
+|---|---|---|
+| 1 | Editable 256-byte Lookup table and OTIS frame export | Snapshot the chosen stored frame off the callback and use it as a control pattern. Use the documented periodic resampling and byte quantization, and verify save/reopen and export. [OTIS table format](https://github.com/JosiahAlanLee/DSP_Emulation/blob/a369a4a16898068be769622231241722dc674e0f/vcv/otislab/docs/BYTE_BUS.md#export-a-frame-to-lookup) |
+| 2 | Pipeline delay/loop, then Switch A/B | Let the kit answer its own delayed slot phrase. Verify delay in publication edges, loop release, and a switch on a known edge. Add bit spread when a patch uses it. [Pipeline](https://github.com/JosiahAlanLee/DSP_Emulation/blob/a369a4a16898068be769622231241722dc674e0f/vcv/bytebus/docs/PIPELINE.md) |
+all-target build and 956 Rust tests pass without compiler warnings. Reproducible
+listening demos, allocation/timing probes and measured limits are documented in
+[the percussion review](docs/PERCUSSION_REVIEW.md).
+
+New control message: `AudioCommand::SetPerc`. No new keyboard shortcuts; existing
+Voice / Trig and F8 / Shift+F8 workflows apply.
+
+### Album publishing through Imprint
+
+**Status: IN REVIEW**, based on `5d36943`, branch `claude/album-publish`.
+Add a desktop **Output → Album…** window that queues exported WAVs into an album
+folder and publishes it as plyr.fm records by running the separate Imprint CLI
+(`--json`, `import --meta`, `plan`, `publish`). Leviathan gains no dependencies and
+no network code. Publishing needs an offline preview and a second confirmation, and
+an edit after review withdraws the preview. Seven unit tests cover the queue,
+staging, event handling, a stand-in Imprint and the window; one opt-in test runs a
+real Imprint and FFmpeg offline. Not exercised against a live server, and the window
+has not been checked on screen. Needs Imprint PR #5.
+[Album publishing](docs/ALBUM_PUBLISH.md).
+
+No new `AudioCommand` variants or keyboard shortcuts.
+
+## External Elektron Engines
+
+Keep Machinemodule and Monomodule in their external AGPL Rack plugins with user-supplied OS images. DrumLab is retired. [Adapter license boundary](https://github.com/JosiahAlanLee/DSP_Emulation/blob/a369a4a16898068be769622231241722dc674e0f/vcv/adapter/README.md#the-license-boundary) · [Gorgon preview manifest](https://github.com/JosiahAlanLee/Gorgon/blob/22b8d4f0d61e5955deae42f726d57a763b0d8968/docs/PREVIEW_RELEASE.md)
+
+A separate interoperability proposal should account for both wire layout and event timing. T6 sends a 336-byte UDP snapshot with sequence, timestamp and beat. It omits explicit reset and retrigger fields. The Rack version 2 contract takes a 328-byte expander message with Rack frame, transport revision and reset. The adapters also use their own machine IDs and parameter ranges. Define explicit target mappings and verify retriggers, stop, seek and loop wraps before treating the link as playable. [Leviathan UDP sender](crates/leviathan-app/src/link.rs) · [Rack packet contract](https://github.com/JosiahAlanLee/Gorgon/blob/22b8d4f0d61e5955deae42f726d57a763b0d8968/spec/sound-link.hpp) · [Adapter scheduling](https://github.com/JosiahAlanLee/DSP_Emulation/blob/a369a4a16898068be769622231241722dc674e0f/vcv/adapter/src/Scheduling.hpp)
+
+- **Morph runtime corrections** — implemented in [`06316c4`](https://github.com/JosiahAlanLee/Leviathan/commit/06316c4a166d09456f5c74f16f795bfdc7319f7e) ([PR #175](https://github.com/JosiahAlanLee/Leviathan/pull/175)): native/patch scalar propagation, exact neutral/endpoints, single final FM register quantization, and host-owned compiled lookups for the active pair. No new project fields, shortcuts or `AudioCommand` variants. [Behavior, regression coverage and measured cost](docs/MORPH_RUNTIME_REVIEW_FIXES.md).
