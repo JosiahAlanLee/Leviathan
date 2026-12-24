@@ -7,6 +7,7 @@ on:
 
 permissions:
   contents: read
+  pull-requests: write
 
 jobs:
   processing-pcm:
@@ -48,7 +49,21 @@ jobs:
         env:
           LEVIATHAN_HEAVY_ARTIFACT_DIR: ${{ runner.temp }}/leviathan-heavy-parity
         run: |
-          cargo test -p leviathan-app --lib heavy:: -- --nocapture --test-threads=1
+          set -o pipefail
+          cargo test -p leviathan-app --lib heavy:: -- --nocapture --test-threads=1 2>&1 | tee heavy-parity.log
+
+      - name: Preserve temporary compiler diagnostics
+        if: failure()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          {
+            echo '## Temporary Linux compiler diagnostics'
+            echo '```text'
+            tail -c 60000 heavy-parity.log
+            echo '```'
+          } > ci-pr-body.md
+          gh pr edit 348 --repo JosiahAlanLee/Leviathan --body-file ci-pr-body.md
 
       - name: Preserve failed comparison inputs and outputs
         if: failure()
