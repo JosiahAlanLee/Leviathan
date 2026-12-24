@@ -341,3 +341,18 @@ is high during the first half of each beat. Clocked receivers latch on the
 rising edge. Direct readers see current bits. Existing reset and lookup
 settings still apply to the rack register. This does not transmit over a
 physical interface or rewrite incoming SoundLink packets.
+
+### Clocked logic rewriting
+
+Select a Muse ByteBus bank and enable **ByteBus → LUTs** on an FPGA lane
+(or choose ByteBus under LUT source in Canvas). The switch defaults off.
+The lane samples the routed byte on each rising edge, even between notes.
+Each active programmable slice XORs its factory truth table with the byte
+rotated right by the slice index in rows 0–7 and its bit reversal in rows
+8–15. Repeated words are stable. Zero restores the factory tables.
+The manual P4 mask remains downstream. The dedicated carry slices stay
+intact, so the adder-only Super NCO has no programmable rows to change.
+
+Active voices bridge a change over 2 ms without retriggering the envelope
+or resetting oscillator phase. Transport stop or reset clears the write.
+With Muse off the lane can still read another clocked rack source.

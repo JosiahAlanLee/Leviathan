@@ -26,6 +26,7 @@ impl Link {
                 values: l.fpga_values,
                 program: l.fpga_program,
                 sync: l.fpga_sync,
+                rewrite: l.fpga_rewrite,
             })
         });
         if self.channel.is_none() {
@@ -57,12 +58,14 @@ impl Link {
                 || l.fpga_values != old.values
                 || l.fpga_program != old.program
                 || l.fpga_sync != old.sync
+                || l.fpga_rewrite != old.rewrite
             {
                 continue;
             }
             l.fpga_values = new.values;
             l.fpga_program = new.program;
             l.fpga_sync = new.sync;
+            l.fpga_rewrite = new.rewrite;
             changed = true;
         }
         if changed {
@@ -71,6 +74,7 @@ impl Link {
                     values: l.fpga_values,
                     program: l.fpga_program,
                     sync: l.fpga_sync,
+                    rewrite: l.fpga_rewrite,
                 })
             }));
         }
@@ -81,7 +85,7 @@ fn board(i: usize) -> String {
     format!("fpga-{}-{}", std::process::id(), i + 1)
 }
 fn draw(i: usize, p: Patch) -> Value {
-    let mut state = json!({"program":p.program.to_string(),"sync":p.sync.to_string()});
+    let mut state = json!({"program":p.program.to_string(),"sync":p.sync.to_string(),"rewrite":(p.rewrite as u8).to_string()});
     let mut items = vec![
         json!({"id":"title","content":{"kind":"markdown","markdown":"**X** Die stress   /   **Y** Pulse width   ·   8×"}}),
         json!({"id":"pad","content":{"kind":"slider","value":"p0","y_value":"p2","min":0,"max":100,"step":0.1}}),
@@ -89,6 +93,11 @@ fn draw(i: usize, p: Patch) -> Value {
     for (key, label, list) in [
         ("program", "Logic", &PROGRAMS[..]),
         ("sync", "Clock", &SYNC[..]),
+        (
+            "rewrite",
+            "LUT source",
+            &["Cartridge", "ByteBus (except Super NCO)"][..],
+        ),
     ] {
         let options: Vec<_> = list
             .iter()
@@ -114,6 +123,11 @@ fn read(s: &Value) -> Option<Patch> {
     let p = Patch {
         values,
         program: s["program"].as_str()?.parse().ok()?,
+        rewrite: match s["rewrite"].as_str()? {
+            "0" => false,
+            "1" => true,
+            _ => return None,
+        },
         sync: s["sync"].as_str()?.parse().ok()?,
     };
     (p == p.sanitized()).then_some(p)
@@ -170,6 +184,7 @@ fn board_round_trip() {
     let p = Patch {
         program: 2,
         sync: 1,
+        rewrite: true,
         values: leviathan_dsp::fpga::BASE,
     };
     let mut s = draw(0, p);

@@ -248,6 +248,22 @@ impl FpgaChipOsc {
         };
     }
 
+    // Rebase every word on the cartridge, never on the previous edit.
+    // Rotate by slice so all eight lamp bits reach the active low rows even
+    // where pins I2 and I3 are tied low. Leave wiring and carry units intact.
+    fn rewrite(&mut self, program: u8, word: u8) {
+        self.load_preset(program as usize);
+        if word == 0 {
+            return;
+        }
+        for (i, c) in self.bitstream.clbs.iter_mut().enumerate() {
+            if c.flags & CLB_CARRY_EN == 0 && c.lut4 != LUT4_ZERO {
+                let bits = word.rotate_right(i as u32);
+                c.lut4 ^= u16::from_le_bytes([bits, bits.reverse_bits()]);
+            }
+        }
+    }
+
     pub fn set_frequency(&mut self, freq_hz: f32) {
         self.freq_hz = freq_hz.clamp(0.1_f32, 20_000.0_f32);
         self.recompute_increments();
@@ -953,6 +969,7 @@ pub struct Patch {
     pub values: [f32; 8],
     pub program: u8,
     pub sync: u8,
+    pub rewrite: bool,
 }
 impl Patch {
     pub fn sanitized(mut self) -> Self {
@@ -966,8 +983,13 @@ impl Patch {
 }
 #[derive(Default, Clone, Debug)]
 pub(crate) struct Voice {
+    pub(crate) lut_high: bool,
+    pub(crate) lut_word: u8,
     chip: Option<FpgaChipOsc>,
-    program: Option<u8>,
+    program: Option<(u8, u8)>,
+    previous: f32,
+    bridge: f32,
+    blend: f32,
     level: f32,
     velocity: f32,
 }
@@ -1009,9 +1031,15 @@ impl Voice {
             osc.inv_sample_rate = 1. / sr;
             osc.set_oversample(8);
         }
-        if self.program != Some(patch.program) {
-            osc.load_preset(patch.program as usize);
-            self.program = Some(patch.program);
+        let word = if patch.rewrite { self.lut_word } else { 0 };
+        let key = (patch.program, word);
+        if self.program != Some(key) {
+            osc.rewrite(patch.program, word);
+            if self.program.is_some() && self.level > 0. {
+                self.bridge = self.previous;
+                self.blend = 1.;
+            }
+            self.program = Some(key);
         }
         osc.set_frequency(hz);
         osc.set_detune_ratio(0.5 + ratio * 2.);
@@ -1026,6 +1054,39 @@ impl Voice {
             0.005 + release * release * 0.8
         };
         self.level += (self.velocity - self.level) / (sr * t);
-        osc.next_sample() * self.level * level
+        let sample = osc.next_sample();
+        self.previous = if self.blend > 0. {
+            let output = sample + (self.bridge - sample) * self.blend;
+            self.blend = (self.blend - 1. / (sr * 0.002)).max(0.);
+            output
+        } else {
+            sample
+        };
+        self.previous * self.level * level
+    }
+}
+
+#[test]
+fn all_words_rebase_without_changing_wires_or_carry_logic() {
+    let mut chip = FpgaChipOsc::new(48000.);
+    for program in 0..5 {
+        chip.load_preset(program);
+        let original = chip.bitstream.clbs;
+        for word in 1..=255 {
+            chip.rewrite(program as u8, word);
+            let changed = chip.bitstream.clbs;
+            assert_eq!(original != changed, program != 0);
+            for (before, after) in original.iter().zip(changed) {
+                assert_eq!(before.inputs, after.inputs);
+                assert_eq!(before.flags, after.flags);
+                if before.flags & CLB_CARRY_EN != 0 {
+                    assert_eq!(*before, after);
+                }
+            }
+            chip.rewrite(program as u8, word);
+            assert_eq!(changed, chip.bitstream.clbs);
+        }
+        chip.rewrite(program as u8, 0);
+        assert_eq!(original, chip.bitstream.clbs);
     }
 }

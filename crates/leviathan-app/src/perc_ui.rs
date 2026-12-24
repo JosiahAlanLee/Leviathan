@@ -188,6 +188,7 @@ pub struct LanePercSettings {
     pub fpga_values:[f32;8],
     pub fpga_program:u8,
     pub fpga_sync:u8,
+    pub fpga_rewrite:bool,
     pub scan_mesh: u8,
     pub scan_path: u8,
     pub fof_values: [f32; 8],
@@ -206,7 +207,7 @@ impl Default for LanePercSettings {
             macro_depth: 0.75,
             membrane: StoredMembrane::default(),
             beater: StoredBeater::default(),
-            fpga_values:fpga::BASE, fpga_program:2, fpga_sync:0,
+            fpga_values:fpga::BASE, fpga_program:2, fpga_sync:0, fpga_rewrite:false,
             scan_values: scanned::BASE, scan_mesh: 2, scan_path: 2,
             fof_values: fof::BASE,
             fof_radius: fof::Params::default().radius,
@@ -237,7 +238,7 @@ impl LanePercSettings {
         match self.engine {
             Engine::Classic => PercLaneMode::Classic,
             Engine::Fpga => PercLaneMode::Fpga {
-                patch: fpga::Patch { values:self.fpga_values, program:self.fpga_program, sync:self.fpga_sync },
+                patch: fpga::Patch { values:self.fpga_values, program:self.fpga_program, sync:self.fpga_sync, rewrite:self.fpga_rewrite },
                 macro_depth:self.macro_depth,
             },
             Engine::Scanned => PercLaneMode::Scanned {
@@ -449,6 +450,8 @@ impl PercUi {
                             let mut sync=self.draft.fpga_sync!=0;
                             ui.checkbox(&mut sync,"Hard sync B to A");
                             self.draft.fpga_sync=sync as u8;
+                            ui.add_enabled(self.draft.fpga_program!=0, egui::Checkbox::new(&mut self.draft.fpga_rewrite,"ByteBus → LUTs"));
+                            if self.draft.fpga_program==0 {ui.small("Super NCO uses dedicated adders only.");}
                             for (label,value) in fpga::LABELS.iter().zip(&mut self.draft.fpga_values){
                                 ui.add(egui::Slider::new(value,0.0..=1.0).text(*label));
                             }
