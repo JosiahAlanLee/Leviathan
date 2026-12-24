@@ -125,8 +125,7 @@ impl Stage {
     pub fn set_motion(&mut self, points: Vec<(f64, Option<(u32, f32, f32)>)>) -> Result<(), String> {
         match &mut self.0 {
             StageInner::Clap(s) => { s.set_motion(points); Ok(()) }
-            StageInner::Vst3(_) if points.is_empty() => Ok(()),
-            StageInner::Vst3(_) => Err("VST3 modulation is not implemented yet".into()),
+            StageInner::Vst3(s) => s.set_motion(points),
         }
     }
     pub fn add_curve(&mut self, id: ClapId, points: Vec<(f64, f64)>) -> Result<(), String> {
