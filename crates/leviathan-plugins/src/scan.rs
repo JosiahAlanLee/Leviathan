@@ -57,7 +57,7 @@ fn folders() -> Vec<PathBuf> {
 fn collect(folder: &Path, depth: usize, found: &mut Vec<PathBuf>) {
     let Ok(entries) = std::fs::read_dir(folder) else { return };
     for path in entries.flatten().map(|entry| entry.path()) {
-        // Plug-ins are folders on macOS and files elsewhere.
+        // A plug-in can be a folder or a single file, so never look inside one.
         if format_for_path(&path).is_some() {
             found.push(path);
         } else if depth < MAX_DEPTH && path.is_dir() {
