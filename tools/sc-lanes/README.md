@@ -13,7 +13,7 @@ Copy this directory to a writable lab folder. Place a build of leviathan-app bes
 ```sh
 source sc-env.sh
 printf 'includePaths:\n    - %s/share/SuperCollider/SCClassLibrary\nexcludePaths: []\n' "$sc" >lang.yaml
-"$sc/bin/sclang" -l lang.yaml "$PWD/voices.scd"
+"$sc/bin/sclang" -D -l lang.yaml "$PWD/voices.scd"
 PIPEWIRE_LATENCY=256/48000 python3 run.py
 ```
 
@@ -40,3 +40,27 @@ CLAP_PATH="$PWD/../canvas-setup/effects" LEV_SC_ROOT="$sc" LEV_SC_DEF_DIR="$PWD"
 Legacy projects can still use `LEV_SC_STATE` pointing to a JSON file beside the SynthDef. Embedded settings take precedence. A private scsynth -N process renders the selected stereo pairs to temporary float audio. The mixer streams these pairs into the lane sources before effects. Missing active SynthDefs and unsupported recorded CLAP targets fail the bounce.
 
 Use the isolated compare mode for a fixed-control live capture. Set LEV_SC_CAPTURE_MASTER=1 for the master instead of the PRISM lane. Compare the internal recorder against the same eight beats of offline output. The monitor pass can include PipeWire scheduling gaps.
+
+### Optional Linux audio thread placement
+
+Set `LEV_SC_AUDIO_CPU` to an allowed logical CPU number to put the scsynth and Leviathan PipeWire data loops on the same CPU before routing. For example, prefix a launch with `LEV_SC_AUDIO_CPU=4`. The isolated launcher also places its own private PipeWire driver there. Desktop PipeWire and GUI thread placement stay unchanged. This requires one Linux `pw-data-loop` per process. An unavailable CPU or unexpected thread layout fails the opt-in launch. Unset the variable for normal scheduling. Compare actual captures on your machine before choosing a core.
+
+### Preset bank and long releases
+
+Compile voices.scd with presets.scd beside it. Run `python3 run.py --list-presets` to see the bundled names. The mixer board lists compiled voices. Set `LEV_SC_DEF=rcModal` to override a saved selection on launch. Selecting a voice affects subsequent triggers and lets existing tails finish. A saved project stores one selection. Switching voices during a take does not record a voice-change timeline. Use the decay control to shorten overlapping releases on busy material.
+
+Both live and offline servers request 64 MiB of real-time memory for the delay lines. The launcher surfaces rejected OSC commands even when JACK continues running. The example hardware stress runner is separate from normal lane playback. No hardware ports are changed by compiling the bank.
+
+## Dedicated Digi 003 Rack playback on Linux
+
+After the local build above, use the SC lane launcher with PipeWire, pw-jack and pactl. This example uses line outputs 7 and 8. Check the connected equipment and levels before starting.
+
+```sh
+LEV_SC_AUDIO_CPU=4 python3 run.py --performance --outputs 7 8 --headroom 0
+```
+
+The optional CPU setting must name an available logical CPU. Omit it for normal scheduling. Without arguments after `--performance`, the launcher uses outputs 1 and 2 and 512 extra frames. Choose two different analog outputs (1–8). Headroom accepts 0–4096 frames. Zero removes the additional requested margin. The private graph still runs at 48 kHz with a 256-frame JACK quantum and four 256-frame ALSA periods. These settings alone cannot measure round-trip latency.
+
+This mode takes exclusive playback access to hw:D003Rack,0 and requires its FireWire multichannel desktop sink. Existing desktop streams on the rack are temporarily silent. Close other JACK clients first. The helper starts its own PipeWire server and Canvas socket and restores parked streams on normal exit, launch failure, Ctrl+C or termination. Leave the launcher running while using Leviathan. After an uncatchable kill, check the desktop sink and any lev_hold_ module with pactl before restarting. No system configuration is installed. Omit `--performance` for the shared desktop path.
+
+Run `python3 -B -m unittest test_performance test_sc_runtime` here for device-free tests.

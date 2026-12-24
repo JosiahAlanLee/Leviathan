@@ -8,6 +8,9 @@ sed '/monitor.enable()/d' /usr/share/wireplumber/main.lua.d/90-enable-all.lua > 
 pipewire >pw.log 2>&1 & p=$!
 trap 'kill ${q:-} $p ${w:-} ${u:-} 2>/dev/null || true' EXIT
 sleep .35
+if [ -n "${LEV_SC_AUDIO_CPU:-}" ]; then
+    python3 -c 'import sys; from audio_cpu import bind_audio_loops; bind_audio_loops(*map(int, sys.argv[1:]))' "$LEV_SC_AUDIO_CPU" "$p"
+fi
 wireplumber -c main.conf >wp.log 2>&1 & w=$!
 wireplumber -c policy.conf >policy.log 2>&1 & q=$!
 pipewire-pulse >pulse.log 2>&1 & u=$!

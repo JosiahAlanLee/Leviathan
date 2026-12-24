@@ -272,6 +272,9 @@ impl Returns {
                 "0",
                 "-o",
                 &channels.to_string(),
+                // Match the live server pool for overlapping preset tails.
+                "-m",
+                "65536",
                 "-z",
                 "64",
                 "-D",

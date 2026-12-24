@@ -1,7 +1,19 @@
 #!/usr/bin/env python3
+import select
 import os, sys, json, time, struct, socket, subprocess as sp, signal, threading, math, contextlib
 from bisect import bisect_right
 from pathlib import Path
+
+from sc_runtime import connect_ports, preset_names, server_command
+
+if __name__ == "__main__" and sys.argv[1:2] == ["--performance"]:
+    sys.argv.pop(1)
+    from performance import main
+    sys.exit(main())
+
+if sys.argv[1:] == ["--list-presets"]:
+    print("rcMix", *preset_names(), sep="\n")
+    sys.exit(0)
 
 base = Path(__file__).resolve().parent
 os.chdir(base)
@@ -21,7 +33,7 @@ if cal:
     )
 if cal and not os.environ.get("PIPEWIRE_RUNTIME_DIR", "").startswith("/tmp/tmp."):
     raise RuntimeError("Use isolated.sh")
-runtime = (
+runtime = os.getenv("LEV_PRIVATE_SOCKET") or (
     os.environ["XDG_RUNTIME_DIR"] + "/rc-mixer" + ("-test" if cal else "") + ".sock"
 )
 osc = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
@@ -103,17 +115,18 @@ if mode == "motion":
 saved = None
 if not cal:
     saved = json.loads(project.read_text()).get("instruments", {}).get("supercollider")
-    if saved:
-        voice = saved["def"]
-        if not voice.isascii() or not voice.replace("_", "a").isalnum():
-            raise ValueError("Invalid project SynthDef name")
-        os.environ["LEV_SC_DEF"] = voice
-    elif "LEV_SC_STATE" in os.environ and snapshot.is_file():
+    if not saved and "LEV_SC_STATE" in os.environ and snapshot.is_file():
         saved = json.loads(snapshot.read_text())
 if saved:
     state.update({k: saved[k] for k in state if k in saved})
     motion = saved.get("motion", [])
     state["record_motion"] = False
+state["def"] = os.getenv("LEV_SC_DEF") or (saved or {}).get("def", "rcMix")
+if not state["def"].isascii() or not state["def"].replace("_", "a").isalnum():
+    raise ValueError("Invalid SynthDef name")
+choices = list(dict.fromkeys([state["def"], "rcMix", *preset_names()]))
+choices = [v for v in choices if (base / (v + ".scsyndef")).is_file()]
+
 defaults = dict(
     double=False,
     active=True,
@@ -137,7 +150,6 @@ def publish(values):
                 **values,
                 "motion": motion,
                 "record_motion": False,
-                "def": os.environ.get("LEV_SC_DEF", "rcMix"),
             }
         )
     )
@@ -152,7 +164,7 @@ def slider(id, label, m, step=1):
     return item(id, "slider", value=id, label=label, min=0, max=m, step=step)
 
 
-def board():
+def board(stack):
     env = dict(
         os.environ,
         CANVAS_SOCKET=runtime,
@@ -163,9 +175,11 @@ def board():
         ),
     )
     sp.run([setup / "xy/canvas", "start"], env=env, check=True, stdout=sp.DEVNULL)
+    if os.getenv("LEV_PRIVATE_SOCKET"):
+        stack.callback(sp.run, [setup / "xy/canvas", "stop"], env=env, timeout=3)
     canvas(
         "board_apply",
-        title="Return Current   /   SC Mixer",
+        title="Leviathan   /   SC Mixer",
         transient=True,
         reset_state=True,
         show=True,
@@ -174,7 +188,7 @@ def board():
             item(
                 "title",
                 "markdown",
-                markdown="## Return Current    /    SC Mixer\n**X**   FM colour        **Y**   release length",
+                markdown="## Leviathan    /    SC Mixer\n**X**   colour        **Y**   release length",
             ),
             item(
                 "pad",
@@ -215,6 +229,8 @@ def board():
                     for i in range(1, 9)
                 ],
             ),
+            item("voice", "choice", value="def", label="SynthDef (next trigger)",
+                 options=[dict(value=v, label=v) for v in choices]),
             slider("air", "Stereo spread", 100),
             slider("gain", "Return level", 12, 0.1),
             slider("depth", "Colour LFO depth", 100),
@@ -223,14 +239,14 @@ def board():
                 item("stop", "button", label="Panic / return to native"),
                 do=[dict(set=dict(active=False))],
             ),
-            dict(item("reset", "button", label="Reset bell"), do=[dict(set=defaults)]),
+            dict(item("reset", "button", label="Reset controls"), do=[dict(set=defaults)]),
         ],
     )
 
 
-def poll():
+def poll(stopped):
     global state
-    while True:
+    while not stopped.is_set():
         try:
             with state_lock:
                 updated = canvas("state_get")["state"]
@@ -240,7 +256,7 @@ def poll():
             print("Canvas disconnected", e)
             state = dict(state, active=False, record_motion=False)
             return
-        time.sleep(0.024)
+        stopped.wait(0.024)
 
 
 def kill(p):
@@ -274,9 +290,7 @@ def run(stack):
         [
             "bash",
             "-c",
-            'source sc-env.sh; export SC_JACK_DEFAULT_INPUTS="" SC_JACK_DEFAULT_OUTPUTS=""; exec pw-jack "$sc/bin/scsynth" -u '
-            + str(port)
-            + ' -B 127.0.0.1 -i 0 -o 16 -z 64 -D 0 -R 0 -U "$sc/lib/SuperCollider/plugins"',
+            server_command(port),
         ],
         stdout=log,
         stderr=sp.STDOUT,
@@ -291,17 +305,24 @@ def run(stack):
         raise RuntimeError(text)
     print(text)
     client = text.split("client name is '")[1].split("'")[0]
-    name = "rcTick" if probe else os.getenv("LEV_SC_DEF", "rcMix")
-    send("/d_load", str(base / (name + ".scsyndef")))
-    ack = osc.recv(4096)
-    if not ack.startswith(b"/done"):
-        raise RuntimeError(ack)
+    name = "rcTick" if probe else state["def"]
+    if not probe and name not in choices:
+        raise FileNotFoundError(f"Compile voices.scd before using {name}")
+    for voice in (["rcTick"] if probe else choices):
+        send("/d_load", str(base / (voice + ".scsyndef")))
+        ack = osc.recv(4096)
+        if not ack.startswith(b"/done"):
+            raise RuntimeError(ack)
     for i in range(8):
         send("/g_new", 100 + i, 0, 0)
     if not probe:
         publish(state)
-        board()
-        threading.Thread(target=poll, daemon=True).start()
+        board(stack)
+        stopped = threading.Event()
+        worker = threading.Thread(target=poll, args=(stopped,), daemon=True)
+        worker.start()
+        stack.callback(worker.join, 2)
+        stack.callback(stopped.set)
     env = dict(
         os.environ,
         LEV_SC_ROOT=str(base / "root/usr"),
@@ -353,16 +374,12 @@ def run(stack):
         time.sleep(0.05)
     else:
         raise RuntimeError("No JACK return ports")
+    if os.getenv("LEV_SC_AUDIO_CPU"):
+        from audio_cpu import bind_audio_loops
+
+        bind_audio_loops(os.environ["LEV_SC_AUDIO_CPU"], server.pid, app.pid)
     for i in range(1, 17):
-        sp.run(
-            [
-                "pw-jack",
-                "jack_connect",
-                client + ":out_" + str(i),
-                "LevReturn:sc_" + str(i),
-            ],
-            check=True,
-        )
+        connect_ports(f"{client}:out_{i}", f"LevReturn:sc_{i}")
     outputs = (
         ["LevSCCal:playback_FL", "LevSCCal:playback_FR"]
         if cal
@@ -372,10 +389,7 @@ def run(stack):
         ]
     )
     for i, target in enumerate(outputs):
-        sp.run(
-            ["pw-jack", "jack_connect", "LevReturn:mix_" + str(i + 1), target],
-            check=True,
-        )
+        connect_ports(f"LevReturn:mix_{i+1}", target)
     begin = time.monotonic()
     last = begin
     old = ()
@@ -441,6 +455,15 @@ def run(stack):
             )
             step += 1
         s = state
+        if not probe:
+            if s["def"] not in choices:
+                raise ValueError("Unknown Canvas SynthDef")
+            name = s["def"]
+        # Allocation failures can leave the transport running with missing voices.
+        if select.select([osc], [], [], 0)[0]:
+            reply = osc.recv(4096)
+            if reply.startswith(b"/fail"):
+                raise RuntimeError(f"SuperCollider rejected an event: {reply!r}")
         if take and (
             not rolling
             or not s["record_motion"]
