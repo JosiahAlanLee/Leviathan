@@ -49,6 +49,12 @@ fn draw(m: Settings, mask: u64, show: bool) -> Value {
         );
         layout.push(json!({"item":id}));
     }
+    state["bank"] = json!(m.byte_bank);
+    let banks = (0..=5)
+        .map(|v| json!({"label":crate::muse_ui::bank(v),"value":v}))
+        .collect::<Vec<_>>();
+    items.push(json!({"id":"bank","content":{"kind":"choice","label":"ByteBus output","value":"bank","options":banks}}));
+    layout.push(json!({"item":"bank"}));
     let opts = (0..8)
         .map(|i| json!({"label":format!("Route {}",i+1),"value":i}))
         .collect::<Vec<_>>();
@@ -94,6 +100,7 @@ fn read(s: &Value, mut m: Settings) -> Option<Settings> {
         let n = s[k].as_f64()?;
         (n.fract() == 0. && (0.0..=39.).contains(&n)).then_some(n as u8)
     };
+    m.byte_bank = idx("bank".into())?;
     for i in 0..8 {
         m.lamps[i] = idx(format!("src{i}"))?;
         m.lanes[i] = idx(format!("lane{i}"))?.checked_sub(1)?;
@@ -215,6 +222,7 @@ fn matrix_all_sources() {
     for i in 0..40 {
         m.lamps[7] = i;
         m.depths[7] = -0.6;
+        m.byte_bank = 5;
         m.glide_ms[7] = 1800;
         m.lanes[7] = 7;
         let d = draw(m, 0, false);

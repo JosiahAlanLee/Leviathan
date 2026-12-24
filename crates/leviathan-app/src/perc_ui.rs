@@ -7,7 +7,7 @@ use eframe::egui;
 use leviathan_core::NUM_LANES;
 use leviathan_dsp::beater_impulse::{BeaterAlgebra, BeaterParams, BeaterPreset};
 use leviathan_dsp::bessel_membrane::{MembraneParams, MembranePreset};
-use leviathan_dsp::{fof, scanned};
+use leviathan_dsp::{fof, scanned, fpga};
 use leviathan_dsp::{MachineKind, MachineSpec, PercLaneMode, SynthRack};
 use serde::{Deserialize, Serialize};
 
@@ -20,6 +20,7 @@ pub enum Engine {
     BeaterImpulse,
     Fof,
     Scanned,
+    Fpga,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -184,6 +185,9 @@ pub struct LanePercSettings {
     pub membrane: StoredMembrane,
     pub beater: StoredBeater,
     pub scan_values: [f32;8],
+    pub fpga_values:[f32;8],
+    pub fpga_program:u8,
+    pub fpga_sync:u8,
     pub scan_mesh: u8,
     pub scan_path: u8,
     pub fof_values: [f32; 8],
@@ -202,6 +206,7 @@ impl Default for LanePercSettings {
             macro_depth: 0.75,
             membrane: StoredMembrane::default(),
             beater: StoredBeater::default(),
+            fpga_values:fpga::BASE, fpga_program:2, fpga_sync:0,
             scan_values: scanned::BASE, scan_mesh: 2, scan_path: 2,
             fof_values: fof::BASE,
             fof_radius: fof::Params::default().radius,
@@ -231,6 +236,10 @@ impl LanePercSettings {
     pub fn runtime(self) -> PercLaneMode {
         match self.engine {
             Engine::Classic => PercLaneMode::Classic,
+            Engine::Fpga => PercLaneMode::Fpga {
+                patch: fpga::Patch { values:self.fpga_values, program:self.fpga_program, sync:self.fpga_sync },
+                macro_depth:self.macro_depth,
+            },
             Engine::Scanned => PercLaneMode::Scanned {
                 patch: scanned::Patch { values:self.scan_values, mesh:self.scan_mesh, path:self.scan_path },
                 macro_depth:self.macro_depth,
@@ -253,6 +262,7 @@ impl LanePercSettings {
     pub fn is_valid(self) -> bool {
         self.macro_depth.is_finite()
             && (0.0..=1.0).contains(&self.macro_depth)
+            && self.fpga_program<5 && self.fpga_sync<2 && self.fpga_values.iter().all(|v|(0.0..=1.0).contains(v))
             && self.scan_mesh < 5 && self.scan_path < 4
             && self.scan_values.iter().all(|v| (0.0..=1.0).contains(v))
             && self.formants() == self.formants().sanitized()
@@ -292,6 +302,7 @@ impl PercSettings {
     pub fn active_summary(&self, lane: usize) -> Option<&'static str> {
         match self.lanes.get(lane)?.engine {
             Engine::Classic => None,
+            Engine::Fpga => Some("FPGA · 8× logic clock · P0 die stress"),
             Engine::Scanned => Some("Scanned · strike the mesh and scan its shape at note pitch."),
             Engine::Fof => Some("Membrane FOF · pitch strikes the membrane. Lock F1–F3 and their levels independently."),
             Engine::BesselMembrane => Some(
@@ -337,6 +348,7 @@ pub fn macro_spec(machine: MachineKind, engine: Engine) -> MachineSpec {
     if machine == MachineKind::ElectroPerc {
         let names = match engine {
             Engine::Classic => return spec,
+            Engine::Fpga => fpga::LABELS,
             Engine::Scanned => scanned::LABELS,
             Engine::Fof => ["F1 Hz", "F2 Hz", "F3 Hz", "F1 level", "F2 level", "F3 level", "Bandwidth", "Skin decay"],
             Engine::BesselMembrane => [
@@ -371,6 +383,7 @@ impl PercUi {
         let Some(stored) = settings.lanes.get(lane) else { return; };
         let label = match stored.engine {
             Engine::Classic => "Percussion model…",
+            Engine::Fpga => "Percussion: FPGA…",
             Engine::Scanned => "Percussion: Scanned…",
             Engine::Fof => "Percussion: Membrane FOF…",
             Engine::BesselMembrane => "Percussion: Bessel membrane…",
@@ -401,6 +414,7 @@ impl PercUi {
                     for (engine, label) in [
                         (Engine::Classic, "Classic"),
                         (Engine::Scanned, "Scanned"),
+                        (Engine::Fpga, "FPGA"),
                         (Engine::Fof, "Membrane FOF"),
                         (Engine::BesselMembrane, "Bessel membrane"),
                         (Engine::BeaterImpulse, "Beater impulse"),
@@ -425,6 +439,20 @@ impl PercUi {
                 let height = (ui.available_height() - 44.0).max(100.0);
                 egui::ScrollArea::vertical().max_height(height).show(ui, |ui| {
                     match self.draft.engine {
+                        Engine::Fpga => {
+                            ui.label("8× chip clock · try P0 with Carry fault folder");
+                            ui.horizontal_wrapped(|ui|{
+                                for (i,name) in fpga::PROGRAMS.iter().enumerate(){
+                                    ui.selectable_value(&mut self.draft.fpga_program,i as u8,*name);
+                                }
+                            });
+                            let mut sync=self.draft.fpga_sync!=0;
+                            ui.checkbox(&mut sync,"Hard sync B to A");
+                            self.draft.fpga_sync=sync as u8;
+                            for (label,value) in fpga::LABELS.iter().zip(&mut self.draft.fpga_values){
+                                ui.add(egui::Slider::new(value,0.0..=1.0).text(*label));
+                            }
+                        }
                         Engine::Scanned => {
                             ui.label("128 nodes · note pitch sets scan rate · bow follows gate");
                             ui.horizontal_wrapped(|ui| {
@@ -874,7 +902,7 @@ mod tests {
 
     #[test]
     fn macro_labels_follow_percussion_engine_without_changing_defaults() {
-        for engine in [Engine::Classic, Engine::BesselMembrane, Engine::BeaterImpulse, Engine::Fof, Engine::Scanned] {
+        for engine in [Engine::Classic, Engine::BesselMembrane, Engine::BeaterImpulse, Engine::Fof, Engine::Scanned, Engine::Fpga] {
             let spec = macro_spec(MachineKind::ElectroPerc, engine);
             assert_eq!(spec.default_params(), MachineKind::ElectroPerc.spec().default_params());
             assert_eq!(macro_spec(MachineKind::AcidLead, engine), *MachineKind::AcidLead.spec());

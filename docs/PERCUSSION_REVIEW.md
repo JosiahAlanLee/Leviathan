@@ -319,3 +319,25 @@ its output level. These are direct DSP-voice renders, not complete tracker mixes
 Native Xvfb/Lavapipe review checks window rendering and interaction without a
 physical audio device. Desktop timing and an Android build do not establish
 Pixel/Samsung audio deadlines or physical-device listening quality.
+
+## FPGA and Muse ByteBus
+
+Choose FPGA in the PERC editor. Each active voice clocks 32 logic blocks eight
+times per sample. The five programs are models, with no hardware parity claim.
+On Linux set `LEVIATHAN_CANVAS=1` with Canvas running. X controls die stress,
+Y controls PWM width. Program and hard sync are independent of the pad.
+
+P0–P7 adjust stress, oscillator B ratio (0.5–2.5), PWM width, ladder error,
+16-bit LUT XOR, attack, release and level. A lock offsets the saved base
+relative to the normal PERC knob center. Macro depth scales that movement.
+Use Carry fault folder to hear P0 interrupt the adder. For a smooth approach
+to the fault threshold, route Muse C2 to P0 with a few hundred ms of glide.
+The square output may stay silent.
+
+The Muse bank selector replaces the rack's internal ByteBus input while
+the Muse follows a running transport. Off preserves normal input. Banks 1–5
+send lamp indices 0–7 through 32–39, lowest index on bit 0. The ninth wire
+is high during the first half of each beat. Clocked receivers latch on the
+rising edge. Direct readers see current bits. Existing reset and lookup
+settings still apply to the rack register. This does not transmit over a
+physical interface or rewrite incoming SoundLink packets.

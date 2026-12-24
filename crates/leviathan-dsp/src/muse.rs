@@ -780,11 +780,14 @@ pub struct Config {
     pub custom: bool,
     pub rest: bool,
     pub output: u8,
+    /// Zero leaves the rack bus alone. Banks 1..=5 select consecutive lamp octets.
+    pub byte_bank: u8,
     pub routes: [Route; 8],
 }
 impl Config {
     pub fn valid(&self) -> bool {
         self.patch < 12
+            && self.byte_bank <= 5
             && self.output <= 8
             && self.intervals.iter().chain(&self.themes).all(|v| *v < 40)
             && self.routes.iter().all(|r| {
@@ -846,6 +849,11 @@ impl Rack {
             }
         }
         self.config = c;
+    }
+    pub fn bytebus(&self) -> Option<(u8, bool)> {
+        let half = self.last?;
+        let bank = self.config.byte_bank.checked_sub(1)?;
+        (bank < 5).then(|| ((self.lights >> (8 * bank)) as u8, half % 2 == 0))
     }
     pub fn frame(
         &mut self,

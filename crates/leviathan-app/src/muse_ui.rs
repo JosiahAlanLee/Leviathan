@@ -12,6 +12,7 @@ pub struct Settings {
     pub themes: [u8; 4],
     pub rest: bool,
     pub output: u8,
+    pub byte_bank: u8,
     pub lamps: [u8; 8],
     pub lanes: [u8; 8],
     pub knobs: [u8; 8],
@@ -37,6 +38,7 @@ impl Settings {
             themes: self.themes,
             rest: self.rest,
             output: self.output,
+            byte_bank: self.byte_bank,
             routes: core::array::from_fn(|i| Route {
                 lamp: self.lamps[i],
                 lane: self.lanes[i],
@@ -50,6 +52,11 @@ impl Settings {
         let old = *self;
         ui.collapsing("Triadex Muse · shared clock", |ui| {
             ui.checkbox(&mut self.enabled, "Follow transport");
+            ui.add(
+                egui::Slider::new(&mut self.byte_bank, 0..=5)
+                    .text("ByteBus bank · 0 off")
+                    .custom_formatter(|v, _| bank(v as u8)),
+            );
             ui.add(
                 egui::Slider::new(&mut self.output, 0..=8).text("Square output lane · 0 silent"),
             );
@@ -127,4 +134,11 @@ impl Settings {
         });
         old != *self
     }
+}
+
+pub fn bank(n: u8) -> String {
+    if n == 0 {
+        return "Off".into();
+    }
+    format!("{}–{}", lamp((n - 1) * 8), lamp(n * 8 - 1))
 }

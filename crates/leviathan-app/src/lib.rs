@@ -22,6 +22,8 @@ mod muse_ui;
 #[cfg(target_os="linux")]
 mod muse_canvas;
 #[cfg(target_os = "linux")]
+mod fpga_canvas;
+#[cfg(target_os = "linux")]
 mod scan_canvas;
 mod patch_studio_ui;
 mod plugin_ui;
@@ -358,6 +360,8 @@ struct LeviathanApp {
     jungle_ui: jungle_ui::JungleUi,
     splice_ui: splice_ui::SpliceUi,
     #[cfg(target_os = "linux")]
+    fpga_canvas: fpga_canvas::Link,
+    #[cfg(target_os = "linux")]
     scan_canvas: scan_canvas::Link,
     perc_ui: perc_ui::PercUi,
     patch_studio_ui: Box<patch_studio_ui::PatchStudioUi>,
@@ -566,6 +570,8 @@ impl LeviathanApp {
             opm_ui: opm_ui::OpmUi::default(),
             jungle_ui: jungle_ui::JungleUi::default(),
             splice_ui: splice_ui::SpliceUi::default(),
+            #[cfg(target_os = "linux")]
+            fpga_canvas: Default::default(),
             #[cfg(target_os = "linux")]
             scan_canvas: Default::default(),
             perc_ui: perc_ui::PercUi::default(),
@@ -3839,6 +3845,10 @@ impl eframe::App for LeviathanApp {
         }
         #[cfg(target_os = "linux")]
         if self.muse_canvas.tick(ctx,&mut self.instruments.perc.muse,self.muse_lights){
+            self.send_audio(AudioCommand::SetPerc(self.instruments.perc));
+        }
+        #[cfg(target_os = "linux")]
+        if self.fpga_canvas.tick(ctx, &mut self.instruments.perc) {
             self.send_audio(AudioCommand::SetPerc(self.instruments.perc));
         }
         #[cfg(target_os = "linux")]

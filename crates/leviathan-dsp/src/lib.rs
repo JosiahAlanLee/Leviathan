@@ -81,6 +81,7 @@ mod perc;
 pub mod bessel_membrane;
 pub mod fof;
 pub mod scanned;
+pub mod fpga;
 pub mod muse;
 pub mod beater_impulse;
 pub mod dual_av_osc;
@@ -662,6 +663,7 @@ impl ChipBackend {
 pub enum PercLaneMode {
     #[default]
     Classic,
+    Fpga { patch: fpga::Patch, macro_depth: f32 },
     Scanned { patch: scanned::Patch, macro_depth: f32 },
     Fof { params: fof::Params, macro_depth: f32 },
     BesselMembrane {
@@ -679,6 +681,7 @@ impl PercLaneMode {
         let clean_depth = |d: f32| if d.is_finite() { d.clamp(0.0, 1.0) } else { 0.75 };
         match self {
             Self::Classic => Self::Classic,
+            Self::Fpga { patch, macro_depth } => Self::Fpga {patch: patch.sanitized(), macro_depth: clean_depth(macro_depth)},
             Self::Scanned { patch, macro_depth } => Self::Scanned {patch: patch.sanitized(), macro_depth: clean_depth(macro_depth)},
             Self::Fof { params, macro_depth } => Self::Fof {
                 params: params.sanitized(),
@@ -703,6 +706,7 @@ impl PercLaneMode {
 #[derive(Clone, Debug)]
 enum PercBackend {
     Classic(perc::Voice),
+    Fpga(fpga::Voice),
     Scanned(scanned::ScannedVoice),
     Fof(fof::Voice),
     Bessel(bessel_membrane::CompactMembraneVoice),
@@ -718,6 +722,7 @@ impl Default for PercBackend {
 impl PercBackend {
     fn reset_for_mode(&mut self, mode: PercLaneMode) {
         *self = match mode {
+            PercLaneMode::Fpga { .. } => Self::Fpga(fpga::Voice::default()),
             PercLaneMode::Scanned { .. } => Self::Scanned(scanned::ScannedVoice::zeroed()),
             PercLaneMode::Fof { .. } => Self::Fof(fof::Voice::default()),
             PercLaneMode::Classic => Self::Classic(perc::Voice::default()),
@@ -747,6 +752,11 @@ impl PercBackend {
     ) -> f32 {
         let defaults = MachineKind::ElectroPerc.spec().default_params();
         match mode {
+            PercLaneMode::Fpga { patch, macro_depth } => {
+                if !matches!(self, Self::Fpga(_)) { self.reset_for_mode(mode); }
+                let Self::Fpga(v) = self else { unreachable!() };
+                v.play(hz, sample_rate, gate, trigger, patch, params, &defaults, macro_depth)
+            }
             PercLaneMode::Scanned { patch, macro_depth } => {
                 if !matches!(self, Self::Scanned(_)) { self.reset_for_mode(mode); }
                 let Self::Scanned(v) = self else { unreachable!() };
@@ -2514,6 +2524,15 @@ impl SynthRack {
         echo_storage: &mut [[f32; 2]],
         morph: MorphInput<'_>,
     ) -> ((f32, f32), [f32; 2], [f32; 2]) {
+        let mut lamp_mod=[[0.;8];8];
+        let muse_audio=self.muse.frame(cv.beat,cv.run_v>2.5,self.sample_rate,&mut lamp_mod);
+        let mut muse_cv;
+        let (cv, bus_word) = if let Some((word, high)) = self.muse.bytebus() {
+            muse_cv = *cv;
+            muse_cv.bytebus_v = leviathan_core::encode_bytebus_frame(word, high);
+            (&muse_cv, Some(word))
+        } else { (cv, bus_word) };
+        let mut patched_cv = *cv;
         let _bus_step = self.counter.step(cv.bytebus_v[8] > 5.0, cv.reset_v > 5.0);
         let byte_routing = self.routing.bytebus.enabled
             || self.routing.frame_bytebus
@@ -2574,7 +2593,7 @@ impl SynthRack {
             .patch_host
             .map(|h| h.pre_voice())
             .unwrap_or_default();
-        let mut patched_cv = *cv;
+
         if samples.patch_host.is_some() {
             for l in 0..NUM_LANES {
                 patched_cv.pitch_v[l] += pre_patch.pitch_add_voct[l];
@@ -2620,8 +2639,6 @@ impl SynthRack {
             }
         }
         let cv_for_lanes = &patched_cv;
-        let mut lamp_mod=[[0.;8];8];
-        let muse_audio=self.muse.frame(cv.beat,cv.run_v>2.5,self.sample_rate,&mut lamp_mod);
         let mut lane_pre_fader = [[0.0_f32; 2]; NUM_LANES];
         let mut kit_sum = [0.0_f32; 2];
 
@@ -3442,6 +3459,35 @@ mod tests {
                 assert_eq!(wet, expected, "{mode:?}");
             }
         }
+    }
+
+    #[test]
+    fn muse_banks_clock_the_rack_and_release_it_when_disabled() {
+        let mut rack = SynthRack::new(48_000.);
+        let mut routing = RackRouting::default();
+        routing.bytebus.enabled = true;
+        assert!(rack.set_routing(routing));
+        let mut cv = CvFrame { run_v: 10., ..CvFrame::default() };
+        for bank in 1..=5 {
+            rack.set_muse(muse::Config { enabled:true, byte_bank:bank, ..Default::default() });
+            for beat in 0..16 {
+                cv.beat = f64::from(beat) + 0.5;
+                rack.render_stereo_with_bytebus(&cv, Some(0xff));
+                let held = rack.routed_byte();
+                cv.beat += 0.25;
+                rack.render_stereo_with_bytebus(&cv, Some(0xff));
+                assert_eq!(held, rack.routed_byte());
+                cv.beat += 0.25;
+                rack.render_stereo_with_bytebus(&cv, Some(0xff));
+                assert_eq!(rack.routed_byte(), Some((rack.muse_lights() >> (8*(bank-1))) as u8));
+            }
+        }
+        rack.set_muse(Default::default());
+        for high in [false,true] {
+            cv.bytebus_v = leviathan_core::encode_bytebus_frame(0xa7,high);
+            rack.render_stereo_with_bytebus(&cv,Some(0xa7));
+        }
+        assert_eq!(rack.routed_byte(),Some(0xa7));
     }
 
     #[test]
@@ -4681,6 +4727,7 @@ mod tests {
     #[test]
     fn percussion_step_locks_apply_only_with_macro_depth_and_reset_deterministically() {
         for mut mode in [
+            PercLaneMode::Fpga { patch: fpga::Patch { values:fpga::BASE, program:2, sync:0 }, macro_depth:0.8 },
             PercLaneMode::Scanned { patch: scanned::Patch { values:scanned::BASE, mesh:2, path:2 }, macro_depth:0.8 },
             PercLaneMode::Fof { params: fof::Params::default(), macro_depth: 0.8 },
             PercLaneMode::BesselMembrane { params: bessel_membrane::MembranePreset::TightFieldSnare.params(), macro_depth: 0.8 },
@@ -4710,7 +4757,7 @@ mod tests {
             assert_eq!(base, render(false));
             assert_ne!(base, render(true));
             match &mut mode {
-                PercLaneMode::Scanned { macro_depth, .. } | PercLaneMode::Fof { macro_depth, .. } | PercLaneMode::BesselMembrane { macro_depth, .. } | PercLaneMode::BeaterImpulse { macro_depth, .. } => *macro_depth = 0.0,
+                PercLaneMode::Fpga { macro_depth, .. } | PercLaneMode::Scanned { macro_depth, .. } | PercLaneMode::Fof { macro_depth, .. } | PercLaneMode::BesselMembrane { macro_depth, .. } | PercLaneMode::BeaterImpulse { macro_depth, .. } => *macro_depth = 0.0,
                 PercLaneMode::Classic => unreachable!(),
             }
             assert!(rack.set_perc_lane_mode(0, mode));

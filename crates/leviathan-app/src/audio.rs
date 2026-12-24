@@ -5440,6 +5440,13 @@ mod tests {
             project.instruments.perc.lanes[3].fof_values[2] = 2890.;
             project.instruments.perc.lanes[4].engine = crate::perc_ui::Engine::Scanned;
             project.instruments.perc.lanes[4].scan_values[4] = 0.22;
+            project.instruments.perc.lanes[5].engine = crate::perc_ui::Engine::Fpga;
+            project.instruments.perc.lanes[5].fpga_sync = 1;
+            project.instruments.perc.lanes[5].fpga_values[0] = 0.34;
+            project.instruments.perc.muse.byte_bank = 2;
+            project.instruments.perc.muse.lamps[2] = 4;
+            project.instruments.perc.muse.lanes[2] = 5;
+            project.instruments.perc.muse.depths[2] = 0.55;
             let muse = &mut project.instruments.perc.muse;
             muse.enabled = true;
             muse.lamps[0] = 2;
@@ -5457,7 +5464,7 @@ mod tests {
             project.instruments.perc.lanes[3].fof_long = true;
             // A configured backend on another machine must still work on PERC-locked steps.
             project.instruments.perc.test_beater(2, BeaterPreset::SubPunchClick);
-            for lane in 0..5 {
+            for lane in 0..6 {
                 project.lane_patches[lane] = LanePatch::for_machine(
                     if lane == 2 { MachineKind::KickDrum } else { MachineKind::ElectroPerc }
                 );
