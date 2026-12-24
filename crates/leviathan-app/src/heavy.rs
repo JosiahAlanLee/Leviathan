@@ -5529,7 +5529,7 @@ mod tests {
                 let mut instruments = crate::project::InstrumentSettings::default();
                 // Existing Heavy fixtures exercise its historical Pd generator.
                 instruments.opm.legacy_lanes = ((1u16 << NUM_LANES)-1) as u8;
-                instruments
+                Box::new(instruments)
             },
         }
     }

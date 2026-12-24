@@ -198,6 +198,8 @@ pub struct LanePercSettings {
     pub fof_morph: bool,
     pub fof_source: u8,
     pub fof_gain: f32,
+    #[serde(default)]
+    pub fof_match_input: bool,
     pub fof_blend: f32,
 }
 
@@ -213,7 +215,7 @@ impl Default for LanePercSettings {
             fof_values: fof::BASE,
             fof_radius: fof::Params::default().radius,
             fof_long: false, fof_morph: false, fof_source: 0,
-            fof_gain: 1., fof_blend: 1.,
+            fof_match_input: true, fof_gain: 1., fof_blend: 1.,
         }
     }
 }
@@ -222,7 +224,7 @@ impl LanePercSettings {
     fn formants(self) -> fof::Params {
         fof::Params {
             values: self.fof_values, radius: self.fof_radius,
-            source: self.fof_source, blend: self.fof_blend, gain: self.fof_gain,
+            source: self.fof_source, blend: self.fof_blend, gain: self.fof_gain, match_input: self.fof_match_input,
             long: self.fof_long, morph: self.fof_morph,
         }
     }
@@ -561,6 +563,8 @@ fn draw_fof(ui: &mut egui::Ui, lane: &mut LanePercSettings, index: usize) {
         });
     if lane.fof_source != 0 {
         control(ui, "External mix", &mut lane.fof_blend, 0.0..=1.0);
+        ui.checkbox(&mut lane.fof_match_input, "Match exciter level")
+            .on_hover_text("Trim loud sources before input gain. Quiet mesh tails are never boosted.");
         control(ui, "Input gain", &mut lane.fof_gain, 0.0..=64.0);
         ui.small("Pre-fader input after Modular Studio. Lower the source fader to hear only the formants.");
     }
@@ -874,6 +878,17 @@ pub fn draw_beater_editor(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn exciter_matching_is_opt_in_for_existing_files() {
+        let mut json = serde_json::to_value(LanePercSettings::default()).unwrap();
+        let new: LanePercSettings = serde_json::from_value(json.clone()).unwrap();
+        assert!(new.formants().match_input);
+        json.as_object_mut().unwrap().remove("fof_match_input");
+        let old: LanePercSettings = serde_json::from_value(json).unwrap();
+        assert!(!old.formants().match_input);
+    }
+
 
     #[test]
     fn old_settings_default_to_classic_and_new_settings_round_trip() {

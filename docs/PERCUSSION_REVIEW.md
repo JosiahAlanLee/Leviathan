@@ -100,6 +100,16 @@ their relative weights. Peak displacement over each pitch period drives
 three damped formant grains with a raised cosine attack and release.
 The Ah, Ee and Oo buttons change only the center frequencies.
 
+With an external exciter, **Match exciter level** trims hot signals before
+Input gain. It follows absolute amplitude with an 8 ms attack and 250 ms
+release, leaving quiet tails at or below unity gain. New lanes enable it.
+Older projects retain manual gain until you tick the box. Revisit any
+manual cuts you made for a loud source such as the Muse square wave.
+
+For a Möbius exciter, Circular and Figure eight read two laps per pitch
+period. Displacement reverses on the second lap, including interpolation
+across both seams.
+
 | Lock | Control | Full range |
 | --- | --- | --- |
 | P0 | F1 | 100–1400 Hz |

@@ -19,6 +19,7 @@ pub struct Params {
     pub source: u8,
     pub blend: f32,
     pub gain: f32,
+    pub match_input: bool,
     pub morph: bool,
     pub long: bool,
 }
@@ -31,6 +32,7 @@ impl Default for Params {
             source: 0,
             blend: 1.,
             gain: 1.,
+            match_input: false,
             morph: false,
             long: false,
         }
@@ -201,9 +203,30 @@ struct Extended {
     position: f32,
     countdown: u8,
     initialized: bool,
+    mean_abs: f32,
 }
 
 impl Extended {
+    fn level(&mut self, input: f32, sr: f32, enabled: bool) -> f32 {
+        // Measure before manual gain. Only trim hot sources, never lift
+        // tails or silence. Bound gain recovery and preserve signed input.
+        let magnitude = input.abs();
+        let seconds = if magnitude > self.mean_abs {
+            0.008
+        } else {
+            0.25
+        };
+        self.mean_abs += (magnitude - self.mean_abs) / (sr * seconds);
+        if self.mean_abs < 1e-20 {
+            self.mean_abs = 0.;
+        }
+        if enabled {
+            input * (0.012 / self.mean_abs.max(0.012))
+        } else {
+            input
+        }
+    }
+
     fn update(&mut self, sr: f32, base: Params, knobs: &[f32; 8], neutral: &[f32; 8], depth: f32) {
         if self.countdown > 0 {
             self.countdown -= 1;
@@ -293,7 +316,7 @@ pub(crate) struct Voice {
 // Keep the existing inline PERC storage budget on every lane.
 const _: () = assert!(
     core::mem::size_of::<Voice>()
-        <= core::mem::size_of::<crate::bessel_membrane::CompactMembraneVoice>()
+        <= core::mem::size_of::<crate::scanned::ScannedVoice>()
 );
 
 impl Voice {
@@ -376,7 +399,10 @@ impl Voice {
         }
         let y: f32 = match &mut self.bank {
             Bank::Classic(packets) => packets.iter_mut().map(Packet::tick).sum(),
-            Bank::Extended(b) => b.tick(sr, self.input),
+            Bank::Extended(b) => {
+                let input = b.level(self.input, sr, base.match_input);
+                b.tick(sr, input)
+            }
         };
         y / (1. + y.abs())
     }
@@ -385,6 +411,20 @@ impl Voice {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn exciter_trim_preserves_sign_and_never_lifts_tails() {
+        let mut bank = Extended::default();
+        assert_eq!(bank.level(-0.003, 48000., true), -0.003);
+        for _ in 0..4800 {
+            bank.level(0.15, 48000., true);
+        }
+        assert!((bank.level(-0.15, 48000., true) + 0.012).abs() < 0.0001);
+        assert_eq!(bank.level(-0.15, 48000., false), -0.15);
+        assert!(bank.level(0.002, 48000., true) < 0.002);
+        assert_eq!(bank.level(0., 48000., true), 0.);
+    }
+
     use crate::MachineKind;
 
     #[test]

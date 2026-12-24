@@ -237,8 +237,16 @@ impl ScannedVoice {
         let phi_l = self.scan_phase;
         let phi_r = wrap01(phi_l + (0.5_f32 * spread));
 
-        let raw_l = self.read_trajectory(params.trajectory, phi_l, warp, self.orbit_phase, alpha_t);
+        let raw_l = self.read_trajectory(
+            params.topology,
+            params.trajectory,
+            phi_l,
+            warp,
+            self.orbit_phase,
+            alpha_t,
+        );
         let raw_r = self.read_trajectory(
+            params.topology,
             params.trajectory,
             phi_r,
             warp,
@@ -406,6 +414,7 @@ impl ScannedVoice {
     #[inline]
     fn read_trajectory(
         &self,
+        topology: SpringTopology,
         trajectory: ScanTrajectory,
         phi: f32,
         warp: f32,
@@ -413,14 +422,14 @@ impl ScannedVoice {
         alpha_t: f32,
     ) -> f32 {
         match trajectory {
-            ScanTrajectory::Circular => self.sample_ring_cubic(phi * (NUM_NODES as f32), alpha_t),
+            ScanTrajectory::Circular => self.sample_ring_cubic(phi, alpha_t, topology),
             ScanTrajectory::PingPong => {
                 let pos = 0.5_f32 + (126.0_f32 * 0.5_f32 * (1.0_f32 - fast_cos(TAU * phi)));
                 self.sample_clamped_cubic(pos, alpha_t)
             }
             ScanTrajectory::FigureEight => {
                 let warped = wrap01(phi + (0.22_f32 * warp * fast_sin(2.0_f32 * TAU * phi)));
-                self.sample_ring_cubic(warped * (NUM_NODES as f32), alpha_t)
+                self.sample_ring_cubic(warped, alpha_t, topology)
             }
             ScanTrajectory::Lissajous2D => {
                 let u = phi * (GRID_W as f32);
@@ -439,26 +448,26 @@ impl ScannedVoice {
     }
 
     #[inline]
-    fn sample_ring_cubic(&self, pos: f32, alpha_t: f32) -> f32 {
-        let wrapped = if pos < 0.0_f32 {
-            pos + 128.0_f32
-        } else if pos >= 128.0_f32 {
-            pos - 128.0_f32
-        } else {
-            pos
+    fn sample_ring_cubic(&self, phase: f32, alpha_t: f32, topology: SpringTopology) -> f32 {
+        // A Möbius displacement is antiperiodic. Two laps form one pitch
+        // period. Apply the sign per cubic tap, including the preceding node.
+        let twisted = topology == SpringTopology::MobiusRing;
+        let pos = phase * (if twisted { 2 * NUM_NODES } else { NUM_NODES }) as f32;
+        let i = pos as usize;
+        let node = |idx: usize| {
+            let value = self.node_at(idx & NODE_MASK, alpha_t);
+            if twisted && idx & NUM_NODES != 0 {
+                -value
+            } else {
+                value
+            }
         };
-        let i1 = (wrapped as usize) & NODE_MASK;
-        let frac = wrapped - (i1 as f32);
-        let i0 = i1.wrapping_sub(1) & NODE_MASK;
-        let i2 = (i1 + 1) & NODE_MASK;
-        let i3 = (i1 + 2) & NODE_MASK;
-
         catmull_rom(
-            self.node_at(i0, alpha_t),
-            self.node_at(i1, alpha_t),
-            self.node_at(i2, alpha_t),
-            self.node_at(i3, alpha_t),
-            frac,
+            node(i.wrapping_sub(1)),
+            node(i),
+            node(i + 1),
+            node(i + 2),
+            pos - i as f32,
         )
     }
 
@@ -605,6 +614,27 @@ fn fast_cos(rad: f32) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mobius_closes_both_seams_at_the_requested_period() {
+        let mut v = ScannedVoice::zeroed();
+        for i in 0..NUM_NODES {
+            v.prev_x[i] = (PI * i as f32 / NUM_NODES as f32).cos();
+            v.curr_x[i] = v.prev_x[i];
+        }
+        for path in [ScanTrajectory::Circular, ScanTrajectory::FigureEight] {
+            let read = |p| v.read_trajectory(SpringTopology::MobiusRing, path, p, 0.4, 0., 0.5);
+            assert!(read(0.) > 0.99 && read(0.5) < -0.99);
+            for seam in [0.5, 1.] {
+                assert!((read(seam - 0.00001) - read(wrap01(seam + 0.00001))).abs() < 0.001);
+            }
+            for i in 0..64 {
+                let p = i as f32 / 128.;
+                assert!((read(p) + read(p + 0.5)).abs() < 0.001);
+            }
+        }
+    }
+
     use core::mem::size_of;
 
     #[test]

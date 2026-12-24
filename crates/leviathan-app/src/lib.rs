@@ -2497,7 +2497,7 @@ impl LeviathanApp {
     }
 
     fn project_snapshot(&self) -> project::Project {
-        let mut instruments = self.instruments.as_ref().clone();
+        let mut instruments = self.instruments.clone();
         instruments.extended_sampler.clone_from(&self.sampler_ui.extended);
         instruments.sampler_window = self.sampler_ui.window;
         instruments.patch_studio = self.patch_studio_ui.snapshot();
@@ -2572,7 +2572,7 @@ impl LeviathanApp {
         self.lane_mix = project.lane_mix;
         self.lane_patches = project.lane_patches;
         self.voice_calibration = project.voice_calibration;
-        *self.instruments = project.instruments;
+        self.instruments = project.instruments;
         self.cz_ui.reset();
         self.opm_ui.reset();
         self.jungle_ui.reset();
@@ -4501,7 +4501,14 @@ fn run_tracker(options: eframe::NativeOptions) -> eframe::Result<()> {
                         assert!(ready.exists(), "isolated SC mixer did not connect");
                         std::thread::sleep(std::time::Duration::from_millis(100));
                     }
-                    app.perform(PerformanceSource::Manual, PerformanceAction::Launch(LaunchTarget::Pattern(app.selected_pattern)));
+                    let target = if std::env::var("LEV_SC_CHAIN").as_deref() == Ok("1")
+                        && !app.chain.as_slice().is_empty()
+                    {
+                        LaunchTarget::Chain
+                    } else {
+                        LaunchTarget::Pattern(app.selected_pattern)
+                    };
+                    app.perform(PerformanceSource::Manual, PerformanceAction::Launch(target));
                     app.perform(PerformanceSource::Manual, PerformanceAction::Play(true));
                 }
                 app
