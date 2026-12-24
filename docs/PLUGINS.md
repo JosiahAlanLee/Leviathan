@@ -36,7 +36,8 @@ retired stages return to the owner before the module is unloaded.
 
 This slice deliberately refuses instruments, extra or non-stereo buses, 64-bit
 processing, modulation and native editors. It has not been validated against
-commercial plug-ins. On macOS, the bundle executable must currently have the
+commercial plug-ins. Leviathan opens both `.vst3` folders and single-file
+`.vst3` plug-ins on Linux and Windows. On macOS, the bundle executable must currently have the
 same name as the `.vst3` bundle, and `bundleEntry` receives a null bundle reference,
 so plug-ins that need bundle resources are not supported yet.
 

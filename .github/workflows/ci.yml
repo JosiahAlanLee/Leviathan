@@ -54,7 +54,10 @@ jobs:
           mkdir -p target/vst3-test
           case "${{ runner.os }}" in
             Linux)
-              cp target/debug/libleviathan_vst3_test_gain.so target/vst3-test/LeviathanTestGain.vst3
+              bundle=target/vst3-test/LeviathanTestGain.vst3
+              mkdir -p "$bundle/Contents/x86_64-linux" target/vst3-single
+              cp target/debug/libleviathan_vst3_test_gain.so "$bundle/Contents/x86_64-linux/LeviathanTestGain.so"
+              cp target/debug/libleviathan_vst3_test_gain.so target/vst3-single/LeviathanTestGain.vst3
               ;;
             macOS)
               bundle=target/vst3-test/LeviathanTestGain.vst3
@@ -70,7 +73,10 @@ jobs:
           PLIST
               ;;
             Windows)
-              cp target/debug/leviathan_vst3_test_gain.dll target/vst3-test/LeviathanTestGain.vst3
+              bundle=target/vst3-test/LeviathanTestGain.vst3
+              mkdir -p "$bundle/Contents/x86_64-win" target/vst3-single
+              cp target/debug/leviathan_vst3_test_gain.dll "$bundle/Contents/x86_64-win/LeviathanTestGain.vst3"
+              cp target/debug/leviathan_vst3_test_gain.dll target/vst3-single/LeviathanTestGain.vst3
               ;;
           esac
           echo "LEVIATHAN_VST3_TEST_PLUGIN=$GITHUB_WORKSPACE/target/vst3-test/LeviathanTestGain.vst3" >> "$GITHUB_ENV"
@@ -87,4 +93,9 @@ jobs:
       - name: Process stereo audio through the VST3 test effect
         run: cargo test -p leviathan-plugins --test vst3 -- --ignored
 
-
+      - name: Repeat with a single-file VST3
+        if: runner.os != 'macOS'
+        shell: bash
+        run: |
+          export LEVIATHAN_VST3_TEST_PLUGIN="$GITHUB_WORKSPACE/target/vst3-single/LeviathanTestGain.vst3"
+          cargo test -p leviathan-plugins --test vst3 -- --ignored

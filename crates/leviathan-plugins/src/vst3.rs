@@ -56,7 +56,7 @@ struct Module {
 
 impl Module {
     fn open(path: &Path) -> Result<Self, String> {
-        let binary = binary_path(path);
+        let binary = binary_path(path)?;
         // SAFETY: loading a plug-in runs its code. The scanner isolates this
         // operation; interactive loading is explicitly chosen by the user.
         let library = unsafe { PlatformLibrary::new(&binary) }
@@ -134,16 +134,52 @@ impl Drop for Module {
 }
 
 #[cfg(target_os = "macos")]
-fn binary_path(path: &Path) -> PathBuf {
+fn binary_path(path: &Path) -> Result<PathBuf, String> {
     if path.is_dir() {
         let name = path.file_stem().unwrap_or_default();
-        path.join("Contents/MacOS").join(name)
+        Ok(path.join("Contents/MacOS").join(name))
     } else {
-        path.to_owned()
+        Ok(path.to_owned())
     }
 }
 #[cfg(not(target_os = "macos"))]
-fn binary_path(path: &Path) -> PathBuf { path.to_owned() }
+fn binary_path(path: &Path) -> Result<PathBuf, String> {
+    bundle_binary(path, ARCH_FOLDERS, if cfg!(windows) { "vst3" } else { "so" })
+}
+
+/// The bundle folders this build can load, most specific first. The names come
+/// from the VST3 bundle layout: `uname -m` on Linux, Steinberg's own on Windows.
+#[cfg(not(target_os = "macos"))]
+const ARCH_FOLDERS: &[&str] = if cfg!(windows) {
+    if cfg!(target_arch = "x86_64") { &["x86_64-win"] }
+    else if cfg!(target_arch = "aarch64") { &["arm64-win", "arm64x-win"] }
+    else { &["x86-win"] }
+} else if cfg!(target_arch = "x86_64") { &["x86_64-linux"] }
+    else if cfg!(target_arch = "aarch64") { &["aarch64-linux"] }
+    else if cfg!(target_arch = "x86") { &["i686-linux", "i386-linux"] }
+    else { &["armv7l-linux"] };
+
+/// The library inside a `.vst3` folder. A single-file plugin is its own library.
+/// The library normally shares the bundle's name; if the user renamed the folder,
+/// the only library of the right kind is used instead.
+#[cfg(any(test, not(target_os = "macos")))]
+fn bundle_binary(path: &Path, folders: &[&str], extension: &str) -> Result<PathBuf, String> {
+    if !path.is_dir() { return Ok(path.to_owned()); }
+    let mut name = path.file_stem().unwrap_or_default().to_owned();
+    name.push(".");
+    name.push(extension);
+    for folder in folders {
+        let folder = path.join("Contents").join(folder);
+        let named = folder.join(&name);
+        if named.is_file() { return Ok(named); }
+        let Ok(entries) = std::fs::read_dir(&folder) else { continue };
+        let mut others = entries.flatten().map(|entry| entry.path()).filter(|file| {
+            file.is_file() && file.extension().is_some_and(|e| e.eq_ignore_ascii_case(extension))
+        });
+        if let (Some(only), None) = (others.next(), others.next()) { return Ok(only); }
+    }
+    Err(format!("{} has no plug-in for this system ({})", path.display(), folders.join(" or ")))
+}
 
 fn text<const N: usize>(value: &[c_char; N]) -> String {
     let bytes: Vec<u8> = value.iter().take_while(|&&c| c != 0).map(|&c| c as u8).collect();
@@ -1327,6 +1363,38 @@ impl Drop for Stage {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bundle_folders_resolve_to_this_systems_library() {
+        let root = std::env::temp_dir().join(format!("leviathan-vst3-bundle-{}", std::process::id()));
+        let touch = |path: &Path| {
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, b"").unwrap();
+        };
+        let find = |bundle: &Path| bundle_binary(bundle, &["x86_64-linux"], "so");
+
+        // Dots in the name must survive, and a sibling library must not win.
+        let bundle = root.join("Tape 1.2.vst3");
+        let library = bundle.join("Contents/x86_64-linux/Tape 1.2.so");
+        touch(&library);
+        touch(&bundle.join("Contents/x86_64-linux/helper.so"));
+        assert_eq!(find(&bundle), Ok(library));
+
+        let renamed = root.join("Renamed.vst3");
+        let library = renamed.join("Contents/x86_64-linux/Original.so");
+        touch(&library);
+        touch(&renamed.join("Contents/x86_64-linux/notes.txt"));
+        assert_eq!(find(&renamed), Ok(library));
+
+        let foreign = root.join("Foreign.vst3");
+        touch(&foreign.join("Contents/x86_64-win/Foreign.vst3"));
+        assert!(find(&foreign).unwrap_err().contains("x86_64-linux"));
+
+        let single = root.join("Single.vst3");
+        touch(&single);
+        assert_eq!(find(&single), Ok(single.clone()));
+        std::fs::remove_dir_all(&root).unwrap();
+    }
 
     #[test]
     fn class_ids_round_trip_without_punctuation() {
