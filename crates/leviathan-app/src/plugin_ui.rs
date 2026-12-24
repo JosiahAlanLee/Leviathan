@@ -69,12 +69,9 @@ impl StoredPlugin {
             return Err(format!("{} uses the {:?} format, which this version cannot load.", self.name, self.format));
         }
         if self.format == VST3 {
-            if !self.state.is_empty() || !self.edits.is_empty() {
-                return Err(format!("{} has saved VST3 settings, but VST3 state and parameters are not implemented yet.", self.name));
-            }
-            if self.modulation.is_some() || !self.curves.is_empty() || !self.macro_ranges.is_empty()
+            if self.modulation.is_some() || !self.macro_ranges.is_empty()
                 || (!self.motion_bypassed && !self.motion.is_empty()) {
-                return Err(format!("{} uses VST3 modulation or automation, which is not implemented yet.", self.name));
+                return Err(format!("{} uses VST3 modulation, which is not implemented yet.", self.name));
             }
             if self.output_port.is_some_and(|port| port != 0) {
                 return Err(format!("{} uses an auxiliary VST3 output, which is not implemented yet.", self.name));
@@ -484,10 +481,9 @@ impl PluginRack {
                     ui.small("No native Mod CV targets.");
                 }
             }
+            controls(ui, live, &mut self.filter);
             if live.plugin.format() == VST3 {
-                ui.small("Stereo audio is active. VST3 parameters, saved state, modulation and native editors are not implemented yet.");
-            } else {
-                controls(ui, live, &mut self.filter);
+                ui.small("VST3 modulation and native editors are not implemented yet.");
             }
         }
         if reload {
@@ -603,11 +599,13 @@ mod tests {
         assert_eq!(stored.format, VST3);
         stored.modulation = Some((3, 0.5));
         let error = stored.load(48_000, false).err().unwrap();
-        assert!(error.contains("modulation or automation"), "{error}");
+        assert!(error.contains("modulation"), "{error}");
         stored.modulation = None;
         stored.state = "AQID".into();
+        stored.edits = vec![(3, 0.5)];
+        stored.curves.insert(3, vec![(0.0, 0.5), (1.0, 1.0)]);
         let error = stored.load(48_000, false).err().unwrap();
-        assert!(error.contains("state and parameters"), "{error}");
+        assert!(error.contains("not installed"), "{error}");
     }
 
     #[test]
