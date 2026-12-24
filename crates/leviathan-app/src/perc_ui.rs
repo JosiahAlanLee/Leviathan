@@ -264,6 +264,7 @@ impl LanePercSettings {
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct PercSettings {
+    pub muse: crate::muse_ui::Settings,
     pub version: u8,
     #[serde(deserialize_with = "leviathan_core::lane_serde::deserialize")]
     pub lanes: [LanePercSettings; NUM_LANES],
@@ -273,6 +274,7 @@ impl Default for PercSettings {
     fn default() -> Self {
         Self {
             version: 1,
+            muse: Default::default(),
             lanes: [LanePercSettings::default(); NUM_LANES],
         }
     }
@@ -284,7 +286,7 @@ impl PercSettings {
     }
 
     pub fn is_valid(&self) -> bool {
-        self.version == 1 && self.lanes.iter().enumerate().all(|(i, l)| l.is_valid() && l.fof_source as usize != i + 1)
+        self.version == 1 && self.muse.config().valid() && self.lanes.iter().enumerate().all(|(i, l)| l.is_valid() && l.fof_source as usize != i + 1)
     }
 
     pub fn active_summary(&self, lane: usize) -> Option<&'static str> {
@@ -302,6 +304,7 @@ impl PercSettings {
     }
 
     pub fn apply(self, rack: &mut SynthRack) {
+        rack.set_muse(self.muse.config());
         for (lane, cfg) in self.lanes.into_iter().enumerate() {
             rack.set_perc_lane_mode(lane, cfg.runtime());
         }

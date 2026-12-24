@@ -36,6 +36,35 @@ actual exponential time constant, `0.45 + 17.5 × knob²` milliseconds; it is no
 finite click duration. Feedback is inactive for Hard Sync and its model-editor
 control is disabled in that mode.
 
+### Triadex Muse
+
+Open **Triadex Muse · shared clock** under any PERC lane. Turn on
+**Follow transport**. Select one of the twelve supplied panels or use
+**Edit taps** to change the interval switches A–D, feedback switches W–Z
+and zero-code rest. Square output 0 keeps the oscillator silent. Values
+1–8 mix it into that lane before the fader. Use a spare lane when possible.
+
+One Muse clocks the whole project. The first half of each beat sets C½.
+The rising edge advances the register and counters. Stopping playback or
+rewinding resets the sequence. A forward seek resumes at the current clock
+level without reconstructing the missed steps. The panel displays a sampled
+view of the audio clock. Closing Canvas does not stop modulation.
+
+With Canvas enabled on Linux, open **Triadex Muse / Lamp matrix**.
+Choose one of eight simultaneous routes, then select a source, destination
+lane, PERC macro and signed depth. A high lamp adds the depth after step
+locks, with about 8 ms smoothing. Routes sum before clamping. The PERC
+model's macro depth still applies. All 40 sources are available to every
+route. Off and On are constants. C½, C1, C2, C4, C8, C3 and C6 follow
+the clock. B1 through B31 show the shift register, newest first.
+
+For the Return Current choir, Scanned lanes 8, 4 and 5 drive FOF lanes
+2, 6 and 7 respectively. The source faders are down. Routes 1–3 move
+vowel P6, routes 4–6 adjust scan warp and bow, and routes 7–8 vary
+formant levels. Save the project to retain the current routes. Native WAV
+export runs the lamp sequence. Live edits are not recorded as automation.
+Heavy export requires disabling the Muse.
+
 ### Scanned
 
 Choose **Scanned** in the PERC editor and apply it to a lane. A strike

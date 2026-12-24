@@ -18,6 +18,9 @@ mod opm_ui;
 mod jungle_ui;
 mod splice_ui;
 mod perc_ui;
+mod muse_ui;
+#[cfg(target_os="linux")]
+mod muse_canvas;
 #[cfg(target_os = "linux")]
 mod scan_canvas;
 mod patch_studio_ui;
@@ -394,6 +397,9 @@ struct LeviathanApp {
     audio_status: String,
     audio_sample_rate: u32,
     audio_render_health: audio_health::AudioRenderHealth,
+    muse_lights:u64,
+    #[cfg(target_os="linux")]
+    muse_canvas:muse_canvas::Link,
     latest_cv: CvFrame,
     latest_scope: leviathan_gpu::AudioScopeSnapshot,
     take: performance_take::Take,
@@ -602,6 +608,9 @@ impl LeviathanApp {
             audio_status,
             audio_sample_rate,
             audio_render_health: Default::default(),
+            muse_lights:0,
+            #[cfg(target_os="linux")]
+            muse_canvas:Default::default(),
             latest_cv: CvFrame::default(),
             latest_scope: leviathan_gpu::AudioScopeSnapshot::default(),
             take: Default::default(),
@@ -1384,6 +1393,9 @@ impl LeviathanApp {
         }
         if machine == MachineKind::ElectroPerc {
             self.perc_ui.button(ui, lane, &self.instruments.perc);
+            if self.instruments.perc.muse.panel(ui,self.muse_lights){
+                self.send_audio(AudioCommand::SetPerc(self.instruments.perc));
+            }
             if let Some(summary) = self.instruments.perc.active_summary(lane) {
                 ui.small(summary);
             }
@@ -2726,6 +2738,7 @@ impl eframe::App for LeviathanApp {
                 for (peak, gate) in visual_gates.iter_mut().zip(telemetry.cv.gate_v) {
                     *peak = peak.max(gate);
                 }
+                self.muse_lights=telemetry.muse_lights;
                 self.latest_cv = telemetry.cv;
                 self.lan_publications = telemetry.bus_publications;
                 self.midi.clock_bpm = telemetry.midi_clock_bpm;
@@ -3823,6 +3836,10 @@ impl eframe::App for LeviathanApp {
         }
         if !modal_open && self.splice_ui.draw(ctx, &mut self.instruments.splice) {
             self.send_audio(AudioCommand::SetSplice(self.instruments.splice));
+        }
+        #[cfg(target_os = "linux")]
+        if self.muse_canvas.tick(ctx,&mut self.instruments.perc.muse,self.muse_lights){
+            self.send_audio(AudioCommand::SetPerc(self.instruments.perc));
         }
         #[cfg(target_os = "linux")]
         if self.scan_canvas.tick(ctx, &mut self.instruments.perc) {

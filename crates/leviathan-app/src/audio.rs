@@ -536,6 +536,7 @@ impl AudioControl {
 
 #[derive(Clone, Copy, Default)]
 pub struct AudioTelemetry {
+    pub muse_lights:u64,
     pub render_health: crate::audio_health::AudioRenderHealth,
     pub generation: u64,
     pub cv: CvFrame,
@@ -1715,6 +1716,7 @@ impl RtAudioWorker {
             #[cfg(test)]
             { self.telemetry_snapshots += 1; }
             let telemetry = AudioTelemetry {
+                muse_lights:self.synth.muse_lights(),
                 render_health: self.render_health,
                 generation: self.generation,
                 cv,
@@ -5438,6 +5440,16 @@ mod tests {
             project.instruments.perc.lanes[3].fof_values[2] = 2890.;
             project.instruments.perc.lanes[4].engine = crate::perc_ui::Engine::Scanned;
             project.instruments.perc.lanes[4].scan_values[4] = 0.22;
+            let muse = &mut project.instruments.perc.muse;
+            muse.enabled = true;
+            muse.lamps[0] = 2;
+            muse.lanes[0] = 3;
+            muse.knobs[0] = 6;
+            muse.depths[0] = 0.45;
+            muse.lamps[1] = 9;
+            muse.lanes[1] = 4;
+            muse.knobs[1] = 5;
+            muse.depths[1] = -0.25;
             project.instruments.perc.lanes[3].fof_source = 5;
             project.instruments.perc.lanes[3].fof_blend = 0.8;
             project.instruments.perc.lanes[3].fof_morph = true;

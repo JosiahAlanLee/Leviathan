@@ -73,6 +73,8 @@ fn cz_extensions_disabled_keep_all_three_backends_bit_identical() {
         assert_eq!(
             core::mem::size_of::<SynthRack>(),
             322_816
+                + core::mem::size_of::<crate::muse::Rack>()
+                + core::mem::size_of::<[[f32;8];NUM_LANES]>()
                 // Inline 128-node scanned voice replaces the previous maximum PERC backend.
                 + 1_704 * NUM_LANES
                 // FOF exciter settings enlarge PercLaneMode by two words per lane.

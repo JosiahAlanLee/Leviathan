@@ -467,6 +467,9 @@ fn validate_request(project: &Project, request: &HeavyRequest) -> io::Result<(St
             return Err(invalid("Heavy/hvcc does not yet implement the extended sampler's Decay, ChipClk, LpScan and Mode/Bit knobs, or LpStart/LpWindow without a sampler window. Use native WAV export or return them to their defaults."));
         }
     }
+    if project.instruments.perc.muse.enabled {
+        return Err(invalid("Heavy/hvcc cannot render Triadex Muse. Disable the Muse or use native WAV export."));
+    }
     // Heavy's PERC generator implements Classic only. Stored model settings
     // on other machines are dormant unless an exported step selects PERC.
     let modeled_perc_in_pattern = |pattern: &Pattern| {

@@ -81,6 +81,7 @@ mod perc;
 pub mod bessel_membrane;
 pub mod fof;
 pub mod scanned;
+pub mod muse;
 pub mod beater_impulse;
 pub mod dual_av_osc;
 pub mod murzin_ans;
@@ -843,6 +844,7 @@ struct VoiceState {
     pvx: pvx::Voice,
     vast: vast::Voice,
     vast_k26: vast_k26::Voice,
+    lamp_mod: [f32;8],
     perc: PercBackend,
     perc_mode: PercLaneMode,
     west: west::Voice,
@@ -905,6 +907,7 @@ impl Default for VoiceState {
             pvx: pvx::Voice::default(),
             vast: vast::Voice::default(),
             vast_k26: vast_k26::Voice::default(),
+            lamp_mod: [0.;8],
             perc: PercBackend::default(),
             perc_mode: PercLaneMode::Classic,
             west: west::Voice::default(),
@@ -1163,6 +1166,10 @@ impl VoiceState {
                 MachineKind::VastFunSynth => self.vast.step(hz, sample_rate, trigger, &params),
                 MachineKind::VastTriple => self.vast_k26.step(hz, sample_rate, gate, trigger, &params),
                 MachineKind::ElectroPerc => {
+                    let mut params=params;
+                    for (k,m) in params.iter_mut().zip(self.lamp_mod){
+                        if m!=0. { *k=(*k+m).clamp(0.,1.); }
+                    }
                     self.perc.step(self.perc_mode, gate, hz, sample_rate, trigger, bus_word, &params, &mut self.rng, lane, &cv.controls, morph)
                 }
                 MachineKind::WestCoastLpg => self.west.step(hz, sample_rate, gate, trigger, &params),
@@ -1678,6 +1685,7 @@ pub struct MixTaps {
 }
 
 pub struct SynthRack {
+    muse: muse::Rack,
     live: [[f32;2];NUM_LANES],
     live_mask: u8,
     replace_mask: u8,
@@ -1788,6 +1796,7 @@ impl SynthRack {
     pub fn init(slot: &mut core::mem::MaybeUninit<Self>, sample_rate: f32) -> &mut Self {
         let sample_rate = sample_rate.max(8_000.0);
         init_fields!(slot, Self {
+            muse: Default::default(),
             sample_rate: sample_rate,
             voices => |slot| init::array(slot, |lane| {
                 Self::fresh_voice(lane, ALL_LANES_AUDIBLE, DEFAULT_LANE_CHANNELS[lane])
@@ -1886,7 +1895,12 @@ impl SynthRack {
         voice
     }
 
+    pub fn set_muse(&mut self, config:muse::Config) {
+        self.muse.apply(config,self.sample_rate);
+    }
+    pub fn muse_lights(&self)->u64 {self.muse.lights}
     pub fn reset_voices(&mut self) {
+        self.muse.reset();
         self.lane_eq = Default::default();
         for processor in &mut self.lane_dynamics {
             processor.reset();
@@ -2606,11 +2620,14 @@ impl SynthRack {
             }
         }
         let cv_for_lanes = &patched_cv;
+        let mut lamp_mod=[[0.;8];8];
+        let muse_audio=self.muse.frame(cv.beat,cv.run_v>2.5,self.sample_rate,&mut lamp_mod);
         let mut lane_pre_fader = [[0.0_f32; 2]; NUM_LANES];
         let mut kit_sum = [0.0_f32; 2];
 
         for lane in self.render_order {
             let v = &mut self.voices[lane];
+            v.lamp_mod=lamp_mod[lane];
             let bit = 1 << lane;
             let clip = samples.clip_lanes.filter(|clips| clips.mask & bit != 0);
             if cz_layers.as_deref_mut().is_some_and(|state| state.take_reset(lane)) {
@@ -2839,6 +2856,10 @@ impl SynthRack {
                 voice = self.sweep_state[lane].step(voice, sweep, beat, self.sample_rate);
             }
 
+            if self.muse.config.output as usize==lane+1 {
+                voice[0]+=muse_audio[0];
+                voice[1]+=muse_audio[1];
+            }
             // Process the actual stereo lane stream, including capture/routed
             // audio and overlapping release tails. Keep state under mute.
             let splice = self.splice_lanes[lane];
