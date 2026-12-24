@@ -8,6 +8,10 @@ on:
 env:
   CARGO_TERM_COLOR: always
 
+# Temporary: allows the failure-only diagnostics step to return compiler output.
+permissions:
+  contents: write
+
 jobs:
   check-and-test:
     name: Build & Test (${{ matrix.os }})
@@ -96,6 +100,6 @@ jobs:
           git config user.email 'ci@localhost'
           git add ci-compiler-diagnostics.txt
           if ! git diff --cached --quiet; then
-            git commit -m 'Temporary Linux compiler diagnostics'
+            git commit -m 'Temporary Linux compiler diagnostics [skip ci]'
             git push origin HEAD:feat/vst3-stereo-host
           fi
