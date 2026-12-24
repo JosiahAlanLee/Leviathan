@@ -7,6 +7,7 @@ use eframe::egui;
 use leviathan_core::NUM_LANES;
 use leviathan_dsp::beater_impulse::{BeaterAlgebra, BeaterParams, BeaterPreset};
 use leviathan_dsp::bessel_membrane::{MembraneParams, MembranePreset};
+use leviathan_dsp::{fof, scanned, fpga};
 use leviathan_dsp::{MachineKind, MachineSpec, PercLaneMode, SynthRack};
 use serde::{Deserialize, Serialize};
 
@@ -17,6 +18,9 @@ pub enum Engine {
     Classic,
     BesselMembrane,
     BeaterImpulse,
+    Fof,
+    Scanned,
+    Fpga,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -180,6 +184,23 @@ pub struct LanePercSettings {
     pub macro_depth: f32,
     pub membrane: StoredMembrane,
     pub beater: StoredBeater,
+    pub scan_values: [f32;8],
+    pub fpga_values:[f32;8],
+    pub fpga_program:u8,
+    pub fpga_sync:u8,
+    pub fpga_rewrite:bool,
+    pub fpga_bank:u8,
+    pub scan_mesh: u8,
+    pub scan_path: u8,
+    pub fof_values: [f32; 8],
+    pub fof_radius: f32,
+    pub fof_long: bool,
+    pub fof_morph: bool,
+    pub fof_source: u8,
+    pub fof_gain: f32,
+    #[serde(default)]
+    pub fof_match_input: bool,
+    pub fof_blend: f32,
 }
 
 impl Default for LanePercSettings {
@@ -189,14 +210,48 @@ impl Default for LanePercSettings {
             macro_depth: 0.75,
             membrane: StoredMembrane::default(),
             beater: StoredBeater::default(),
+            fpga_values:fpga::BASE, fpga_program:2, fpga_sync:0, fpga_rewrite:false, fpga_bank:0,
+            scan_values: scanned::BASE, scan_mesh: 2, scan_path: 2,
+            fof_values: fof::BASE,
+            fof_radius: fof::Params::default().radius,
+            fof_long: false, fof_morph: false, fof_source: 0,
+            fof_match_input: true, fof_gain: 1., fof_blend: 1.,
         }
     }
 }
 
 impl LanePercSettings {
+    fn formants(self) -> fof::Params {
+        fof::Params {
+            values: self.fof_values, radius: self.fof_radius,
+            source: self.fof_source, blend: self.fof_blend, gain: self.fof_gain, match_input: self.fof_match_input,
+            long: self.fof_long, morph: self.fof_morph,
+        }
+    }
+
+    pub fn spec(self, machine: MachineKind) -> MachineSpec {
+        let mut spec = macro_spec(machine, self.engine);
+        if machine == MachineKind::ElectroPerc && self.engine == Engine::Fof && self.fof_morph {
+            spec.params[6].name = "Vowel";
+        }
+        spec
+    }
+
     pub fn runtime(self) -> PercLaneMode {
         match self.engine {
             Engine::Classic => PercLaneMode::Classic,
+            Engine::Fpga => PercLaneMode::Fpga {
+                patch: fpga::Patch { values:self.fpga_values, program:self.fpga_program, sync:self.fpga_sync, rewrite:self.fpga_rewrite, bank:self.fpga_bank },
+                macro_depth:self.macro_depth,
+            },
+            Engine::Scanned => PercLaneMode::Scanned {
+                patch: scanned::Patch { values:self.scan_values, mesh:self.scan_mesh, path:self.scan_path },
+                macro_depth:self.macro_depth,
+            },
+            Engine::Fof => PercLaneMode::Fof {
+                params: self.formants(),
+                macro_depth: self.macro_depth,
+            },
             Engine::BesselMembrane => PercLaneMode::BesselMembrane {
                 params: self.membrane.into(),
                 macro_depth: self.macro_depth,
@@ -211,6 +266,10 @@ impl LanePercSettings {
     pub fn is_valid(self) -> bool {
         self.macro_depth.is_finite()
             && (0.0..=1.0).contains(&self.macro_depth)
+            && self.fpga_bank<=5 && self.fpga_program<5 && self.fpga_sync<2 && self.fpga_values.iter().all(|v|(0.0..=1.0).contains(v))
+            && self.scan_mesh < 5 && self.scan_path < 4
+            && self.scan_values.iter().all(|v| (0.0..=1.0).contains(v))
+            && self.formants() == self.formants().sanitized()
             && MembraneParams::from(self.membrane).is_valid()
             && BeaterParams::from(self.beater).is_valid()
     }
@@ -219,6 +278,7 @@ impl LanePercSettings {
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct PercSettings {
+    pub muse: crate::muse_ui::Settings,
     pub version: u8,
     #[serde(deserialize_with = "leviathan_core::lane_serde::deserialize")]
     pub lanes: [LanePercSettings; NUM_LANES],
@@ -228,6 +288,7 @@ impl Default for PercSettings {
     fn default() -> Self {
         Self {
             version: 1,
+            muse: Default::default(),
             lanes: [LanePercSettings::default(); NUM_LANES],
         }
     }
@@ -239,12 +300,15 @@ impl PercSettings {
     }
 
     pub fn is_valid(&self) -> bool {
-        self.version == 1 && self.lanes.iter().all(|l| l.is_valid())
+        self.version == 1 && self.muse.config().valid() && self.lanes.iter().enumerate().all(|(i, l)| l.is_valid() && l.fof_source as usize != i + 1)
     }
 
     pub fn active_summary(&self, lane: usize) -> Option<&'static str> {
         match self.lanes.get(lane)?.engine {
             Engine::Classic => None,
+            Engine::Fpga => Some("FPGA · 8× logic clock · P0 die stress"),
+            Engine::Scanned => Some("Scanned · strike the mesh and scan its shape at note pitch."),
+            Engine::Fof => Some("Membrane FOF · pitch strikes the membrane. Lock F1–F3 and their levels independently."),
             Engine::BesselMembrane => Some(
                 "Bessel membrane · macro knobs and step locks offset the stored model. Compact mono lane voice; separate center/rim pickups are available in Modular Studio.",
             ),
@@ -255,6 +319,7 @@ impl PercSettings {
     }
 
     pub fn apply(self, rack: &mut SynthRack) {
+        rack.set_muse(self.muse.config());
         for (lane, cfg) in self.lanes.into_iter().enumerate() {
             rack.set_perc_lane_mode(lane, cfg.runtime());
         }
@@ -287,6 +352,9 @@ pub fn macro_spec(machine: MachineKind, engine: Engine) -> MachineSpec {
     if machine == MachineKind::ElectroPerc {
         let names = match engine {
             Engine::Classic => return spec,
+            Engine::Fpga => fpga::LABELS,
+            Engine::Scanned => scanned::LABELS,
+            Engine::Fof => ["F1 Hz", "F2 Hz", "F3 Hz", "F1 level", "F2 level", "F3 level", "Bandwidth", "Skin decay"],
             Engine::BesselMembrane => [
                 "Decay", "Strike radius", "Air cavity", "Snare", "Rim asymmetry",
                 "Hardness", "Shell mix", "Tension glide",
@@ -319,6 +387,9 @@ impl PercUi {
         let Some(stored) = settings.lanes.get(lane) else { return; };
         let label = match stored.engine {
             Engine::Classic => "Percussion model…",
+            Engine::Fpga => "Percussion: FPGA…",
+            Engine::Scanned => "Percussion: Scanned…",
+            Engine::Fof => "Percussion: Membrane FOF…",
             Engine::BesselMembrane => "Percussion: Bessel membrane…",
             Engine::BeaterImpulse => "Percussion: Beater impulse…",
         };
@@ -346,6 +417,9 @@ impl PercUi {
                 ui.horizontal_wrapped(|ui| {
                     for (engine, label) in [
                         (Engine::Classic, "Classic"),
+                        (Engine::Scanned, "Scanned"),
+                        (Engine::Fpga, "FPGA"),
+                        (Engine::Fof, "Membrane FOF"),
                         (Engine::BesselMembrane, "Bessel membrane"),
                         (Engine::BeaterImpulse, "Beater impulse"),
                     ] {
@@ -369,6 +443,48 @@ impl PercUi {
                 let height = (ui.available_height() - 44.0).max(100.0);
                 egui::ScrollArea::vertical().max_height(height).show(ui, |ui| {
                     match self.draft.engine {
+                        Engine::Fpga => {
+                            ui.label("8× chip clock · try P0 with Carry fault folder");
+                            ui.horizontal_wrapped(|ui|{
+                                for (i,name) in fpga::PROGRAMS.iter().enumerate(){
+                                    ui.selectable_value(&mut self.draft.fpga_program,i as u8,*name);
+                                }
+                            });
+                            let mut sync=self.draft.fpga_sync!=0;
+                            ui.checkbox(&mut sync,"Hard sync B to A");
+                            self.draft.fpga_sync=sync as u8;
+                            ui.add_enabled(self.draft.fpga_program!=0, egui::Checkbox::new(&mut self.draft.fpga_rewrite,"ByteBus → LUTs"));
+                            if self.draft.fpga_rewrite && self.draft.fpga_program!=0 {
+                                ui.add(egui::Slider::new(&mut self.draft.fpga_bank,0..=5)
+                                    .text("LUT input")
+                                    .custom_formatter(|n,_| if n==0. { "Routed bus".into() } else {
+                                        format!("Muse {} · {}", n, crate::muse_ui::bank(n as u8))
+                                    }));
+                            }
+                            if self.draft.fpga_program==0 {ui.small("Super NCO uses dedicated adders only.");}
+                            for (label,value) in fpga::LABELS.iter().zip(&mut self.draft.fpga_values){
+                                ui.add(egui::Slider::new(value,0.0..=1.0).text(*label));
+                            }
+                        }
+                        Engine::Scanned => {
+                            ui.label("128 nodes · note pitch sets scan rate · bow follows gate");
+                            ui.horizontal_wrapped(|ui| {
+                                for (i,name) in scanned::MESHES.iter().enumerate() {
+                                    ui.selectable_value(&mut self.draft.scan_mesh, i as u8, *name);
+                                }
+                            });
+                            ui.horizontal_wrapped(|ui| {
+                                for (i,name) in scanned::PATHS.iter().enumerate() {
+                                    ui.selectable_value(&mut self.draft.scan_path, i as u8, *name);
+                                }
+                            });
+                            ui.small("Scan warp affects Figure eight and Lissajous. Strike and width apply on the next note.");
+                            for (label,value) in scanned::LABELS.iter().zip(&mut self.draft.scan_values) {
+                                control(ui,label,value,0.0..=1.0);
+                            }
+                            control(ui,"Macro depth",&mut self.draft.macro_depth,0.0..=1.0);
+                        }
+                        Engine::Fof => draw_fof(ui, &mut self.draft, lane),
                         Engine::Classic => {
                             crate::audio_widgets::section_card(ui, "Classic ElectroPerc", crate::ui_style::ACCENT_CYAN, |ui| {
                                 ui.label("The original four-mode ElectroPerc voice. Existing projects select this model by default.");
@@ -419,6 +535,61 @@ impl PercUi {
         self.open = open;
         committed
     }
+}
+
+pub fn fof_readout(ui: &mut egui::Ui, lane: LanePercSettings, knobs: &[f32; 8]) {
+    if lane.engine != Engine::Fof { return; }
+    let values = lane.formants().mapped(knobs, lane.macro_depth);
+    ui.small(format!("F1 {:.0} Hz   F2 {:.0} Hz   F3 {:.0} Hz", values[0], values[1], values[2]));
+    ui.small(format!("Width {:.0} Hz   Decay {:.2} s", values[6], values[7]));
+}
+
+fn draw_fof(ui: &mut egui::Ui, lane: &mut LanePercSettings, index: usize) {
+    ui.checkbox(&mut lane.fof_long, "Long grains · up to eight layers");
+    ui.checkbox(&mut lane.fof_morph, "P6 vowel morph · Ah – Ee – Oo");
+    if lane.fof_morph {
+        ui.small("P6 sweeps all three centers. P0–P2 trim them independently. Set bandwidth below.");
+    }
+    let src = lane.fof_source;
+    egui::ComboBox::from_label("Exciter")
+        .selected_text(if src == 0 { "Membrane".to_string() } else { format!("Lane {src}") })
+        .show_ui(ui, |ui| {
+            ui.selectable_value(&mut lane.fof_source, 0, "Membrane");
+            for i in 0..NUM_LANES {
+                if i != index {
+                    ui.selectable_value(&mut lane.fof_source, (i+1) as u8, format!("Lane {}", i+1));
+                }
+            }
+        });
+    if lane.fof_source != 0 {
+        control(ui, "External mix", &mut lane.fof_blend, 0.0..=1.0);
+        ui.checkbox(&mut lane.fof_match_input, "Match exciter level")
+            .on_hover_text("Trim loud sources before input gain. Quiet mesh tails are never boosted.");
+        control(ui, "Input gain", &mut lane.fof_gain, 0.0..=64.0);
+        ui.small("Pre-fader input after Modular Studio. Lower the source fader to hear only the formants.");
+    }
+    ui.horizontal_wrapped(|ui| {
+        for (name, centers) in [
+            ("Ah", [690., 1150., 2650.]),
+            ("Ee", [285., 2300., 3050.]),
+            ("Oo", [325., 790., 2350.]),
+        ] {
+            if ui.small_button(name).on_hover_text("Set the three center frequencies").clicked() {
+                lane.fof_values[..3].copy_from_slice(&centers);
+            }
+        }
+    });
+    crate::audio_widgets::section_card(ui, "Formants", crate::ui_style::ACCENT_CYAN, |ui| {
+        for i in [0, 3, 1, 4, 2, 5, 6, 7] {
+            let label = ["F1 · Hz", "F2 · Hz", "F3 · Hz", "F1 level", "F2 level", "F3 level",
+                         "Bandwidth · Hz", "Skin decay · s"][i];
+            control(ui, label, &mut lane.fof_values[i], fof::LOW[i]..=fof::HIGH[i]);
+        }
+    });
+    control(ui, "Strike radius", &mut lane.fof_radius, 0.0..=0.95);
+    control(ui, "Macro depth", &mut lane.macro_depth, 0.0..=1.0);
+    ui.small("P0–P2 tune centers. P3–P5 set levels. P7 sets decay at the strike.");
+    if !lane.fof_morph { ui.small("P6 sets bandwidth."); }
 }
 
 // Compact hardware filled bar with exact value readout; stays strictly inside narrow panes.
@@ -709,6 +880,17 @@ mod tests {
     use super::*;
 
     #[test]
+    fn exciter_matching_is_opt_in_for_existing_files() {
+        let mut json = serde_json::to_value(LanePercSettings::default()).unwrap();
+        let new: LanePercSettings = serde_json::from_value(json.clone()).unwrap();
+        assert!(new.formants().match_input);
+        json.as_object_mut().unwrap().remove("fof_match_input");
+        let old: LanePercSettings = serde_json::from_value(json).unwrap();
+        assert!(!old.formants().match_input);
+    }
+
+
+    #[test]
     fn old_settings_default_to_classic_and_new_settings_round_trip() {
         let old: PercSettings = serde_json::from_str("{}").unwrap();
         assert!(old.is_default());
@@ -716,9 +898,23 @@ mod tests {
         let mut settings = old;
         settings.test_bessel(0, MembranePreset::TightFieldSnare);
         settings.test_beater(1, BeaterPreset::XorGlitchTick);
+        settings.lanes[2].engine = Engine::Fof;
+        settings.lanes[2].fof_values[1] = 1760.;
+        settings.lanes[2].fof_radius = 0.64;
+        settings.lanes[2].fof_morph = true;
+        settings.lanes[2].fof_long = true;
+        settings.lanes[2].fof_source = 3;
+        assert!(!settings.is_valid());
+        settings.lanes[2].fof_source = 8;
+        assert!(settings.is_valid());
+        assert_eq!(settings.lanes[2].spec(MachineKind::ElectroPerc).params[6].name, "Vowel");
+        assert!(matches!(settings.lanes[2].runtime(), PercLaneMode::Fof { params, .. } if params.values[1] == 1760.));
         let saved = serde_json::to_string(&settings).unwrap();
         assert_eq!(serde_json::from_str::<PercSettings>(&saved).unwrap(), settings);
         for invalid in [f32::NAN, f32::INFINITY, -0.1, 1.1] {
+            let mut bad = settings;
+            bad.lanes[2].fof_radius = invalid;
+            assert!(!bad.is_valid());
             let mut bad = settings;
             bad.lanes[0].macro_depth = invalid;
             assert!(!bad.is_valid());
@@ -732,7 +928,7 @@ mod tests {
 
     #[test]
     fn macro_labels_follow_percussion_engine_without_changing_defaults() {
-        for engine in [Engine::Classic, Engine::BesselMembrane, Engine::BeaterImpulse] {
+        for engine in [Engine::Classic, Engine::BesselMembrane, Engine::BeaterImpulse, Engine::Fof, Engine::Scanned, Engine::Fpga] {
             let spec = macro_spec(MachineKind::ElectroPerc, engine);
             assert_eq!(spec.default_params(), MachineKind::ElectroPerc.spec().default_params());
             assert_eq!(macro_spec(MachineKind::AcidLead, engine), *MachineKind::AcidLead.spec());

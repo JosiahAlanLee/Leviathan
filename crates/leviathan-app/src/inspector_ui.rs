@@ -110,7 +110,7 @@ pub fn draw_step(
     kit_curve: leviathan_dsp::otis_kit::VelocityCurve,
     native_fm: bool,
     grain_sampler: bool,
-    perc_engine: crate::perc_ui::Engine,
+    perc: crate::perc_ui::LanePercSettings,
 ) -> Option<NoteCell> {
     let mut edit_cell = current_cell;
     let mut cell_dirty = false;
@@ -257,10 +257,7 @@ pub fn draw_step(
             });
             cell_dirty |= previous != edit_cell.lock.machine;
 
-            let spec = crate::perc_ui::macro_spec(
-                MachineKind::from_patch_and_lock(lane_patch, &edit_cell.lock),
-                perc_engine,
-            );
+            let spec = perc.spec(MachineKind::from_patch_and_lock(lane_patch, &edit_cell.lock));
             if spec.kind == MachineKind::OtisKit {
                 cell_dirty |= ui
                     .push_id((lane, row), |ui| {
@@ -308,6 +305,10 @@ pub fn draw_step(
                         cell_dirty = true;
                     }
                 });
+            }
+            if spec.kind == MachineKind::ElectroPerc {
+                let knobs = core::array::from_fn(|i| leviathan_dsp::lock_param(&edit_cell.lock, i, base_params[i]));
+                crate::perc_ui::fof_readout(ui, perc, &knobs);
             }
         },
     );
@@ -416,21 +417,21 @@ mod tests {
                     velocity: 0,
                     ..NoteCell::default()
                 };
-                assert!(draw_step(ui, 1, 4, cell, &LanePatch::default(), Default::default(), true, false, crate::perc_ui::Engine::Classic).is_none());
+                assert!(draw_step(ui, 1, 4, cell, &LanePatch::default(), Default::default(), true, false, Default::default()).is_none());
                 let mut patch = LanePatch::for_machine(MachineKind::OtisTwin);
                 patch.params[param_ui::MODE_GRIT_SLOT] = 0.28;
                 let saved = patch;
-                assert!(!crate::locks_ui::draw_lane_patch_inspector(ui, 2, &mut patch, false, true, false, crate::perc_ui::Engine::Classic));
+                assert!(!crate::locks_ui::draw_lane_patch_inspector(ui, 2, &mut patch, false, true, false, Default::default()));
                 assert_eq!(patch, saved);
-                assert!(draw_step(ui, 1, 4, cell, &patch, Default::default(), true, false, crate::perc_ui::Engine::Classic).is_none());
+                assert!(draw_step(ui, 1, 4, cell, &patch, Default::default(), true, false, Default::default()).is_none());
                 let mut locked = cell;
                 locked.lock.machine = MachineKind::OtisTwin as i16;
                 locked.lock.mask = 1 << param_ui::MODE_GRIT_SLOT;
                 locked.lock.values[param_ui::MODE_GRIT_SLOT] = 0.669_999_96;
-                assert!(draw_step(ui, 2, 5, locked, &LanePatch::default(), Default::default(), true, false, crate::perc_ui::Engine::Classic).is_none());
+                assert!(draw_step(ui, 2, 5, locked, &LanePatch::default(), Default::default(), true, false, Default::default()).is_none());
                 locked.lock.machine = MachineKind::OtisKit as i16;
                 locked.velocity = 110;
-                assert!(draw_step(ui, 2, 6, locked, &LanePatch::default(), Default::default(), true, false, crate::perc_ui::Engine::Classic).is_none());
+                assert!(draw_step(ui, 2, 6, locked, &LanePatch::default(), Default::default(), true, false, Default::default()).is_none());
                 assert!(draw_automation(ui, 4, AutomationRow::default()).is_none());
             });
         });

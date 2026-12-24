@@ -67,7 +67,7 @@ pub struct Project {
     pub sample_regions: [SampleRegion; NUM_BANKS],
     pub custom_shader: Option<CustomShader>,
     pub voice_calibration: bool,
-    pub instruments: InstrumentSettings,
+    pub instruments: Box<InstrumentSettings>,
 }
 
 #[derive(Clone, Default)]
@@ -1447,7 +1447,7 @@ impl ProjectFile {
             sample_regions,
             custom_shader: self.custom_shader,
             voice_calibration: self.voice_calibration,
-            instruments: InstrumentSettings {
+            instruments: Box::new(InstrumentSettings {
                 scenes: self.instruments.scenes,
                 visual_mode: self.instruments.visual_mode,
                 visual_graph: self.instruments.visual_graph.map(|mut graph| {
@@ -1493,7 +1493,7 @@ impl ProjectFile {
                 audio_reactive: self.instruments.audio_reactive,
                 release_spillover: self.instruments.release_spillover,
                 heavy_calibration: self.instruments.heavy_calibration,
-            },
+            }),
         };
         project.validate()?;
         Ok(project)
@@ -2387,7 +2387,7 @@ mod tests {
             bpm: 120.0, master_send: 0.0, delay_mode: Default::default(), bender_params: Default::default(),
             lane_mix: LaneMix::default(), lane_patches: patches, patterns, selected_pattern: 0,
             chain: PatternChain::default(), samples: std::array::from_fn(|_| Some(bank.clone())), sample_regions: Default::default(),
-            custom_shader: None, voice_calibration: false, instruments,
+            custom_shader: None, voice_calibration: false, instruments: Box::new(instruments),
         };
         save(&path, source).unwrap();
         let bytes_on_disk = fs::metadata(&path).unwrap().len();
@@ -2912,10 +2912,10 @@ mod tests {
             sample_regions: Default::default(),
             custom_shader: None,
             voice_calibration: false,
-            instruments: InstrumentSettings {
+            instruments: Box::new(InstrumentSettings {
                 optical_reader,
                 ..InstrumentSettings::default()
-            },
+            }),
         };
 
         let path = std::env::temp_dir().join(format!(

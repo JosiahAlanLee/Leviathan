@@ -4,6 +4,32 @@ Read [AGENTS.md](AGENTS.md) before picking up a ticket for `#![no_std]`, lock-fr
 
 The [UI specification](docs/UI_SPEC.md) records the desktop workflow pass and the decisions to validate for future grid, sample, and performance controls.
 
+## FPGA oscillator
+
+2026-12-24 · Local on codex/native-fof at d78092a. Per-voice Muse banks in PERC and Canvas. No new shortcuts or AudioCommand variants.
+
+2026-12-24 · Local on codex/native-fof at d0e3e20. Opt-in clocked ByteBus LUT rewriting in PERC and Canvas. No new shortcuts or AudioCommand variants.
+
+2026-12-24 · Local on codex/native-fof at `f7e535e`. [FPGA and Muse ByteBus](docs/PERCUSSION_REVIEW.md#fpga-and-muse-bytebus) adds five 8× programs, Canvas and lamp banks. No new shortcuts or AudioCommand variants.
+
+## Triadex Muse
+
+2026-12-24 · Local on codex/native-fof at `bef08b4`. Per-route glide in Canvas and the PERC inspector. No new shortcuts or AudioCommand variants.
+
+2026-12-23 · Local on codex/native-fof at `38a35f3`. [Muse lamp matrix](docs/PERCUSSION_REVIEW.md#triadex-muse) adds eight shared PERC routes and Linux Canvas controls. No new shortcuts or AudioCommand variants.
+
+## Scanned synthesis
+
+2026-12-23 · Local on codex/native-fof at `e1a915c`. [Scanned PERC](docs/PERCUSSION_REVIEW.md#scanned) supports five meshes, four scan paths and Linux Canvas controls. No new shortcuts or AudioCommand variants.
+
+## Membrane FOF
+
+2026-12-24 · codex/native-fof at `3799401`. Möbius seam correction, optional exciter matching, chain playback in the test harness and smaller project stack frames. No new shortcuts or AudioCommand variants.
+
+2026-12-23 · Local on codex/native-fof at `2df4278`. Long grains, P6 vowel morph and cross-lane audio excitation including Aquifer Probes Dry. No new shortcuts or AudioCommand variants.
+
+Local on codex/native-fof at `f026a1f`. [PERC guide](docs/PERCUSSION_REVIEW.md#membrane-fof) covers three formants, tracker locks and native WAV rendering. No new shortcuts or AudioCommand variants.
+
 ## Stereo VST3 hosting
 
 - **Status**: Parameters/state/automation slice merged in [PR #344](https://github.com/JosiahAlanLee/Leviathan/pull/344) at `73bd39830706075b6beebfd63ed185bfe17c5f2d`, with code verified at `4a8308d87a47ad4e05a6f8441f643015ca3e0945`. Discovery, one stereo input/output bus, 32-bit processing, transport, latency, normalized parameters, versioned component/controller state, sample-offset automation and owner-thread teardown are implemented behind the format-neutral plugin API. Modulation/Motion CV, auxiliary buses, instruments and native editors remain unsupported and produce explicit errors. The original test effect passes workspace and runtime integration tests on Linux, macOS and Windows CI at the verified code revision; commercial plug-ins and on-device testing remain unverified. No new keyboard shortcuts or `AudioCommand` variants. See [the plugin guide and limits](docs/PLUGINS.md#current-vst3-scope).

@@ -327,7 +327,7 @@ impl Link {
         }
     }
 }
-fn call(request: Value) -> io::Result<Value> {
+pub(crate) fn call(request: Value) -> io::Result<Value> {
     let path = std::env::var_os("CANVAS_SOCKET")
         .map(std::path::PathBuf::from)
         .or_else(|| {

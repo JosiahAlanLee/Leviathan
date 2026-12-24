@@ -310,7 +310,7 @@ pub fn bessel_j(m: u8, x: f32) -> f32 {
 }
 
 #[inline]
-fn exp_neg_small(x: f32) -> f32 {
+pub(crate) fn exp_neg_small(x: f32) -> f32 {
     let x = x.clamp(0.0_f32, 8.0_f32);
     let u = x * 0.125_f32;
     let u2 = u * u;
@@ -323,7 +323,7 @@ fn exp_neg_small(x: f32) -> f32 {
 }
 
 #[inline]
-fn valid_sample_rate(sample_rate: f32) -> f32 {
+pub(crate) fn valid_sample_rate(sample_rate: f32) -> f32 {
     if sample_rate.is_finite() {
         sample_rate.clamp(8_000.0, MAX_SAMPLE_RATE)
     } else {

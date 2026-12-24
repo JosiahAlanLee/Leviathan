@@ -18,6 +18,13 @@ mod opm_ui;
 mod jungle_ui;
 mod splice_ui;
 mod perc_ui;
+mod muse_ui;
+#[cfg(target_os="linux")]
+mod muse_canvas;
+#[cfg(target_os = "linux")]
+mod fpga_canvas;
+#[cfg(target_os = "linux")]
+mod scan_canvas;
 mod patch_studio_ui;
 mod plugin_ui;
 mod sc_snapshot;
@@ -352,6 +359,10 @@ struct LeviathanApp {
     opm_ui: opm_ui::OpmUi,
     jungle_ui: jungle_ui::JungleUi,
     splice_ui: splice_ui::SpliceUi,
+    #[cfg(target_os = "linux")]
+    fpga_canvas: fpga_canvas::Link,
+    #[cfg(target_os = "linux")]
+    scan_canvas: scan_canvas::Link,
     perc_ui: perc_ui::PercUi,
     patch_studio_ui: Box<patch_studio_ui::PatchStudioUi>,
     droid_memory_ui: droid_memory_host::MemoryUi,
@@ -390,6 +401,9 @@ struct LeviathanApp {
     audio_status: String,
     audio_sample_rate: u32,
     audio_render_health: audio_health::AudioRenderHealth,
+    muse_lights:u64,
+    #[cfg(target_os="linux")]
+    muse_canvas:muse_canvas::Link,
     latest_cv: CvFrame,
     latest_scope: leviathan_gpu::AudioScopeSnapshot,
     take: performance_take::Take,
@@ -556,6 +570,10 @@ impl LeviathanApp {
             opm_ui: opm_ui::OpmUi::default(),
             jungle_ui: jungle_ui::JungleUi::default(),
             splice_ui: splice_ui::SpliceUi::default(),
+            #[cfg(target_os = "linux")]
+            fpga_canvas: Default::default(),
+            #[cfg(target_os = "linux")]
+            scan_canvas: Default::default(),
             perc_ui: perc_ui::PercUi::default(),
             patch_studio_ui: Box::default(),
             droid_memory_ui: droid_memory_host::MemoryUi::default(),
@@ -596,6 +614,9 @@ impl LeviathanApp {
             audio_status,
             audio_sample_rate,
             audio_render_health: Default::default(),
+            muse_lights:0,
+            #[cfg(target_os="linux")]
+            muse_canvas:Default::default(),
             latest_cv: CvFrame::default(),
             latest_scope: leviathan_gpu::AudioScopeSnapshot::default(),
             take: Default::default(),
@@ -1378,6 +1399,9 @@ impl LeviathanApp {
         }
         if machine == MachineKind::ElectroPerc {
             self.perc_ui.button(ui, lane, &self.instruments.perc);
+            if self.instruments.perc.muse.panel(ui,self.muse_lights){
+                self.send_audio(AudioCommand::SetPerc(self.instruments.perc));
+            }
             if let Some(summary) = self.instruments.perc.active_summary(lane) {
                 ui.small(summary);
             }
@@ -1444,7 +1468,7 @@ impl LeviathanApp {
                 self.voice_calibration,
                 !self.instruments.opm.legacy(lane),
                 self.instruments.jungle.grain(lane) && self.instruments.routing.inputs[lane] == leviathan_core::rack_routing::LaneInput::Instrument,
-                self.instruments.perc.lanes[lane].engine,
+                self.instruments.perc.lanes[lane],
             ) {
                 self.send_audio(AudioCommand::SetLanePatch {
                     lane,
@@ -1460,7 +1484,7 @@ impl LeviathanApp {
             self.instruments.kit.lanes[lane].velocity,
             !self.instruments.opm.legacy(lane),
             self.instruments.jungle.grain(lane) && self.instruments.routing.inputs[lane] == leviathan_core::rack_routing::LaneInput::Instrument,
-            self.instruments.perc.lanes[lane].engine,
+            self.instruments.perc.lanes[lane],
         ) {
             self.record_inspector_undo_once(ui.ctx(), pattern);
             self.patterns[pattern].lanes[lane][row] = cell;
@@ -2473,7 +2497,7 @@ impl LeviathanApp {
     }
 
     fn project_snapshot(&self) -> project::Project {
-        let mut instruments = self.instruments.as_ref().clone();
+        let mut instruments = self.instruments.clone();
         instruments.extended_sampler.clone_from(&self.sampler_ui.extended);
         instruments.sampler_window = self.sampler_ui.window;
         instruments.patch_studio = self.patch_studio_ui.snapshot();
@@ -2548,7 +2572,7 @@ impl LeviathanApp {
         self.lane_mix = project.lane_mix;
         self.lane_patches = project.lane_patches;
         self.voice_calibration = project.voice_calibration;
-        *self.instruments = project.instruments;
+        self.instruments = project.instruments;
         self.cz_ui.reset();
         self.opm_ui.reset();
         self.jungle_ui.reset();
@@ -2720,6 +2744,7 @@ impl eframe::App for LeviathanApp {
                 for (peak, gate) in visual_gates.iter_mut().zip(telemetry.cv.gate_v) {
                     *peak = peak.max(gate);
                 }
+                self.muse_lights=telemetry.muse_lights;
                 self.latest_cv = telemetry.cv;
                 self.lan_publications = telemetry.bus_publications;
                 self.midi.clock_bpm = telemetry.midi_clock_bpm;
@@ -3818,6 +3843,18 @@ impl eframe::App for LeviathanApp {
         if !modal_open && self.splice_ui.draw(ctx, &mut self.instruments.splice) {
             self.send_audio(AudioCommand::SetSplice(self.instruments.splice));
         }
+        #[cfg(target_os = "linux")]
+        if self.muse_canvas.tick(ctx,&mut self.instruments.perc.muse,self.muse_lights){
+            self.send_audio(AudioCommand::SetPerc(self.instruments.perc));
+        }
+        #[cfg(target_os = "linux")]
+        if self.fpga_canvas.tick(ctx, &mut self.instruments.perc) {
+            self.send_audio(AudioCommand::SetPerc(self.instruments.perc));
+        }
+        #[cfg(target_os = "linux")]
+        if self.scan_canvas.tick(ctx, &mut self.instruments.perc) {
+            self.send_audio(AudioCommand::SetPerc(self.instruments.perc));
+        }
         if !modal_open && self.perc_ui.draw(ctx, &mut self.instruments.perc) {
             self.send_audio(AudioCommand::SetPerc(self.instruments.perc));
         }
@@ -4464,7 +4501,14 @@ fn run_tracker(options: eframe::NativeOptions) -> eframe::Result<()> {
                         assert!(ready.exists(), "isolated SC mixer did not connect");
                         std::thread::sleep(std::time::Duration::from_millis(100));
                     }
-                    app.perform(PerformanceSource::Manual, PerformanceAction::Launch(LaunchTarget::Pattern(app.selected_pattern)));
+                    let target = if std::env::var("LEV_SC_CHAIN").as_deref() == Ok("1")
+                        && !app.chain.as_slice().is_empty()
+                    {
+                        LaunchTarget::Chain
+                    } else {
+                        LaunchTarget::Pattern(app.selected_pattern)
+                    };
+                    app.perform(PerformanceSource::Manual, PerformanceAction::Launch(target));
                     app.perform(PerformanceSource::Manual, PerformanceAction::Play(true));
                 }
                 app
