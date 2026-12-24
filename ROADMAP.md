@@ -4,6 +4,10 @@ Read [AGENTS.md](AGENTS.md) before picking up a ticket for `#![no_std]`, lock-fr
 
 The [UI specification](docs/UI_SPEC.md) records the desktop workflow pass and the decisions to validate for future grid, sample, and performance controls.
 
+## Scanned synthesis
+
+2026-12-23 · Local on codex/native-fof at `e1a915c`. [Scanned PERC](docs/PERCUSSION_REVIEW.md#scanned) supports five meshes, four scan paths and Linux Canvas controls. No new shortcuts or AudioCommand variants.
+
 ## Membrane FOF
 
 2026-12-23 · Local on codex/native-fof at `2df4278`. Long grains, P6 vowel morph and cross-lane audio excitation including Aquifer Probes Dry. No new shortcuts or AudioCommand variants.
