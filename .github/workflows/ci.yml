@@ -86,3 +86,16 @@ jobs:
 
       - name: Process stereo audio through the VST3 test effect
         run: cargo test -p leviathan-plugins --test vst3 -- --ignored
+
+      - name: Preserve temporary Linux compiler diagnostics
+        if: failure() && runner.os == 'Linux'
+        shell: bash
+        run: |
+          cargo check --workspace --all-targets --message-format short > ci-compiler-diagnostics.txt 2>&1 || true
+          git config user.name 'Leviathan CI'
+          git config user.email 'ci@localhost'
+          git add ci-compiler-diagnostics.txt
+          if ! git diff --cached --quiet; then
+            git commit -m 'Temporary Linux compiler diagnostics'
+            git push origin HEAD:feat/vst3-stereo-host
+          fi
