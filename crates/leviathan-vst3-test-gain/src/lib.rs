@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: BSD-3-Clause
 //! A resource-free stereo VST3 effect for host integration tests.
 //! One normalized Gain parameter defaults to 0.5: left is multiplied by the
-//! parameter and right by half of it. State and sample-offset automation are
-//! intentionally small and deterministic so the host can test them.
+//! parameter and right by half of it. State, sample-offset automation and
+//! modulation are intentionally small and deterministic so the host can test
+//! them without conflating the saved base value with processed output gain.
 //!
 //! A second class, "Leviathan Awkward Test Gain", sounds the same but behaves
 //! like shipping plug-ins the host once refused or restored wrongly: extra
@@ -82,8 +83,10 @@ unsafe fn write_state(stream: *mut IBStream, value: f64) -> tresult {
 }
 
 struct Gain {
-    /// What the processor plays and saves.
+    /// Saved base value. Only the awkward class's process() rewrites it.
     gain: AtomicU64,
+    /// Current processing value, including automation and modulation points.
+    processed_gain: AtomicU64,
     /// What the awkward class's controller shows.
     shown: AtomicU64,
     awkward: bool,
@@ -91,24 +94,28 @@ struct Gain {
 
 impl Gain {
     fn new(awkward: bool) -> Self {
-        let half = 0.5_f64.to_bits();
-        Self { gain: AtomicU64::new(half), shown: AtomicU64::new(half), awkward }
+        let half = || AtomicU64::new(0.5_f64.to_bits());
+        Self { gain: half(), processed_gain: half(), shown: half(), awkward }
     }
 
     fn buses(&self) -> i32 {
         if self.awkward { 2 } else { 1 }
     }
 
-    /// The value a controller call reads or writes.
-    fn controlled(&self) -> &AtomicU64 {
-        if self.awkward { &self.shown } else { &self.gain }
+    /// The value the controller half shows.
+    fn controlled(&self) -> f64 {
+        if self.awkward { f64::from_bits(self.shown.load(Ordering::Acquire)) } else { self.value() }
     }
 
     fn set_controlled(&self, value: f64) -> tresult {
         if !value.is_finite() {
             return kInvalidArgument;
         }
-        self.controlled().store(value.clamp(0.0, 1.0).to_bits(), Ordering::Release);
+        if self.awkward {
+            self.shown.store(value.clamp(0.0, 1.0).to_bits(), Ordering::Release);
+        } else {
+            self.set_value(value);
+        }
         kResultOk
     }
 
@@ -116,11 +123,17 @@ impl Gain {
         f64::from_bits(self.gain.load(Ordering::Acquire))
     }
 
+    fn processed_value(&self) -> f64 {
+        f64::from_bits(self.processed_gain.load(Ordering::Acquire))
+    }
+
     fn set_value(&self, value: f64) -> bool {
         if !value.is_finite() {
             return false;
         }
-        self.gain.store(value.clamp(0.0, 1.0).to_bits(), Ordering::Release);
+        let value = value.clamp(0.0, 1.0).to_bits();
+        self.gain.store(value, Ordering::Release);
+        self.processed_gain.store(value, Ordering::Release);
         true
     }
 }
@@ -290,7 +303,7 @@ impl IEditControllerTrait for Gain {
         value.clamp(0.0, 1.0)
     }
     unsafe fn getParamNormalized(&self, id: u32) -> f64 {
-        if id == GAIN_ID { f64::from_bits(self.controlled().load(Ordering::Acquire)) } else { 0.0 }
+        if id == GAIN_ID { self.controlled() } else { 0.0 }
     }
     unsafe fn setParamNormalized(&self, id: u32, value: f64) -> tresult {
         if id != GAIN_ID {
@@ -396,13 +409,19 @@ impl IAudioProcessorTrait for Gain {
         let right_in = unsafe { slice::from_raw_parts(input_channels[1], frames) };
         let left_out = unsafe { slice::from_raw_parts_mut(output_channels[0], frames) };
         let right_out = unsafe { slice::from_raw_parts_mut(output_channels[1], frames) };
-        let mut gain = self.value();
+        let mut gain = self.processed_value();
         for frame in 0..frames {
             gain = unsafe { automated_gain(data.inputParameterChanges, frame as i32, gain) };
             left_out[frame] = left_in[frame] * gain as f32;
             right_out[frame] = right_in[frame] * (gain * 0.5) as f32;
         }
-        self.gain.store(gain.to_bits(), Ordering::Release);
+        // Parameter points are processing input, not a controller edit. Keep
+        // the owner-visible base value unchanged for state and route removal.
+        self.processed_gain.store(gain.to_bits(), Ordering::Release);
+        if self.awkward {
+            // This half hears of edits only here, so it has no other base value.
+            self.gain.store(gain.to_bits(), Ordering::Release);
+        }
         kResultOk
     }
     unsafe fn getTailSamples(&self) -> u32 {

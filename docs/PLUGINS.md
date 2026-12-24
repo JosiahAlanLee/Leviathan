@@ -2,10 +2,10 @@
 
 Patch Studio can run CLAP effects and the stereo VST3 effect slice on Linux,
 Windows and macOS. Instruments, plugin windows and Audio Units are not
-supported yet. VST3 normalized parameters, saved state and sample-offset automation
-are available; modulation, auxiliary buses and native editors remain follow-up
-work. Leviathan rejects saved projects that need unsupported features rather
-than silently discarding those settings.
+supported yet. VST3 normalized parameters, saved state, sample-offset automation
+and CV modulation are available; auxiliary buses, macro learning and native
+editors remain follow-up work. Leviathan rejects saved projects that need
+unsupported features rather than silently discarding those settings.
 
 ## Using one
 
@@ -30,18 +30,23 @@ Normalized parameters use the existing project edit and beat-curve format.
 Component and controller state are stored in a versioned envelope and restored
 before activation in Steinberg's required order. Automation points use each
 frame's transport timestamp and are delivered at their exact sample offset.
+Automatable, writable parameters can also receive Mod CV, audition and motion.
+VST3 has no separate modulation event, so Leviathan adds the signed CV offset to
+the tracked normalized base value, clamps it to `0.0..=1.0` and sends absolute points
+at the same sample offsets. Removing a route restores the unmodulated base.
 COM activation and destruction stay on the owner thread. The audio callback only
-calls `process` with preallocated buffers and fixed-capacity parameter queues;
-retired stages return to the owner before the module is unloaded.
+calls `process` with preallocated buffers, a preallocated base-value table and
+fixed-capacity parameter queues; retired stages return to the owner before the
+module is unloaded.
 
 Effects with sidechains or extra outputs load too, but only the main stereo pair is
 connected: a sidechain hears silence, and extra outputs are discarded.
 
 This slice deliberately refuses instruments, effects whose main buses are not stereo
-(such as the mono versions in some suites), 64-bit processing, modulation and native
-editors. On Linux it has been tried offline with free plug-ins from Airwindows, CHOW,
-LSP, NIH-plug and Surge XT, but not with commercial ones. Leviathan opens both `.vst3` folders and single-file
-`.vst3` plug-ins on Linux and Windows. On macOS, the bundle executable must currently have the
+(such as the mono versions in some suites), 64-bit processing, macro learning and
+native editors. On Linux it has been tried offline with free plug-ins from Airwindows,
+CHOW, LSP, NIH-plug and Surge XT, but not with commercial ones. Leviathan opens both
+`.vst3` folders and single-file `.vst3` plug-ins on Linux and Windows. On macOS, the bundle executable must currently have the
 same name as the `.vst3` bundle, and `bundleEntry` receives a null bundle reference,
 so plug-ins that need bundle resources are not supported yet.
 
@@ -49,23 +54,27 @@ The integration fixture is an original, resource-free stereo gain effect with
 one normalized Gain parameter and component/controller state. CI builds it as a
 real `.vst3` binary/bundle on all three desktop systems and checks independent
 channel gains, the 64-frame delay, parameter edits, state restoration,
-sample-offset automation and retirement. A second
+sample-offset automation, signed CV transitions, combined automation/modulation,
+audition and motion route removal, and retirement.
+A second class
 class in the same file repeats the gain with habits found in shipping plug-ins: extra
 buses, refused optional calls, an out-of-range default and a controller that saves
 no state of its own.
 
-## Modulating a CLAP parameter
+## Modulating a parameter
 
 Connect a tracker velocity, LFO or envelope to **Mod CV**. In the effect's
 inspector, choose a **Mod CV destination** and adjust **Depth at 10 V**.
-One parameter per effect can receive modulation. The menu lists writable
-parameters that advertise native CLAP modulation. Some effects have none.
+One parameter per effect can receive modulation. For CLAP, the menu lists
+writable parameters that advertise native modulation. For VST3, it lists
+automatable, writable normalized parameters. Some effects have no targets.
 
 Depth is signed. At +10 V, a depth of −0.25 subtracts a quarter of the
-parameter range from the knob setting. Inputs are limited to ±10 V.
-Unplug the cable or choose **Unassigned** to hear the base setting again.
-Changes carry their sample position inside the block. The project saves
-the parameter ID and depth, so reordering controls won't change the target.
+parameter range from the knob setting. VST3 offsets are normalized and the
+result is clamped to `0.0..=1.0`. Inputs are limited to ±10 V. Unplug the cable
+or choose **Unassigned** to hear the base setting again. Changes carry their
+sample position inside the block. The project saves the parameter ID and depth,
+so reordering controls won't change the target.
 
 ## Saving and sharing
 

@@ -8,8 +8,8 @@
 //! [`Plugin::stage_alive`].
 //!
 //! CLAP and the stereo VST3 slice sit behind the same public types. VST3
-//! parameters, saved state and sample-offset automation are supported;
-//! modulation and native editors are not implemented yet.
+//! parameters, saved state, sample-offset automation and CV modulation are
+//! supported; native editors are not implemented yet.
 
 mod clap;
 mod format;
