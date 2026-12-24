@@ -41,6 +41,16 @@ impl IPlugFrameTrait for Frame {
     }
 }
 
+// CHOW Tape (JUCE 6.1.6) batches pointer motion for seconds when it
+// adopts the host run loop. Offer resize only so it keeps its own pump.
+struct ResizeOnly(ComWrapper<Frame>);
+impl Class for ResizeOnly { type Interfaces = (IPlugFrame,); }
+impl IPlugFrameTrait for ResizeOnly {
+    unsafe fn resizeView(&self, view: *mut IPlugView, size: *mut ViewRect) -> tresult {
+        unsafe { self.0.resizeView(view, size) }
+    }
+}
+
 impl IRunLoopTrait for Frame {
     unsafe fn registerEventHandler(&self, handler: *mut IEventHandler, fd: i32) -> tresult {
         let Some(handler) = (unsafe { ComRef::from_raw(handler) }) else { return kInvalidArgument };
@@ -114,12 +124,13 @@ fn extent(rect: &ViewRect) -> Option<(u32, u32)> {
 pub(super) struct Editor {
     view: ComPtr<IPlugView>,
     frame: ComWrapper<Frame>,
+    resize_only: Option<ComWrapper<ResizeOnly>>,
     window: Rc<HostWindow>,
     attached: bool,
 }
 
 impl Editor {
-    pub fn open(controller: &ComPtr<IEditController>, title: &str) -> Result<Self, String> {
+    pub fn open(controller: &ComPtr<IEditController>, title: &str, plugin_loop: bool) -> Result<Self, String> {
         // SAFETY: createView returns a reference that this value now owns.
         let view = unsafe { ComPtr::from_raw(controller.createView(kEditor)) }
             .ok_or("this plug-in has no window of its own")?;
@@ -132,8 +143,12 @@ impl Editor {
         let frame = ComWrapper::new(Frame {
             window: Rc::clone(&window), timers: RefCell::default(), events: RefCell::default(),
         });
-        let mut editor = Self { view, frame, window, attached: false };
-        let frame = editor.frame.as_com_ref::<IPlugFrame>().expect("frame interface").as_ptr();
+        let resize_only = plugin_loop.then(|| ComWrapper::new(ResizeOnly(frame.clone())));
+        let mut editor = Self { view, frame, resize_only, window, attached: false };
+        let frame = match &editor.resize_only {
+            Some(proxy) => proxy.as_com_ref::<IPlugFrame>(),
+            None => editor.frame.as_com_ref::<IPlugFrame>(),
+        }.expect("frame interface").as_ptr();
         // Plug-ins look for the event loop here, so it must come before attached().
         unsafe { editor.view.setFrame(frame) };
         let parent = editor.window.id() as usize as *mut c_void;

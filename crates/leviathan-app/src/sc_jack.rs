@@ -60,6 +60,10 @@ unsafe extern "C" fn process(n: u32, arg: Ptr) -> c_int {
     );
     0
 }
+// Keep the callback exclusively owned by the startup thread until the
+// initial project and its processor stages have been installed.
+pub(crate) type PendingJack = Box<dyn FnOnce() -> Result<AudioStream, String>>;
+
 pub(super) fn start(
     make: impl FnOnce(u32, u32) -> Result<Box<RtAudioWorker>, String>,
 ) -> Result<(AudioStream, String, u32), String> {
@@ -111,33 +115,37 @@ pub(super) fn start(
             ports: [std::ptr::null_mut(); NUM_LANES * 2 + 2],
             buffer,
         });
-        for (i, p) in ctx.ports.iter_mut().enumerate() {
-            let input = i < NUM_LANES * 2;
-            let name = CString::new(if input {
-                format!("sc_{}", i + 1)
-            } else {
-                format!("mix_{}", i + 1 - NUM_LANES * 2)
-            })
-            .unwrap();
-            *p = register(
-                client,
-                name.as_ptr(),
-                c"32 bit float mono audio".as_ptr(),
-                if input { 1 } else { 2 },
-                0,
-            );
-            if p.is_null() {
-                return Err("JACK port registration failed".into());
+        let pending: PendingJack = Box::new(move || {
+            ctx.worker.drain_commands_inner(None);
+            for (i, p) in ctx.ports.iter_mut().enumerate() {
+                let input = i < NUM_LANES * 2;
+                let name = CString::new(if input {
+                    format!("sc_{}", i + 1)
+                } else {
+                    format!("mix_{}", i + 1 - NUM_LANES * 2)
+                })
+                .unwrap();
+                *p = register(
+                    client,
+                    name.as_ptr(),
+                    c"32 bit float mono audio".as_ptr(),
+                    if input { 1 } else { 2 },
+                    0,
+                );
+                if p.is_null() {
+                    return Err("JACK port registration failed".into());
+                }
             }
-        }
-        stream._context = Some(ctx);
-        let arg = std::ptr::from_mut(stream._context.as_deref_mut().unwrap()).cast();
-        if callback(client, process, arg) != 0 || activate(client) != 0 {
-            return Err("JACK process setup failed".into());
-        }
-        eprintln!("SC return JACK {sr} Hz / {size} frames");
+            stream._context = Some(ctx);
+            let arg = std::ptr::from_mut(stream._context.as_deref_mut().unwrap()).cast();
+            if callback(client, process, arg) != 0 || activate(client) != 0 {
+                return Err("JACK process setup failed".into());
+            }
+            eprintln!("SC return JACK {sr} Hz / {size} frames");
+            Ok(Box::new(stream) as AudioStream)
+        });
         Ok((
-            Box::new(stream),
+            Box::new(pending),
             format!("JACK {sr} Hz · {size} frames · SC returns"),
             sr,
         ))

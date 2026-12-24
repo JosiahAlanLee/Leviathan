@@ -1996,6 +1996,8 @@ pub type AudioStream = Box<dyn std::any::Any>;
 #[cfg(target_os="linux")]
 #[path="sc_jack.rs"]
 mod sc_jack;
+#[cfg(target_os = "linux")]
+pub(crate) use sc_jack::PendingJack;
 
 pub fn try_start_audio(
     initial_pattern: &Pattern,

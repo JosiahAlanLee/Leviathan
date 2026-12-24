@@ -19,7 +19,6 @@ use std::ffi::{c_char, c_void};
 use std::path::{Path, PathBuf};
 use std::ptr;
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU64, Ordering};
-use std::sync::mpsc::{sync_channel, Receiver, SyncSender};
 use std::sync::{Arc, Mutex};
 use vst3::com_scrape_types::Interface;
 use vst3::Steinberg::Vst::{
@@ -260,22 +259,31 @@ impl IHostApplicationTrait for HostApplication {
     }
 }
 
+// The host and native editor share the producer, never the audio consumer.
+// Preallocate the snapshot slots so performEdit needs no heap work.
+struct EditWriter {
+    changes: rtrb::Producer<(u32, f64, bool)>,
+    sent: u64,
+    values: BTreeMap<u32, (u64, f64)>,
+}
+
+#[derive(Default)]
 struct Handler {
-    /// Edits made by the plug-in itself, waiting for `Plugin::idle`. The format
-    /// allows them on the owner thread only, but some editors send them from a
-    /// drawing thread. `try_send` never blocks or allocates on any of them.
-    edits: SyncSender<(u32, f64)>,
-    edited: Mutex<Option<Receiver<(u32, f64)>>>,
+    writer: Mutex<Option<EditWriter>>,
     dirty: AtomicBool,
     restart: AtomicI32,
 }
-impl Default for Handler {
-    fn default() -> Self {
-        let (edits, edited) = sync_channel(1024);
-        Self {
-            edits, edited: Mutex::new(Some(edited)),
-            dirty: AtomicBool::default(), restart: AtomicI32::default(),
-        }
+impl Handler {
+    fn enqueue(&self, id: u32, value: f64, editor: bool) -> bool {
+        // Some controllers call from their own drawing thread. Never wait
+        // for the UI or invoke plug-in code while holding the producer.
+        let Ok(mut guard) = self.writer.try_lock() else { return false };
+        let Some(writer) = guard.as_mut() else { return false };
+        let Some(slot) = writer.values.get_mut(&id) else { return false };
+        if writer.changes.push((id, value, editor)).is_err() { return false; }
+        writer.sent += 1;
+        *slot = (writer.sent, value);
+        true
     }
 }
 impl Class for Handler { type Interfaces = (IComponentHandler, IComponentHandler2); }
@@ -284,7 +292,7 @@ impl IComponentHandlerTrait for Handler {
     unsafe fn performEdit(&self, id: u32, value: f64) -> tresult {
         if !value.is_finite() { return kInvalidArgument; }
         self.dirty.store(true, Ordering::Release);
-        if self.edits.try_send((id, value.clamp(0.0, 1.0))).is_ok() { kResultOk } else { kResultFalse }
+        if self.enqueue(id, value.clamp(0.0, 1.0), true) { kResultOk } else { kResultFalse }
     }
     unsafe fn endEdit(&self, _id: u32) -> tresult { kResultOk }
     unsafe fn restartComponent(&self, flags: i32) -> tresult {
@@ -1022,19 +1030,16 @@ pub struct Plugin {
     /// First, so that a window closes before its plug-in does.
     #[cfg(target_os = "linux")]
     editor: Option<editor::Editor>,
-    edited: Receiver<(u32, f64)>,
-    waiting: BTreeMap<u32, f64>,
+    #[cfg(target_os = "linux")]
+    plugin_loop: bool,
     instance: Instance,
     retired: rtrb::Consumer<Box<Stage>>,
-    changes: rtrb::Producer<(u32, f64, bool)>,
     pub(crate) updates: crate::curve_update::Writer<u32>,
     pub(crate) feedback: rtrb::Consumer<(f64, u32, f64)>,
     applied: Arc<AtomicU64>,
     modulation: Arc<AtomicU64>,
     audition: Arc<AtomicU64>,
     audition_hz: Arc<AtomicU32>,
-    sent: u64,
-    edits: BTreeMap<u32, (u64, f64)>,
     params: Vec<Param>,
     failed: Arc<AtomicBool>,
     alive: Arc<()>,
@@ -1106,8 +1111,6 @@ impl Plugin {
         let (latency, channels) = instance.configure(rate, offline)?;
         // Loading is over, so requests made during it are already satisfied.
         instance.handler.restart.store(0, Ordering::Release);
-        let edited = instance.handler.edited.lock().ok().and_then(|mut edited| edited.take())
-            .ok_or("the VST3 edit queue is unavailable")?;
         let failed = Arc::new(AtomicBool::new(false));
         let alive = Arc::new(());
         let applied = Arc::new(AtomicU64::new(0));
@@ -1125,20 +1128,27 @@ impl Plugin {
         // The controller has these values already; the processor only hears of
         // them through parameter changes, so they stay pending until played.
         let sent = edits.len() as u64;
-        let edits = edits.iter().zip(1..).map(|(&(id, value), sequence)| {
+        let mut values: BTreeMap<_, _> = edits.iter().zip(1..).map(|(&(id, value), sequence)| {
             let value = value.clamp(0.0, 1.0);
             changes.push((id, value, false)).expect("the queue has room for every saved edit");
             (id, (sequence, value))
         }).collect();
+        for param in params.iter().filter(|p| !p.read_only) {
+            values.entry(param.id.get()).or_insert((0, 0.0));
+        }
+        *instance.handler.writer.lock().map_err(|_| "VST3 edit queue unavailable")? =
+            Some(EditWriter { changes, sent, values });
         Ok((Self {
             #[cfg(target_os = "linux")]
             editor: None,
-            updates, feedback, edited, waiting: BTreeMap::new(),
-            instance, retired, changes, applied,
+            #[cfg(target_os = "linux")]
+            plugin_loop: id.eq_ignore_ascii_case("ABCDEF019182FAEB43686F774A646F78"),
+            updates, feedback,
+            instance, retired, applied,
             modulation: stage.modulation.clone(),
             audition: stage.audition.clone(),
             audition_hz: stage.audition_hz.clone(),
-            sent, edits, params, failed, alive, latency,
+            params, failed, alive, latency,
         }, stage))
     }
 
@@ -1170,12 +1180,10 @@ impl Plugin {
         let id = param.id.get();
         let previous = unsafe { controller.getParamNormalized(id) };
         if unsafe { controller.setParamNormalized(id, value) } != kResultOk { return false; }
-        if self.changes.push((id, value, false)).is_err() {
+        if !self.instance.handler.enqueue(id, value, false) {
             unsafe { controller.setParamNormalized(id, previous) };
             return false;
         }
-        self.sent += 1;
-        self.edits.insert(id, (self.sent, value));
         true
     }
 
@@ -1213,10 +1221,12 @@ impl Plugin {
     pub fn snapshot(&mut self) -> Result<(Option<Vec<u8>>, Vec<(u32, f64)>), String> {
         let applied = self.applied.load(Ordering::Acquire);
         let state = self.instance.save_state()?;
-        if state.is_some() {
-            self.edits.retain(|_, (seq, _)| *seq > applied);
-        }
-        Ok((state, self.edits.iter().map(|(&id, &(_, value))| (id, value)).collect()))
+        let cutoff = if state.is_some() { applied } else { 0 };
+        let guard = self.instance.handler.writer.lock().map_err(|_| "VST3 edit queue unavailable")?;
+        let writer = guard.as_ref().ok_or("VST3 edit queue missing")?;
+        let pending = writer.values.iter().filter_map(|(&id, &(seq, value))|
+            (seq > cutoff).then_some((id, value))).collect();
+        Ok((state, pending))
     }
 
     #[cfg(test)]
@@ -1229,29 +1239,13 @@ impl Plugin {
         drop(self.retired.pop());
         !self.stage_alive()
     }
-    /// Run the editor and pass on what it changed. True if settings changed.
+    /// Pump the native editor. Processor edits can also arrive between calls.
     pub fn idle(&mut self) -> bool {
         #[cfg(target_os = "linux")]
         if self.editor.as_ref().is_some_and(|editor| !editor.run()) {
             self.close_editor();
         }
-        self.forward_edits();
         self.instance.handler.dirty.swap(false, Ordering::AcqRel)
-    }
-
-    /// The controller already shows these. The processor hears of them only
-    /// through parameter changes. What doesn't fit waits for the next call.
-    fn forward_edits(&mut self) {
-        // A drag sends many values per frame; only the newest of each matters.
-        self.waiting.extend(self.edited.try_iter());
-        while let Some((&id, &value)) = self.waiting.first_key_value() {
-            if self.params.iter().any(|param| param.id.get() == id && !param.read_only) {
-                if self.changes.push((id, value, true)).is_err() { break; }
-                self.sent += 1;
-                self.edits.insert(id, (self.sent, value));
-            }
-            self.waiting.pop_first();
-        }
     }
 
     pub fn has_editor(&self) -> bool { cfg!(target_os = "linux") && self.instance.controller.is_some() }
@@ -1260,7 +1254,7 @@ impl Plugin {
     pub fn open_editor(&mut self, title: &str) -> Result<(), String> {
         if self.editor.is_none() {
             let controller = self.instance.controller.as_ref().ok_or("this plug-in has no window of its own")?;
-            self.editor = Some(editor::Editor::open(controller, title)?);
+            self.editor = Some(editor::Editor::open(controller, title, self.plugin_loop)?);
         }
         Ok(())
     }
@@ -1635,7 +1629,17 @@ impl Stage {
 
         let mut written = [false; BLOCK];
         let mut count = 0;
+        // Separate successive edits of the same knob by a processing block.
+        // Distinct knobs may still land together. Never defer host-only batches.
+        let mut editor_ids = [0; MAX_CHANGES];
+        let mut editors = 0;
         for _ in 0..MAX_CHANGES {
+            let Ok(&(id, _, editor)) = self.changes.peek() else { break };
+            if editor {
+                if editor_ids[..editors].contains(&id) { break; }
+                editor_ids[editors] = id;
+                editors += 1;
+            }
             let Ok((id, value, editor)) = self.changes.pop() else { break };
             if editor {
                 if let Some(tx) = &mut self.feedback {

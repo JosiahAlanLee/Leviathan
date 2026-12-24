@@ -4490,6 +4490,21 @@ fn run_tracker(options: eframe::NativeOptions) -> eframe::Result<()> {
                 if std::env::var_os("LEV_SC_PORT").is_some() {
                     app.sc_session = Some(app.project_generation);
                 }
+                app
+            } else { app };
+            #[cfg(target_os = "linux")]
+            let app = if app._audio_stream.as_ref().is_some_and(|s| s.is::<audio::PendingJack>()) {
+                let mut app = app;
+                let pending = app._audio_stream.take().unwrap().downcast::<audio::PendingJack>().unwrap();
+                for command in app.patch_studio_ui.poll_plugins(&cc.egui_ctx, app.audio_sample_rate, true) {
+                    app.send_audio(command);
+                }
+                app._audio_stream = Some(pending().map_err(std::io::Error::other)?);
+                app
+            } else { app };
+            #[cfg(target_os = "linux")]
+            let app = if std::env::var_os("LEVIATHAN_CANVAS_PROJECT").is_some() {
+                let mut app = app;
                 if std::env::var("PULSE_SINK").as_deref()==Ok("lev_sc_cal") && std::env::var_os("LEV_SC_AUTOPLAY").is_some() {
                     #[cfg(debug_assertions)]
                     if let Some(sync)=std::env::var_os("LEV_SC_SYNC") {

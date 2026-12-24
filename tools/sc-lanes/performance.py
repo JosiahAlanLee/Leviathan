@@ -24,6 +24,9 @@ def configuration(headroom):
  {{ factory = adapter args = {{
     factory.name = api.alsa.pcm.sink
     node.name = digi_private
+    node.always-process = true
+    priority.driver = 30000
+    node.force-quantum = 256
     node.description = DigiPrivate
     media.class = Audio/Sink
     api.alsa.path = "hw:D003Rack,0"

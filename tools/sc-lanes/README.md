@@ -61,6 +61,11 @@ LEV_SC_AUDIO_CPU=4 python3 run.py --performance --outputs 7 8 --headroom 0
 
 The optional CPU setting must name an available logical CPU. Omit it for normal scheduling. Without arguments after `--performance`, the launcher uses outputs 1 and 2 and 512 extra frames. Choose two different analog outputs (1–8). Headroom accepts 0–4096 frames. Zero removes the additional requested margin. The private graph still runs at 48 kHz with a 256-frame JACK quantum and four 256-frame ALSA periods. These settings alone cannot measure round-trip latency.
 
+The private server keeps the Digi clock active and gives it priority over the
+default dummy driver. That keeps JACK clients on the same clock while ports
+are being connected. Leviathan loads the initial project and its processors
+before activating its JACK callback.
+
 This mode takes exclusive playback access to hw:D003Rack,0 and requires its FireWire multichannel desktop sink. Existing desktop streams on the rack are temporarily silent. Close other JACK clients first. The helper starts its own PipeWire server and Canvas socket and restores parked streams on normal exit, launch failure, Ctrl+C or termination. Leave the launcher running while using Leviathan. After an uncatchable kill, check the desktop sink and any lev_hold_ module with pactl before restarting. No system configuration is installed. Omit `--performance` for the shared desktop path.
 
 Run `python3 -B -m unittest test_performance test_sc_runtime` here for device-free tests.

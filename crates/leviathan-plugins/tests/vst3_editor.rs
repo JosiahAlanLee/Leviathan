@@ -25,12 +25,18 @@ fn an_editor_runs_on_the_host_loop_and_its_knob_reaches_the_audio() {
             dirty |= plugin.idle();
         }
         assert!(dirty, "opening {opening} reported the change");
-        for _ in 0..BLOCK * 2 {
-            stage.push([4.0, 4.0], Transport { beat: 2.25, playing: true, bpm: 120. });
-
+        // One UI tick delivered a whole gesture from a drawing thread.
+        // Process without any further UI ticks, including a final output block.
+        for block in 0..4 {
+            let beat = 2.25 + block as f64 / 128.;
+            for _ in 0..BLOCK {
+                stage.push([4.0, 4.0], Transport { beat, playing: true, bpm: 120. });
+            }
         }
         let id = plugin.params()[0].id.get();
-        assert_eq!(plugin.editor_change(), Some((2.25, id, 0.25)));
+        for (i, value) in [0.625, 0.5, 0.25].into_iter().enumerate() {
+            assert_eq!(plugin.editor_change(), Some((2.25 + i as f64 / 128., id, value)));
+        }
         assert_eq!(plugin.editor_change(), None, "host writes must not echo");
         assert_eq!(stage.output(), [1.0, 0.5], "the audio follows the editor");
         assert!(plugin.snapshot().unwrap().1.is_empty());
