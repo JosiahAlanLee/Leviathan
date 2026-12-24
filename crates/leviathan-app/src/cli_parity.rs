@@ -1099,7 +1099,7 @@ mod tests {
             sample_regions: [leviathan_dsp::sampler::SampleRegion::default(); leviathan_dsp::sampler::NUM_BANKS],
             custom_shader: None,
             voice_calibration: false,
-            instruments: project::InstrumentSettings::default(),
+            instruments: Default::default(),
         };
         proj.patterns[0].length = 16;
         project::save(&path, proj).unwrap();
@@ -1220,7 +1220,7 @@ mod tests {
             sample_regions: [leviathan_dsp::sampler::SampleRegion::default(); leviathan_dsp::sampler::NUM_BANKS],
             custom_shader: None,
             voice_calibration: false,
-            instruments: project::InstrumentSettings::default(),
+            instruments: Default::default(),
         };
         proj.patterns[0].length = 8;
         project::save(&proj_path, proj).unwrap();
@@ -1315,7 +1315,7 @@ mod tests {
             sample_regions: [leviathan_dsp::sampler::SampleRegion::default(); leviathan_dsp::sampler::NUM_BANKS],
             custom_shader: None,
             voice_calibration: false,
-            instruments: project::InstrumentSettings::default(),
+            instruments: Default::default(),
         };
 
         let warnings = collect_warnings(&proj);

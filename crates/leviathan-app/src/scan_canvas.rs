@@ -1,0 +1,178 @@
+// SPDX-License-Identifier: BSD-3-Clause
+//! Canvas controls edit base values. Tracker locks remain downstream.
+use crate::{
+    perc_ui::{Engine, PercSettings},
+    plugin_ui::canvas_rack::call,
+};
+use eframe::egui;
+use leviathan_core::NUM_LANES;
+use leviathan_dsp::scanned::{Patch, LABELS, MESHES, PATHS};
+use serde_json::{json, Value};
+use std::{sync::mpsc, thread, time::Duration};
+type State = [Option<Patch>; NUM_LANES];
+#[derive(Default)]
+pub(crate) struct Link {
+    channel: Option<(
+        mpsc::SyncSender<State>,
+        mpsc::Receiver<(usize, Patch, Patch)>,
+    )>,
+    last: Option<State>,
+}
+impl Link {
+    pub(crate) fn tick(&mut self, ctx: &egui::Context, settings: &mut PercSettings) -> bool {
+        let state = settings.lanes.map(|l| {
+            (l.engine == Engine::Scanned).then_some(Patch {
+                values: l.scan_values,
+                mesh: l.scan_mesh,
+                path: l.scan_path,
+            })
+        });
+        if self.channel.is_none() {
+            if state.iter().all(Option::is_none)
+                || std::env::var("LEVIATHAN_CANVAS").as_deref() != Ok("1")
+            {
+                return false;
+            }
+            let (send, rx) = mpsc::sync_channel(1);
+            let (tx, recv) = mpsc::sync_channel(16);
+            let repaint = ctx.clone();
+            if thread::Builder::new()
+                .name("scan-canvas".into())
+                .spawn(move || serve(rx, tx, repaint))
+                .is_err()
+            {
+                return false;
+            }
+            self.channel = Some((send, recv));
+        }
+        let (send, recv) = self.channel.as_ref().unwrap();
+        if self.last != Some(state) && send.try_send(state).is_ok() {
+            self.last = Some(state)
+        }
+        let mut changed = false;
+        while let Ok((i, old, new)) = recv.try_recv() {
+            let l = &mut settings.lanes[i];
+            if l.engine != Engine::Scanned
+                || l.scan_values != old.values
+                || l.scan_mesh != old.mesh
+                || l.scan_path != old.path
+            {
+                continue;
+            }
+            l.scan_values = new.values;
+            l.scan_mesh = new.mesh;
+            l.scan_path = new.path;
+            changed = true;
+        }
+        if changed {
+            self.last = Some(settings.lanes.map(|l| {
+                (l.engine == Engine::Scanned).then_some(Patch {
+                    values: l.scan_values,
+                    mesh: l.scan_mesh,
+                    path: l.scan_path,
+                })
+            }));
+        }
+        changed
+    }
+}
+fn board(i: usize) -> String {
+    format!("scan-{}-{}", std::process::id(), i + 1)
+}
+fn draw(i: usize, p: Patch) -> Value {
+    let mut state = json!({"mesh":p.mesh.to_string(),"path":p.path.to_string()});
+    let mut items = vec![
+        json!({"id":"title","content":{"kind":"markdown","markdown":"**X** Coupling   /   **Y** Scan warp (Figure eight)"}}),
+        json!({"id":"pad","content":{"kind":"slider","value":"p0","y_value":"p5","min":0,"max":100,"step":0.1}}),
+    ];
+    for (key, label, list) in [
+        ("mesh", "Mesh", &MESHES[..]),
+        ("path", "Scan path", &PATHS[..]),
+    ] {
+        let options: Vec<_> = list
+            .iter()
+            .enumerate()
+            .map(|(k, name)| json!({"value":k.to_string(),"label":name}))
+            .collect();
+        items.push(json!({"id":key,"content":{"kind":"choice","label":label,"value":key,"options":options}}));
+    }
+    for (k, v) in p.values.iter().enumerate() {
+        let key = format!("p{k}");
+        state[&key] = json!(*v as f64 * 100.);
+        if k != 0 && k != 5 {
+            items.push(json!({"id":key,"content":{"kind":"slider","value":key,"label":LABELS[k],"min":0,"max":100,"step":0.1}}));
+        }
+    }
+    json!({"command":"board_apply","board":board(i),"title":format!("Scanned   /   Lane {}",i+1),"items":items,"state":state,"reset_state":true,"transient":true,"show":true})
+}
+fn read(s: &Value) -> Option<Patch> {
+    let mut values = [0.; 8];
+    for (k, v) in values.iter_mut().enumerate() {
+        *v = (s[format!("p{k}")].as_f64()? / 100.) as f32;
+    }
+    let p = Patch {
+        values,
+        mesh: s["mesh"].as_str()?.parse().ok()?,
+        path: s["path"].as_str()?.parse().ok()?,
+    };
+    (p == p.sanitized()).then_some(p)
+}
+fn serve(
+    rx: mpsc::Receiver<State>,
+    tx: mpsc::SyncSender<(usize, Patch, Patch)>,
+    ctx: egui::Context,
+) {
+    let mut wanted = [None; NUM_LANES];
+    let mut active = [None; NUM_LANES];
+    loop {
+        match rx.recv_timeout(Duration::from_millis(24)) {
+            Ok(state) => wanted = state,
+            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            _ => {}
+        }
+        for i in 0..NUM_LANES {
+            let Some(p) = wanted[i] else {
+                if active[i].take().is_some() {
+                    let _ = call(json!({"command":"board_remove","board":board(i)}));
+                }
+                continue;
+            };
+            if active[i] != Some(p) {
+                if call(draw(i, p)).is_ok() {
+                    active[i] = Some(p)
+                } else {
+                    thread::sleep(Duration::from_millis(400));
+                }
+                continue;
+            }
+            let Ok(reply) = call(json!({"command":"state_get","board":board(i)})) else {
+                active[i] = None;
+                continue;
+            };
+            if let Some(q) = read(&reply["state"]) {
+                if q != p && tx.try_send((i, p, q)).is_ok() {
+                    active[i] = Some(q);
+                    wanted[i] = Some(q);
+                    ctx.request_repaint();
+                }
+            }
+        }
+    }
+    for (i, p) in active.iter().enumerate() {
+        if p.is_some() {
+            let _ = call(json!({"command":"board_remove","board":board(i)}));
+        }
+    }
+}
+#[test]
+fn board_round_trip() {
+    let p = Patch {
+        mesh: 2,
+        path: 2,
+        values: leviathan_dsp::scanned::BASE,
+    };
+    let mut s = draw(0, p);
+    assert_eq!(read(&s["state"]), Some(p));
+    s["state"]["p0"] = json!(101);
+    assert_eq!(read(&s["state"]), None);
+}

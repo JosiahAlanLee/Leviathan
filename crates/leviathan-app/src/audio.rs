@@ -536,6 +536,7 @@ impl AudioControl {
 
 #[derive(Clone, Copy, Default)]
 pub struct AudioTelemetry {
+    pub muse_lights:u64,
     pub render_health: crate::audio_health::AudioRenderHealth,
     pub generation: u64,
     pub cv: CvFrame,
@@ -1715,6 +1716,7 @@ impl RtAudioWorker {
             #[cfg(test)]
             { self.telemetry_snapshots += 1; }
             let telemetry = AudioTelemetry {
+                muse_lights:self.synth.muse_lights(),
                 render_health: self.render_health,
                 generation: self.generation,
                 cv,
@@ -5434,9 +5436,37 @@ mod tests {
             project.master_send = 0.0;
             project.instruments.perc.test_bessel(0, MembranePreset::TightFieldSnare);
             project.instruments.perc.test_beater(1, BeaterPreset::XorGlitchTick);
+            project.instruments.perc.lanes[3].engine = crate::perc_ui::Engine::Fof;
+            project.instruments.perc.lanes[3].fof_values[2] = 2890.;
+            project.instruments.perc.lanes[4].engine = crate::perc_ui::Engine::Scanned;
+            project.instruments.perc.lanes[4].scan_values[4] = 0.22;
+            project.instruments.perc.lanes[5].engine = crate::perc_ui::Engine::Fpga;
+            project.instruments.perc.lanes[5].fpga_sync = 1;
+            project.instruments.perc.lanes[5].fpga_rewrite = true;
+            project.instruments.perc.lanes[5].fpga_bank = 1;
+            project.instruments.perc.lanes[5].fpga_values[0] = 0.34;
+            project.instruments.perc.muse.byte_bank = 2;
+            project.instruments.perc.muse.lamps[2] = 4;
+            project.instruments.perc.muse.lanes[2] = 5;
+            project.instruments.perc.muse.depths[2] = 0.55;
+            let muse = &mut project.instruments.perc.muse;
+            muse.enabled = true;
+            muse.lamps[0] = 2;
+            muse.lanes[0] = 3;
+            muse.knobs[0] = 6;
+            muse.depths[0] = 0.45;
+            muse.glide_ms[0] = 1200;
+            muse.lamps[1] = 9;
+            muse.lanes[1] = 4;
+            muse.knobs[1] = 5;
+            muse.depths[1] = -0.25;
+            project.instruments.perc.lanes[3].fof_source = 5;
+            project.instruments.perc.lanes[3].fof_blend = 0.8;
+            project.instruments.perc.lanes[3].fof_morph = true;
+            project.instruments.perc.lanes[3].fof_long = true;
             // A configured backend on another machine must still work on PERC-locked steps.
             project.instruments.perc.test_beater(2, BeaterPreset::SubPunchClick);
-            for lane in 0..3 {
+            for lane in 0..6 {
                 project.lane_patches[lane] = LanePatch::for_machine(
                     if lane == 2 { MachineKind::KickDrum } else { MachineKind::ElectroPerc }
                 );

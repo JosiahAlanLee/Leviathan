@@ -11,7 +11,7 @@ pub fn draw_lane_patch_inspector(
     calibrated: bool,
     native_fm: bool,
     grain_sampler: bool,
-    perc_engine: crate::perc_ui::Engine,
+    perc: crate::perc_ui::LanePercSettings,
 ) -> bool {
     let mut dirty = false;
     let title = format!("Lane {} · {}", lane + 1, patch.machine.short_name());
@@ -20,7 +20,7 @@ pub fn draw_lane_patch_inspector(
             *patch = defaults(patch.machine, calibrated);
             dirty = true;
         }
-        let spec = crate::perc_ui::macro_spec(patch.machine, perc_engine);
+        let spec = perc.spec(patch.machine);
         if native_fm && spec.kind == leviathan_dsp::MachineKind::FourOpFm {
             ui.small("Native OPM/OPZ: these knobs bend the register patch (edit it in the OPM editor) and leave it as it is at their defaults.");
         }
@@ -29,6 +29,9 @@ pub fn draw_lane_patch_inspector(
             ui.add_enabled_ui(!grain || (3..=5).contains(&slot), |ui| {
                 dirty |= param_ui::draw_macro(ui, &spec, slot, &mut patch.params[slot], None);
             });
+        }
+        if spec.kind == MachineKind::ElectroPerc {
+            crate::perc_ui::fof_readout(ui, perc, &patch.params);
         }
     });
     dirty

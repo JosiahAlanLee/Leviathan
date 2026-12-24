@@ -467,6 +467,9 @@ fn validate_request(project: &Project, request: &HeavyRequest) -> io::Result<(St
             return Err(invalid("Heavy/hvcc does not yet implement the extended sampler's Decay, ChipClk, LpScan and Mode/Bit knobs, or LpStart/LpWindow without a sampler window. Use native WAV export or return them to their defaults."));
         }
     }
+    if project.instruments.perc.muse.enabled {
+        return Err(invalid("Heavy/hvcc cannot render Triadex Muse. Disable the Muse or use native WAV export."));
+    }
     // Heavy's PERC generator implements Classic only. Stored model settings
     // on other machines are dormant unless an exported step selects PERC.
     let modeled_perc_in_pattern = |pattern: &Pattern| {
@@ -494,7 +497,7 @@ fn validate_request(project: &Project, request: &HeavyRequest) -> io::Result<(St
         }),
     };
     if modeled_perc {
-        return Err(invalid("Heavy/hvcc does not yet implement Bessel Membrane or Beater Impulse PERC. Use native WAV export or explicitly select the Classic PERC engine for the Heavy target."));
+        return Err(invalid("Heavy/hvcc does not yet implement Bessel Membrane, Membrane FOF or Beater Impulse PERC. Use native WAV export or explicitly select the Classic PERC engine for the Heavy target."));
     }
     if project.instruments.splice.any_enabled() {
         return Err(invalid("Heavy/hvcc does not yet implement the live pitch splice insert. Use native WAV export or explicitly disable the insert for the Heavy target."));
@@ -5526,7 +5529,7 @@ mod tests {
                 let mut instruments = crate::project::InstrumentSettings::default();
                 // Existing Heavy fixtures exercise its historical Pd generator.
                 instruments.opm.legacy_lanes = ((1u16 << NUM_LANES)-1) as u8;
-                instruments
+                Box::new(instruments)
             },
         }
     }
@@ -5788,7 +5791,7 @@ mod tests {
 
         let stage = StagingDirectory::new(&std::env::temp_dir().join("leviathan-heavy-perc-lanes"))
             .unwrap();
-        for engine in [Engine::BesselMembrane, Engine::BeaterImpulse] {
+        for engine in [Engine::BesselMembrane, Engine::BeaterImpulse, Engine::Fof] {
             let mut project = sample_project();
             project.lane_patches[0] = LanePatch::for_machine(MachineKind::ElectroPerc);
             project.instruments.perc.lanes[0].engine = engine;
@@ -5821,7 +5824,7 @@ mod tests {
 
         let stage = StagingDirectory::new(&std::env::temp_dir().join("leviathan-heavy-perc-steps"))
             .unwrap();
-        for engine in [Engine::BesselMembrane, Engine::BeaterImpulse] {
+        for engine in [Engine::BesselMembrane, Engine::BeaterImpulse, Engine::Fof] {
             let mut project = sample_project();
             project.instruments.perc.lanes[3].engine = engine;
             project.patterns[1].lanes[3][0] = NoteCell {
@@ -5864,7 +5867,7 @@ mod tests {
 
         let stage = StagingDirectory::new(&std::env::temp_dir().join("leviathan-heavy-perc-dormant"))
             .unwrap();
-        for engine in [Engine::BesselMembrane, Engine::BeaterImpulse] {
+        for engine in [Engine::BesselMembrane, Engine::BeaterImpulse, Engine::Fof] {
             let mut project = sample_project();
             project.instruments.perc.lanes[0].engine = engine;
             let perc_cell = NoteCell {

@@ -3,7 +3,7 @@
 //! is installed, their parameters, and their place in the project file.
 #[cfg(target_os = "linux")]
 #[path = "canvas_rack.rs"]
-mod canvas_rack;
+pub(crate) mod canvas_rack;
 use crate::audio::AudioCommand;
 use crate::project::Project;
 use eframe::egui;

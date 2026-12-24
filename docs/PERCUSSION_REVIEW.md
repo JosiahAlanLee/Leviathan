@@ -18,7 +18,7 @@ not establish acoustic, hardware or external plug-in parity.
 ## Using the engines
 
 Choose **Electro Percussion / PERC** for a lane or a step override, then open
-**Percussion model…** in the Voice / Trig inspector. Select Classic, Bessel membrane
+**Percussion model…** in the Voice / Trig inspector. Select Classic, Scanned, Membrane FOF, Bessel membrane
 or Beater impulse. Preset and model edits remain a draft until **Apply to lane**;
 **Revert** restores the stored lane configuration. The window scrolls its model
 controls while keeping Apply and Revert visible.
@@ -35,6 +35,116 @@ fracture rebound. Its transient excites a two-mode body. **Click decay** shows t
 actual exponential time constant, `0.45 + 17.5 × knob²` milliseconds; it is not a
 finite click duration. Feedback is inactive for Hard Sync and its model-editor
 control is disabled in that mode.
+
+### Triadex Muse
+
+Open **Triadex Muse · shared clock** under any PERC lane. Turn on
+**Follow transport**. Select one of the twelve supplied panels or use
+**Edit taps** to change the interval switches A–D, feedback switches W–Z
+and zero-code rest. Square output 0 keeps the oscillator silent. Values
+1–8 mix it into that lane before the fader. Use a spare lane when possible.
+
+One Muse clocks the whole project. The first half of each beat sets C½.
+The rising edge advances the register and counters. Stopping playback or
+rewinding resets the sequence. A forward seek resumes at the current clock
+level without reconstructing the missed steps. The panel displays a sampled
+view of the audio clock. Closing Canvas does not stop modulation.
+
+With Canvas enabled on Linux, open **Triadex Muse / Lamp matrix**.
+Choose one of eight simultaneous routes, then select a source, destination
+lane, PERC macro and signed depth. A high lamp adds the depth after step
+locks, with independent glide per route. A value of 0 preserves the original 8 ms smoothing. Values from 1 to 8000 ms set the time to cover about 63% of a change. Routes sum before clamping. The PERC
+model's macro depth still applies. All 40 sources are available to every
+route. Off and On are constants. C½, C1, C2, C4, C8, C3 and C6 follow
+the clock. B1 through B31 show the shift register, newest first.
+
+For the Return Current choir, Scanned lanes 8, 4 and 5 drive FOF lanes
+2, 6 and 7 respectively. The source faders are down. Routes 1–3 move
+vowel P6, routes 4–6 adjust scan warp and bow, and routes 7–8 vary
+formant levels. Save the project to retain the current routes. Native WAV
+export runs the lamp sequence. Live edits are not recorded as automation.
+Heavy export requires disabling the Muse.
+
+### Scanned
+
+Choose **Scanned** in the PERC editor and apply it to a lane. A strike
+moves a mesh of 128 masses. The solver advances at 1500 Hz while the note
+pitch sets how fast the scanner reads the shape. Each lane has one mesh.
+Subsequent strikes add energy to the same mesh. Bow pressure follows the
+gate. Output is mono before mixer pan.
+
+Try Möbius ring with Figure eight. The seam reverses displacement and
+velocity across its two ends. The scan path sets where the pickup reads.
+P0–P3 adjust coupling, centering, hardening and damping. P4 is bow pressure.
+P5 warps Figure eight or changes the height of the Lissajous orbit.
+P6 and P7 set the position and width of the next strike. Macro depth
+controls how far lane knobs and locks move these base values.
+
+For a vocal sound, put Scanned on lane 8 and turn its fader to zero.
+Use the same triggers on lane 2 with Membrane FOF. Select Lane 8 as its
+exciter, full external mix, gain 3, long grains and vowel morph. Lock
+P6 on lane 2 to articulate vowels independently of the mesh.
+
+On Linux start Symbios Canvas and launch Leviathan with
+`LEVIATHAN_CANVAS=1`. Each Scanned lane gets a board. The pad controls
+coupling horizontally and scan warp vertically. Use the selectors to
+change the mesh and path. Save the project to retain the current values.
+Live pad gestures are not recorded as automation. Use tracker locks for
+repeatable changes. Native WAV export supports the mesh. Heavy does not.
+
+### Membrane FOF
+
+Choose **Membrane FOF** and **Apply to lane**. Note pitch sets the repetition
+rate. Each hit excites four circular membrane modes. Strike radius changes
+their relative weights. Peak displacement over each pitch period drives
+three damped formant grains with a raised cosine attack and release.
+The Ah, Ee and Oo buttons change only the center frequencies.
+
+With an external exciter, **Match exciter level** trims hot signals before
+Input gain. It follows absolute amplitude with an 8 ms attack and 250 ms
+release, leaving quiet tails at or below unity gain. New lanes enable it.
+Older projects retain manual gain until you tick the box. Revisit any
+manual cuts you made for a loud source such as the Muse square wave.
+
+For a Möbius exciter, Circular and Figure eight read two laps per pitch
+period. Displacement reverses on the second lap, including interpolation
+across both seams.
+
+| Lock | Control | Full range |
+| --- | --- | --- |
+| P0 | F1 | 100–1400 Hz |
+| P1 | F2 | 350–3500 Hz |
+| P2 | F3 | 900–6000 Hz |
+| P3–P5 | F1, F2, F3 levels | 0–1 each |
+| P6 | Shared bandwidth | 25–450 Hz |
+| P7 | Membrane decay at strike | 0.04–3 seconds to −60 dB |
+
+The editor sets the base values. The lane and step inspectors display the
+mapped centers, bandwidth and decay. Set macro depth to 1 for full travel
+or 0 to hear just the base settings. Changes to centers, levels and width
+apply to subsequent pulses. Decay and strike radius apply on the next hit.
+The original membrane voice holds up to four overlapping groups per lane. If a rapid retrigger
+finds all four busy, it skips a pulse to preserve existing tails. At high pitch
+the grain duration is capped at 3.9 periods, which broadens narrow bands.
+
+Enable **Long grains** for up to eight overlapping groups. The effective
+bandwidth falls to 40% of the selected width. The cap rises to 7.9 periods.
+With **P6 vowel morph**, P6 moves through Ah, Ee and Oo at 0, 0.5 and 1.
+Set bandwidth in the editor. At full macro depth the vowel supplies the
+centers and P0–P2 trim them. The glide takes about 26 ms per time constant
+and preserves phase. The extended modes update sounding resonators too.
+
+To play Aquifer through FOF, route **Probes Dry** to lane 8 audio return in
+Replace mode. Lower lane 8's fader to zero. On a different PERC lane choose
+Membrane FOF, set **Exciter** to Lane 8 and **External mix** to 1. Start with
+**Input gain** at 0.5. Trigger the FOF lane to open its membrane envelope.
+The resonators receive the signed stereo average after the Modular Studio
+return and before inserts and faders, delayed by one sample. With a silent
+source, new hits at full external mix make no sound. Reduce the mix to blend
+the membrane back in. Save both the routing and lane settings in the project.
+
+FOF runs in the native lane and WAV renderer. Heavy export and Modular
+Studio do not provide this engine.
 
 ### Macro knobs and step locks
 
@@ -219,3 +329,52 @@ its output level. These are direct DSP-voice renders, not complete tracker mixes
 Native Xvfb/Lavapipe review checks window rendering and interaction without a
 physical audio device. Desktop timing and an Android build do not establish
 Pixel/Samsung audio deadlines or physical-device listening quality.
+
+## FPGA and Muse ByteBus
+
+Choose FPGA in the PERC editor. Each active voice clocks 32 logic blocks eight
+times per sample. The five programs are models, with no hardware parity claim.
+On Linux set `LEVIATHAN_CANVAS=1` with Canvas running. X controls die stress,
+Y controls PWM width. Program and hard sync are independent of the pad.
+
+P0–P7 adjust stress, oscillator B ratio (0.5–2.5), PWM width, ladder error,
+16-bit LUT XOR, attack, release and level. A lock offsets the saved base
+relative to the normal PERC knob center. Macro depth scales that movement.
+Use Carry fault folder to hear P0 interrupt the adder. For a smooth approach
+to the fault threshold, route Muse C2 to P0 with a few hundred ms of glide.
+The square output may stay silent.
+
+The Muse bank selector replaces the rack's internal ByteBus input while
+the Muse follows a running transport. Off preserves normal input. Banks 1–5
+send lamp indices 0–7 through 32–39, lowest index on bit 0. The ninth wire
+is high during the first half of each beat. Clocked receivers latch on the
+rising edge. Direct readers see current bits. Existing reset and lookup
+settings still apply to the rack register. This does not transmit over a
+physical interface or rewrite incoming SoundLink packets.
+
+### Clocked logic rewriting
+
+Select a Muse ByteBus bank and enable **ByteBus → LUTs** on an FPGA lane
+(or choose ByteBus under LUT source in Canvas). The switch defaults off.
+The lane samples the routed byte on each rising edge, even between notes.
+Each active programmable slice XORs its factory truth table with the byte
+rotated right by the slice index in rows 0–7 and its bit reversal in rows
+8–15. Repeated words are stable. Zero restores the factory tables.
+The manual P4 mask remains downstream. The dedicated carry slices stay
+intact, so the adder-only Super NCO has no programmable rows to change.
+
+Active voices bridge a change over 2 ms without retriggering the envelope
+or resetting oscillator phase. Transport stop or reset clears the write.
+With Muse off the lane can still read another clocked rack source.
+
+### Multiple FPGA exciters
+
+With ByteBus rewriting on, select **LUT input** on each FPGA lane in
+PERC or Canvas. Routed bus (default) keeps the existing lane and rack
+routing. Muse 1–5 read independent eight-bit banks from one running Muse
+on the same rising edge. Direct taps bypass the global bank selector and
+rack lookup. They clear when the Muse stops, even with an external bus
+connected. The global Muse output can stay off.
+
+For fully filtered voices, choose a separate FPGA source on each FOF lane,
+set blend to full and turn the source faders down. FOF reads pre-fader.
