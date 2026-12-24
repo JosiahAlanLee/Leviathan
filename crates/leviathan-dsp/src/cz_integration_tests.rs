@@ -73,6 +73,9 @@ fn cz_extensions_disabled_keep_all_three_backends_bit_identical() {
         assert_eq!(
             core::mem::size_of::<SynthRack>(),
             322_816
+                // FOF exciter settings enlarge PercLaneMode by two words per lane.
+                // The synthesis state still fits the existing PERC backend.
+                + core::mem::size_of::<[[f32; 2]; NUM_LANES]>()
                 + core::mem::size_of::<crate::buses::Mixer>()
                 + core::mem::size_of::<[[f32; 2]; NUM_LANES]>()
                 + core::mem::size_of::<[lane_dynamics::LaneDynamicsProcessor; NUM_LANES]>()

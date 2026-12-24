@@ -184,6 +184,11 @@ pub struct LanePercSettings {
     pub beater: StoredBeater,
     pub fof_values: [f32; 8],
     pub fof_radius: f32,
+    pub fof_long: bool,
+    pub fof_morph: bool,
+    pub fof_source: u8,
+    pub fof_gain: f32,
+    pub fof_blend: f32,
 }
 
 impl Default for LanePercSettings {
@@ -195,13 +200,27 @@ impl Default for LanePercSettings {
             beater: StoredBeater::default(),
             fof_values: fof::BASE,
             fof_radius: fof::Params::default().radius,
+            fof_long: false, fof_morph: false, fof_source: 0,
+            fof_gain: 1., fof_blend: 1.,
         }
     }
 }
 
 impl LanePercSettings {
     fn formants(self) -> fof::Params {
-        fof::Params { values: self.fof_values, radius: self.fof_radius }
+        fof::Params {
+            values: self.fof_values, radius: self.fof_radius,
+            source: self.fof_source, blend: self.fof_blend, gain: self.fof_gain,
+            long: self.fof_long, morph: self.fof_morph,
+        }
+    }
+
+    pub fn spec(self, machine: MachineKind) -> MachineSpec {
+        let mut spec = macro_spec(machine, self.engine);
+        if machine == MachineKind::ElectroPerc && self.engine == Engine::Fof && self.fof_morph {
+            spec.params[6].name = "Vowel";
+        }
+        spec
     }
 
     pub fn runtime(self) -> PercLaneMode {
@@ -254,7 +273,7 @@ impl PercSettings {
     }
 
     pub fn is_valid(&self) -> bool {
-        self.version == 1 && self.lanes.iter().all(|l| l.is_valid())
+        self.version == 1 && self.lanes.iter().enumerate().all(|(i, l)| l.is_valid() && l.fof_source as usize != i + 1)
     }
 
     pub fn active_summary(&self, lane: usize) -> Option<&'static str> {
@@ -388,7 +407,7 @@ impl PercUi {
                 let height = (ui.available_height() - 44.0).max(100.0);
                 egui::ScrollArea::vertical().max_height(height).show(ui, |ui| {
                     match self.draft.engine {
-                        Engine::Fof => draw_fof(ui, &mut self.draft),
+                        Engine::Fof => draw_fof(ui, &mut self.draft, lane),
                         Engine::Classic => {
                             crate::audio_widgets::section_card(ui, "Classic ElectroPerc", crate::ui_style::ACCENT_CYAN, |ui| {
                                 ui.label("The original four-mode ElectroPerc voice. Existing projects select this model by default.");
@@ -448,8 +467,28 @@ pub fn fof_readout(ui: &mut egui::Ui, lane: LanePercSettings, knobs: &[f32; 8]) 
     ui.small(format!("Width {:.0} Hz   Decay {:.2} s", values[6], values[7]));
 }
 
-fn draw_fof(ui: &mut egui::Ui, lane: &mut LanePercSettings) {
-    ui.label("Note pitch sets the pulse rate. Each strike drives three overlapping formants.");
+fn draw_fof(ui: &mut egui::Ui, lane: &mut LanePercSettings, index: usize) {
+    ui.checkbox(&mut lane.fof_long, "Long grains · up to eight layers");
+    ui.checkbox(&mut lane.fof_morph, "P6 vowel morph · Ah – Ee – Oo");
+    if lane.fof_morph {
+        ui.small("P6 sweeps all three centers. P0–P2 trim them independently. Set bandwidth below.");
+    }
+    let src = lane.fof_source;
+    egui::ComboBox::from_label("Exciter")
+        .selected_text(if src == 0 { "Membrane".to_string() } else { format!("Lane {src}") })
+        .show_ui(ui, |ui| {
+            ui.selectable_value(&mut lane.fof_source, 0, "Membrane");
+            for i in 0..NUM_LANES {
+                if i != index {
+                    ui.selectable_value(&mut lane.fof_source, (i+1) as u8, format!("Lane {}", i+1));
+                }
+            }
+        });
+    if lane.fof_source != 0 {
+        control(ui, "External mix", &mut lane.fof_blend, 0.0..=1.0);
+        control(ui, "Input gain", &mut lane.fof_gain, 0.0..=64.0);
+        ui.small("Pre-fader input after Modular Studio. Lower the source fader to hear only the formants.");
+    }
     ui.horizontal_wrapped(|ui| {
         for (name, centers) in [
             ("Ah", [690., 1150., 2650.]),
@@ -470,7 +509,8 @@ fn draw_fof(ui: &mut egui::Ui, lane: &mut LanePercSettings) {
     });
     control(ui, "Strike radius", &mut lane.fof_radius, 0.0..=0.95);
     control(ui, "Macro depth", &mut lane.macro_depth, 0.0..=1.0);
-    ui.small("P0–P2 tune each center. P3–P5 set levels. P6 sets bandwidth and P7 sets decay at the strike.");
+    ui.small("P0–P2 tune centers. P3–P5 set levels. P7 sets decay at the strike.");
+    if !lane.fof_morph { ui.small("P6 sets bandwidth."); }
 }
 
 // Compact hardware filled bar with exact value readout; stays strictly inside narrow panes.
@@ -771,6 +811,13 @@ mod tests {
         settings.lanes[2].engine = Engine::Fof;
         settings.lanes[2].fof_values[1] = 1760.;
         settings.lanes[2].fof_radius = 0.64;
+        settings.lanes[2].fof_morph = true;
+        settings.lanes[2].fof_long = true;
+        settings.lanes[2].fof_source = 3;
+        assert!(!settings.is_valid());
+        settings.lanes[2].fof_source = 8;
+        assert!(settings.is_valid());
+        assert_eq!(settings.lanes[2].spec(MachineKind::ElectroPerc).params[6].name, "Vowel");
         assert!(matches!(settings.lanes[2].runtime(), PercLaneMode::Fof { params, .. } if params.values[1] == 1760.));
         let saved = serde_json::to_string(&settings).unwrap();
         assert_eq!(serde_json::from_str::<PercSettings>(&saved).unwrap(), settings);

@@ -203,7 +203,7 @@ impl LeviathanApp {
     pub(super) fn step_details(&self, ui: &mut egui::Ui, lane: usize, row: usize, c: &NoteCell) {
         let patch = &self.lane_patches[lane];
         let machine = MachineKind::from_patch_and_lock(patch, &c.lock);
-        let spec = crate::perc_ui::macro_spec(machine, self.instruments.perc.lanes[lane].engine);
+        let spec = self.instruments.perc.lanes[lane].spec(machine);
         ui.strong(self.step_summary(lane, row, c));
         if !c.active {
             if marks(c).next().is_none() {

@@ -2885,6 +2885,14 @@ impl SynthRack {
                 dry_mix[0]+=aux[0];dry_mix[1]+=aux[1];
             }
         }
+        // Read after Modular Studio returns, before inserts and faders. A
+        // one-sample delay makes cross-lane excitation independent of lane order.
+        for (i, voice) in self.voices.iter_mut().enumerate() {
+            if let (PercLaneMode::Fof { params, .. }, PercBackend::Fof(v)) = (voice.perc_mode, &mut voice.perc) {
+                let src=usize::from(params.source);
+                v.feed(if src>0 && src!=i+1 {lane_pre_fader[src-1]} else {[0.;2]});
+            }
+        }
         // Every lane and node has finished reading the previous bank state.
         // Commit capture only now, so routing cannot recurse in this sample.
         if let Some(memory) = samples.droid_memory {

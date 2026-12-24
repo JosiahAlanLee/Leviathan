@@ -57,9 +57,25 @@ The editor sets the base values. The lane and step inspectors display the
 mapped centers, bandwidth and decay. Set macro depth to 1 for full travel
 or 0 to hear just the base settings. Changes to centers, levels and width
 apply to subsequent pulses. Decay and strike radius apply on the next hit.
-The voice holds up to four overlapping groups per lane. If a rapid retrigger
+The original membrane voice holds up to four overlapping groups per lane. If a rapid retrigger
 finds all four busy, it skips a pulse to preserve existing tails. At high pitch
 the grain duration is capped at 3.9 periods, which broadens narrow bands.
+
+Enable **Long grains** for up to eight overlapping groups. The effective
+bandwidth falls to 40% of the selected width. The cap rises to 7.9 periods.
+With **P6 vowel morph**, P6 moves through Ah, Ee and Oo at 0, 0.5 and 1.
+Set bandwidth in the editor. At full macro depth the vowel supplies the
+centers and P0–P2 trim them. The glide takes about 26 ms per time constant
+and preserves phase. The extended modes update sounding resonators too.
+
+To play Aquifer through FOF, route **Probes Dry** to lane 8 audio return in
+Replace mode. Lower lane 8's fader to zero. On a different PERC lane choose
+Membrane FOF, set **Exciter** to Lane 8 and **External mix** to 1. Start with
+**Input gain** at 0.5. Trigger the FOF lane to open its membrane envelope.
+The resonators receive the signed stereo average after the Modular Studio
+return and before inserts and faders, delayed by one sample. With a silent
+source, new hits at full external mix make no sound. Reduce the mix to blend
+the membrane back in. Save both the routing and lane settings in the project.
 
 FOF runs in the native lane and WAV renderer. Heavy export and Modular
 Studio do not provide this engine.

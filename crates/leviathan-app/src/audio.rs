@@ -5436,6 +5436,10 @@ mod tests {
             project.instruments.perc.test_beater(1, BeaterPreset::XorGlitchTick);
             project.instruments.perc.lanes[3].engine = crate::perc_ui::Engine::Fof;
             project.instruments.perc.lanes[3].fof_values[2] = 2890.;
+            project.instruments.perc.lanes[3].fof_source = 1;
+            project.instruments.perc.lanes[3].fof_blend = 0.8;
+            project.instruments.perc.lanes[3].fof_morph = true;
+            project.instruments.perc.lanes[3].fof_long = true;
             // A configured backend on another machine must still work on PERC-locked steps.
             project.instruments.perc.test_beater(2, BeaterPreset::SubPunchClick);
             for lane in 0..4 {

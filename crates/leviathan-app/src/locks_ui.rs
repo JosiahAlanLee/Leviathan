@@ -20,7 +20,7 @@ pub fn draw_lane_patch_inspector(
             *patch = defaults(patch.machine, calibrated);
             dirty = true;
         }
-        let spec = crate::perc_ui::macro_spec(patch.machine, perc.engine);
+        let spec = perc.spec(patch.machine);
         if native_fm && spec.kind == leviathan_dsp::MachineKind::FourOpFm {
             ui.small("Native OPM/OPZ: these knobs bend the register patch (edit it in the OPM editor) and leave it as it is at their defaults.");
         }

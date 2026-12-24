@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: BSD-3-Clause
 //! Read-only inspection of score targets. Never mix the edit cursor's locks
 //! with the transport's control frame.
-use crate::{perc_ui, ui_style, LeviathanApp};
+use crate::{ui_style, LeviathanApp};
 use eframe::egui;
 use leviathan_core::{
     control::{ControlFrame, ControlOp, ControlSource, ControlTarget},
@@ -132,7 +132,7 @@ impl LeviathanApp {
         };
         let patch = self.lane_patches[lane];
         let machine = MachineKind::from_patch_and_lock(&patch, &sound);
-        let spec = perc_ui::macro_spec(machine, self.instruments.perc.lanes[lane].engine);
+        let spec = self.instruments.perc.lanes[lane].spec(machine);
         ui.small(format!(
             "Lane {} · Pattern {pattern:02X} · Row {row:02X} · {}",
             lane + 1,

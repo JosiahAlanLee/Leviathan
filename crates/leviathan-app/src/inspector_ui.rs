@@ -257,10 +257,7 @@ pub fn draw_step(
             });
             cell_dirty |= previous != edit_cell.lock.machine;
 
-            let spec = crate::perc_ui::macro_spec(
-                MachineKind::from_patch_and_lock(lane_patch, &edit_cell.lock),
-                perc.engine,
-            );
+            let spec = perc.spec(MachineKind::from_patch_and_lock(lane_patch, &edit_cell.lock));
             if spec.kind == MachineKind::OtisKit {
                 cell_dirty |= ui
                     .push_id((lane, row), |ui| {
