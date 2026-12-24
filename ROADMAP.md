@@ -4,6 +4,10 @@ Read [AGENTS.md](AGENTS.md) before picking up a ticket for `#![no_std]`, lock-fr
 
 The [UI specification](docs/UI_SPEC.md) records the desktop workflow pass and the decisions to validate for future grid, sample, and performance controls.
 
+## FPGA oscillator
+
+2026-12-24 · Local on codex/native-fof at `f7e535e`. [FPGA and Muse ByteBus](docs/PERCUSSION_REVIEW.md#fpga-and-muse-bytebus) adds five 8× programs, Canvas and lamp banks. No new shortcuts or AudioCommand variants.
+
 ## Triadex Muse
 
 2026-12-24 · Local on codex/native-fof at `bef08b4`. Per-route glide in Canvas and the PERC inspector. No new shortcuts or AudioCommand variants.
