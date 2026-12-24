@@ -6,6 +6,8 @@ The [UI specification](docs/UI_SPEC.md) records the desktop workflow pass and th
 
 ## Triadex Muse
 
+2026-12-24 · Local on codex/native-fof at `bef08b4`. Per-route glide in Canvas and the PERC inspector. No new shortcuts or AudioCommand variants.
+
 2026-12-23 · Local on codex/native-fof at `38a35f3`. [Muse lamp matrix](docs/PERCUSSION_REVIEW.md#triadex-muse) adds eight shared PERC routes and Linux Canvas controls. No new shortcuts or AudioCommand variants.
 
 ## Scanned synthesis
