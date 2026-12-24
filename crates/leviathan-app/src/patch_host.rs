@@ -27,6 +27,9 @@ struct Storage {
 #[derive(Default)]
 struct Plugins {
     epoch: Option<u64>,
+    /// Where the song last was. A stopped tracker reports beat zero, which would
+    /// throw every automated control back to its opening value.
+    beat: f64,
     stages: [Option<(u16, Box<Stage>)>; MAX_PLUGIN_SLOTS],
 }
 impl Plugins {
@@ -124,6 +127,7 @@ impl PatchHostBox {
     pub(crate) fn reset_transport(&self) {
         self.storage.borrow_mut().alignment.reset();
         self.plugins.borrow_mut().epoch = None;
+        self.plugins.borrow_mut().beat = 0.0;
         for (_, stage) in self.plugins.borrow_mut().stages.iter_mut().flatten() {
             stage.reset();
         }
@@ -219,7 +223,9 @@ impl PatchHost for PatchHostBox {
             cv, bpm, rate, lanes, kit, bank, extended, rows, loop_storage, delay_storage, morph, memory, None,
             |line, input| alignment.tick(line, input),
         );
-        let transport = Transport { bpm, beat: cv.beat, playing: cv.run_v > 2.5 };
+        let playing = cv.run_v > 2.5;
+        if playing { plugins.beat = cv.beat; }
+        let transport = Transport { bpm, beat: plugins.beat, playing };
         for (node, stage) in plugins.stages.iter_mut().flatten() {
             stage.push_with_cv(state.plugin_send(*node), transport, state.plugin_cv(*node));
         }
@@ -286,6 +292,39 @@ mod tests {
         assert!(plugin.collect_retired());
         assert!(!plugin.stage_alive());
     }
+    #[test]
+    fn automation_keeps_its_place_when_the_song_stops() {
+        let (plugin, mut stage) = leviathan_plugins::load_test_gain(None);
+        stage.add_curve(plugin.params()[0].id, vec![(0.0, 0.5), (4.0, 1.5)]).unwrap();
+        let host = PatchHostBox::new(48000.0);
+        let mut graph = PatchGraph { node_count: 1, cable_count: 2, aux_gain: 1.0, ..Default::default() };
+        graph.nodes[0].id = 9;
+        graph.nodes[0].module = leviathan_dsp::patchbay::PatchModule::Plugin;
+        graph.cables[0] = PatchCable {
+            source: PatchSource::LaneAudio(0), dest: PatchDest::NodeIn { node_id: 9, port: 0 },
+        };
+        graph.cables[1] = PatchCable {
+            source: PatchSource::NodeOut { node_id: 9, port: 0 }, dest: PatchDest::MasterAuxReturn,
+        };
+        host.set_graph(&graph).unwrap();
+        host.install_plugin(9, Box::new(stage));
+        let bank = SampleBank::new();
+        let run = |beat, run_v| {
+            let mut last = [0.0; 2];
+            for _ in 0..512 {
+                let mut lanes = [[0.0; 2]; NUM_LANES];
+                lanes[0] = [0.5; 2];
+                last = host.process_frame(&CvFrame { beat, run_v, ..Default::default() }, 120.0, 48000.0, &mut lanes, [0.0; 2], &bank, None);
+            }
+            last
+        };
+        let (early, late) = (run(0.0, 10.0), run(8.0, 10.0));
+        assert!((late[0] / early[0] - 3.0).abs() < 1e-4);
+        assert_eq!(run(0.0, 0.0), late, "stopping must not move the control");
+        host.reset_transport();
+        assert_eq!(run(0.0, 0.0), early, "rewinding does");
+    }
+
     #[test]
     fn two_effects_line_up_with_one_effect_and_dry_on_both_returns() {
         use leviathan_dsp::patchbay::{PatchModule, LaneReturnMode};
