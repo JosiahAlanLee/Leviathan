@@ -16,6 +16,14 @@ class PerformanceTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 performance.configuration(bad)
 
+    def test_digi_drives_unconnected_jack_clients(self):
+        config = performance.configuration(0)
+        self.assertIn("node.always-process = true", config)
+        self.assertIn("node.force-quantum = 256", config)
+        # The default PipeWire dummy driver has priority 20000.
+        priority = config.split("priority.driver = ")[1].split()[0]
+        self.assertGreater(int(priority), 20000)
+
     def test_invalid_outputs_never_touch_desktop(self):
         with patch.object(performance, "pulse") as pulse:
             for ports in [(1, 1), (0, 2), (2, 9)]:

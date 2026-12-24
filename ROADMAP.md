@@ -6,6 +6,8 @@ The [UI specification](docs/UI_SPEC.md) records the desktop workflow pass and th
 
 ## Native plug-in automation
 
+2026-12-24 · codex/editor-timing at `55d3590`. Preserved VST3 gesture timing, let CHOW Tape pump Linux events, and prepared the initial rack before JACK activation. Digi performance mode keeps its hardware clock through connection. No new shortcuts or AudioCommand variants.
+
 2026-12-24 · codex/native-window-motion at `50e628c`. Recovered #350 and added [native window recording](docs/PLUGINS.md#recording-plugin-controls) in Patch Studio. No new shortcuts or AudioCommand variants.
 
 ## FPGA oscillator

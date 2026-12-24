@@ -43,7 +43,13 @@ its starting value at beat zero and the new moves. Untouched curves survive.
 A project stores up to 64 curves per effect. Only writable global parameters
 reported by the plugin are eligible. CLAP reports native values and VST3
 reports normalized values. Edits are stamped at the processing block and
-same-block changes coalesce. Playback and WAV export use the saved curves.
+CLAP can coalesce changes within a block. Successive VST3 editor changes
+to one parameter get separate processing blocks. Playback and WAV export
+use the saved curves.
+
+On Linux, CHOW Tape Model VST3 uses its own event loop for pointer motion.
+Leviathan still hosts and resizes its window. Other VST3 editors retain the
+host run loop. The bounded edit queue can reject edits if it fills.
 A plugin may play changes without animating its own controls on replay.
 
 Leviathan runs a plugin's window on its interface thread. A window that hangs will

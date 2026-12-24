@@ -101,6 +101,8 @@ impl IPlugViewTrait for View {
                 if let Some(handler) = &state.handler {
                     unsafe {
                         handler.beginEdit(GAIN_ID);
+                        handler.performEdit(GAIN_ID, 0.625);
+                        handler.performEdit(GAIN_ID, 0.5);
                         handler.performEdit(GAIN_ID, EDITED);
                         handler.endEdit(GAIN_ID);
                     }
