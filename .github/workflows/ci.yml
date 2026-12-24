@@ -8,9 +8,10 @@ on:
 env:
   CARGO_TERM_COLOR: always
 
-# Temporary: allows the failure-only diagnostics step to return compiler output.
+# Temporary: allows the failure-only diagnostics step to update the draft PR.
 permissions:
-  contents: write
+  contents: read
+  pull-requests: write
 
 jobs:
   check-and-test:
@@ -94,12 +95,14 @@ jobs:
       - name: Preserve temporary Linux compiler diagnostics
         if: failure() && runner.os == 'Linux'
         shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           cargo check --workspace --all-targets --message-format short > ci-compiler-diagnostics.txt 2>&1 || true
-          git config user.name 'Leviathan CI'
-          git config user.email 'ci@localhost'
-          git add ci-compiler-diagnostics.txt
-          if ! git diff --cached --quiet; then
-            git commit -m 'Temporary Linux compiler diagnostics [skip ci]'
-            git push origin HEAD:feat/vst3-stereo-host
-          fi
+          {
+            echo 'Temporary Linux compiler diagnostics'
+            echo '```text'
+            tail -c 50000 ci-compiler-diagnostics.txt
+            echo '```'
+          } > ci-pr-body.md
+          gh pr edit 343 --repo JosiahAlanLee/Leviathan --body-file ci-pr-body.md
