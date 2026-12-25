@@ -300,6 +300,8 @@ pub enum PatchModule {
         filter_kohm: f32,
         cap_scale: f32,
     },
+    /// Root MIDI note and the line a Flaw gate flips.
+    BbShield { root: u8, flaw: u8 },
     BbSigil { path: u8, reverse: bool },
     BbWatchtower { table: u8, offset: u8 },
     BbDream { auto: bool },
@@ -646,6 +648,7 @@ impl PatchModule {
                     && range(filter_kohm, 0.0, 100.0)
                     && range(cap_scale, 0.1, 10.0)
             }
+            BbShield { root, flaw } => (24..=72).contains(&root) && flaw < crate::shield::FLAWS,
             BbSigil { path, .. } => path < 8,
             BbWatchtower { table, offset } => table < 4 && offset < 156,
             BbDream { .. } => true,
@@ -766,6 +769,7 @@ impl PatchModule {
             Self::BbParallelSum { .. } => "PSUM",
             Self::BbWheel { .. } => "WHEEL",
             Self::BbRoulette { .. } => "ROUL",
+            Self::BbShield { .. } => "SHLD",
             Self::BbSigil { .. } => "SGIL",
             Self::BbWatchtower { .. } => "WTCH",
             Self::BbDream { .. } => "DREM",
@@ -837,6 +841,7 @@ impl PatchModule {
             Self::BbParallelSum { .. } => "Parallel Sum (8-Tap FIR)",
             Self::BbWheel { .. } => "Wheel (24-Stage Pseudo)",
             Self::BbRoulette { .. } => "Roulette (PLL Coast VCO)",
+            Self::BbShield { .. } => "Shield (geomancy)",
             Self::BbSigil { .. } => "Sigil Reader",
             Self::BbWatchtower { .. } => "Enochian Watchtower",
             Self::BbDream { .. } => "Namagiri Dream",
@@ -902,6 +907,7 @@ impl PatchModule {
                 | Self::BbParallelSum { .. }
                 | Self::BbWheel { .. }
                 | Self::BbRoulette { .. }
+                | Self::BbShield { .. }
                 | Self::BbSigil { .. }
                 | Self::BbWatchtower { .. }
                 | Self::BbDream { .. }
@@ -1012,6 +1018,12 @@ impl PatchModule {
                 ("Spin Gate", SignalKind::Gate),
                 ("Div Clk", SignalKind::Gate),
                 ("Range CV", SignalKind::Cv),
+                ("Reset", SignalKind::Gate),
+            ],
+            Self::BbShield { .. } => &[
+                ("Mothers 1-2", SignalKind::ByteBus), ("Mothers 3-4", SignalKind::ByteBus),
+                ("Point", SignalKind::Gate), ("Clock", SignalKind::Gate),
+                ("Cast", SignalKind::Gate), ("Flaw", SignalKind::Gate),
                 ("Reset", SignalKind::Gate),
             ],
             Self::BbSigil { .. } | Self::BbWatchtower { .. } => &[
@@ -1307,6 +1319,12 @@ impl PatchModule {
                 ("Hi Bus", SignalKind::ByteBus),
                 ("Result", SignalKind::ByteBus),
                 ("VCO Out", SignalKind::Audio),
+            ],
+            Self::BbShield { .. } => &[
+                ("Taps", SignalKind::Gate), ("V/Oct", SignalKind::Cv),
+                ("Root V/Oct", SignalKind::Cv), ("Figure", SignalKind::ByteBus),
+                ("Judge", SignalKind::ByteBus), ("Botch", SignalKind::Gate),
+                ("Start", SignalKind::Gate),
             ],
             Self::BbSigil { .. } => &[
                 ("Loop V/Oct", SignalKind::Cv), ("Letter", SignalKind::ByteBus),
@@ -2206,6 +2224,65 @@ impl PatchGraph {
             *cable = PatchCable { source, dest };
         }
         g.cable_count = 4;
+        g.compile();
+        g
+    }
+
+    /// Lane 1's gates cast the chart and lane 2's spoil it. Each line taps a membrane and a
+    /// slightly disordered body. A parametron ring votes on the figure at the judge's root.
+    pub fn preset_shield() -> Self {
+        let mut g = Self::default();
+        let node = |id, x, y, module| PatchNodeDef {
+            id, pos: [x, y], bypassed: false,
+            run_mode: leviathan_core::control::RunMode::Composition, module,
+        };
+        g.nodes[0] = node(1, 190., 100., PatchModule::BbShield { root: 45, flaw: 5 });
+        g.nodes[1] = node(2, 520., 60., PatchModule::DisorderResonator {
+            base_hz: 523.251, params: crate::disorder_resonator::DisorderParams {
+                decay_s: 1.3, disorder: 0.05, coupling: 0.15, pickup_spread: 0.35, strike_level: 0.8,
+                ..Default::default()
+            },
+        });
+        g.nodes[2] = node(3, 520., 330., PatchModule::Parametron { params: crate::parametron::Params {
+            base_hz: 130.813, drive: 0.85, ring: 90., vote: 0.45, bite: 0.45, tilt: 0.55, gain: 0.55,
+            ..Default::default()
+        } });
+        g.nodes[3] = node(4, 830., 60., PatchModule::Delay { params: crate::patch_delay::DelayParams {
+            beats: 0.75, feedback: 0.42, tone: 0.45, low_cut_hz: 180., mix: 0.32, ping_pong: true,
+            ..Default::default()
+        } });
+        g.nodes[4] = node(5, 1100., 200., PatchModule::Mixer { levels: [1., 0.42, 0.36, 0.], pans: [0., 0., -0.2, 0.] });
+        g.nodes[5] = node(6, 830., 330., PatchModule::BesselMembrane {
+            base_hz: 523.251, params: crate::bessel_membrane::MembraneParams {
+                air_cavity: 0.12, beater_hardness: 0.85, decay: 0.16, rim_asymmetry: 0.2,
+                shell_depth: 0.3, shell_mix: 0.35, shell_reflect: -0.5, snare_wire: 0.12,
+                strike_azimuth: 0.18, strike_radius: 0.42, sympathetic_gain: 0.2, tension_glide: 0.08,
+            },
+        });
+        g.node_count = 6;
+        let input = |node_id, port| PatchDest::NodeIn { node_id, port };
+        let shield = |port| PatchSource::NodeOut { node_id: 1, port };
+        let cables = [
+            (PatchSource::LaneGate(0), input(1, 2)),
+            (PatchSource::TransportClock, input(1, 3)),
+            (PatchSource::LaneGate(1), input(1, 5)),
+            (PatchSource::TransportReset, input(1, 6)),
+            (shield(1), input(2, 0)),
+            (shield(0), input(2, 1)),
+            (shield(0), input(6, 1)),
+            (shield(1), input(6, 2)),
+            (PatchSource::NodeOut { node_id: 6, port: 0 }, input(5, 2)),
+            (shield(2), input(3, 2)),
+            (shield(3), input(3, 5)),
+            (PatchSource::NodeOut { node_id: 2, port: 0 }, input(4, 0)),
+            (PatchSource::NodeOut { node_id: 4, port: 0 }, input(5, 0)),
+            (PatchSource::NodeOut { node_id: 3, port: 0 }, input(5, 1)),
+            (PatchSource::NodeOut { node_id: 5, port: 0 }, PatchDest::MasterAuxReturn),
+        ];
+        for (cable, (source, dest)) in g.cables.iter_mut().zip(cables) {
+            *cable = PatchCable { source, dest };
+        }
+        g.cable_count = cables.len() as u8;
         g.compile();
         g
     }
@@ -3111,6 +3188,7 @@ mod tests {
     fn starter_graphs_validate() {
         for mut g in [
             PatchGraph::preset_seance_spectral_feedback(),
+            PatchGraph::preset_shield(),
             PatchGraph::preset_sigil(),
             PatchGraph::preset_watchtower(),
             PatchGraph::preset_dream(),

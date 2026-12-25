@@ -4,6 +4,10 @@ Read [AGENTS.md](AGENTS.md) before picking up a ticket for `#![no_std]`, lock-fr
 
 The [UI specification](docs/UI_SPEC.md) records the desktop workflow pass and the decisions to validate for future grid, sample, and performance controls.
 
+## Shield
+
+2026-12-25 · claude/shield. [Shield](docs/shield.md) in Patch Studio: sixteen gates become a geomantic chart, a parity-checked XOR tree that plays rhythm, pitch and ByteBus words. A Scene shader draws the same chart from the audio clock. Not timed on a graphics card yet. No new shortcuts or AudioCommand variants.
+
 ## Parametron ring
 
 2026-12-25 · claude/parametron. [Parametron Ring](docs/parametron.md) in Patch Studio: eight subharmonic cores that store a ByteBus word in their phases and vote on the next one. First module from the ferromagnetic wetware notes; transfluxor, memistor and Microcore are not started. No new shortcuts or AudioCommand variants.

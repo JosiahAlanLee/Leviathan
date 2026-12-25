@@ -245,7 +245,7 @@ ranges that the UI, the catalog and validation all read.
 | K2000 and K2600 | `k2000.rs` and the `k2000_*.rs` files, `k2600_kb3.rs` |
 | Patch-only instruments | `murzin_ans.rs`, `aquifer_swarm.rs`, `coda_vowel.rs`, `dual_av_osc.rs`, `disorder_resonator.rs`, `cz5000.rs`, `kinetic.rs`, `helix.rs`, `aggregate.rs` |
 | Spectral | `seance.rs`, `seance_scheduler.rs`, `seance_math.rs`, `spectral_canvas.rs`, `pvx.rs` |
-| ByteBus | `bbus.rs`, `byte_route.rs`, `bytebus_lab.rs`, `sigil.rs`, `watchtower.rs`, `dream.rs`, `oracle.rs` |
+| ByteBus | `bbus.rs`, `byte_route.rs`, `bytebus_lab.rs`, `shield.rs`, `sigil.rs`, `watchtower.rs`, `dream.rs`, `oracle.rs` |
 | Mixer and effects | `master.rs`, `buses.rs`, `eq.rs`, `drive.rs`, `dynamics.rs`, `lane_dynamics.rs`, `lane_fx.rs`, `echo.rs`, `patch_delay.rs`, `mn3209_chorus.rs`, `bender.rs`, `resonators.rs`, `convolution.rs`, `rhythmic_gain.rs`, `crt_speaker.rs`, `dac.rs` |
 | Parameters and control | `control.rs` (stable parameter IDs and how score controls and morph resolve onto them), `lane_knobs.rs`, `macro_units.rs`, `sweep.rs` |
 | Shared math | `polyphase.rs`, `oversample.rs`, `esp.rs`, `init.rs` |

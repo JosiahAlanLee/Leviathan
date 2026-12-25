@@ -22,6 +22,8 @@ use crate::project::CustomShader;
 use crate::visual_timeline::{VisualConsumer, MAX_TICKS_PER_PRESENTATION, QUEUE_CAPACITY};
 use leviathan_gpu::visual_control::VisualMorphState;
 
+/// The geomantic chart drawn from `AudioScopeSnapshot::shield`.
+pub(crate) const SHIELD_WGSL: &str = include_str!("gpu_view/shield.wgsl");
 const GPU_WIDTH: u32 = 640;
 const GPU_HEIGHT: u32 = 360;
 const CPU_FALLBACK_WIDTH: usize = 160;
@@ -765,7 +767,8 @@ impl GpuPingPong {
         let audio_uniform_buf = rs.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("leviathan_audio_uniforms"),
             // Existing shaders consume the unchanged 32-byte prefix.
-            size: (std::mem::size_of::<AudioUniforms>() + std::mem::size_of::<[[f32; 4]; 7]>()) as u64,
+            size: (std::mem::size_of::<AudioUniforms>() + std::mem::size_of::<[[f32; 4]; 7]>()
+                + std::mem::size_of::<[u32; 4]>()) as u64,
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
@@ -916,6 +919,11 @@ impl GpuPingPong {
             &self.audio_uniform_buf,
             std::mem::size_of::<AudioUniforms>() as u64,
             scope.prism_bytes(),
+        );
+        self.render_state.queue.write_buffer(
+            &self.audio_uniform_buf,
+            (std::mem::size_of::<AudioUniforms>() + scope.prism_bytes().len()) as u64,
+            scope.shield_bytes(),
         );
         scope.pack_rgba8(&mut self.audio_rgba);
         self.render_state.queue.write_texture(
@@ -1288,6 +1296,12 @@ impl FeedbackViewport {
         );
     }
 
+    pub(crate) fn load_shield(&mut self) {
+        let _ = self.apply_custom_shader_source(
+            "shield.wgsl".into(), SHIELD_WGSL.into(), None,
+        );
+    }
+
     pub fn is_chladni_shader(&self) -> bool {
         self.active_shader
             .as_ref()
@@ -1517,6 +1531,11 @@ impl FeedbackViewport {
                 .on_hover_text("Show seven resonating strings. Choose Prism Harp on a tracker lane to excite them.")
                 .clicked() {
                 self.load_prism();
+            }
+            if ui.selectable_label(self.active_shader.as_ref().is_some_and(|s| s.name == "shield.wgsl"), "Shield")
+                .on_hover_text("Show a geomantic chart in sand. Add Shield in Patch Studio to cast one.")
+                .clicked() {
+                self.load_shield();
             }
             let swarm_on = self.is_aquifer_swarm_shader();
             if ui
@@ -2375,6 +2394,43 @@ mod tests {
 
     pub(super) fn headless_render_state() -> egui_wgpu::RenderState {
         super::movie::headless().unwrap()
+    }
+
+    #[test]
+    fn built_in_scenes_meet_the_custom_shader_contract() {
+        for source in [SHIELD_WGSL, include_str!("gpu_view/prism.wgsl")] {
+            leviathan_gpu::validate_wgsl_contract(source).unwrap();
+        }
+    }
+
+    /// Lights quadrant bits from the shield block, so a wrong offset or size reads dark.
+    #[test]
+    #[ignore = "requires a wgpu adapter"]
+    fn wgpu_shield_block_follows_prism_and_the_scene_draws_it() {
+        use crate::shader_bus::{Probe, Request};
+        let rs = headless_render_state();
+        let mut gpu = GpuPingPong::new(&rs, 640, 360);
+        let scope = AudioScopeSnapshot {
+            prism: [[7.0; 4]; 7], shield: [0x1234, 57, 5, 0.5_f32.to_bits()], ..Default::default()
+        };
+        let uniforms = VisualUniforms { width: 640.0, height: 360.0, ..Default::default() };
+        let mut word = |source: &str, scope: &AudioScopeSnapshot, pulse| {
+            gpu.replace_shader(source).unwrap();
+            let request = Request { epoch: 1, pulse, word: 0, centre: [32768, 32768] };
+            gpu.step(&uniforms, &AudioUniforms::default(), scope, Some(Probe { request, rotation: 0 }), None);
+            let _ = rs.device.poll(wgpu::Maintain::Wait);
+            gpu.readback.as_mut().unwrap().poll(&rs.device).unwrap()
+        };
+        let start = SHIELD_WGSL.find("@fragment").unwrap();
+        let check = format!("{}@fragment fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {{
+            let right = all(audio.shield == vec4u(0x1234u, 57u, 5u, 0x3f000000u)) && audio.prism[6].w == 7.0;
+            return vec4f(vec3f(select(0.0, 1.0, right)), 1.0);
+        }}", &SHIELD_WGSL[..start]);
+        assert_eq!(word(&check, &scope, 1).threshold_word(128), 0xFF);
+        // The drawn scene must change when the chart does.
+        let judge = word(SHIELD_WGSL, &scope, 2);
+        let sand = word(SHIELD_WGSL, &AudioScopeSnapshot::default(), 3);
+        assert_ne!(judge.wedges, sand.wedges);
     }
 
     #[test]
