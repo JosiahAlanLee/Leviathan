@@ -301,3 +301,18 @@ None of that project's source files were read or copied.
 
 HydraPy has features of the same kind. Its user guide and example pictures were read for
 what they do. No HydraPy source file was opened, copied or translated.
+
+## Veins (`veins.rs`, `veins.wgsl`)
+
+An original implementation of first-passage growth: Dijkstra's shortest paths over a
+jittered grid with Gamma-distributed costs, and vein widths from Murray's law. HydraPy's
+user guide names the same well-known methods and was read for what its version does. No
+HydraPy source file was opened, copied or translated.
+
+## Colonies (`colony.rs`, `colony/life.rs`, `colony.wgsl`)
+
+An original simulation: discs pressed apart, each following a small decision tree, drawn
+as a power diagram. HydraPy's user guide and example pictures were read for what its
+colonies do, and the three worlds and their vocabulary follow that description. The rules,
+rates and drawing are Leviathan's own. No HydraPy source file was opened, copied or
+translated.

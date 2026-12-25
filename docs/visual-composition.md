@@ -970,6 +970,56 @@ Three sources are made for it, under **Sources**:
 
 Bright, fast gates with a high Pulse can flash. Check exports as for any piece.
 
+## Veins
+
+![A lit leaf, a thicket, a growing dish and a crown](media/visual-veins.png)
+
+**Veins** (under **Sources**) grows a leaf, mycelium or branching crown in time with the
+song. **Examples → Lit leaf** shows one with light running through it.
+
+| Setting | Effect |
+| --- | --- |
+| Shape | **Leaf** has one root and a midrib. **Thicket** fills the picture, **Dish** a disc, and **Crown** rises from the bottom edge. |
+| Roots | Up to eight. Growths from different roots stop where they meet. |
+| Evenness, Midrib | Evenness 1 wanders wildly and 10 grows straight. A lower Midrib opens a leaf's side veins out. |
+| Finest, Thickness | The thinnest vein drawn, and the width of them all. |
+| Growth | **Held** at a percentage, **Once** from the start of the song, or in a **Cycle** that fades and starts again. |
+| Signals | Light that runs out from the roots and glows at growing tips. **At once** is how many are on their way, **Every** how often one leaves. |
+| Gates | How much signals wait for a gate. Roots take lanes 1 to 4 in turn. |
+| Show | The picture, the **Glow** alone as lamps for a Light bus, or the **Body** as what they light. |
+
+The veins are worked out once, when you press Apply. Growth and signals follow the
+song's position, so scrubbing and exports are exact.
+
+## Colonies
+
+![Leaf skin, a drought, frogspawn and a reef after a heatwave](media/visual-colonies.png)
+
+**Colony** (under **Sources**) draws cells that decide for themselves. About 160 times in
+a life, every cell walks down a small tree of questions and does what it finds at the end.
+
+| World | What happens |
+| --- | --- |
+| Skin | Leaf cells grow and divide, and some become pores. Drought closes the pores and kills. |
+| Spawn | Frog eggs cleave, grow tails and hatch. Mould spreads by touch. |
+| Reef | Coral tips reach for the light and fork. Heat bleaches them. Some recover, and algae take others. |
+
+- **Life** runs once over a number of beats, in a cycle, back and forth, or is held at one
+  moment. The whole life is worked out when you press Apply, so scrubbing is exact.
+- **Drought**, **Mould** or **Heat** sets how bad the weather gets, and when. The usual
+  rules react at about 50%.
+- **Rules** shows the questions and lets you change, add and remove them.
+- **Story** lists what happens and on which beat it first does.
+- **Show → Glow** and **Body** are the lamps and bodies for a Light bus.
+
+**Notes** turns a life into music. Choose what to listen for, such as births or hatchings,
+then a lane and a scale, and press **Write into this pattern**. Every event becomes a note
+on the row where the picture shows it, and cells higher up play higher notes. The lane's
+notes in that pattern are replaced, and Undo brings them back. The pattern's place in the
+song chain decides which part of the life it gets, so do it once for each pattern.
+
+What is invented: every number. The rates are chosen so that a story fits into a tune.
+
 ## Time machine and slit-scan
 
 **Time machine** keeps the last frames of its input and shows each pixel

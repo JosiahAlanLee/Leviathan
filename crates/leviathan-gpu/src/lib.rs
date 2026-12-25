@@ -3,6 +3,8 @@ use leviathan_core::CvFrame;
 
 pub mod visual_control;
 pub mod light;
+pub mod veins;
+pub use veins::half_floats;
 pub mod optical;
 pub mod render_graph;
 pub mod sources;

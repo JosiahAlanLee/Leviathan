@@ -991,6 +991,13 @@ impl LeviathanApp {
         }
     }
 
+    /// The beat on which the song chain first reaches a pattern, or 0 if it doesn't.
+    fn pattern_start_beat(&self, index: usize) -> f64 {
+        let chain = self.chain.as_slice();
+        let Some(first) = chain.iter().position(|&p| usize::from(p) == index) else { return 0.0 };
+        chain[..first].iter().filter_map(|&p| self.patterns.get(usize::from(p))).map(Pattern::duration_beats).sum()
+    }
+
     fn push_full_pattern(&mut self, index: usize) {
         self.send_audio(AudioCommand::SetPattern {
             index,
@@ -3532,6 +3539,12 @@ impl eframe::App for LeviathanApp {
             if !modal_open && self.viewport.studio_window(ctx, preview, &mut self.instruments.visual_graph,
                 &mut self.patterns[sel_pat], &mut self.histories[sel_pat], self.cursor.row, &mut self.morph_ui) {
                 editing_history::set_scope(ctx,editing_history::Scope::Pattern);
+                self.push_full_pattern(sel_pat);
+            }
+            let from = self.pattern_start_beat(sel_pat);
+            if let Some(message) = self.viewport.write_colony_notes(&mut self.patterns[sel_pat], &mut self.histories[sel_pat], from) {
+                editing_history::set_scope(ctx, editing_history::Scope::Pattern);
+                self.cursor.last_edit_msg = message;
                 self.push_full_pattern(sel_pat);
             }
             if self.control_lanes_ui.draw_window(
