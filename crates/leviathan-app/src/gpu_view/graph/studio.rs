@@ -155,6 +155,7 @@ impl Settings {
             Effect::Lookup => (self.lookups[i].route(), None),
             Effect::Remap => (self.remaps[i].route(), None),
             Effect::TimeMachine => (self.times[i].route(), None),
+            Effect::Light => self.lights[i].routes(),
             _ => (None, None),
         };
         [main, aux, matte]

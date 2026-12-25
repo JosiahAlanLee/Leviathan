@@ -4,6 +4,7 @@ mod chladni;
 mod field;
 mod flow;
 mod inspector;
+mod light;
 mod lookup;
 mod matte;
 pub(crate) mod media;
@@ -91,6 +92,7 @@ enum Effect {
     Flow,
     Smear,
     TimeMachine,
+    Light,
     Media,
     Source(source::Kind),
     Texture(texture::Kind),
@@ -138,6 +140,8 @@ pub(crate) struct Settings {
     remaps: PerBus<lookup::Remap>,
     #[serde(default, skip_serializing_if = "PerBus::is_default")]
     times: PerBus<time::Params>,
+    #[serde(default, skip_serializing_if = "PerBus::is_default")]
+    lights: PerBus<light::Params>,
     /// The project's media list: files that Media buses show.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     clips: Vec<media::Clip>,
@@ -168,6 +172,7 @@ impl Default for Settings {
             lookups: Default::default(),
             remaps: Default::default(),
             times: Default::default(),
+            lights: Default::default(),
             clips: Vec::new(),
             media: Default::default(),
             media_memory_mib: media::DEFAULT_MEMORY_MIB,
@@ -286,6 +291,12 @@ impl Settings {
                 secondary[i] = params.route();
             }
         }
+        for (i, params) in self.lights.iter().enumerate().take(n) {
+            params.validate(i)?;
+            if self.passes[i].effect == Effect::Light {
+                (secondary[i], tertiary[i]) = params.routes();
+            }
+        }
         let inputs: Vec<Route> = (0..n)
             .map(|i| {
                 let p = self.passes[i];
@@ -326,6 +337,9 @@ impl Settings {
             if self.passes[i].effect == Effect::TimeMachine {
                 storage += params.storage(self.width, self.height);
             }
+        }
+        for (i, params) in self.lights.iter().enumerate().take(n) {
+            if self.passes[i].effect == Effect::Light { storage += params.storage(); }
         }
         for (_, params) in self.media_shown() {
             storage += params.storage(&self.clips, self.width, self.height);
@@ -444,6 +458,14 @@ impl FeedbackViewport {
                         flow::smear_example(cfg);
                         ui.close_menu();
                     }
+                    if ui
+                        .button("Lamps among scales")
+                        .on_hover_text("A draws lamps that brighten with lanes 1 to 4, B draws glassy scales, and C lights B with A. Shows C.")
+                        .clicked()
+                    {
+                        light::lamps_example(cfg);
+                        ui.close_menu();
+                    }
                 });
             });
             ui.small(
@@ -477,6 +499,7 @@ impl FeedbackViewport {
                             ui.separator();
                             ui.strong("Fields and 3D");
                             ui.selectable_value(&mut p.effect, Mesh, "Mesh");
+                            ui.selectable_value(&mut p.effect, Light, "Light");
                             for k in field::ALL {
                                 ui.selectable_value(&mut p.effect, Field(k), k.label());
                             }
@@ -552,6 +575,9 @@ impl FeedbackViewport {
                 }
                 if p.effect == Effect::TimeMachine {
                     ui.push_id(("time", i), |ui| cfg.times[i].edit(ui, i, buses));
+                }
+                if p.effect == Effect::Light {
+                    ui.push_id(("light", i), |ui| cfg.lights[i].edit(ui, i, buses));
                 }
                 if p.effect == Effect::Media {
                     let mut editing = media::Editing {
@@ -710,6 +736,7 @@ pub(super) struct Graph {
     meshes: Vec<Option<Box<mesh::Stage>>>,
     times: Vec<Option<Box<time::Stage>>>,
     media: Vec<Option<Box<media::Stage>>>,
+    lights: Vec<Option<Box<light::Stage>>>,
     present: wgpu::RenderPipeline,
     inspection: Option<inspector::Bindings>,
     /// Each bus's history ring, as long as Plan::ring says.
@@ -795,7 +822,7 @@ impl Graph {
                     times[i] = Some(Box::new(time::Stage::new(rs, &layout, format, cfg.times[i], cfg.width, cfg.height)?));
                     continue;
                 }
-                Effect::Scene | Effect::Field(field::Kind::Physarum) => continue,
+                Effect::Scene | Effect::Light | Effect::Field(field::Kind::Physarum) => continue,
                 Effect::Field(kind) => compile(&cfg.fields[i].shader(kind))?,
                 Effect::Texture(kind) => compile(&cfg.textures[i].shader(kind))?,
                 Effect::Source(kind) => compile(&cfg.generators[i].shader(kind))?,
@@ -857,6 +884,12 @@ impl Graph {
                     i,
                     cfg.fields[i],
                 )?));
+            }
+        }
+        let mut lights: Vec<Option<Box<light::Stage>>> = (0..n).map(|_| None).collect();
+        for (i, pass) in cfg.passes.iter().enumerate() {
+            if pass.effect == Effect::Light {
+                lights[i] = Some(Box::new(light::Stage::new(rs, &layout, format, cfg.lights[i], &plan, &views, &sampler, i)?));
             }
         }
         let kinetic = device.create_buffer(&wgpu::BufferDescriptor {
@@ -1006,6 +1039,25 @@ impl Graph {
                     .collect();
             }
         }
+        for (bus, stage) in lights.iter_mut().enumerate() {
+            if let Some(stage) = stage {
+                stage.groups = (0..plan.period())
+                    .map(|w| {
+                        let (source, slot, previous) = plan.reads(bus, w);
+                        let (aux, tap) = plan.second_read(bus, w);
+                        let (ground, ground_tap) = plan.third_read(bus, w);
+                        bind_all(
+                            &views[source][slot],
+                            &views[bus][previous],
+                            &views[aux][tap],
+                            &views[ground][ground_tap],
+                            stage.picture(),
+                            &no_store,
+                        )
+                    })
+                    .collect();
+            }
+        }
         let target = cfg.transition.target(cfg.output);
         let outputs = (0..plan.period())
             .map(|w| {
@@ -1025,6 +1077,7 @@ impl Graph {
             meshes,
             times,
             media,
+            lights,
             present,
             inspection: None,
             views,
@@ -1100,6 +1153,10 @@ impl Graph {
             }
             if let Some(stage) = &mut self.media[i] {
                 stage.encode(encoder, queue, view, w, uniforms, audio);
+                continue;
+            }
+            if let Some(stage) = &self.lights[i] {
+                stage.encode(encoder, view, w, audio);
                 continue;
             }
             if let Some(time) = &mut self.times[i] {
