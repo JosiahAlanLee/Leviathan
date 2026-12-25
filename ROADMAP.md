@@ -42,7 +42,11 @@ Local on codex/native-fof at `f026a1f`. [PERC guide](docs/PERCUSSION_REVIEW.md#m
 
 ## Light bus
 
-- **Status**: In review on `claude/light-and-colonies`, `claude/veins` and `claude/colonies`. A Light bus lights one bus with another, with shadows, scattering, sky and sun, plus Lamps, Scales and Agate sources. A Veins source grows leaves, mycelium and crowns that carry signals. A Colony source grows leaf skin, frogspawn and reefs from editable rules, and writes what happens into a lane as notes. No new keyboard shortcuts or `AudioCommand` variants. See [the guide](docs/visual-composition.md#light-lamps-and-materials).
+2026-12-24 · `claude/colony-depth`. Colonies have rounded, lit bodies, with Depth and Normals views and a clear Body for blending. Colonies saved before this stay flat. No new keyboard shortcuts or `AudioCommand` variants.
+
+2026-12-24 · `codex/colony-clock` at `c64dadd`. Empty event selections preserve the lane. Cycle Story and note timestamps now share a clock. No new keyboard shortcuts or `AudioCommand` variants.
+
+- **Status**: Merged in #359 and #361. A Light bus lights one bus with another, with shadows, scattering, sky and sun, plus Lamps, Scales and Agate sources. A Veins source grows leaves, mycelium and crowns that carry signals. A Colony source grows leaf skin, frogspawn and reefs from editable rules, and writes what happens into a lane as notes. No new keyboard shortcuts or `AudioCommand` variants. See [the guide](docs/visual-composition.md#light-lamps-and-materials).
 
 ## Audio Units
 

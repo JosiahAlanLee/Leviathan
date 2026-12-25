@@ -13,7 +13,7 @@ pub const MAX_CELLS: usize = 260;
 /// Squares the picture is divided into, each knowing the cells that may show in it.
 pub const TILES: [usize; 2] = [48, 27];
 /// Cells a square can list.
-pub const LISTED: usize = 12;
+pub const LISTED: usize = 16;
 pub const WIDTH: usize = TILES[0] * TILES[1] * LISTED / 4;
 pub const HALF_WIDTH: f32 = 8.0 / 9.0;
 
@@ -483,8 +483,8 @@ impl Life {
         let next = self.steps.get(step + 1).unwrap_or(row);
         let size = 1.0 / TILES[1] as f32;
         let middle = [(tile % TILES[0]) as f32 * size + 0.5 * size - HALF_WIDTH, (tile / TILES[0]) as f32 * size + 0.5 * size - 0.5];
-        // Half a square's diagonal, and a little for a rim or a tadpole's tail.
-        let margin = 0.71 * size + if self.world == World::Spawn { 0.02 } else { 0.002 };
+        // Half a square's diagonal, and a little for a rim, a tadpole's tail or branches that melt together.
+        let margin = 0.71 * size + match self.world { World::Skin => 0.031, World::Spawn => 0.05, World::Reef => 0.012 };
         let mut found = Vec::new();
         for (i, (a, b)) in row.iter().zip(next).enumerate() {
             if !a.here && !b.here { continue; }

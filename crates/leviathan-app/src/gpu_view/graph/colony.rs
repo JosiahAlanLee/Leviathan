@@ -4,7 +4,7 @@
 //! Project files store enum names, a small tree of them and bounded integers, never
 //! shader text.
 use super::*;
-use leviathan_gpu::sources::{COLONY, COMMON};
+use leviathan_gpu::sources::{COLONY, COLONY_FLAT, COLONY_SOLID, COMMON};
 use life::{Action, Event, Life, Rule, Sense, Spell, World, STEPS};
 use crate::tracker_edit::{EditHistory, Scale, ScaleLock};
 use leviathan_core::{NoteCell, Pattern, NUM_LANES};
@@ -17,8 +17,13 @@ pub(super) enum View {
     Picture,
     /// Births, deaths and changes on black: lamps for a Light bus.
     Glow,
-    /// The cells alone on black: bodies for a Light bus.
+    /// The cells alone, clear around them (black when flat): bodies for a Light bus, or a
+    /// layer to blend.
     Body,
+    /// How near everything is, white nearest.
+    Depth,
+    /// Which way every surface faces, as red right, green up and blue towards the viewer.
+    Normals,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -49,6 +54,9 @@ pub(crate) struct Params {
     weather_until_pct: u8,
     flash_pct: u16,
     hue_deg: u16,
+    /// How round and deep it looks. 0 draws it flat, as colonies saved without this are.
+    #[serde(default)]
+    depth_pct: u8,
     /// The world's own rules unless some are given.
     #[serde(skip_serializing_if = "Option::is_none")]
     rules: Option<Rule>,
@@ -68,6 +76,7 @@ impl Default for Params {
             weather_until_pct: 80,
             flash_pct: 100,
             hue_deg: 0,
+            depth_pct: 100,
             rules: None,
         }
     }
@@ -113,6 +122,7 @@ impl Params {
             || self.weather_until_pct > 100
             || self.flash_pct > 400
             || self.hue_deg > 360
+            || self.depth_pct > 200
         {
             return Err("Colony settings out of range".into());
         }
@@ -146,6 +156,9 @@ impl Params {
     // Only closed enum choices and bounded integers enter shader source.
     pub(super) fn shader(&self) -> String {
         let spell = self.spell();
+        // A flat picture has no depth to show, so those views always draw the solid one.
+        let solid = self.depth_pct > 0 || matches!(self.view, View::Depth | View::Normals);
+        let drawn = if solid { COLONY_SOLID } else { COLONY_FLAT };
         format!(
             "const scale = 1.0;
 const rate = 1.0;
@@ -164,11 +177,19 @@ const storm_from = {:?};
 const storm_until = {:?};
 const flash = {:?};
 const hue = {:?};
-{COMMON}{COLONY}",
+const solid = {:?};
+{COMMON}{COLONY}{drawn}",
             life::TILES[0], life::TILES[1], life::HALF_WIDTH, self.world as u8, self.view as u8,
             self.living as u8, f32::from(self.moment_pct) / 100.0, self.beats, spell.strength, spell.from, spell.until,
-            f32::from(self.flash_pct) / 100.0, f32::from(self.hue_deg).to_radians(),
+            f32::from(self.flash_pct) / 100.0, f32::from(self.hue_deg).to_radians(), f32::from(if self.depth_pct > 0 { self.depth_pct } else { 100 }) / 100.0,
         )
+    }
+
+    // Cycle reserves its last 6% for the transition in colony.wgsl.
+    fn first_beat(&self, step: usize) -> f64 {
+        let part = step as f64 / STEPS as f64;
+        let scale = if self.living == Living::Cycle { 0.94 } else { 1.0 };
+        scale * part * f64::from(self.beats)
     }
 
     /// The beats within a stretch of the song on which this step of the life is shown.
@@ -188,8 +209,8 @@ const hue = {:?};
         let mut beats = match self.living {
             // A still picture has no time of its own, so its life fills the stretch.
             Living::Held => vec![from + part * (until - from)],
-            Living::Once => vec![part * life],
-            Living::Cycle => again(0.94 * part * life, life),
+            Living::Once => vec![self.first_beat(step)],
+            Living::Cycle => again(self.first_beat(step), life),
             Living::BackAndForth => [again(part * life, 2.0 * life), again((2.0 - part) * life, 2.0 * life)].concat(),
         };
         beats.retain(|beat| (from..until).contains(beat));
@@ -207,6 +228,8 @@ const hue = {:?};
                 found.push((((beat - from) * rate + 1e-6) as usize, 0.5 - happening.at[1], 1));
             }
         }
+        found.retain(|&(row, ..)| row < rows);
+        if found.is_empty() { return 0; }
         found.sort_by_key(|(row, ..)| *row);
         let mut spaced: Vec<(usize, f32, u32)> = Vec::new();
         for next in found {
@@ -218,7 +241,7 @@ const hue = {:?};
         let lane = &mut pattern.lanes[notes.lane];
         lane[..rows].fill(NoteCell::default());
         let tuned = ScaleLock { root: notes.root, scale: notes.scale };
-        for &(row, height, times) in spaced.iter().filter(|(row, ..)| *row < rows) {
+        for &(row, height, times) in &spaced {
             let midi = f32::from(notes.lowest) + height.clamp(0.0, 1.0) * 12.0 * f32::from(notes.octaves);
             lane[row] = NoteCell {
                 active: true,
@@ -268,7 +291,7 @@ const hue = {:?};
                 .on_hover_text("Cells higher in the picture play higher notes.");
         });
         let write = ui.button("Write into this pattern").on_hover_text(
-            "Replaces the lane's notes in the pattern you are editing with what happens in the picture while it plays. Undo works.").clicked();
+            "Replaces the lane's notes in the pattern you are editing with what happens in the picture while it plays. If no events match, the lane stays unchanged. Undo works.").clicked();
         ui.data_mut(|data| data.insert_temp(id, notes));
         write.then_some(notes)
     }
@@ -291,7 +314,7 @@ const hue = {:?};
                 Event::Hatched => "hatched".to_owned(),
                 Event::Became(kind) => format!("became {}", kinds[usize::from(kind)]),
             };
-            let beat = step as f32 / STEPS as f32 * f32::from(self.beats);
+            let beat = self.first_beat(step);
             text += &format!("Beat {beat:.1}: first {name}, {times} in all\n");
         }
         let left: Vec<_> = kinds.iter().zip(life.counts[STEPS]).filter(|(_, n)| *n > 0).map(|(kind, n)| format!("{n} {kind}")).collect();
@@ -334,7 +357,11 @@ const hue = {:?};
             ui.label("Show");
             ui.selectable_value(&mut self.view, View::Picture, "Picture");
             ui.selectable_value(&mut self.view, View::Glow, "Glow").on_hover_text("Only what is happening, as lamps for a Light bus.");
-            ui.selectable_value(&mut self.view, View::Body, "Body").on_hover_text("The cells on black, as bodies for a Light bus.");
+            ui.selectable_value(&mut self.view, View::Body, "Body").on_hover_text("The cells alone: bodies for a Light bus, or a layer to blend. Clear around them unless Depth is 0%.");
+            ui.selectable_value(&mut self.view, View::Depth, "Depth").on_hover_text("How near everything is, white nearest. For compositing.");
+            ui.selectable_value(&mut self.view, View::Normals, "Normals").on_hover_text("Which way surfaces face: red right, green up, blue towards you. For relighting.");
+            ui.add(egui::DragValue::new(&mut self.depth_pct).range(0..=200).prefix("Depth ").suffix("%"))
+                .on_hover_text("How round and deep the cells look. 0% is flat.");
             ui.add(egui::DragValue::new(&mut self.flash_pct).range(0..=400).prefix("Events ").suffix("%"))
                 .on_hover_text("How brightly a cell lights up when something happens to it.");
             ui.add(egui::DragValue::new(&mut self.hue_deg).range(0..=360).prefix("Hue ").suffix("°"));
@@ -447,7 +474,7 @@ impl FeedbackViewport {
             pattern.lanes[notes.lane] != before
         });
         Some(match written {
-            0 => format!("Nothing happens in the colony from beat {from} on, so lane {} is empty.", notes.lane + 1),
+            0 => format!("No matching events in this pattern. Lane {} unchanged.", notes.lane + 1),
             1 => format!("Wrote 1 note into lane {}.", notes.lane + 1),
             n => format!("Wrote {n} notes into lane {}.", notes.lane + 1),
         })
@@ -489,6 +516,19 @@ mod tests {
         assert!(with(ask(MAX_VALUE + 1, Rule::Do(Action::Divide))).is_err());
         assert!(with((0..MAX_DEPTH).fold(Rule::Do(Action::Rest), |inner, _| ask(1, inner))).is_err());
         assert!(serde_json::from_str::<Params>(r#"{"shader":"x"}"#).is_err());
+        // Colonies saved before there was depth stay flat; new ones have it.
+        assert_eq!(serde_json::from_str::<Params>(r#"{"world":"Reef"}"#).unwrap().depth_pct, 0);
+        assert_eq!(Params::default().depth_pct, 100);
+        assert!(Params { depth_pct: 201, ..Default::default() }.validate().is_err());
+    }
+
+    #[test]
+    fn cycle_story_uses_the_same_clock_as_notes() {
+        let params = Params { world: World::Reef, living: Living::Cycle, beats: 100, ..Default::default() };
+        let first = params.life().events[0].step;
+        let beat = params.beats_of(first, 0., 100.)[0];
+        assert!(params.story().starts_with(&format!("Beat {beat:.1}:")));
+        assert_eq!(params.first_beat(STEPS), 94.);
     }
 
     #[test]
@@ -521,7 +561,11 @@ mod tests {
         assert_eq!(pattern.lanes[3], before.lanes[3]);
         assert!(history.undo(&mut pattern, &mut 120.0));
         assert_eq!(pattern.lanes, before.lanes);
-        assert_eq!(params.write(Notes { lane: 0, ..notes }, &mut pattern, 32.5), 0, "life is over");
+        assert_eq!(params.write(notes, &mut pattern, 32.5), 0, "life is over");
+        assert_eq!(pattern.lanes, before.lanes);
+        let absent = Notes { only: Some(Event::Hatched), ..notes };
+        assert_eq!(params.write(absent, &mut pattern, 0.), 0);
+        assert_eq!(pattern.lanes, before.lanes);
         // Repeats and reversals fall where the shader shows them.
         let at = |living, step, from, until| Params { living, beats: 10, ..params.clone() }.beats_of(step, from, until);
         assert_eq!(at(Living::BackAndForth, STEPS / 2, 0.0, 40.0), [5.0, 25.0, 15.0, 35.0]);
@@ -562,9 +606,20 @@ mod tests {
             let seen = picture(&body, &[0.0, 8.0, 16.0, 24.0, 32.0]);
             assert!(covered(&seen[0]) > 50, "{world:?}");
             if world != World::Spawn { assert!(covered(&seen[2]) > 4 * covered(&seen[0]), "{world:?}"); }
-            // Tadpoles lash with the beat; everything else is the same on the way back.
-            if world != World::Spawn { assert!(seen[1] == seen[3] && seen[0] == seen[4], "{world:?}"); }
             assert!(seen[1] != seen[2]);
+            // The solid look and its plates follow the same clock.
+            for view in [View::Depth, View::Normals] {
+                let plate = picture(&Params { view, ..body.clone() }, &[0.0, 8.0, 16.0, 24.0]);
+                assert!(plate[1] != plate[2], "{world:?} {view:?}");
+                if world != World::Spawn { assert!(plate[1] == plate[3], "{world:?} {view:?}"); }
+                let levels: std::collections::BTreeSet<_> = plate[2].chunks_exact(4).map(|p| (p[0], p[1], p[2])).collect();
+                assert!(levels.len() > 24, "{world:?} {view:?} is flat");
+                if view == View::Depth { assert!(levels.iter().all(|p| p.0 == p.1 && p.1 == p.2)); }
+            }
+            let flat = picture(&Params { depth_pct: 0, ..body.clone() }, &[0.0, 8.0, 16.0, 24.0, 32.0]);
+            assert!(flat[2] != seen[2] && covered(&flat[2]) > 50, "{world:?}");
+            // Tadpoles lash with the beat; everything else is the same on the way back.
+            if world != World::Spawn { assert!(flat[1] == flat[3] && flat[0] == flat[4], "{world:?}"); }
             let glow = Params { view: View::Glow, ..body };
             assert!(picture(&glow, &[0.0])[0].chunks_exact(4).all(|p| p[..3] == [0; 3]), "nothing has happened yet");
         }
