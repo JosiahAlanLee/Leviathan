@@ -2700,7 +2700,6 @@ impl eframe::App for LeviathanApp {
         #[cfg(target_os = "android")]
         self.poll_android_files(ctx);
         let running = self._audio_stream.is_some();
-        #[cfg(target_os="linux")]
         self.patch_studio_ui.plugins.transport(&self.latest_cv);
         for command in self.patch_studio_ui.poll_plugins(ctx, self.audio_sample_rate, running) {
             self.send_audio(command);

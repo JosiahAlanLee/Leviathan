@@ -1,7 +1,7 @@
 # Third-party plugins
 
 Patch Studio can run CLAP and VST3 instruments and effects on Linux,
-Windows and macOS. On Linux, plugins can also open their own windows.
+Windows and macOS. Plugins can also open their own windows.
 Audio Units are not supported yet. VST3 normalized parameters, saved state, sample-offset automation
 and CV modulation are available; auxiliary buses and macro learning remain
 follow-up work. Leviathan rejects saved projects that need
@@ -17,7 +17,7 @@ unsupported features rather than silently discarding those settings.
 3. Select the module to change its CLAP or normalized VST3 parameters.
    Double-click a slider to reset it. VST3 value text comes from the plug-in's
    own controller when available.
-4. On Linux, choose **Open plugin window** for the effect's own controls.
+4. Choose **Open plugin window** for the effect's own controls.
 
 ## Playing an instrument
 
@@ -52,8 +52,9 @@ the two stay in step. Settings changed there are heard straight away and saved w
 the project. Closing the window keeps the effect running; removing or reloading the
 effect closes its window. Effects without a window keep using the inspector.
 
-Windows are X11 windows, so a Wayland desktop shows them through XWayland. They are
-not scaled for high-density displays yet. Native windows are currently available on Linux.
+On Linux these are X11 windows, so a Wayland desktop shows them through XWayland, and they
+are not scaled for high-density displays yet. On Windows a plugin is told the display
+scale when its window opens, but not when you move the window to a monitor with another scale.
 
 ### Recording plugin controls
 
@@ -109,9 +110,8 @@ connected: a sidechain hears silence, and extra outputs are discarded.
 This slice deliberately refuses main buses with more than two channels, 64-bit
 processing and macro learning. On Linux it has been tried offline with free plug-ins from Airwindows,
 CHOW, LSP, NIH-plug and Surge XT, but not with commercial ones. Leviathan opens both
-`.vst3` folders and single-file `.vst3` plug-ins on Linux and Windows. On macOS, the bundle executable must currently have the
-same name as the `.vst3` bundle, and `bundleEntry` receives a null bundle reference,
-so plug-ins that need bundle resources are not supported yet.
+`.vst3` folders and single-file `.vst3` plug-ins on Linux and Windows. On macOS it loads the
+executable named in the bundle's `Info.plist` and hands the plug-in its bundle reference.
 
 The integration fixture includes an original, resource-free stereo gain effect with
 one normalized Gain parameter and component/controller state. CI builds it as a

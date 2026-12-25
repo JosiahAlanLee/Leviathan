@@ -11,7 +11,7 @@ clack-host = "0.2"
 libloading = "0.8"
 vst3 = "0.3"
 clack-plugin = { version = "0.2", optional = true }
-clack-extensions = { version = "0.2", features = ["clack-host", "audio-ports", "latency", "log", "note-ports", "params", "render", "state", "thread-check"] }
+clack-extensions = { version = "0.2", features = ["clack-host", "audio-ports", "gui", "latency", "log", "note-ports", "params", "render", "state", "thread-check", "timer"] }
 rtrb.workspace = true
 serde = { workspace = true, features = ["std"] }
 serde_json.workspace = true
@@ -23,7 +23,28 @@ test-plugin = ["dep:clack-plugin", "clack-host/clack-plugin", "clack-extensions/
 [target.'cfg(target_os = "linux")'.dependencies]
 libc = "0.2"
 x11rb = "0.13"
-clack-extensions = { version = "0.2", features = ["gui", "posix-fd", "timer"] }
+clack-extensions = { version = "0.2", features = ["posix-fd"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation", "Win32_Graphics_Gdi", "Win32_System_LibraryLoader", "Win32_UI_HiDpi",
+    "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging",
+] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3", default-features = false, features = [
+    "std", "objc2-core-foundation", "NSColor", "NSGraphics", "NSResponder", "NSView", "NSWindow",
+] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSGeometry", "NSObject", "NSString"] }
 
 [dev-dependencies]
 leviathan-plugins = { path = ".", features = ["test-plugin"] }
+
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+objc2-app-kit = { version = "0.3", default-features = false, features = ["NSApplication"] }
+objc2-core-foundation = { version = "0.3", default-features = false, features = ["std", "CFDate", "CFRunLoop"] }
+
+[[test]]
+name = "vst3_editor"
+harness = false

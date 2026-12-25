@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: BSD-3-Clause
 //! The awkward class's editor. It draws nothing, and checks its host by acting:
-//! attached -> timer on the host's event loop -> resize request -> knob edit
+//! attached -> timer on the host's event loop, or the system's own where there
+//! is one -> resize request -> knob edit
 //! from another thread.
 use super::GAIN_ID;
 use std::ffi::{c_char, c_void, CStr};
@@ -9,18 +10,20 @@ use std::sync::{Arc, Mutex};
 use vst3::Steinberg::Linux::{IRunLoop, IRunLoopTrait, ITimerHandler, ITimerHandlerTrait};
 use vst3::Steinberg::Vst::{IComponentHandler, IComponentHandlerTrait};
 use vst3::Steinberg::{
-    kInvalidArgument, kPlatformTypeX11EmbedWindowID, kResultFalse, kResultOk, tresult, IPlugFrame,
+    kInvalidArgument, kPlatformTypeHWND, kPlatformTypeNSView, kPlatformTypeX11EmbedWindowID, kResultFalse, kResultOk, tresult, IPlugFrame,
     IPlugFrameTrait, IPlugView, IPlugViewTrait, ViewRect,
 };
 use vst3::{Class, ComPtr, ComRef, ComWrapper};
 
 pub const EDITED: f64 = 0.25;
 
-struct State {
+pub struct State {
     handler: Option<ComPtr<IComponentHandler>>,
     shown: Arc<AtomicU64>,
     frame: Mutex<Option<ComPtr<IPlugFrame>>>,
     timer: Mutex<Option<ComPtr<ITimerHandler>>>,
+    #[cfg(any(windows, target_os = "macos"))]
+    native: Mutex<Option<crate::native::Child>>,
     view: AtomicPtr<IPlugView>,
     attached: AtomicBool,
 }
@@ -33,6 +36,8 @@ impl Class for Timer { type Interfaces = (ITimerHandler,); }
 pub fn create(handler: Option<ComPtr<IComponentHandler>>, shown: Arc<AtomicU64>) -> *mut IPlugView {
     let state = Arc::new(State {
         handler, shown, frame: Mutex::default(), timer: Mutex::default(),
+        #[cfg(any(windows, target_os = "macos"))]
+        native: Mutex::default(),
         view: AtomicPtr::default(), attached: AtomicBool::new(false),
     });
     let view = ComWrapper::new(View(Arc::clone(&state))).to_com_ptr::<IPlugView>().expect("view interface");
@@ -52,28 +57,39 @@ impl State {
     }
 }
 
-impl ITimerHandlerTrait for Timer {
-    unsafe fn onTimer(&self) {
+impl State {
+    pub fn tick(&self) {
         // Unregistering from inside the callback is common, and must be safe.
-        self.0.stop_timer();
-        let frame = self.0.frame.lock().unwrap().clone();
+        self.stop_timer();
+        let frame = self.frame.lock().unwrap().clone();
         if let Some(frame) = frame {
             let mut size = ViewRect { left: 0, top: 0, right: 320, bottom: 240 };
-            unsafe { frame.resizeView(self.0.view.load(Ordering::Acquire), &mut size) };
+            unsafe { frame.resizeView(self.view.load(Ordering::Acquire), &mut size) };
         }
     }
 }
 
+impl ITimerHandlerTrait for Timer {
+    unsafe fn onTimer(&self) { self.0.tick(); }
+}
+
 impl IPlugViewTrait for View {
     unsafe fn isPlatformTypeSupported(&self, kind: *const c_char) -> tresult {
-        let x11 = unsafe { CStr::from_ptr(kPlatformTypeX11EmbedWindowID) };
-        if !kind.is_null() && unsafe { CStr::from_ptr(kind) } == x11 { kResultOk } else { kResultFalse }
+        let ours = if cfg!(windows) { kPlatformTypeHWND } else if cfg!(target_os = "macos") { kPlatformTypeNSView } else { kPlatformTypeX11EmbedWindowID };
+        if !kind.is_null() && unsafe { CStr::from_ptr(kind) == CStr::from_ptr(ours) } { kResultOk } else { kResultFalse }
     }
     unsafe fn attached(&self, parent: *mut c_void, _kind: *const c_char) -> tresult {
-        let Some(run_loop) = self.0.run_loop() else { return kResultFalse };
         if parent.is_null() || self.0.attached.swap(true, Ordering::AcqRel) {
             return kResultFalse;
         }
+        #[cfg(any(windows, target_os = "macos"))]
+        if self.0.run_loop().is_none() {
+            let child = unsafe { crate::native::Child::open(parent, Arc::clone(&self.0)) };
+            let opened = child.is_some();
+            *self.0.native.lock().unwrap() = child;
+            return if opened { kResultOk } else { kResultFalse };
+        }
+        let Some(run_loop) = self.0.run_loop() else { return kResultFalse };
         let timer = ComWrapper::new(Timer(Arc::clone(&self.0))).to_com_ptr::<ITimerHandler>().expect("timer");
         let result = unsafe { run_loop.registerTimer(timer.as_ptr(), 1) };
         *self.0.timer.lock().unwrap() = Some(timer);
@@ -81,6 +97,8 @@ impl IPlugViewTrait for View {
     }
     unsafe fn removed(&self) -> tresult {
         self.0.stop_timer();
+        #[cfg(any(windows, target_os = "macos"))]
+        drop(self.0.native.lock().unwrap().take());
         if self.0.attached.swap(false, Ordering::AcqRel) { kResultOk } else { kResultFalse }
     }
     unsafe fn onWheel(&self, _distance: f32) -> tresult { kResultFalse }

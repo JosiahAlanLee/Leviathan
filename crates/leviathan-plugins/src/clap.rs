@@ -20,7 +20,6 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::thread::ThreadId;
 
-#[cfg(target_os="linux")]
 #[path="editor.rs"]
 mod editor;
 const QUEUE: usize = 1024;
@@ -29,7 +28,6 @@ const MAX_CHANNELS: u32 = 64;
 /// Requests a plugin makes of the host, from any thread.
 #[derive(Default)]
 struct Requests {
-    #[cfg(target_os="linux")]
     pump: editor::Pump,
     callback: AtomicBool,
     restart: AtomicBool,
@@ -52,9 +50,11 @@ impl HostHandlers for Host {
     type AudioProcessor<'a> = ();
     fn declare_extensions(builder: &mut HostExtensions<Self>, _: &Shared) {
         #[cfg(target_os="linux")]
-        builder.register::<clack_extensions::gui::HostGui>()
-            .register::<clack_extensions::timer::HostTimer>()
-            .register::<clack_extensions::posix_fd::HostPosixFd>();
+        builder.register::<clack_extensions::posix_fd::HostPosixFd>();
+        if crate::window::AVAILABLE {
+            builder.register::<clack_extensions::gui::HostGui>()
+                .register::<clack_extensions::timer::HostTimer>();
+        }
         builder
             .register::<HostLog>()
             .register::<HostThreadCheck>()
@@ -149,9 +149,9 @@ pub struct Param {
 pub struct Plugin {
     pub(crate) updates: crate::curve_update::Writer<ClapId>,
     feedback: Option<rtrb::Consumer<(f64, u32, f64)>>,
-    #[cfg(target_os="linux")] editor: bool,
+    editor: bool,
     /// The window an editor was given, unless Canvas supplied the parent.
-    #[cfg(target_os="linux")] window: Option<crate::window::HostWindow>,
+    window: Option<crate::window::HostWindow>,
     pub output_count: usize,
     pub(crate) takes_notes: bool,
     pub(crate) lanes: Arc<std::sync::atomic::AtomicU8>,
@@ -240,8 +240,8 @@ impl Plugin {
         let mut plugin = Self {
             updates,
             feedback: None,
-            #[cfg(target_os="linux")] editor:false,
-            #[cfg(target_os="linux")] window:None,
+            editor:false,
+            window:None,
             audition: stage.audition.clone(), audition_hz: stage.audition_hz.clone(),
             output_count: stage.outputs_count(),
             takes_notes: note_input != NoteInput::None, lanes: stage.lanes.clone(),
@@ -378,7 +378,7 @@ impl Plugin {
     /// Give the plugin its main-thread time. Call about once per UI frame.
     /// Returns true if its settings changed on their own.
     pub fn idle(&mut self) -> bool {
-        #[cfg(target_os="linux")] if self.editor {self.pump(); self.follow_window();}
+        if self.editor {self.pump(); self.follow_window();}
         if self.requests.callback.swap(false, Ordering::AcqRel) {
             self.instance.call_on_main_thread_callback();
         }
