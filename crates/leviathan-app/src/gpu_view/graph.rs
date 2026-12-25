@@ -16,6 +16,7 @@ pub(crate) mod studio;
 mod texture;
 mod time;
 mod trace;
+mod veins;
 use leviathan_gpu::render_graph::{Plan, Route, MAX_BUSES, MAX_DELAY};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
@@ -93,6 +94,7 @@ enum Effect {
     Smear,
     TimeMachine,
     Light,
+    Veins,
     Media,
     Source(source::Kind),
     Texture(texture::Kind),
@@ -142,6 +144,8 @@ pub(crate) struct Settings {
     times: PerBus<time::Params>,
     #[serde(default, skip_serializing_if = "PerBus::is_default")]
     lights: PerBus<light::Params>,
+    #[serde(default, skip_serializing_if = "PerBus::is_default")]
+    veins: PerBus<veins::Params>,
     /// The project's media list: files that Media buses show.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     clips: Vec<media::Clip>,
@@ -173,6 +177,7 @@ impl Default for Settings {
             remaps: Default::default(),
             times: Default::default(),
             lights: Default::default(),
+            veins: Default::default(),
             clips: Vec::new(),
             media: Default::default(),
             media_memory_mib: media::DEFAULT_MEMORY_MIB,
@@ -209,7 +214,7 @@ impl Default for Settings {
 
 fn uses_input(effect: Effect, settings: texture::Params, field: field::Params, mesh: &mesh::Params) -> bool {
     match effect {
-        Effect::Source(_) | Effect::Audio(_) | Effect::Media => false,
+        Effect::Source(_) | Effect::Audio(_) | Effect::Media | Effect::Veins => false,
         Effect::Mesh => mesh.uses_input(),
         Effect::Field(k) => field.uses_input(k),
         Effect::Texture(kind) => settings.uses_input(kind),
@@ -341,6 +346,10 @@ impl Settings {
         for (i, params) in self.lights.iter().enumerate().take(n) {
             if self.passes[i].effect == Effect::Light { storage += params.storage(); }
         }
+        for (i, params) in self.veins.iter().enumerate().take(n) {
+            params.validate()?;
+            if self.passes[i].effect == Effect::Veins { storage += params.storage(self.width, self.height); }
+        }
         for (_, params) in self.media_shown() {
             storage += params.storage(&self.clips, self.width, self.height);
         }
@@ -466,6 +475,14 @@ impl FeedbackViewport {
                         light::lamps_example(cfg);
                         ui.close_menu();
                     }
+                    if ui
+                        .button("Lit leaf")
+                        .on_hover_text("A draws the signals in a leaf's veins, B the leaf, and C lights the leaf with them. Shows C.")
+                        .clicked()
+                    {
+                        veins::leaf_example(cfg);
+                        ui.close_menu();
+                    }
                 });
             });
             ui.small(
@@ -516,6 +533,7 @@ impl FeedbackViewport {
                             ui.separator();
                             ui.strong("Sources");
                             ui.selectable_value(&mut p.effect, Media, "Media");
+                            ui.selectable_value(&mut p.effect, Veins, "Veins");
                             for kind in source::ALL {
                                 ui.selectable_value(
                                     &mut p.effect,
@@ -578,6 +596,9 @@ impl FeedbackViewport {
                 }
                 if p.effect == Effect::Light {
                     ui.push_id(("light", i), |ui| cfg.lights[i].edit(ui, i, buses));
+                }
+                if p.effect == Effect::Veins {
+                    ui.push_id(("veins", i), |ui| cfg.veins[i].edit(ui));
                 }
                 if p.effect == Effect::Media {
                     let mut editing = media::Editing {
@@ -827,6 +848,7 @@ impl Graph {
                 Effect::Texture(kind) => compile(&cfg.textures[i].shader(kind))?,
                 Effect::Source(kind) => compile(&cfg.generators[i].shader(kind))?,
                 Effect::Audio(kind) => compile(&cfg.audio[i].shader(kind))?,
+                Effect::Veins => compile(&cfg.veins[i].shader())?,
                 Effect::Mobius => compile(FEEDBACK_SHADER_WGSL)?,
                 Effect::Chladni => compile(&cfg.chladni[i].shader())?,
                 Effect::Aquifer => compile(AQUIFER_SWARM_SHADER_WGSL)?,
@@ -985,16 +1007,20 @@ impl Graph {
             bind_all(source, previous, auxiliary, third, &no_frames, &no_store)
         };
         let inputs = (0..n).map(|bus| {
+            let grown = (cfg.passes[bus].effect == Effect::Veins).then(|| veins::grow(rs, cfg.veins[bus], cfg.width, cfg.height));
+            let still = grown.as_ref().unwrap_or(&no_frames);
             (0..plan.period())
                 .map(|w| {
                     let (source, slot, previous) = plan.reads(bus, w);
                     let (aux, tap) = plan.second_read(bus, w);
                     let (matte, matte_tap) = plan.third_read(bus, w);
-                    bind(
+                    bind_all(
                         &views[source][slot],
                         &views[bus][previous],
                         &views[aux][tap],
                         &views[matte][matte_tap],
+                        still,
+                        &no_store,
                     )
                 })
                 .collect()
