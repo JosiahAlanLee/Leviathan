@@ -309,7 +309,7 @@ jittered grid with Gamma-distributed costs, and vein widths from Murray's law. H
 user guide names the same well-known methods and was read for what its version does. No
 HydraPy source file was opened, copied or translated.
 
-## Colonies (`colony.rs`, `colony/life.rs`, `colony.wgsl`)
+## Colonies (`colony.rs`, `colony/life.rs`, `colony_cells.wgsl`, `colony_flat.wgsl`, `colony_solid.wgsl`)
 
 An original simulation: discs pressed apart, each following a small decision tree, drawn
 as a power diagram. HydraPy's user guide and example pictures were read for what its

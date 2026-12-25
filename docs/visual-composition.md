@@ -1012,6 +1012,35 @@ a life, every cell walks down a small tree of questions and does what it finds a
 - **Story** lists the first beat of each event type. In Cycle mode, events fill
   the first 94% of the cycle, matching the picture and the notes.
 - **Show → Glow** and **Body** are the lamps and bodies for a Light bus.
+- **Depth** sets how round and deep the cells look. 0% draws them flat, and so do colonies
+  saved before this setting existed.
+
+### Blend a colony with other layers
+
+![Six colonies blended with other shaders](media/visual-colony-blends.png)
+
+Three views are made for mixing. Use the same colony settings on each bus, and only change
+**Show**.
+
+| Show | What you get | Use it for |
+| --- | --- | --- |
+| Body | The cells alone, clear around them | The auxiliary input of a [Process](#two-input-processing) bus. With **Aux alpha** on, only the cells blend. |
+| Depth | White is near, black is far | The matte bus of a [Matte](#matte), with **Luma**, to put a layer between near and far |
+| Normals | Red is right, green up, blue towards you | The auxiliary input of **Displace**, so a pattern bends round the cells |
+
+To put the song's spectrogram behind the front coral:
+
+| Bus | Pass | Settings |
+| --- | --- | --- |
+| A | Colony | Reef, Picture |
+| B | Colony | Reef, Depth |
+| C | Spectrogram | |
+| D | Process | A, with C at delay 0, Screen, Mix 85% |
+| E | Matte | A over background D at delay 0. Matte from bus B at delay 0, Luma, Threshold 48%, Softness 12% |
+
+Normals carry every little cup on the coral. **Blur** them before Displace for clear glass.
+
+### Turn a life into notes
 
 **Notes** turns a life into music. Choose what to listen for, such as births or hatchings,
 then a lane and a scale, and press **Write into this pattern**. Every event becomes a note
