@@ -130,8 +130,8 @@ legato, release and seek.
 
 ## Audio Units
 
-**This has only been type-checked so far, never run on a Mac.** CI on macOS has
-tests for it that use Apple's own delay, low-pass filter and DLS synthesizer.
+CI on macOS plays Apple's own delay, low-pass filter and DLS synthesizer and opens
+their windows. Units from other makers have not been tried yet.
 
 macOS keeps a list of installed units, so there are no folders to search and nothing
 is run to list them. Effects, music effects and instruments appear in **+ Plugins**.
