@@ -42,7 +42,7 @@ Local on codex/native-fof at `f026a1f`. [PERC guide](docs/PERCUSSION_REVIEW.md#m
 
 ## Audio Units
 
-- **Status**: Local on `claude/audio-units`, on top of plugin windows and instruments. macOS effects and instruments with notes, parameters, automation, Mod CV, saved state, transport and windows. **Type-checked only**: it has never run on a Mac. CI has a macOS step that plays Apple's built-in units. Units that need asynchronous loading, which includes many version 3 ones, are not supported. No new keyboard shortcuts or `AudioCommand` variants. See [the plugin guide](docs/PLUGINS.md#audio-units).
+- **Status**: Merged in [PR #356](https://github.com/JosiahAlanLee/Leviathan/pull/356). macOS effects and instruments with notes, parameters, automation, Mod CV, saved state, transport and windows. CI on macOS plays Apple's built-in units and opens their windows; units from other makers have not been tried. Units that need asynchronous loading, which includes many version 3 ones, are not supported. No new keyboard shortcuts or `AudioCommand` variants. See [the plugin guide](docs/PLUGINS.md#audio-units).
 
 ## Plugin windows on Windows and macOS
 
