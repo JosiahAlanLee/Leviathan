@@ -51,11 +51,9 @@ pub struct Growth {
     pub layers: [Vec<[f32; 4]>; 2],
 }
 
-impl Growth {
-    /// Both layers one after the other as half floats, ready for an `Rgba16Float` texture.
-    pub fn half_floats(&self) -> Vec<u8> {
-        self.layers.iter().flatten().flatten().flat_map(|&v| half(v).to_le_bytes()).collect()
-    }
+/// Texels as half floats, ready for an `Rgba16Float` texture.
+pub fn half_floats(texels: &[[f32; 4]]) -> Vec<u8> {
+    texels.iter().flatten().flat_map(|&v| half(v).to_le_bytes()).collect()
 }
 
 /// Values under 2^-14 become zero, as nothing here needs them.

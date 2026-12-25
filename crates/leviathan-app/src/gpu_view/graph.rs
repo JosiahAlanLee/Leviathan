@@ -1,6 +1,7 @@
 use super::*;
 mod audio;
 mod chladni;
+pub(crate) mod colony;
 mod field;
 mod flow;
 mod inspector;
@@ -95,6 +96,7 @@ enum Effect {
     TimeMachine,
     Light,
     Veins,
+    Colony,
     Media,
     Source(source::Kind),
     Texture(texture::Kind),
@@ -146,6 +148,8 @@ pub(crate) struct Settings {
     lights: PerBus<light::Params>,
     #[serde(default, skip_serializing_if = "PerBus::is_default")]
     veins: PerBus<veins::Params>,
+    #[serde(default, skip_serializing_if = "PerBus::is_default")]
+    colonies: PerBus<colony::Params>,
     /// The project's media list: files that Media buses show.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     clips: Vec<media::Clip>,
@@ -178,6 +182,7 @@ impl Default for Settings {
             times: Default::default(),
             lights: Default::default(),
             veins: Default::default(),
+            colonies: Default::default(),
             clips: Vec::new(),
             media: Default::default(),
             media_memory_mib: media::DEFAULT_MEMORY_MIB,
@@ -214,7 +219,7 @@ impl Default for Settings {
 
 fn uses_input(effect: Effect, settings: texture::Params, field: field::Params, mesh: &mesh::Params) -> bool {
     match effect {
-        Effect::Source(_) | Effect::Audio(_) | Effect::Media | Effect::Veins => false,
+        Effect::Source(_) | Effect::Audio(_) | Effect::Media | Effect::Veins | Effect::Colony => false,
         Effect::Mesh => mesh.uses_input(),
         Effect::Field(k) => field.uses_input(k),
         Effect::Texture(kind) => settings.uses_input(kind),
@@ -350,6 +355,10 @@ impl Settings {
             params.validate()?;
             if self.passes[i].effect == Effect::Veins { storage += params.storage(self.width, self.height); }
         }
+        for (i, params) in self.colonies.iter().enumerate().take(n) {
+            params.validate()?;
+            if self.passes[i].effect == Effect::Colony { storage += params.storage(); }
+        }
         for (_, params) in self.media_shown() {
             storage += params.storage(&self.clips, self.width, self.height);
         }
@@ -405,6 +414,9 @@ impl Settings {
         self.lookups[gone] = Default::default();
         self.remaps[gone] = Default::default();
         self.times[gone] = Default::default();
+        self.lights[gone] = Default::default();
+        self.veins[gone] = Default::default();
+        self.colonies[gone] = Default::default();
         self.media[gone] = Default::default();
         self.tidy_media();
         self.output = self.output.min(gone - 1);
@@ -534,6 +546,7 @@ impl FeedbackViewport {
                             ui.strong("Sources");
                             ui.selectable_value(&mut p.effect, Media, "Media");
                             ui.selectable_value(&mut p.effect, Veins, "Veins");
+                            ui.selectable_value(&mut p.effect, Colony, "Colony");
                             for kind in source::ALL {
                                 ui.selectable_value(
                                     &mut p.effect,
@@ -599,6 +612,10 @@ impl FeedbackViewport {
                 }
                 if p.effect == Effect::Veins {
                     ui.push_id(("veins", i), |ui| cfg.veins[i].edit(ui));
+                }
+                if p.effect == Effect::Colony {
+                    let asked = ui.push_id(("colony", i), |ui| cfg.colonies[i].edit(ui)).inner;
+                    if let Some(notes) = asked { self.colony_notes = Some(Box::new((cfg.colonies[i].clone(), notes))); }
                 }
                 if p.effect == Effect::Media {
                     let mut editing = media::Editing {
@@ -745,6 +762,28 @@ const TRANSFER: &str = r#"
 }
 "#;
 
+/// Two layers of numbers that never change, for binding 8.
+fn numbers(rs: &egui_wgpu::RenderState, label: &str, width: u32, height: u32, bytes: &[u8]) -> wgpu::TextureView {
+    let size = wgpu::Extent3d { width, height, depth_or_array_layers: 2 };
+    let texture = rs.device.create_texture(&wgpu::TextureDescriptor {
+        label: Some(label),
+        size,
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Rgba16Float,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+    });
+    rs.queue.write_texture(
+        wgpu::TexelCopyTextureInfo { texture: &texture, mip_level: 0, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
+        bytes,
+        wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(width * 8), rows_per_image: Some(height) },
+        size,
+    );
+    texture.create_view(&wgpu::TextureViewDescriptor { dimension: Some(wgpu::TextureViewDimension::D2Array), ..Default::default() })
+}
+
 pub(super) struct Graph {
     pub(super) kinetic: wgpu::Buffer,
     pub(super) helix: wgpu::Buffer,
@@ -849,6 +888,7 @@ impl Graph {
                 Effect::Source(kind) => compile(&cfg.generators[i].shader(kind))?,
                 Effect::Audio(kind) => compile(&cfg.audio[i].shader(kind))?,
                 Effect::Veins => compile(&cfg.veins[i].shader())?,
+                Effect::Colony => compile(&cfg.colonies[i].shader())?,
                 Effect::Mobius => compile(FEEDBACK_SHADER_WGSL)?,
                 Effect::Chladni => compile(&cfg.chladni[i].shader())?,
                 Effect::Aquifer => compile(AQUIFER_SWARM_SHADER_WGSL)?,
@@ -1006,9 +1046,17 @@ impl Graph {
                     third: &wgpu::TextureView| {
             bind_all(source, previous, auxiliary, third, &no_frames, &no_store)
         };
+        // Veins and colonies are worked out here, once, and read by their shaders.
+        let mut stills = Vec::with_capacity(n);
+        for (i, pass) in cfg.passes.iter().enumerate() {
+            stills.push(match pass.effect {
+                Effect::Veins => Some(veins::grow(rs, cfg.veins[i], cfg.width, cfg.height)),
+                Effect::Colony => Some(colony::live(rs, &cfg.colonies[i])?),
+                _ => None,
+            });
+        }
         let inputs = (0..n).map(|bus| {
-            let grown = (cfg.passes[bus].effect == Effect::Veins).then(|| veins::grow(rs, cfg.veins[bus], cfg.width, cfg.height));
-            let still = grown.as_ref().unwrap_or(&no_frames);
+            let still = stills[bus].as_ref().unwrap_or(&no_frames);
             (0..plan.period())
                 .map(|w| {
                     let (source, slot, previous) = plan.reads(bus, w);

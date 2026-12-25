@@ -227,24 +227,8 @@ const signal_b = {};
 pub(super) fn grow(rs: &egui_wgpu::RenderState, params: Params, width: u32, height: u32) -> wgpu::TextureView {
     let (width, height) = picture_size(width, height);
     let growth = veins::draw(&params.soil(), width as usize, height as usize);
-    let size = wgpu::Extent3d { width, height, depth_or_array_layers: 2 };
-    let texture = rs.device.create_texture(&wgpu::TextureDescriptor {
-        label: Some("veins"),
-        size,
-        mip_level_count: 1,
-        sample_count: 1,
-        dimension: wgpu::TextureDimension::D2,
-        format: wgpu::TextureFormat::Rgba16Float,
-        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-        view_formats: &[],
-    });
-    rs.queue.write_texture(
-        wgpu::TexelCopyTextureInfo { texture: &texture, mip_level: 0, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
-        &growth.half_floats(),
-        wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(width * 8), rows_per_image: Some(height) },
-        size,
-    );
-    texture.create_view(&wgpu::TextureViewDescriptor { dimension: Some(wgpu::TextureViewDimension::D2Array), ..Default::default() })
+    let bytes: Vec<u8> = growth.layers.iter().flat_map(|layer| leviathan_gpu::half_floats(layer)).collect();
+    numbers(rs, "veins", width, height, &bytes)
 }
 
 /// A: the leaf's signals. B: the leaf itself. C: B lit by A and a low sun.
