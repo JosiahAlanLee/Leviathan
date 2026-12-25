@@ -36,6 +36,9 @@ pub struct AudioScopeSnapshot {
     pub bands: [f32; 4],
     /// Prism modal energy and three signed displacements per string.
     pub prism: [[f32; 4]; 7],
+    /// Shield's points read and heard, step (64 while listening) and count heard, flawed
+    /// line or 99, and part of the step as `f32` bits.
+    pub shield: [u32; 4],
     /// Left, right and mid levels and mid's falling peak in 512 bands from 20 Hz to 20 kHz,
     /// mapped from -100..0 dBFS to 0..65535. See [`spectra`].
     pub spectrum: [[u16; 4]; SPECTRUM_BANDS],
@@ -61,6 +64,7 @@ impl Default for AudioScopeSnapshot {
             wave_r: [128; 256],
             bands: [0.0; 4],
             prism: [[0.; 4]; 7],
+            shield: [0, 64, 99, 0],
             spectrum: [[0; 4]; SPECTRUM_BANDS],
             trace: [[0; 2]; SPECTRUM_BANDS],
         }
@@ -70,6 +74,10 @@ impl Default for AudioScopeSnapshot {
 impl AudioScopeSnapshot {
     pub fn prism_bytes(&self) -> &[u8] {
         bytemuck::bytes_of(&self.prism)
+    }
+    /// Follows `prism_bytes` in the audio uniform buffer.
+    pub fn shield_bytes(&self) -> &[u8] {
+        bytemuck::bytes_of(&self.shield)
     }
 
     /// Packs this snapshot into a `256x2` `Rgba8Unorm` buffer (`2,048` bytes) for `audio_tex`.

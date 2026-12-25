@@ -89,6 +89,7 @@ mod cli_parity;
 pub use cli_parity::CliOutcome;
 mod param_ui;
 mod parametron_ui;
+mod shield_ui;
 mod provenance;
 mod signal_trace;
 mod cable_monitor;
@@ -3458,6 +3459,9 @@ impl eframe::App for LeviathanApp {
             }
             if patch_actions.toggle_aquifer_shader {
                 self.viewport.toggle_aquifer_swarm_shader();
+            }
+            if patch_actions.show_shield_scene {
+                self.viewport.load_shield();
             }
             if let Some(shader) = patch_actions.custom_shader_update {
                 self.viewport.restore_custom_shader(shader);

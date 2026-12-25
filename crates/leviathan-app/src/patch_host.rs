@@ -156,6 +156,7 @@ impl PatchHostBox {
             let storage = host.storage.borrow();
             scope.helix = storage.state.helix_frame();
             scope.kinetic = storage.state.kinetic_frame();
+            scope.shield = storage.state.shield_frame();
         }
         scope
     }

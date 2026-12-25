@@ -324,6 +324,12 @@ saturating tuned circuit pumped at twice its frequency (E. Goto, *Proc. IRE* 47(
 The starting point was the owner's design notes. No code, schematic or simulator source
 was copied or translated.
 
+## Shield (`shield.rs`, `shield.wgsl`)
+
+Original code written from the public procedure for casting a geomantic shield chart, as
+described in [Geomancy Step-by-Step](https://www.princeton.edu/~ezb/geomancy/geostep). The
+rhythm, pitch and clock rules and the picture are Leviathan's own. No code was copied.
+
 ## Iron pond (`pond.rs`, `pond/tank.rs`, `pond.wgsl`)
 
 An original simulation suggested by published accounts of Stafford Beer's 1962 tank of

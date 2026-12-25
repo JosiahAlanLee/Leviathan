@@ -2566,6 +2566,16 @@ mod tests {
     }
 
     #[test]
+    fn shield_demo_embeds_the_builtin_scene_and_is_valid() {
+        let demo = decode(include_bytes!("../../../examples/shield.leviathan.json")).unwrap();
+        let restored = decode(&encode(demo).unwrap()).unwrap();
+        assert_eq!(restored.custom_shader.unwrap().wgsl, crate::gpu_view::SHIELD_WGSL);
+        let patch = restored.instruments.patch_studio;
+        assert!(patch.is_valid());
+        assert!(matches!(patch.to_graph().nodes[0].module, leviathan_dsp::patchbay::PatchModule::BbShield { .. }));
+    }
+
+    #[test]
     fn iron_pond_demo_carries_a_changing_byte() {
         let demo = decode(include_bytes!("../../../examples/iron-pond.leviathan.json")).unwrap();
         let bytes: std::collections::BTreeSet<_> = demo.patterns.iter()

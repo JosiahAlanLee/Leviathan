@@ -144,7 +144,7 @@ pub struct StoredNode {
 }
 
 /// The ByteBusLab modules as the Patch Studio palette adds them.
-fn bytebus_palette() -> [(&'static str, PatchModule); 22] {
+fn bytebus_palette() -> [(&'static str, PatchModule); 23] {
     [
         (
             "Clocked Register",
@@ -287,6 +287,7 @@ fn bytebus_palette() -> [(&'static str, PatchModule); 22] {
                 cap_scale: 1.0,
             },
         ),
+        ("Shield (geomancy)", PatchModule::BbShield { root: 45, flaw: 5 }),
         (
             "Sigil Reader", PatchModule::BbSigil { path: 0, reverse: false },
         ),
@@ -477,7 +478,7 @@ fn palette_covers(module: &StoredModule) {
         StoredModule::BbParallelSum { .. } => {}
         StoredModule::BbWheel { .. } => {}
         StoredModule::BbRoulette { .. } => {}
-        StoredModule::Kinetic { .. } | StoredModule::DoubleHelix { .. } | StoredModule::BbSigil { .. } | StoredModule::BbWatchtower { .. } | StoredModule::BbDream { .. } | StoredModule::BbYarrow { .. } | StoredModule::BbKamea { .. } => {}
+        StoredModule::Kinetic { .. } | StoredModule::DoubleHelix { .. } | StoredModule::BbShield { .. } | StoredModule::BbSigil { .. } | StoredModule::BbWatchtower { .. } | StoredModule::BbDream { .. } | StoredModule::BbYarrow { .. } | StoredModule::BbKamea { .. } => {}
         StoredModule::BbNamagiri { .. } => {}
         StoredModule::K2000Vast { .. } => {}
         StoredModule::Es5505Chip { .. } => {}
@@ -1046,6 +1047,7 @@ pub enum StoredModule {
         filter_kohm: f32,
         cap_scale: f32,
     },
+    BbShield { root: u8, flaw: u8 },
     BbSigil { path: u8, reverse: bool },
     BbWatchtower { table: u8, offset: u8 },
     BbDream { auto: bool },
@@ -1496,6 +1498,7 @@ impl From<PatchModule> for StoredModule {
                 filter_kohm,
                 cap_scale,
             },
+            PatchModule::BbShield { root, flaw } => Self::BbShield { root, flaw },
             PatchModule::BbSigil { path, reverse } => Self::BbSigil { path, reverse },
             PatchModule::BbWatchtower { table, offset } => Self::BbWatchtower { table, offset },
             PatchModule::BbDream { auto } => Self::BbDream { auto },
@@ -2024,6 +2027,7 @@ impl From<StoredModule> for PatchModule {
                 filter_kohm,
                 cap_scale,
             },
+            StoredModule::BbShield { root, flaw } => Self::BbShield { root, flaw },
             StoredModule::BbSigil { path, reverse } => Self::BbSigil { path, reverse },
             StoredModule::BbWatchtower { table, offset } => Self::BbWatchtower { table, offset },
             StoredModule::BbDream { auto } => Self::BbDream { auto },
@@ -2564,6 +2568,7 @@ pub struct StudioFrameActions {
     pub shader_route_update: Option<crate::shader_bus::Route>,
     pub toggle_chladni_shader: bool,
     pub toggle_aquifer_shader: bool,
+    pub show_shield_scene: bool,
     pub custom_shader_update: Option<Option<crate::project::CustomShader>>,
 }
 
@@ -3194,6 +3199,7 @@ impl PatchStudioUi {
             || actions.layout_changed
             || actions.toggle_chladni_shader
             || actions.toggle_aquifer_shader
+            || actions.show_shield_scene
             || actions.shader_route_update.is_some()
         {
             let mut after = self.edit_state();
@@ -3211,6 +3217,11 @@ impl PatchStudioUi {
                         wgsl: leviathan_gpu::AQUIFER_SWARM_SHADER_WGSL.into(),
                     }))
                 };
+            } else if actions.show_shield_scene {
+                after.shader = Some(Arc::new(crate::project::CustomShader {
+                    name: "shield.wgsl".into(),
+                    wgsl: crate::gpu_view::SHIELD_WGSL.into(),
+                }));
             }
             if let Some(route) = actions.shader_route_update { after.route = route; }
             let label = if before.graph != after.graph {
@@ -3664,6 +3675,17 @@ impl PatchStudioUi {
                     }
                     self.canvas_action = CanvasAction::Fit;
                     actions.graph_changed = true;
+                    ui.close_menu();
+                }
+                if ui.button("Shield · lane 1 casts the chart")
+                    .on_hover_text("Also loads the Shield scene. Notes on lane 2 spoil the sums.").clicked() {
+                    if !self.load_preset(PatchGraph::preset_shield(), 1) {
+                        ui.close_menu();
+                        return;
+                    }
+                    self.canvas_action = CanvasAction::Fit;
+                    actions.graph_changed = true;
+                    actions.show_shield_scene = true;
                     ui.close_menu();
                 }
                 if ui.button("Double Helix").clicked() {
@@ -4712,6 +4734,7 @@ impl PatchStudioUi {
                 );
             }
             PatchModule::Parametron { params } => crate::parametron_ui::paint_mini(painter, rect, params, bus_word),
+            PatchModule::BbShield { .. } => crate::shield_ui::paint_mini(painter, rect, bus_word),
             PatchModule::DualAvOsc { params } => {
                 paint_mini_chladni_oled(painter, rect, params, bus_word);
             }
@@ -5422,6 +5445,10 @@ impl PatchStudioUi {
                 ui.small("8x time-stretched sperm whale Kirchhoff distal air-sac valve resonator, asymmetric 3.104 ms spermaceti IPI waveguide, and Zimmer shaded-horn radiation.");
                 ui.small("V/Oct transposes formants and IPI (0 V = C4). Vowel CV opens the air-sac shunt (-10.5 dB HF muffler); Off-Axis CV sweeps 0–180° hydrophone beaming.");
             }
+            PatchModule::BbShield { .. } => {
+                ui.small("Sixteen gates are four mothers. Transpose them, then add in pairs down to one judge. Reading takes 64 steps: a single line taps once and a double line twice.");
+                ui.small("A true judge is always even and sits in the low octave. Hold Flaw to flip one line and hear it jump.");
+            }
             PatchModule::Parametron { .. } => {
                 ui.small("Eight coils, each pumped at twice its pitch, ring in one of two opposite phases. Together they hold a byte.");
                 ui.small("Quench rests the cores, then each takes the majority of its ByteBus bit, neighbours and memory. Unpatched, Quench follows the byte's clock.");
@@ -5647,6 +5674,12 @@ impl PatchStudioUi {
                     freeze_count = freeze_count
                         + usize::from(matches!(slot, SeanceSlotConfig::Freeze { .. }))
                         - usize::from(was_freeze);
+                }
+            }
+            PatchModule::BbShield { root, flaw } => {
+                changed |= crate::shield_ui::editor(ui, root, flaw, telemetry.node_bus_words[ni]);
+                if ui.button("Show the Shield scene").on_hover_text("Replace the Scene shader with the chart in sand.").clicked() {
+                    actions.show_shield_scene = true;
                 }
             }
             PatchModule::BbSigil { path, reverse } => {
@@ -6899,6 +6932,7 @@ mod tests {
     #[test]
     fn oracle_controls_round_trip() {
         for module in [
+            PatchModule::BbShield { root: 72, flaw: 43 },
             PatchModule::BbSigil { path: 7, reverse: true },
             PatchModule::BbWatchtower { table: 3, offset: 155 },
             PatchModule::BbDream { auto: false },
@@ -6919,6 +6953,19 @@ mod tests {
             let json = serde_json::to_string(&StoredModule::from(module)).unwrap();
             let stored: StoredModule = serde_json::from_str(&json).unwrap();
             assert_eq!(PatchModule::from(stored), module);
+        }
+    }
+
+    #[test]
+    fn shield_settings_out_of_range_are_refused() {
+        let mut studio = PatchStudioUi::default();
+        assert!(studio.add_module(PatchModule::BbShield { root: 24, flaw: 0 }));
+        let good = serde_json::to_value(studio.snapshot()).unwrap();
+        assert!(serde_json::from_value::<PatchSettings>(good.clone()).unwrap().is_valid());
+        for (key, value) in [("flaw", 44), ("root", 23), ("root", 73)] {
+            let mut bad = good.clone();
+            bad["nodes"][0]["module"][key] = value.into();
+            assert!(!serde_json::from_value::<PatchSettings>(bad).unwrap().is_valid(), "{key} {value}");
         }
     }
 

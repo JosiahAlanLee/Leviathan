@@ -368,6 +368,7 @@ struct NodeRuntime {
     psum: ParallelSumNode,
     wheel: WheelNode,
     roul: RouletteNode,
+    shield: crate::shield::Shield,
     sigil: crate::sigil::Reader,
     tower: crate::watchtower::Watchtower,
     dream: crate::dream::Dream,
@@ -419,6 +420,7 @@ impl Default for NodeRuntime {
             psum: ParallelSumNode::default(),
             wheel: WheelNode::default(),
             roul: RouletteNode::default(),
+            shield: Default::default(),
             sigil: Default::default(),
             tower: Default::default(),
             dream: Default::default(),
@@ -563,6 +565,7 @@ impl PickupSlotState {
 /// by the host as separate storage, allocated during stream/export setup.
 pub struct PatchState {
     helix_index: Option<usize>,
+    shield_index: Option<usize>,
     graph: PatchGraph,
     input_routing: InputRouting,
     meters: CableMeter,
@@ -682,6 +685,14 @@ impl PatchState {
         self.helix_index.map_or([[0.; 4]; 4], |i| self.nodes[i].helix.frame())
     }
 
+    /// The first unbypassed Shield in patch order.
+    pub fn shield_frame(&self) -> [u32; 4] {
+        match self.shield_index.map(|i| (i, self.graph.nodes[i].module)) {
+            Some((i, PatchModule::BbShield { flaw, .. })) => self.nodes[i].shield.frame(flaw),
+            _ => crate::shield::EMPTY_FRAME,
+        }
+    }
+
     /// Drain the current interval on the render thread only.
     pub fn take_cable_activity(&self) -> CableActivity {
         self.meters.0.take()
@@ -734,6 +745,7 @@ impl PatchState {
         };
         init_fields!(slot, Self {
             helix_index: None,
+            shield_index: None,
             graph: PatchGraph::default(),
             input_routing: InputRouting::default(),
             meters: CableMeter::default(),
@@ -817,6 +829,7 @@ impl PatchState {
         // without allocating runtime ownership or changing tracker audio.
         if next.is_empty() {
             self.helix_index = None;
+            self.shield_index = None;
             self.graph = next;
             self.input_routing = InputRouting::default();
             self.seance_owner = [None; MAX_SEANCE_SLOTS];
@@ -1140,6 +1153,8 @@ impl PatchState {
         });
         self.helix_index = next.nodes[..usize::from(next.node_count)].iter()
             .position(|n| !n.bypassed && matches!(n.module, PatchModule::DoubleHelix { .. }));
+        self.shield_index = next.nodes[..usize::from(next.node_count)].iter()
+            .position(|n| !n.bypassed && matches!(n.module, PatchModule::BbShield { .. }));
         self.graph = next;
         self.meters.0.set(CableActivity::default());
         self.telemetry = PatchTelemetry {
@@ -1794,6 +1809,11 @@ impl PatchState {
                         .unwrap_or_default()
                 })
             } else { [0.0; 3] };
+            let shield_reset = if matches!(def.module, PatchModule::BbShield { .. }) {
+                self.read_cv_input(ni, 6, cv, transport_clk_high, lane_audio, kit_audio)
+            } else {
+                None
+            };
             let gendyn_reset = if matches!(def.module, PatchModule::Gendyn { .. }) {
                 self.read_cv_input(ni, 6, cv, transport_clk_high, lane_audio, kit_audio)
             } else { None };
@@ -2339,6 +2359,27 @@ impl PatchState {
                     out.bus[2] = Some(ro.result_bus);
                     let v = ro.vco_volts * 0.12_f32;
                     out.audio[3] = [v, v];
+                }
+                PatchModule::BbShield { root, flaw } => {
+                    use crate::bytebus_lab::BusSignal;
+                    let clock = cv3.unwrap_or(if bus0.is_some_and(|b| b.clocked && b.clk) { 10.0 } else { 0.0 });
+                    let s = &mut rt.shield;
+                    s.step(flaw, crate::shield::Inputs {
+                        point: cv2.unwrap_or(0.0), clock, cast: cv4.unwrap_or(0.0),
+                        flaw: cv5.unwrap_or(0.0), reset: shield_reset.unwrap_or(0.0),
+                        buses: [bus0, bus1].map(|b| b.map(|b| b.word)),
+                    }, sr);
+                    let volts = |semitones: u8| (f32::from(root) + f32::from(semitones) - 60.0) / 12.0;
+                    out.gate[0] = s.taps;
+                    out.cv[1] = volts(s.pitch);
+                    out.cv[2] = volts(s.root);
+                    // No words while it listens for the first chart.
+                    if s.step.is_some() {
+                        out.bus[3] = Some(BusSignal::clocked(s.word(), s.tick));
+                        out.bus[4] = Some(BusSignal::clocked(s.judge(), s.start));
+                    }
+                    out.gate[5] = s.botch();
+                    out.gate[6] = s.start;
                 }
                 PatchModule::BbSigil { path, reverse } => {
                     use crate::bytebus_lab::BusSignal;
@@ -4109,6 +4150,7 @@ mod runtime_tests {
             let presets = [
                 PatchGraph::preset_seance_spectral_feedback(),
                 PatchGraph::preset_namagiri_k2000_phrase(),
+                PatchGraph::preset_shield(),
                 PatchGraph::preset_sigil(),
                 PatchGraph::preset_watchtower(),
                 PatchGraph::preset_dream(),
@@ -5621,6 +5663,67 @@ mod runtime_tests {
                 assert_eq!((out.bus[1].unwrap().word, out.cv[2]), (0xFF, 5.0));
                 assert!(heard > 0.05);
             }
+        });
+    }
+
+    #[test]
+    fn shield_starter_casts_lane_one_and_a_lane_two_gate_spoils_it() {
+        use leviathan_core::{EngineConfig, Pattern, TrackerEvaluator};
+        const POINTS: u16 = 0xA349;
+        with_host(|state, rows| {
+            let bank = SampleBank::new();
+            state.set_graph(PatchGraph::preset_shield(), rows).unwrap();
+            assert_eq!(state.shield_frame(), crate::shield::EMPTY_FRAME);
+            let mut points = Pattern::default();
+            for i in 0..16 {
+                let cell = &mut points.lanes[0][i];
+                (cell.active, cell.gate_fraction) = (POINTS >> i & 1 == 1, 0.5);
+            }
+            let mut spoil = Pattern::default();
+            for i in 8..16 {
+                let cell = &mut spoil.lanes[1][i];
+                (cell.active, cell.gate_fraction) = (true, 1.0);
+            }
+            let config = EngineConfig::default();
+            let sr = config.sample_rate as f32;
+            let mut tracker = TrackerEvaluator::new(config);
+            tracker.playing = true;
+            let mut words = [None; 64];
+            let (mut heard, mut starts, mut botched) = (0.0_f32, 0, 0);
+            let mut row = 0;
+            loop {
+                let cv = tracker.step_sample(if row < 64 { &points } else { &spoil });
+                row = (cv.beat * 4.0 + 1e-9) as usize;
+                if row >= 80 { break; }
+                let audio = state.step_frame(&cv, 120.0, sr, &mut [[0.0; 2]; NUM_LANES], [0.0; 2], &bank, None, rows);
+                assert!(audio.iter().all(|v| v.is_finite()));
+                heard = heard.max(audio[0].abs());
+                let out = &state.cur_out[0];
+                starts += u32::from(out.gate[6]);
+                assert_eq!(out.bus[3].is_some(), row >= 16);
+                if let Some(figure) = out.bus[3].filter(|bus| bus.clk) {
+                    words[row - 16] = Some(figure.word);
+                }
+                if row == 71 {
+                    let [points, step, flaw, _] = state.shield_frame();
+                    assert_eq!((points & 0xFFFF, step & 0xFF, flaw), (u32::from(POINTS), 55, 99));
+                    assert!(!out.gate[5]);
+                }
+                if row == 75 {
+                    assert!(out.gate[5]);
+                    assert_eq!(state.shield_frame()[2], 5);
+                    assert_eq!((out.cv[2] * 12.0).round(), 45.0 + 5.0 - 60.0, "root holds the true judge");
+                    botched += 1;
+                }
+            }
+            let (truth, spoiled) = (crate::shield::chart(POINTS, None), crate::shield::chart(POINTS, Some(5)));
+            assert_eq!((truth[14], spoiled[14]), (6, 4));
+            for (step, word) in words.into_iter().enumerate() {
+                // The spoiling gate starts with step 56, where the judge is read.
+                let chart = if step < 56 { truth } else { spoiled };
+                assert_eq!(word, Some((step / 4) as u8 * 16 + chart[step / 4]), "step {step}");
+            }
+            assert!(heard > 0.05 && starts == 1 && botched > 0);
         });
     }
 
