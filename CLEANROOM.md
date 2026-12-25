@@ -323,3 +323,9 @@ An original behavioural model written from the published principle of the parame
 saturating tuned circuit pumped at twice its frequency (E. Goto, *Proc. IRE* 47(8), 1959).
 The starting point was the owner's design notes. No code, schematic or simulator source
 was copied or translated.
+
+## Iron pond (`pond.rs`, `pond/tank.rs`, `pond.wgsl`)
+
+An original simulation suggested by published accounts of Stafford Beer's 1962 tank of
+iron-fed plankton and Gordon Pask's 1958 iron threads. The rules, rates and drawing are
+Leviathan's own. No code was copied or translated.
