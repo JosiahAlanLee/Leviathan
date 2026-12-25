@@ -2566,6 +2566,15 @@ mod tests {
     }
 
     #[test]
+    fn parametron_demo_loads_three_chained_rings() {
+        let demo = decode(include_bytes!("../../../examples/parametron-majority.leviathan.json")).unwrap();
+        let graph = demo.instruments.patch_studio.to_graph();
+        let rings = graph.nodes[..usize::from(graph.node_count)].iter()
+            .filter(|n| matches!(n.module, leviathan_dsp::patchbay::PatchModule::Parametron { .. })).count();
+        assert!(rings == 3 && demo.instruments.patch_studio.is_valid());
+    }
+
+    #[test]
     fn gendyn_demo_round_trips_lane_and_step_locks() {
         let demo = decode(include_bytes!("../../../examples/gendyn-demo.leviathan.json")).unwrap();
         let restored = decode(&encode(demo).unwrap()).unwrap();

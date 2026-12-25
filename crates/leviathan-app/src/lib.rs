@@ -88,6 +88,7 @@ mod cli_parity;
 #[cfg(not(target_os = "android"))]
 pub use cli_parity::CliOutcome;
 mod param_ui;
+mod parametron_ui;
 mod provenance;
 mod signal_trace;
 mod cable_monitor;

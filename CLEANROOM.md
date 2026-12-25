@@ -316,3 +316,10 @@ as a power diagram. HydraPy's user guide and example pictures were read for what
 colonies do, and the three worlds and their vocabulary follow that description. The rules,
 rates and drawing are Leviathan's own. No HydraPy source file was opened, copied or
 translated.
+
+## Parametron ring (`parametron.rs`)
+
+An original behavioural model written from the published principle of the parametron: a
+saturating tuned circuit pumped at twice its frequency (E. Goto, *Proc. IRE* 47(8), 1959).
+The starting point was the owner's design notes. No code, schematic or simulator source
+was copied or translated.

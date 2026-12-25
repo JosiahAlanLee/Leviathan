@@ -432,6 +432,8 @@ pub enum PatchModule {
     },
     /// Pitch-locked dynamic stochastic oscillator.
     Gendyn { params: [f32; 8] },
+    /// Eight pumped cores that hold a byte in their phases.
+    Parametron { params: crate::parametron::Params },
     /// Time-stretched sperm whale Kirchhoff air-sac shunt, spermaceti IPI waveguide & Zimmer beam.
     CodaVowel {
         params: CodaVowelParams,
@@ -528,6 +530,7 @@ impl PatchModule {
                 range(base_hz, 20.0, 2000.0) && params.is_valid()
             },
             Self::Gendyn { params } => params.into_iter().all(unit),
+            Self::Parametron { params } => params.is_valid(),
             Self::Plugin => true,
             Self::CodaVowel { params } => params.is_valid(),
             Self::Vca { gain_db, .. } => (-60.0..=24.0).contains(&gain_db),
@@ -795,6 +798,7 @@ impl PatchModule {
             Self::Aggregate { .. } => "AGG32",
             Self::DisorderResonator { .. } => "DISORDER",
             Self::Gendyn { .. } => "GEND",
+            Self::Parametron { .. } => "PMTRN",
             Self::CodaVowel { .. } => "CODA",
             Self::PickupLooper { .. } => "LOOP",
             Self::Delay { .. } => "DELAY",
@@ -865,6 +869,7 @@ impl PatchModule {
             Self::Aggregate { .. } => "Aggregate Synthesis",
             Self::DisorderResonator { .. } => "Disordered Resonator Network",
             Self::Gendyn { .. } => "GENDYN Stochastic Oscillator",
+            Self::Parametron { .. } => "Parametron Ring",
             Self::CodaVowel { .. } => "Coda Vowel + Spermaceti IPI",
             Self::PickupLooper { .. } => "Pickup Looper",
             Self::Delay { .. } => "Delay",
@@ -906,6 +911,7 @@ impl PatchModule {
                 | Self::BbKamea { .. }
                 | Self::BbNamagiri { .. }
                 | Self::DualAvOsc { .. }
+                | Self::Parametron { .. }
                 | Self::MurzinAns { .. }
                 | Self::AquiferSwarm { .. }
         )
@@ -1198,6 +1204,14 @@ impl PatchModule {
                 ("Pickup position", SignalKind::Cv),
                 ("Reset", SignalKind::Gate),
             ],
+            Self::Parametron { .. } => &[
+                ("Excite In", SignalKind::Audio),
+                ("Quench", SignalKind::Gate),
+                ("V/Oct", SignalKind::Cv),
+                ("Drive CV", SignalKind::Cv),
+                ("Vote CV", SignalKind::Cv),
+                ("ByteBus", SignalKind::ByteBus),
+            ],
             Self::Gendyn { .. } => &[
                 ("Pitch V/Oct", SignalKind::Cv),
                 ("Gate", SignalKind::Gate),
@@ -1434,6 +1448,12 @@ impl PatchModule {
             Self::DisorderResonator { .. } => &[
                 ("Audio", SignalKind::Audio),
                 ("Energy", SignalKind::Cv),
+            ],
+            Self::Parametron { .. } => &[
+                ("Audio", SignalKind::Audio),
+                ("Phase Byte", SignalKind::ByteBus),
+                ("Tally", SignalKind::Cv),
+                ("Settled", SignalKind::Gate),
             ],
             Self::Gendyn { .. } => &[
                 ("Audio", SignalKind::Audio),
@@ -2163,6 +2183,29 @@ impl PatchGraph {
             g.cables[i] = PatchCable { source, dest };
         }
         g.cable_count = 9;
+        g.compile();
+        g
+    }
+
+    /// Namagiri writes a byte on each clock and the parametron ring votes on it.
+    pub fn preset_parametron() -> Self {
+        let mut g = Self::preset_yarrow_kamea();
+        g.cables = Self::default().cables;
+        g.nodes[1].module = PatchModule::Parametron { params: crate::parametron::Params {
+            base_hz: 55.0, drive: 0.9, ring: 60.0, vote: 0.6, ..Default::default()
+        } };
+        g.nodes[2] = Self::default().nodes[2];
+        g.node_count = 2;
+        let input = |node_id, port| PatchDest::NodeIn { node_id, port };
+        for (cable, (source, dest)) in g.cables.iter_mut().zip([
+            (PatchSource::TransportClock, input(1, 0)),
+            (PatchSource::TransportReset, input(1, 1)),
+            (PatchSource::NodeOut { node_id: 1, port: 9 }, input(2, 5)),
+            (PatchSource::NodeOut { node_id: 2, port: 0 }, PatchDest::MasterAuxReturn),
+        ]) {
+            *cable = PatchCable { source, dest };
+        }
+        g.cable_count = 4;
         g.compile();
         g
     }
@@ -3072,6 +3115,7 @@ mod tests {
             PatchGraph::preset_watchtower(),
             PatchGraph::preset_dream(),
             PatchGraph::preset_yarrow_kamea(),
+            PatchGraph::preset_parametron(),
             PatchGraph::preset_namagiri_k2000_phrase(),
             PatchGraph::preset_genesis_1996_crt(),
             PatchGraph::preset_nlc_cmos_polyrhythm(),

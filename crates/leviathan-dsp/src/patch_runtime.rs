@@ -224,7 +224,7 @@ fn trigger_port(module: PatchModule) -> Option<u8> {
         PatchModule::K2000Vast { .. } | PatchModule::PvxVoice { .. }
         | PatchModule::BesselMembrane { .. } | PatchModule::K2600Kb3 { .. }
         | PatchModule::DroidGraph { .. } | PatchModule::Esq1Voice { .. }
-        | PatchModule::DisorderResonator { .. }
+        | PatchModule::DisorderResonator { .. } | PatchModule::Parametron { .. }
         | PatchModule::CodaVowel { .. } => Some(1),
         PatchModule::BeaterImpulse { .. } | PatchModule::Cz5000 { .. } => Some(0),
         PatchModule::Cathedral { .. } => Some(8),
@@ -346,6 +346,7 @@ impl K2000SlotState {
 enum OscillatorState {
     Av(DualAvOsc),
     Gendyn(crate::gendyn::Voice, SchmittGate),
+    Parametron(crate::parametron::Parametrons, SchmittGate),
 }
 
 struct NodeRuntime {
@@ -2644,6 +2645,28 @@ impl PatchState {
                         out.cv[1] = engine.energy().clamp(0.0, 1.0) * 10.0;
                     }
                 }
+                PatchModule::Parametron { mut params } => {
+                    if !matches!(rt.oscillator, OscillatorState::Parametron(..)) {
+                        rt.oscillator = OscillatorState::Parametron(Default::default(), Default::default());
+                    }
+                    let OscillatorState::Parametron(ring, quench) = &mut rt.oscillator else { unreachable!() };
+                    if overlay.reset { *ring = Default::default(); }
+                    // An unpatched Quench follows the byte's own clock.
+                    let clock = cv1.unwrap_or(if bus5.is_some_and(|b| b.clocked && b.clk) { 10.0 } else { 0.0 });
+                    let (gate, edge) = quench.step(clock);
+                    params.base_hz = (params.base_hz * (v_oct_to_hz(cv2.unwrap_or(0.0)) / 261.625_58)).clamp(20.0, 4000.0);
+                    params.drive = (params.drive + cv3.unwrap_or(0.0) * 0.1).clamp(0.0, 1.0);
+                    params.vote = (params.vote + cv4.unwrap_or(0.0) * 0.1).clamp(-1.0, 1.0);
+                    let excite = in_a.map_or(0.0, |pair| 0.5 * (pair[0] + pair[1]));
+                    let frame = ring.step(
+                        sr, &params, overlay.trigger || edge || (gate && gate_retrigger),
+                        bus5.map(|b| b.word), excite,
+                    );
+                    out.audio[0] = frame.audio;
+                    out.bus[1] = Some(BusSignal::clocked(frame.word, frame.settled));
+                    out.cv[2] = frame.tally * 5.0;
+                    out.gate[3] = frame.settled;
+                }
                 PatchModule::Gendyn { mut params } => {
                     if !matches!(rt.oscillator, OscillatorState::Gendyn(..)) {
                         rt.oscillator = OscillatorState::Gendyn(Default::default(), Default::default());
@@ -4090,6 +4113,7 @@ mod runtime_tests {
                 PatchGraph::preset_watchtower(),
                 PatchGraph::preset_dream(),
                 PatchGraph::preset_yarrow_kamea(),
+                PatchGraph::preset_parametron(),
                 PatchGraph::preset_genesis_1996_crt(),
                 PatchGraph::preset_beater_bessel_sympathetic_rig(),
                 PatchGraph::preset_chladni_av_optical_loop(),
@@ -5550,6 +5574,54 @@ mod runtime_tests {
 
     fn control_sample(state: &mut PatchState, rows: &mut [SeanceRow], cv: &CvFrame, bank: &SampleBank) -> [f32; 2] {
         state.step_frame(cv, 120.0, 48_000.0, &mut [[0.0; 2]; NUM_LANES], [0.0; 2], bank, None, rows)
+    }
+
+    #[test]
+    fn parametron_ring_latches_the_tracker_byte_on_quench_and_on_its_clock() {
+        with_host(|state, rows| {
+            let bank = SampleBank::new();
+            for quench_patched in [true, false] {
+                let mut graph = PatchGraph::default();
+                graph.node_count = 1;
+                graph.aux_gain = 1.0;
+                graph.nodes[0].id = 1;
+                graph.nodes[0].module = PatchModule::Parametron { params: crate::parametron::Params {
+                    vote: 0.0, drive: 1.0, ..Default::default()
+                } };
+                let input = |port| PatchDest::NodeIn { node_id: 1, port };
+                let cables = [
+                    (PatchSource::TrackerByteBus, input(5)),
+                    (PatchSource::NodeOut { node_id: 1, port: 0 }, PatchDest::MasterAuxReturn),
+                    (PatchSource::LaneGate(0), input(1)),
+                ];
+                for (source, dest) in cables.into_iter().take(if quench_patched { 3 } else { 2 }) {
+                    graph.cables[usize::from(graph.cable_count)] = PatchCable { source, dest };
+                    graph.cable_count += 1;
+                }
+                state.set_graph(graph, rows).unwrap();
+                state.reset_transport(rows);
+                let mut heard = 0.0_f32;
+                let mut play = |state: &mut PatchState, rows: &mut [SeanceRow], word, strike: bool| {
+                    for n in 0..14_400 {
+                        let high = strike && n < 480;
+                        let mut cv = CvFrame { run_v: 10.0, ..Default::default() };
+                        cv.bytebus_v = leviathan_core::encode_bytebus_frame(word, high && !quench_patched);
+                        cv.gate_v[0] = if high && quench_patched { 10.0 } else { 0.0 };
+                        heard = heard.max(control_sample(state, rows, &cv, &bank)[0].abs());
+                    }
+                    state.cur_out[0]
+                };
+                let out = play(state, rows, 0xA5, true);
+                assert_eq!(out.bus[1].unwrap().word, 0xA5);
+                assert!(out.gate[3] && out.bus[1].unwrap().clk);
+                assert_eq!(out.cv[2], 0.0, "four up, four down");
+                // The byte moves on, but the ring keeps its own until the next quench.
+                assert_eq!(play(state, rows, 0xFF, false).bus[1].unwrap().word, 0xA5);
+                let out = play(state, rows, 0xFF, true);
+                assert_eq!((out.bus[1].unwrap().word, out.cv[2]), (0xFF, 5.0));
+                assert!(heard > 0.05);
+            }
+        });
     }
 
     #[test]

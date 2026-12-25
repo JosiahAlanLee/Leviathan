@@ -389,6 +389,7 @@ pub(crate) fn palette_modules() -> Vec<(&'static str, String, PatchModule)> {
     add(synths, "GENDYN · stochastic oscillator", PatchModule::Gendyn {
         params: leviathan_dsp::MachineKind::Gendyn.spec().default_params(),
     });
+    add(synths, "Parametron Ring · eight cores that hold a byte", PatchModule::Parametron { params: Default::default() });
     add(synths, "Coda Vowel · 8x Kirchhoff whale voice", PatchModule::CodaVowel { params: Default::default() });
     add(synths, "Waveset", PatchModule::Waveset { params: Default::default() });
     add(synths, "Tau Transform", PatchModule::Tau { params: Default::default() });
@@ -493,6 +494,7 @@ fn palette_covers(module: &StoredModule) {
         StoredModule::Aggregate { .. } => {}
         StoredModule::DisorderResonator { .. } => {}
         StoredModule::Gendyn { .. } => {}
+        StoredModule::Parametron { .. } => {}
         // Added from the installed-plugin menu, not with fixed settings.
         StoredModule::Plugin => {}
         StoredModule::CodaVowel { .. } => {}
@@ -1154,6 +1156,10 @@ pub enum StoredModule {
         params: StoredDisorder,
     },
     Gendyn { params: [f32; 8] },
+    Parametron {
+        #[serde(default)]
+        params: crate::parametron_ui::StoredParametron,
+    },
     Plugin,
     CodaVowel {
         #[serde(default)]
@@ -1690,6 +1696,7 @@ impl From<PatchModule> for StoredModule {
                 params: params.into(),
             },
             PatchModule::Gendyn { params } => Self::Gendyn { params },
+            PatchModule::Parametron { params } => Self::Parametron { params: params.into() },
             PatchModule::Plugin => Self::Plugin,
             PatchModule::CodaVowel { params } => Self::CodaVowel {
                 params: params.into(),
@@ -2197,6 +2204,7 @@ impl From<StoredModule> for PatchModule {
                 params: params.into(),
             },
             StoredModule::Gendyn { params } => Self::Gendyn { params },
+            StoredModule::Parametron { params } => Self::Parametron { params: params.into() },
             StoredModule::Plugin => Self::Plugin,
             StoredModule::CodaVowel { params } => Self::CodaVowel {
                 params: params.into(),
@@ -3399,6 +3407,10 @@ impl PatchStudioUi {
                     });
                     ui.close_menu();
                 }
+                if ui.button("Parametron Ring · eight cores that hold a byte").clicked() {
+                    actions.graph_changed |= self.add_module(PatchModule::Parametron { params: Default::default() });
+                    ui.close_menu();
+                }
                 if ui.button("Coda Vowel · 8x Kirchhoff whale voice").clicked() {
                     actions.graph_changed |= self.add_module(PatchModule::CodaVowel {
                         params: Default::default(),
@@ -3638,6 +3650,15 @@ impl PatchStudioUi {
                 }
                 if ui.button("Kinetic Sculpture").clicked() {
                     if !self.load_preset(PatchGraph::preset_kinetic(), 1) {
+                        ui.close_menu();
+                        return;
+                    }
+                    self.canvas_action = CanvasAction::Fit;
+                    actions.graph_changed = true;
+                    ui.close_menu();
+                }
+                if ui.button("Parametron Ring · Namagiri votes").clicked() {
+                    if !self.load_preset(PatchGraph::preset_parametron(), 1) {
                         ui.close_menu();
                         return;
                     }
@@ -4690,6 +4711,7 @@ impl PatchStudioUi {
                     crate::ui_style::ACCENT_CYAN,
                 );
             }
+            PatchModule::Parametron { params } => crate::parametron_ui::paint_mini(painter, rect, params, bus_word),
             PatchModule::DualAvOsc { params } => {
                 paint_mini_chladni_oled(painter, rect, params, bus_word);
             }
@@ -5399,6 +5421,10 @@ impl PatchStudioUi {
             PatchModule::CodaVowel { .. } => {
                 ui.small("8x time-stretched sperm whale Kirchhoff distal air-sac valve resonator, asymmetric 3.104 ms spermaceti IPI waveguide, and Zimmer shaded-horn radiation.");
                 ui.small("V/Oct transposes formants and IPI (0 V = C4). Vowel CV opens the air-sac shunt (-10.5 dB HF muffler); Off-Axis CV sweeps 0–180° hydrophone beaming.");
+            }
+            PatchModule::Parametron { .. } => {
+                ui.small("Eight coils, each pumped at twice its pitch, ring in one of two opposite phases. Together they hold a byte.");
+                ui.small("Quench rests the cores, then each takes the majority of its ByteBus bit, neighbours and memory. Unpatched, Quench follows the byte's clock.");
             }
             PatchModule::BeaterImpulse { .. } => {
                 ui.small("Drum Out and Click Spike are mono on both channels. Vel / Idx controls both strike velocity and algebra index.");
@@ -6381,6 +6407,7 @@ impl PatchStudioUi {
                 changed |= crate::disorder_ui::editor(ui, base_hz, params, energy);
             }
             PatchModule::Plugin => self.plugins.inspector(ui, def.id),
+            PatchModule::Parametron { params } => changed |= crate::parametron_ui::editor(ui, params, Self::parameter_slider),
             PatchModule::Gendyn { params } => {
                 ui.small("Unpatched gate drones. Hold freezes the shape. Reset restarts the seeded walk.");
                 ui.small("ByteBus low nibble steers amplitude, high nibble steers time. Laws switch at 50% depth.");
@@ -6796,6 +6823,22 @@ mod tests {
         assert!(stored.is_valid());
         assert_eq!(stored.to_graph().nodes[0].module, module);
         json["nodes"][0]["module"]["params"][7] = 2.into();
+        assert!(!serde_json::from_value::<PatchSettings>(json).unwrap().is_valid());
+    }
+
+    #[test]
+    fn parametron_settings_save_exactly_and_reject_bad_values() {
+        let mut studio = PatchStudioUi::default();
+        let module = PatchModule::Parametron { params: leviathan_dsp::parametron::Params {
+            base_hz: 55.5, drive: 0.25, ring: 80.0, spread: 0.5, pairs: false, vote: -0.5, memory: 0.125,
+            rest_ms: 9.0, bite: 0.75, tilt: 0.375, width: 0.625, gain: 0.875,
+        } };
+        assert!(studio.add_module(module));
+        let mut json = serde_json::to_value(studio.snapshot()).unwrap();
+        let stored = serde_json::from_value::<PatchSettings>(json.clone()).unwrap();
+        assert!(stored.is_valid());
+        assert_eq!(stored.to_graph().nodes[0].module, module);
+        json["nodes"][0]["module"]["params"]["vote"] = 2.into();
         assert!(!serde_json::from_value::<PatchSettings>(json).unwrap().is_valid());
     }
 

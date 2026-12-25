@@ -4,6 +4,10 @@ Read [AGENTS.md](AGENTS.md) before picking up a ticket for `#![no_std]`, lock-fr
 
 The [UI specification](docs/UI_SPEC.md) records the desktop workflow pass and the decisions to validate for future grid, sample, and performance controls.
 
+## Parametron ring
+
+2026-12-25 · claude/parametron. [Parametron Ring](docs/parametron.md) in Patch Studio: eight subharmonic cores that store a ByteBus word in their phases and vote on the next one. First module from the ferromagnetic wetware notes; transfluxor, memistor and Microcore are not started. No new shortcuts or AudioCommand variants.
+
 ## Native plug-in automation
 
 2026-12-24 · codex/editor-timing at `55d3590`. Preserved VST3 gesture timing, let CHOW Tape pump Linux events, and prepared the initial rack before JACK activation. Digi performance mode keeps its hardware clock through connection. No new shortcuts or AudioCommand variants.
