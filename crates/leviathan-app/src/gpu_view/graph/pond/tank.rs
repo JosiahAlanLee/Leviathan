@@ -4,7 +4,8 @@
 //! Eight coils stand in the water. Plankton steer along their field, eat dissolved iron
 //! and leave it behind as silt, which creeps to the coils and buries them. A buried coil
 //! grows a thread to another. When too many coils are buried the tank is stirred and the
-//! iron dissolves again. The iron is only ever moved, never made or lost. A whole run is
+//! iron dissolves again. Notes can drive the coils, and the tank can hear the chord its own
+//! byte plays. The iron is only ever moved, never made or lost. A whole run is
 //! worked out once from its settings and seed, so any moment of it can be drawn alone.
 use std::f32::consts::{PI, TAU};
 
@@ -35,6 +36,8 @@ const BURIED: f32 = 0.50;
 const CLEAR: f32 = 0.32;
 const STIR_STEPS: usize = 14;
 const WIRE_LENGTH: f32 = 0.017;
+/// What a coil draws while no note drives it.
+const IDLE: f32 = 0.06;
 
 pub fn coil_place(k: usize) -> [f32; 2] {
     let a = TAU * (k as f32 + 0.5) / COILS as f32 - PI / 2.0;
@@ -115,6 +118,8 @@ pub struct Recipe {
     pub iron: f32,
     /// Coils on at which the tank is stirred. More than there are never stirs.
     pub stir_at: usize,
+    /// How hard the chord of a new byte pushes the coils that play it, 0 to 1.
+    pub echo: f32,
 }
 
 pub struct Tank {
@@ -169,7 +174,9 @@ struct Growing {
     wait: usize,
 }
 
-pub fn run(recipe: Recipe) -> Tank {
+/// `heard` is how hard the notes drive each coil on steps 1 onwards, 0 to 1. Without any,
+/// the currents swing by themselves.
+pub fn run(recipe: Recipe, heard: Option<&[[f32; COILS]]>) -> Tank {
     let mut dice = Dice(recipe.seed.wrapping_mul(0x85eb_ca6b) ^ 0x1962);
     // Each coil's current swings slowly at its own rate, neighbours starting opposed.
     let swings: [[f32; 2]; COILS] = std::array::from_fn(|k| {
@@ -201,12 +208,21 @@ pub fn run(recipe: Recipe) -> Tank {
     let mut buried = [false; COILS];
     let mut linked = [false; COILS];
     let mut full = 0;
+    let mut echo = [0.0_f32; COILS];
+    let mut word = 0;
     let mut stirring = None;
     let mut moved = vec![0.0; CELLS];
     let dt = 1.0 / SUBSTEPS as f32;
 
     for step in 1..=STEPS {
-        let flow = currents(step as f32);
+        let swing = currents(step as f32);
+        let notes: [f32; COILS] = std::array::from_fn(|k| heard.and_then(|h| h.get(step - 1)).map_or(0.0, |h| h[k]));
+        // Notes set how strong a coil is. Its slow swing still says which pole faces up.
+        let flow: [f32; COILS] = std::array::from_fn(|k| {
+            let pole = swing[k] / (swing[k].abs() + 0.15);
+            let own = if heard.is_some() { pole * (IDLE + (1.0 - IDLE) * notes[k]) } else { swing[k] };
+            (own + pole * echo[k]).clamp(-1.0, 1.0)
+        });
         let spread = stirring.map(|since: usize| 1.25 * (step - since) as f32 / STIR_STEPS as f32);
         for _ in 0..SUBSTEPS {
             for i in 0..now.plankton.len() {
@@ -302,7 +318,7 @@ pub fn run(recipe: Recipe) -> Tank {
         for k in 0..COILS {
             let coil = &mut now.coils[k];
             coil.current = flow[k];
-            coil.glow *= 0.86;
+            coil.glow = (coil.glow * 0.86).max(0.5 * notes[k]).max(0.5 * echo[k]);
             coil.silt = around[k].iter().map(|&c| now.silt[c].min(1.5)).sum::<f32>() / around[k].len() as f32;
             let was = buried[k];
             buried[k] = coil.silt > if was { CLEAR } else { BURIED };
@@ -362,6 +378,18 @@ pub fn run(recipe: Recipe) -> Tank {
                 wire.gone = step as f32 + apart(wire.from, [0.0; 2]) / 1.25 * STIR_STEPS as f32;
             }
             for k in 0..COILS { now.coils[k].on = buried[k]; }
+        }
+        // On a Parametron Ring two equal bits side by side sound a harmonic, and opposite
+        // bits cancel it. The coils of every pair that sounds feel the new chord.
+        for e in &mut echo { *e *= 0.8; }
+        if now.word() != word {
+            word = now.word();
+            for pair in 0..COILS / 2 {
+                if (word >> (2 * pair)) & 1 == (word >> (2 * pair + 1)) & 1 {
+                    echo[2 * pair] = recipe.echo;
+                    echo[2 * pair + 1] = recipe.echo;
+                }
+            }
         }
         now.stir = stirring.map_or(-1.0, |since| (step - since) as f32 / STIR_STEPS as f32);
         // Long enough for the silt to go as well as for the wave to pass.
@@ -440,12 +468,12 @@ fn tiles_near(a: [f32; 2], b: [f32; 2], margin: f32, mut each: impl FnMut(usize)
 mod tests {
     use super::*;
 
-    const USUAL: Recipe = Recipe { seed: 1, plankton: 160, iron: 0.2, stir_at: 7 };
+    const USUAL: Recipe = Recipe { seed: 1, plankton: 160, iron: 0.2, stir_at: 7, echo: 0.0 };
 
     #[test]
     fn a_tank_silts_up_wires_itself_and_is_stirred_without_losing_iron() {
         for seed in 1..7 {
-            let tank = run(Recipe { seed, ..USUAL });
+            let tank = run(Recipe { seed, ..USUAL }, None);
             assert_eq!(tank.steps.len(), STEPS + 1);
             let start = tank.steps[0].iron();
             for step in &tank.steps {
@@ -465,16 +493,41 @@ mod tests {
 
     #[test]
     fn runs_repeat_and_everything_that_shows_is_listed() {
-        let tank = run(USUAL);
+        let tank = run(USUAL, None);
         let packed = tank.pack();
-        assert_eq!(packed, run(USUAL).pack());
-        assert_ne!(packed, run(Recipe { seed: 2, ..USUAL }).pack());
+        assert_eq!(packed, run(USUAL, None).pack());
+        assert_ne!(packed, run(Recipe { seed: 2, ..USUAL }, None).pack());
         assert!(packed.iter().all(|layer| layer.len() == CELLS * (STEPS + 1)));
         assert!(WIRE_LISTS + TILES[0] * TILES[1] * NEAR_WIRES / 4 <= STILL_WIDTH * (STEPS + 1));
         let over = tank.wire_lists().iter().filter(|l| l.len() > NEAR_WIRES).count();
         assert!(over <= 12, "{over} squares have more wires than they can list");
         // Never stirring leaves every thread in place.
-        let quiet = run(Recipe { stir_at: COILS + 1, ..USUAL });
+        let quiet = run(Recipe { stir_at: COILS + 1, ..USUAL }, None);
         assert!(quiet.wires.iter().all(|w| w.gone.is_infinite()) && quiet.steps.iter().all(|s| s.stir < 0.0));
+    }
+
+    #[test]
+    fn silt_gathers_where_the_notes_are_and_the_chord_feeds_back() {
+        let still = Recipe { stir_at: COILS + 1, ..USUAL };
+        for seed in 1..3 {
+            for played in [[0, 3], [5, 6]] {
+                let mut level = [0.0; COILS];
+                for k in played { level[k] = 1.0; }
+                let tank = run(Recipe { seed, ..still }, Some(&[level; STEPS]));
+                let silt = tank.steps[STEPS / 2].coils.map(|c| c.silt);
+                let there = played.iter().map(|&k| silt[k]).sum::<f32>() / 2.0;
+                let elsewhere = (silt.iter().sum::<f32>() - 2.0 * there) / 6.0;
+                println!("seed {seed} {played:?}: {silt:.2?} {}", tank.steps.iter().step_by(8).map(|s| format!("{:02X}", s.word())).collect::<Vec<_>>().join(" "));
+                assert!(there > 2.0 * elsewhere, "seed {seed}: {silt:?}");
+                let first = tank.events.iter().find(|h| h.event == Event::Buried).unwrap();
+                assert!(played.contains(&first.coil), "seed {seed}");
+            }
+            let (deaf, hears) = (run(Recipe { seed, ..USUAL }, None), run(Recipe { seed, echo: 0.8, ..USUAL }, None));
+            let words = |t: &Tank| t.steps.iter().map(Step::word).collect::<Vec<_>>();
+            // Nothing is played before the first byte, so nothing comes back before it.
+            let first = deaf.events[0].step;
+            assert_eq!(words(&deaf)[..=first], words(&hears)[..=first]);
+            assert_ne!(words(&deaf), words(&hears), "seed {seed}");
+        }
     }
 }

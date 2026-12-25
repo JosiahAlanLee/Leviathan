@@ -1070,7 +1070,7 @@ The eight coils are the byte's eight bits. Coil 1, just right of the top, is bit
 the rest follow clockwise. **Story** lists every event with its beat and the new byte.
 
 **Run**, **Over** and **Seed** work as they do for a colony. The run is worked out when you
-apply it, so live playback and exports match. Sound doesn't steer the tank.
+apply it, so live playback and exports match.
 
 **Show** picks what the bus holds:
 
@@ -1094,6 +1094,29 @@ apply it, so live playback and exports match. Sound doesn't steer the tank.
 Write each pattern of the song in turn. Each gets the stretch of the run it plays over, and
 a pattern used more than once gets its first. [Iron pond](../examples/iron-pond.leviathan.json)
 is already written: play the chain.
+
+### Let the pond listen
+
+By themselves the coils' currents swing slowly. Under **Listen**, notes drive them instead,
+so silt gathers where the music is.
+
+1. Choose **A coil for each lane**, or **One lane by pitch**. By pitch, each semitone up is
+   the next coil clockwise, so an octave is the coil opposite and a fifth is the one next
+   door. A drive fades by half every two beats.
+2. Press **Listen to the song**, then **Apply and clear history**.
+3. Write the byte into your patterns again.
+
+A fifth often lands on both bits of a pair, which brings out one harmonic of a Parametron
+Ring: A and E, C and F, D and G, B and F sharp. Strike the ring with the same tune and each
+note sounds through the silt that earlier notes left.
+[The pond listens](../examples/iron-pond-listens.leviathan.json) does this.
+
+**Echo** lets the tank hear itself. Whenever the byte changes, the pairs of coils that sound
+on a ring are pushed by the new chord, and that changes what is buried next.
+
+The pond hears the notes as written, with their velocities, from the start of the song. It
+doesn't hear audio, live playing, mutes, chance or fill conditions. Listen again after
+changing the notes, **Run** or **Over**. **Forget** gives the currents back their own swing.
 
 ## Time machine and slit-scan
 

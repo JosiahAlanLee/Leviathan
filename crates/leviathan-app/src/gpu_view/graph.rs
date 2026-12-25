@@ -630,7 +630,11 @@ impl FeedbackViewport {
                 }
                 if p.effect == Effect::Pond {
                     let asked = ui.push_id(("pond", i), |ui| cfg.ponds[i].edit(ui)).inner;
-                    if let Some(bytes) = asked { self.pond_bytes = Some((cfg.ponds[i], bytes)); }
+                    match asked {
+                        Some(pond::Ask::Write(bytes)) => self.pond_bytes = Some(Box::new((cfg.ponds[i].clone(), bytes))),
+                        Some(pond::Ask::Listen(ear)) => self.pond_ear = Some((i, ear)),
+                        None => {}
+                    }
                 }
                 if p.effect == Effect::Media {
                     let mut editing = media::Editing {

@@ -22,7 +22,7 @@ pub(super) enum View {
     Field,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub(crate) struct Params {
     view: View,
@@ -36,13 +36,23 @@ pub(crate) struct Params {
     /// Coils on at which the tank is stirred. 9 never stirs.
     stir_at: u8,
     light_pct: u16,
+    /// How hard the chord its byte plays pushes the coils back.
+    #[serde(skip_serializing_if = "is_zero")]
+    echo_pct: u8,
+    /// How hard the song's notes drive the coils: a hex digit for every coil of every step
+    /// after the first. Empty when it hasn't listened.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    heard: String,
 }
+
+fn is_zero(v: &u8) -> bool { *v == 0 }
 
 impl Default for Params {
     fn default() -> Self {
         Self {
             view: View::Picture, living: Living::Cycle, seed: 1, moment_pct: 40, beats: 128,
             plankton: 160, iron_pct: 20, stir_at: 7, light_pct: 100,
+            echo_pct: 0, heard: String::new(),
         }
     }
 }
@@ -54,7 +64,25 @@ pub(crate) struct Bytes {
     strike: Option<usize>,
 }
 
-pub(crate) type Request = Option<(Params, Bytes)>;
+/// Which notes drive which coil. Kept while the app is open.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Ear {
+    /// Lane 1 drives coil 1, and so on.
+    #[default]
+    Lanes,
+    /// One lane's notes, a coil clockwise for every semitone. An octave is the coil opposite.
+    Pitch(usize),
+}
+
+/// What a button in the settings asked for.
+pub(super) enum Ask {
+    Write(Bytes),
+    Listen(Ear),
+}
+
+pub(crate) type Request = Option<Box<(Params, Bytes)>>;
+/// The bus whose pond should listen.
+pub(crate) type Listening = Option<(usize, Ear)>;
 
 impl Params {
     pub(super) fn validate(&self) -> Result<(), String> {
@@ -64,6 +92,8 @@ impl Params {
             || !(1..=100).contains(&self.iron_pct)
             || !(1..=9).contains(&self.stir_at)
             || self.light_pct > 400
+            || self.echo_pct > 100
+            || !(self.heard.is_empty() || self.heard.len() == STEPS * tank::COILS && self.heard.bytes().all(|b| b.is_ascii_hexdigit()))
         {
             return Err("Iron pond settings out of range".into());
         }
@@ -73,10 +103,13 @@ impl Params {
     pub(super) fn storage(&self) -> u64 { (tank::CELLS * (STEPS + 1) * 2 * 8) as u64 }
 
     fn tank(&self) -> Tank {
+        let heard: Vec<[f32; tank::COILS]> = self.heard.as_bytes().chunks_exact(tank::COILS)
+            .map(|step| std::array::from_fn(|k| (step[k] as char).to_digit(16).unwrap_or(0) as f32 / 15.0)).collect();
         tank::run(Recipe {
             seed: self.seed.into(), plankton: self.plankton.into(),
             iron: f32::from(self.iron_pct) / 100.0, stir_at: self.stir_at.into(),
-        })
+            echo: f32::from(self.echo_pct) / 100.0,
+        }, (!heard.is_empty()).then_some(&heard))
     }
 
     // Only closed enum choices and bounded integers enter shader source.
@@ -154,9 +187,56 @@ fn coil_place(k: i32) -> vec2f {{
         changes
     }
 
+    /// Listen to a run's worth of the song from its start. Every note drives its coil, and
+    /// the drive halves every two beats. Gives how many notes it heard.
+    fn listen<'a>(&mut self, ear: Ear, song: impl Iterator<Item = &'a Pattern> + Clone) -> usize {
+        let step = self.step_beats();
+        let mut struck = vec![[0.0_f32; tank::COILS]; STEPS];
+        let mut count = 0;
+        let mut from = 0.0;
+        // A song shorter than the run comes round again.
+        if song.clone().any(|p| p.duration_beats() > 0.0) {
+            'run: for pattern in song.cycle() {
+                for row in 0..pattern.length {
+                    let at = ((from + row as f64 / pattern.rate.rows_per_beat()) / step + 1e-6) as usize;
+                    if at >= STEPS { break 'run; }
+                    for (lane, cells) in pattern.lanes.iter().enumerate() {
+                        let cell = &cells[row];
+                        let coil = match ear {
+                            Ear::Lanes => lane,
+                            Ear::Pitch(only) if only == lane => usize::from(cell.midi),
+                            Ear::Pitch(_) => continue,
+                        } % tank::COILS;
+                        if cell.active && cell.probability > 0 && cell.velocity > 0 {
+                            struck[at][coil] = struck[at][coil].max(f32::from(cell.velocity.min(127)) / 127.0);
+                            count += 1;
+                        }
+                    }
+                }
+                from += pattern.duration_beats();
+            }
+        }
+        self.heard.clear();
+        if count == 0 { return 0; }
+        let fade = 0.5_f64.powf(step / 2.0) as f32;
+        let mut level = [0.0_f32; tank::COILS];
+        for now in &struck {
+            for (level, now) in level.iter_mut().zip(now) {
+                *level = (*level * fade).max(*now);
+                self.heard.push(char::from_digit((*level * 15.0).round() as u32, 16).unwrap_or('f'));
+            }
+        }
+        count
+    }
+
+    /// Beats that one step of a run lasts.
+    fn step_beats(&self) -> f64 {
+        f64::from(self.beats) / STEPS as f64 * if self.living == Living::Cycle { 0.94 } else { 1.0 }
+    }
+
     fn story(&self) -> String {
         let tank = self.tank();
-        let scale = f64::from(self.beats) / STEPS as f64 * if self.living == Living::Cycle { 0.94 } else { 1.0 };
+        let scale = self.step_beats();
         let mut text = String::new();
         for h in &tank.events {
             let what = match h.event {
@@ -169,8 +249,8 @@ fn coil_place(k: i32) -> vec2f {{
         if text.is_empty() { "Nothing reaches a coil. Try more iron or plankton.".into() } else { text }
     }
 
-    /// Gives what to write when the user asks for it.
-    pub(super) fn edit(&mut self, ui: &mut egui::Ui) -> Option<Bytes> {
+    /// Gives what to write or hear when the user asks for it.
+    pub(super) fn edit(&mut self, ui: &mut egui::Ui) -> Option<Ask> {
         ui.horizontal_wrapped(|ui| {
             ui.label("Run");
             ui.selectable_value(&mut self.living, Living::Once, "Once").on_hover_text("From the start of the song.");
@@ -208,13 +288,38 @@ fn coil_place(k: i32) -> vec2f {{
                 Some((params, text)) if params == *self => text,
                 _ => {
                     let text = match self.validate() { Ok(()) => self.story(), Err(error) => error };
-                    ui.data_mut(|data| data.insert_temp(id, (*self, text.clone())));
+                    ui.data_mut(|data| data.insert_temp(id, (self.clone(), text.clone())));
                     text
                 }
             };
             ui.label(text);
         });
-        ui.collapsing("Byte", |ui| {
+        let listen = ui.collapsing("Listen", |ui| {
+            let id = egui::Id::new("pond ear");
+            let mut ear: Ear = ui.data(|data| data.get_temp(id)).unwrap_or_default();
+            ui.small("Notes drive the coils, so silt gathers where the music is. Without notes the currents swing by themselves.");
+            ui.horizontal_wrapped(|ui| {
+                let mut pitch = matches!(ear, Ear::Pitch(_));
+                let mut lane = if let Ear::Pitch(lane) = ear { lane + 1 } else { 1 };
+                ui.selectable_value(&mut pitch, false, "A coil for each lane").on_hover_text("Lane 1 drives coil 1, and so on.");
+                ui.selectable_value(&mut pitch, true, "One lane by pitch")
+                    .on_hover_text("Each semitone up is the next coil clockwise. An octave is the coil opposite.");
+                if pitch { ui.add(egui::DragValue::new(&mut lane).range(1..=NUM_LANES).prefix("Lane ")); }
+                ear = if pitch { Ear::Pitch(lane - 1) } else { Ear::Lanes };
+            });
+            ui.add(egui::DragValue::new(&mut self.echo_pct).range(0..=100).prefix("Echo ").suffix("%"))
+                .on_hover_text("The tank hears itself: when the byte changes, the pairs of coils that sound on a Parametron Ring are pushed by the chord.");
+            let mut pressed = false;
+            ui.horizontal_wrapped(|ui| {
+                pressed = ui.button("Listen to the song").on_hover_text(
+                    "Reads the notes the run plays over. Listen again after changing the notes, Run or Over.").clicked();
+                if self.heard.is_empty() { ui.small("Not listening"); }
+                else if ui.button("Forget").on_hover_text("Lets the currents swing by themselves again.").clicked() { self.heard.clear(); }
+            });
+            ui.data_mut(|data| data.insert_temp(id, ear));
+            pressed.then_some(Ask::Listen(ear))
+        }).body_returned.flatten();
+        let write = ui.collapsing("Byte", |ui| {
             let id = egui::Id::new("pond bytes");
             let mut bytes: Bytes = ui.data(|data| data.get_temp(id)).unwrap_or_default();
             ui.small("Each coil is a bit, on while silt buries it or a thread has reached it. Coil 1 is just right of the top; the rest follow clockwise.");
@@ -229,8 +334,9 @@ fn coil_place(k: i32) -> vec2f {{
             let write = ui.button("Write into this pattern").on_hover_text(
                 "Sets the ByteBus of every row in the pattern you are editing to the coils' byte while it plays. Undo works.").clicked();
             ui.data_mut(|data| data.insert_temp(id, bytes));
-            write.then_some(bytes)
-        }).body_returned.flatten()
+            write.then_some(Ask::Write(bytes))
+        }).body_returned.flatten();
+        listen.or(write)
     }
 }
 
@@ -238,11 +344,22 @@ impl FeedbackViewport {
     /// Do what the Byte button asked for, if it was pressed. `from` is the beat of the
     /// song this pattern starts on.
     pub(crate) fn write_pond_bytes(&mut self, pattern: &mut Pattern, history: &mut EditHistory, from: f64) -> Option<String> {
-        let (params, bytes) = self.pond_bytes.take()?;
+        let (params, bytes) = *self.pond_bytes.take()?;
         if let Err(error) = params.validate() { return Some(error); }
         let mut changes = 0;
         history.edit(pattern, |pattern| { changes = params.write(bytes, pattern, from); true });
         Some(format!("Wrote the pond's byte into this pattern. It changes {changes} times."))
+    }
+
+    /// Do what the Listen button asked for, if it was pressed. `song` is its patterns in order.
+    pub(crate) fn hear_pond<'a>(&mut self, song: impl Iterator<Item = &'a Pattern> + Clone) -> Option<String> {
+        let (bus, ear) = self.pond_ear.take()?;
+        let params = &mut self.graph_draft.1.ponds[bus];
+        if let Err(error) = params.validate() { return Some(error); }
+        Some(match params.listen(ear, song) {
+            0 => "The pond heard no notes, so its currents swing by themselves.".into(),
+            n => format!("The pond heard {n} notes. Press Apply to run it."),
+        })
     }
 }
 
@@ -273,6 +390,9 @@ mod tests {
         for bad in [Params { stir_at: 10, ..Default::default() }, Params { plankton: 0, ..Default::default() }, Params { beats: 0, ..Default::default() }] {
             assert!(bad.validate().is_err());
         }
+        for heard in ["0".into(), "g".repeat(STEPS * 8), "é".repeat(STEPS * 4)] {
+            assert!(Params { heard, ..Default::default() }.validate().is_err());
+        }
         assert!(serde_json::from_str::<Params>(r#"{"shader":"x"}"#).is_err());
         assert!(Params::default().story().contains("the tank is stirred"));
     }
@@ -301,10 +421,43 @@ mod tests {
         assert!(history.undo(&mut pattern, &mut 120.0));
         assert!(pattern.lanes == before.lanes && pattern.automation == before.automation);
         // The clock turns round and repeats as the shader's does.
-        let at = |living, beat| Params { living, beats: 10, ..params }.step_at(beat);
+        let at = |living, beat| Params { living, beats: 10, ..params.clone() }.step_at(beat);
         assert_eq!((at(Living::BackAndForth, 5.0), at(Living::BackAndForth, 15.0), at(Living::BackAndForth, 20.0)), (120, 120, 0));
         assert_eq!((at(Living::Cycle, 4.7), at(Living::Cycle, 14.7), at(Living::Cycle, 9.9)), (120, 120, STEPS));
         assert_eq!((at(Living::Once, 99.0), at(Living::Held, 3.0)), (STEPS, 96));
+    }
+
+    #[test]
+    fn the_pond_hears_the_notes_its_run_plays_over() {
+        let mut params = Params { beats: 60, living: Living::Once, ..Default::default() };
+        let mut patterns: [Pattern; 4] = std::array::from_fn(|_| Pattern::default());
+        let from = patterns[0].duration_beats();
+        for p in &mut patterns { for lane in &mut p.lanes { lane.fill(NoteCell::default()); } }
+        assert_eq!(params.listen(Ear::Lanes, patterns.iter()), 0);
+        assert!(params.heard.is_empty());
+        assert_eq!(params.listen(Ear::Lanes, [].iter()), 0);
+        // Four steps to a beat, so a row is a step. This is lane 3, three beats into the second pattern.
+        patterns[1].lanes[2][12] = NoteCell { active: true, midi: 61, velocity: 127, ..Default::default() };
+        let at = (from as usize * 4 + 12) * 8;
+        let level = |params: &Params, n: usize| (params.heard.as_bytes()[n] as char).to_digit(16).unwrap();
+        assert_eq!(params.listen(Ear::Lanes, patterns.iter()), 1);
+        params.validate().unwrap();
+        assert!(params.heard[..at].bytes().all(|b| b == b'0'));
+        // Full on coil 3, half two beats later, and nothing on the others.
+        assert_eq!((level(&params, at + 2), level(&params, at + 2 + 8 * 8)), (15, 8));
+        assert_eq!(params.heard.bytes().enumerate().filter(|(n, b)| n % 8 != 2 && *b != b'0').count(), 0);
+        let saved = serde_json::to_string(&params).unwrap();
+        assert_eq!(serde_json::from_str::<Params>(&saved).unwrap(), params);
+        // By pitch, 61 is coil 6 and the octave above it coil 2, opposite. Other lanes aren't heard.
+        assert_eq!(params.listen(Ear::Pitch(2), patterns.iter()), 1);
+        assert_eq!(level(&params, at + 5), 15);
+        patterns[1].lanes[2][12].midi = 73;
+        assert_eq!(params.listen(Ear::Pitch(2), patterns.iter()), 1);
+        assert_eq!(level(&params, at + 1), 15);
+        assert_eq!(params.listen(Ear::Pitch(4), patterns.iter()), 0);
+        // A short song comes round again.
+        params.beats = 240;
+        assert!(params.listen(Ear::Lanes, patterns.iter()) > 1);
     }
 
     #[test]

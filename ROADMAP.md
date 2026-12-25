@@ -10,7 +10,7 @@ The [UI specification](docs/UI_SPEC.md) records the desktop workflow pass and th
 
 ## Parametron ring
 
-2026-12-25 · claude/iron-pond. [Iron pond](docs/visual-composition.md#iron-pond) visual source: plankton, iron silt and grown threads switch eight coils, and their byte is written onto a pattern's ByteBus rows for the ring to read. The run is worked out in advance, so sound does not steer the tank. No new shortcuts or AudioCommand variants.
+2026-12-25 · claude/iron-pond. [Iron pond](docs/visual-composition.md#iron-pond) visual source: plankton, iron silt and grown threads switch eight coils, and their byte is written onto a pattern's ByteBus rows for the ring to read. Branch claude/pond-loop lets the song's notes drive the coils (**Listen**) and the byte's own chord push them back (**Echo**). The run is still worked out in advance. No new shortcuts or AudioCommand variants.
 
 2026-12-25 · claude/parametron. [Parametron Ring](docs/parametron.md) in Patch Studio: eight subharmonic cores that store a ByteBus word in their phases and vote on the next one. First module from the ferromagnetic wetware notes; transfluxor, memistor and Microcore are not started. No new shortcuts or AudioCommand variants.
 
