@@ -17,6 +17,7 @@ mod automation;
 mod clap;
 mod curve_update;
 mod format;
+mod loading;
 mod notes;
 mod scan;
 mod stage;
@@ -31,6 +32,7 @@ mod clap_tests;
 
 pub use clap::Param;
 pub use format::{Plugin, Stage};
+pub use loading::{Load, Loading};
 pub use notes::{Voice, VOICES};
 pub use scan::{child_scan, find, installed, scan, Scan};
 pub use stage::{Transport, BLOCK};
