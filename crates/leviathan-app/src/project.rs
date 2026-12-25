@@ -2571,6 +2571,8 @@ mod tests {
         let bytes: std::collections::BTreeSet<_> = demo.patterns.iter()
             .flat_map(|p| p.automation[..p.length].iter().map(|row| row.fixed_byte().unwrap())).collect();
         assert!(bytes.len() > 12 && bytes.contains(&0) && bytes.contains(&0xFF));
+        let listens = decode(include_bytes!("../../../examples/iron-pond-listens.leviathan.json")).unwrap();
+        assert!(serde_json::to_string(&listens.instruments.visual_graph).unwrap().contains("heard"));
     }
 
     #[test]

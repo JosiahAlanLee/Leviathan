@@ -3545,6 +3545,10 @@ impl eframe::App for LeviathanApp {
             let from = self.pattern_start_beat(sel_pat);
             let notes = self.viewport.write_colony_notes(&mut self.patterns[sel_pat], &mut self.histories[sel_pat], from);
             let bytes = self.viewport.write_pond_bytes(&mut self.patterns[sel_pat], &mut self.histories[sel_pat], from);
+            let chain = if self.chain.as_slice().is_empty() { vec![sel_pat] } else { self.chain.as_slice().iter().map(|&p| usize::from(p)).collect() };
+            if let Some(message) = self.viewport.hear_pond(chain.iter().filter_map(|&p| self.patterns.get(p))) {
+                self.cursor.last_edit_msg = message;
+            }
             if let Some(message) = notes.or(bytes) {
                 editing_history::set_scope(ctx, editing_history::Scope::Pattern);
                 self.cursor.last_edit_msg = message;
