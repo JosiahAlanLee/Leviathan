@@ -171,6 +171,13 @@ const hue = {:?};
         )
     }
 
+    // Cycle reserves its last 6% for the transition in colony.wgsl.
+    fn first_beat(&self, step: usize) -> f64 {
+        let part = step as f64 / STEPS as f64;
+        let scale = if self.living == Living::Cycle { 0.94 } else { 1.0 };
+        scale * part * f64::from(self.beats)
+    }
+
     /// The beats within a stretch of the song on which this step of the life is shown.
     /// They match the shader's clock.
     fn beats_of(&self, step: usize, from: f64, until: f64) -> Vec<f64> {
@@ -188,8 +195,8 @@ const hue = {:?};
         let mut beats = match self.living {
             // A still picture has no time of its own, so its life fills the stretch.
             Living::Held => vec![from + part * (until - from)],
-            Living::Once => vec![part * life],
-            Living::Cycle => again(0.94 * part * life, life),
+            Living::Once => vec![self.first_beat(step)],
+            Living::Cycle => again(self.first_beat(step), life),
             Living::BackAndForth => [again(part * life, 2.0 * life), again((2.0 - part) * life, 2.0 * life)].concat(),
         };
         beats.retain(|beat| (from..until).contains(beat));
@@ -207,6 +214,8 @@ const hue = {:?};
                 found.push((((beat - from) * rate + 1e-6) as usize, 0.5 - happening.at[1], 1));
             }
         }
+        found.retain(|&(row, ..)| row < rows);
+        if found.is_empty() { return 0; }
         found.sort_by_key(|(row, ..)| *row);
         let mut spaced: Vec<(usize, f32, u32)> = Vec::new();
         for next in found {
@@ -218,7 +227,7 @@ const hue = {:?};
         let lane = &mut pattern.lanes[notes.lane];
         lane[..rows].fill(NoteCell::default());
         let tuned = ScaleLock { root: notes.root, scale: notes.scale };
-        for &(row, height, times) in spaced.iter().filter(|(row, ..)| *row < rows) {
+        for &(row, height, times) in &spaced {
             let midi = f32::from(notes.lowest) + height.clamp(0.0, 1.0) * 12.0 * f32::from(notes.octaves);
             lane[row] = NoteCell {
                 active: true,
@@ -268,7 +277,7 @@ const hue = {:?};
                 .on_hover_text("Cells higher in the picture play higher notes.");
         });
         let write = ui.button("Write into this pattern").on_hover_text(
-            "Replaces the lane's notes in the pattern you are editing with what happens in the picture while it plays. Undo works.").clicked();
+            "Replaces the lane's notes in the pattern you are editing with what happens in the picture while it plays. If no events match, the lane stays unchanged. Undo works.").clicked();
         ui.data_mut(|data| data.insert_temp(id, notes));
         write.then_some(notes)
     }
@@ -291,7 +300,7 @@ const hue = {:?};
                 Event::Hatched => "hatched".to_owned(),
                 Event::Became(kind) => format!("became {}", kinds[usize::from(kind)]),
             };
-            let beat = step as f32 / STEPS as f32 * f32::from(self.beats);
+            let beat = self.first_beat(step);
             text += &format!("Beat {beat:.1}: first {name}, {times} in all\n");
         }
         let left: Vec<_> = kinds.iter().zip(life.counts[STEPS]).filter(|(_, n)| *n > 0).map(|(kind, n)| format!("{n} {kind}")).collect();
@@ -447,7 +456,7 @@ impl FeedbackViewport {
             pattern.lanes[notes.lane] != before
         });
         Some(match written {
-            0 => format!("Nothing happens in the colony from beat {from} on, so lane {} is empty.", notes.lane + 1),
+            0 => format!("No matching events in this pattern. Lane {} unchanged.", notes.lane + 1),
             1 => format!("Wrote 1 note into lane {}.", notes.lane + 1),
             n => format!("Wrote {n} notes into lane {}.", notes.lane + 1),
         })
@@ -492,6 +501,15 @@ mod tests {
     }
 
     #[test]
+    fn cycle_story_uses_the_same_clock_as_notes() {
+        let params = Params { world: World::Reef, living: Living::Cycle, beats: 100, ..Default::default() };
+        let first = params.life().events[0].step;
+        let beat = params.beats_of(first, 0., 100.)[0];
+        assert!(params.story().starts_with(&format!("Beat {beat:.1}:")));
+        assert_eq!(params.first_beat(STEPS), 94.);
+    }
+
+    #[test]
     fn events_become_notes_where_the_picture_shows_them() {
         let params = Params { world: World::Reef, beats: 32, ..Default::default() };
         let life = params.life();
@@ -521,7 +539,11 @@ mod tests {
         assert_eq!(pattern.lanes[3], before.lanes[3]);
         assert!(history.undo(&mut pattern, &mut 120.0));
         assert_eq!(pattern.lanes, before.lanes);
-        assert_eq!(params.write(Notes { lane: 0, ..notes }, &mut pattern, 32.5), 0, "life is over");
+        assert_eq!(params.write(notes, &mut pattern, 32.5), 0, "life is over");
+        assert_eq!(pattern.lanes, before.lanes);
+        let absent = Notes { only: Some(Event::Hatched), ..notes };
+        assert_eq!(params.write(absent, &mut pattern, 0.), 0);
+        assert_eq!(pattern.lanes, before.lanes);
         // Repeats and reversals fall where the shader shows them.
         let at = |living, step, from, until| Params { living, beats: 10, ..params.clone() }.beats_of(step, from, until);
         assert_eq!(at(Living::BackAndForth, STEPS / 2, 0.0, 40.0), [5.0, 25.0, 15.0, 35.0]);
