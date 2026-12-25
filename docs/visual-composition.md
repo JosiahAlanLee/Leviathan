@@ -970,6 +970,27 @@ Three sources are made for it, under **Sources**:
 
 Bright, fast gates with a high Pulse can flash. Check exports as for any piece.
 
+## Veins
+
+![A lit leaf, a thicket, a growing dish and a crown](media/visual-veins.png)
+
+**Veins** (under **Sources**) grows a leaf, mycelium or branching crown in time with the
+song. **Examples → Lit leaf** shows one with light running through it.
+
+| Setting | Effect |
+| --- | --- |
+| Shape | **Leaf** has one root and a midrib. **Thicket** fills the picture, **Dish** a disc, and **Crown** rises from the bottom edge. |
+| Roots | Up to eight. Growths from different roots stop where they meet. |
+| Evenness, Midrib | Evenness 1 wanders wildly and 10 grows straight. A lower Midrib opens a leaf's side veins out. |
+| Finest, Thickness | The thinnest vein drawn, and the width of them all. |
+| Growth | **Held** at a percentage, **Once** from the start of the song, or in a **Cycle** that fades and starts again. |
+| Signals | Light that runs out from the roots and glows at growing tips. **At once** is how many are on their way, **Every** how often one leaves. |
+| Gates | How much signals wait for a gate. Roots take lanes 1 to 4 in turn. |
+| Show | The picture, the **Glow** alone as lamps for a Light bus, or the **Body** as what they light. |
+
+The veins are worked out once, when you press Apply. Growth and signals follow the
+song's position, so scrubbing and exports are exact.
+
 ## Time machine and slit-scan
 
 **Time machine** keeps the last frames of its input and shows each pixel

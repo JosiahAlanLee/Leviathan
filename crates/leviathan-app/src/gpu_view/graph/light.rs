@@ -111,6 +111,11 @@ fn route_editor(ui: &mut egui::Ui, bus: usize, buses: usize, source: &mut u8, de
 }
 
 impl Params {
+    /// Bus B is thin and translucent, lit by A from within and by a low sun.
+    pub(super) fn leaf() -> Self {
+        Self { bodies: 1, bodies_delay: 0, density: 14, scatter_pct: 97, power_pct: 45, relief_pct: 50, shine_pct: 40, sky_pct: 25, sun_pct: 35, sun_deg: 125, haze_pct: 15, air_pct: 15, detail: Detail::High, ..Default::default() }
+    }
+
     pub(super) fn validate(self, bus: usize) -> Result<(), String> {
         if !valid_route(bus, self.bodies, self.bodies_delay)
             || !valid_route(bus, self.ground_bus, self.ground_delay)
