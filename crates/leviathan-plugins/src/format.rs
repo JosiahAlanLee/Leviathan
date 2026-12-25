@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: BSD-3-Clause
 //! Format-neutral ownership and audio-stage dispatch.
 use crate::clap;
+use crate::loading::Load;
 use crate::stage::ClapStage;
 use crate::vst3;
 use crate::{format_for_path, Param, Transport, Voice, CLAP, VST3};
 #[cfg(target_os = "macos")]
-use crate::{au, AU};
+use crate::{au, loading::Loading, AU};
 use std::sync::atomic::Ordering;
 use clack_host::utils::ClapId;
 use std::path::Path;
@@ -56,23 +57,50 @@ impl Plugin {
         Self::load_with_edits(path, id, state, &[], rate, offline)
     }
 
+    /// Waits for a plugin that takes its time; see [`Plugin::start`].
     pub fn load_with_edits(path: &Path, id: &str, state: Option<&[u8]>, edits: &[(u32, f64)], rate: u32, offline: bool) -> Result<(Self, Stage), String> {
-        match format_for_path(path) {
+        match Self::start(path, id, state, edits, rate, offline)? {
+            Load::Ready(plugin, stage) => Ok((plugin, stage)),
+            Load::Later(loading) => loading.wait(),
+        }
+    }
+
+    /// Load a plugin without waiting for one that the system creates in its own
+    /// time. Only Audio Units do that; the rest are ready on return.
+    pub fn start(path: &Path, id: &str, state: Option<&[u8]>, edits: &[(u32, f64)], rate: u32, offline: bool) -> Result<Load, String> {
+        let (plugin, stage) = match format_for_path(path) {
             Some(CLAP) => {
                 let (plugin, stage) = clap::Plugin::load_with_edits(path, id, state, edits, rate, offline)?;
-                Ok((Self::from_clap(plugin), Stage(StageInner::Clap(stage))))
+                (Self::from_clap(plugin), Stage(StageInner::Clap(stage)))
             }
             Some(VST3) => {
                 let (plugin, stage) = vst3::Plugin::load(path, id, state, edits, rate, offline)?;
-                Ok((Self(PluginInner::Vst3(plugin)), Stage(StageInner::Vst3(stage))))
+                (Self(PluginInner::Vst3(plugin)), Stage(StageInner::Vst3(stage)))
             }
             #[cfg(target_os = "macos")]
-            Some(AU) => {
-                let (plugin, stage) = au::Plugin::load(id, state, edits, rate, offline)?;
-                Ok((Self(PluginInner::Au(plugin)), Stage(StageInner::Au(stage))))
-            }
-            _ => Err("unsupported plugin file extension".into()),
-        }
+            Some(AU) if au::loads_later(id) => return Self::start_later(id, state, edits, rate, offline).map(Load::Later),
+            #[cfg(target_os = "macos")]
+            Some(AU) => Self::from_au(au::Plugin::load(id, state, edits, rate, offline)?),
+            _ => return Err("unsupported plugin file extension".into()),
+        };
+        Ok(Load::Ready(plugin, stage))
+    }
+
+    #[cfg(target_os = "macos")]
+    fn from_au((plugin, stage): (au::Plugin, au::Stage)) -> (Self, Stage) {
+        (Self(PluginInner::Au(plugin)), Stage(StageInner::Au(stage)))
+    }
+
+    #[cfg(target_os = "macos")]
+    fn start_later(id: &str, state: Option<&[u8]>, edits: &[(u32, f64)], rate: u32, offline: bool) -> Result<Loading, String> {
+        let mut poll = au::Plugin::load_later(id, state, edits, rate, offline)?;
+        Ok(Loading::new(move || Some(poll()?.map(Self::from_au))))
+    }
+
+    /// Load any Audio Unit the way some insist on, so tests can use Apple's.
+    #[cfg(all(target_os = "macos", feature = "test-plugin"))]
+    pub fn start_audio_unit_later(id: &str, state: Option<&[u8]>, edits: &[(u32, f64)], rate: u32) -> Result<Loading, String> {
+        Self::start_later(id, state, edits, rate, false)
     }
 
     pub fn editor_change(&mut self) -> Option<(f64, u32, f64)> {

@@ -17,6 +17,7 @@ fn main() {
         ("a delay passes audio and keeps its settings", mac::a_delay_passes_audio_and_keeps_its_settings),
         ("curves and CV move a filter", mac::curves_and_cv_move_a_filter),
         ("an instrument starts and stops notes", mac::an_instrument_starts_and_stops_notes),
+        ("a unit loads in its own time or is given up", mac::a_unit_loads_in_its_own_time_or_is_given_up),
         ("a window opens and closes", mac::a_window_opens_and_closes),
     ] {
         println!("{name}");
@@ -195,6 +196,39 @@ mod mac {
         let rest = peak(&mut stage, Voice::default(), 0.5);
         assert!(rest < loud * 0.02, "a seek ends the note: {rest}");
         retire(plugin, stage);
+    }
+
+    pub fn a_unit_loads_in_its_own_time_or_is_given_up() {
+        // Apple's delay does not insist on this, but goes through the same steps.
+        let start = |state: Option<&[u8]>| Plugin::start_audio_unit_later(DELAY, state, &[(0, 0.0)], RATE).unwrap();
+        // As the app does it: a look now and then, with events in between.
+        let mut loading = start(None);
+        let deadline = Instant::now() + Duration::from_secs(60);
+        let (mut plugin, mut stage) = loop {
+            if let Some(loaded) = loading.poll() { break loaded.unwrap(); }
+            assert!(Instant::now() < deadline, "neither loaded nor timed out");
+            run_events();
+        };
+        let [mix, feedback] = [0, 2].map(|id| index(&plugin, id));
+        assert_eq!(plugin.value(mix), Some(0.0));
+        assert!(plugin.set(feedback, 25.0));
+        for _ in 0..RATE { stage.push([0.0; 2], Transport::default()); }
+        let (frame, level) = click(&mut stage);
+        assert!(frame == BLOCK && (level - 1.0).abs() < 0.05, "dry {level} at {frame}");
+        let (state, _) = plugin.snapshot().unwrap();
+        retire(plugin, stage);
+
+        // As an export does it: the main thread waits.
+        let (mut plugin, stage) = start(state.as_deref()).wait().unwrap();
+        assert_eq!(plugin.value(feedback), Some(25.0));
+        retire(plugin, stage);
+        assert!(start(Some(b"nonsense")).wait().is_err());
+
+        // Given up at once. It arrives, and goes, while events run.
+        drop(start(None));
+        let until = Instant::now() + Duration::from_secs(1);
+        while Instant::now() < until { run_events(); }
+        assert!(Plugin::start_audio_unit_later("aufx none none", None, &[], RATE).is_err());
     }
 
     fn run_events() {

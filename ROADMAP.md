@@ -42,7 +42,8 @@ Local on codex/native-fof at `f026a1f`. [PERC guide](docs/PERCUSSION_REVIEW.md#m
 
 ## Audio Units
 
-- **Status**: Merged in [PR #356](https://github.com/JosiahAlanLee/Leviathan/pull/356). macOS effects and instruments with notes, parameters, automation, Mod CV, saved state, transport and windows. CI on macOS plays Apple's built-in units and opens their windows; units from other makers have not been tried. Units that need asynchronous loading, which includes many version 3 ones, are not supported. No new keyboard shortcuts or `AudioCommand` variants. See [the plugin guide](docs/PLUGINS.md#audio-units).
+- **Status**: Merged in [PR #356](https://github.com/JosiahAlanLee/Leviathan/pull/356). macOS effects and instruments with notes, parameters, automation, Mod CV, saved state, transport and windows. CI on macOS plays Apple's built-in units and opens their windows; units from other makers have not been tried. Units that need asynchronous loading, which includes many version 3 ones, are covered below. No new keyboard shortcuts or `AudioCommand` variants. See [the plugin guide](docs/PLUGINS.md#audio-units).
+- **Status**: In review in [PR #358](https://github.com/JosiahAlanLee/Leviathan/pull/358): version 3 units that need asynchronous loading. They load over later frames in their own process where macOS allows it, with a loading state, a 30-second limit and safe cancelling, and exports wait for them. A macOS test sends Apple's delay down the same path and passes in CI. **No real version 3 unit has been tried**, and showing their windows has only been compiled. No new keyboard shortcuts or `AudioCommand` variants. See [the plugin guide](docs/PLUGINS.md#version-3-units).
 
 ## Plugin windows on Windows and macOS
 

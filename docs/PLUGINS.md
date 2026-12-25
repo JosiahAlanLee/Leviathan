@@ -151,9 +151,22 @@ A project stores a unit under its type, subtype and maker codes, such as
 - **Window.** The unit's Cocoa view, or the system's plain list of controls if it has none.
   Moves made there are saved and can be recorded.
 
-Many version 3 units, the kind that come inside an app, can only be loaded asynchronously. Leviathan
-does not do that yet. It counts them at the bottom of the menu as plugins it cannot use.
 Units that only generate sound, process MIDI or work offline are not listed.
+
+### Version 3 units
+
+Version 3 units, the kind that come inside an app, are listed like any other. macOS
+creates those with a window of their own in the background, so the inspector shows
+**Loading…** for a moment while you carry on working. You can remove the node or open another
+project meanwhile. If the unit is not ready after 30 seconds, the inspector says so and offers
+**Try again**. An export waits for them as long, and the interface stands still until they are ready.
+
+- **Tests.** The macOS tests load Apple's own delay this way. No real version 3 unit has been tried yet, and
+  their windows have never been opened: that code has only been type-checked.
+- **Window.** It comes from the unit's own process, so it can take a moment to appear. After ten
+  seconds without one you get the system's plain list of controls. A unit that later
+  changes only its preferred size, not its view, keeps the old window size.
+- **Isolation.** See [below](#when-a-plugin-misbehaves).
 
 ## Modulating a parameter
 
@@ -204,6 +217,11 @@ shows a load error. Reload an effect if it requests a latency change.
 Each CLAP or VST3 file is examined in a separate process, so one that crashes or hangs while
 being listed is skipped and named at the bottom of the menu. Once loaded, a
 plugin runs inside Leviathan, and a crash there takes Leviathan with it.
+
+The exception is an Audio Unit that shows **Loading…** as it loads. Leviathan asks macOS to
+run it in a process of its own, sound and window both, so that a crash there should
+only silence that unit. macOS treats this as a request and may not grant it. All
+other Audio Units load the ordinary way, and older ones run inside Leviathan.
 
 If a plugin reports an audio processing error, the export stops and names
 the failing node. Bypass or remove that node before trying again.

@@ -8,7 +8,7 @@ use crate::audio::AudioCommand;
 use crate::project::Project;
 use eframe::egui;
 use leviathan_dsp::patchbay::{PatchGraph, PatchModule, MAX_PATCH_NODES};
-use leviathan_plugins::{Info, Plugin, Scan, Stage, Transport, AU, BLOCK, VST3};
+use leviathan_plugins::{Info, Load, Loading, Plugin, Scan, Stage, Transport, AU, BLOCK, VST3};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::sync::mpsc;
@@ -70,7 +70,17 @@ impl StoredPlugin {
                     && (h == 0. || (0.05..=12.).contains(&h))))
     }
 
+    /// Load it, waiting for a plugin that takes its time.
     fn load(&self, rate: u32, offline: bool) -> Result<(Plugin, Box<Stage>), String> {
+        let loaded = match self.start(rate, offline)? {
+            Load::Ready(plugin, stage) => Ok((plugin, stage)),
+            Load::Later(loading) => loading.wait(),
+        };
+        self.finish(loaded, offline)
+    }
+
+    /// Begin loading it. Whatever comes of that goes to `finish`.
+    fn start(&self, rate: u32, offline: bool) -> Result<Load, String> {
         if ![CLAP, VST3, AU].contains(&self.format.as_str()) {
             return Err(format!("{} uses the {:?} format, which this version cannot load.", self.name, self.format));
         }
@@ -94,55 +104,61 @@ impl StoredPlugin {
             if leviathan_plugins::format_for_path(&path) != Some(self.format.as_str()) {
                 continue;
             }
-            match Plugin::load_with_edits(&path, &self.id, state.as_deref(), &self.edits, rate, offline) {
-                Ok((plugin, mut stage)) => {
-                    if self.output_port.is_some_and(|port| !stage.select_output(port)) {
-                        drop(stage);
-                        return Err(format!("{} has no such output port.", self.name));
-                    }
-                    if stage.latency() as usize > crate::patch_host::MAX_STAGE {
-                        drop(stage);
-                        return Err(format!("{} needs {} samples of delay. The host supports {} per plugin.",
-                            self.name, plugin.latency(), crate::patch_host::MAX_STAGE));
-                    }
-                    plugin.set_lanes(self.lanes);
-                    if !plugin.modulate(self.modulation) {
-                        drop(stage);
-                        return Err(format!("{} no longer supports the saved Mod CV target.", self.name));
-                    }
-                    // Canvas handles live overdubs. Otherwise the stage reads the
-                    // immutable take directly from its own block transport.
-                    let canvas = cfg!(target_os="linux") && std::env::var("LEVIATHAN_CANVAS").as_deref()==Ok("1");
-                    if !self.motion_bypassed && (offline || !canvas) {
-                        let mut points = Vec::with_capacity(self.motion.len());
-                        for &(beat, route) in &self.motion {
-                            let native = if let Some((id, depth, hz)) = route {
-                                let Some(p) = plugin.params().iter().find(|p| p.id.get()==id && p.modulatable) else {
-                                    drop(stage);
-                                    return Err(format!("{} cannot modulate saved parameter {id}", self.name));
-                                };
-                                Some((id, (p.max-p.min) as f32 * depth, hz))
-                            } else { None };
-                            points.push((beat, native));
-                        }
-                        stage.set_motion(points)
-                            .map_err(|error| format!("{} cannot restore its motion: {error}", self.name))?;
-                    }
-                    if offline || !canvas {
-                        for (&id,points) in &self.curves {
-                            let Some(p)=plugin.params().iter().find(|p|p.id.get()==id && !p.read_only) else {
-                                drop(stage);return Err(format!("{} missing automated parameter {id}",self.name));
-                            };
-                            stage.add_curve(p.id,points.iter().map(|&(b,v)|(b,v.clamp(p.min,p.max))).collect())
-                                .map_err(|error| format!("{} cannot restore its automation: {error}", self.name))?;
-                        }
-                    }
-                    return Ok((plugin, Box::new(stage)));
-                }
-                Err(error) => problem = format!("{} did not load: {error}", self.name),
+            match Plugin::start(&path, &self.id, state.as_deref(), &self.edits, rate, offline) {
+                Ok(load) => return Ok(load),
+                Err(error) => problem = self.failure(&error),
             }
         }
         Err(problem)
+    }
+
+    fn failure(&self, error: &str) -> String { format!("{} did not load: {error}", self.name) }
+
+    /// Check a loaded plugin against the project and give it the project's routes.
+    fn finish(&self, loaded: Result<(Plugin, Stage), String>, offline: bool) -> Result<(Plugin, Box<Stage>), String> {
+        let (plugin, mut stage) = loaded.map_err(|error| self.failure(&error))?;
+        if self.output_port.is_some_and(|port| !stage.select_output(port)) {
+            drop(stage);
+            return Err(format!("{} has no such output port.", self.name));
+        }
+        if stage.latency() as usize > crate::patch_host::MAX_STAGE {
+            drop(stage);
+            return Err(format!("{} needs {} samples of delay. The host supports {} per plugin.",
+                self.name, plugin.latency(), crate::patch_host::MAX_STAGE));
+        }
+        plugin.set_lanes(self.lanes);
+        if !plugin.modulate(self.modulation) {
+            drop(stage);
+            return Err(format!("{} no longer supports the saved Mod CV target.", self.name));
+        }
+        // Canvas handles live overdubs. Otherwise the stage reads the
+        // immutable take directly from its own block transport.
+        let canvas = cfg!(target_os="linux") && std::env::var("LEVIATHAN_CANVAS").as_deref()==Ok("1");
+        if !self.motion_bypassed && (offline || !canvas) {
+            let mut points = Vec::with_capacity(self.motion.len());
+            for &(beat, route) in &self.motion {
+                let native = if let Some((id, depth, hz)) = route {
+                    let Some(p) = plugin.params().iter().find(|p| p.id.get()==id && p.modulatable) else {
+                        drop(stage);
+                        return Err(format!("{} cannot modulate saved parameter {id}", self.name));
+                    };
+                    Some((id, (p.max-p.min) as f32 * depth, hz))
+                } else { None };
+                points.push((beat, native));
+            }
+            stage.set_motion(points)
+                .map_err(|error| format!("{} cannot restore its motion: {error}", self.name))?;
+        }
+        if offline || !canvas {
+            for (&id,points) in &self.curves {
+                let Some(p)=plugin.params().iter().find(|p|p.id.get()==id && !p.read_only) else {
+                    drop(stage);return Err(format!("{} missing automated parameter {id}",self.name));
+                };
+                stage.add_curve(p.id,points.iter().map(|&(b,v)|(b,v.clamp(p.min,p.max))).collect())
+                    .map_err(|error| format!("{} cannot restore its automation: {error}", self.name))?;
+            }
+        }
+        Ok((plugin, Box::new(stage)))
     }
 }
 
@@ -282,6 +298,8 @@ pub struct PluginRack {
     /// Everything chosen this session, so undoing a delete brings it back.
     stored: BTreeMap<u16, StoredPlugin>,
     live: BTreeMap<u16, Live>,
+    /// On their way. Dropping one gives it up.
+    loading: BTreeMap<u16, Loading>,
     errors: BTreeMap<u16, String>,
     /// Waiting for the audio thread to give up their other halves.
     closing: Vec<Plugin>,
@@ -335,6 +353,7 @@ impl PluginRack {
     }
 
     fn close_all(&mut self) {
+        self.loading.clear();
         #[cfg(target_os = "linux")]
         self.canvas.invalidate();
         // `parked` halves drop here, before the plugins they belong to.
@@ -384,13 +403,28 @@ impl PluginRack {
             self.unload(node, &mut commands);
         }
         self.errors.retain(|node, _| wanted.contains(node));
+        self.loading.retain(|node, _| {
+            let keep = wanted.contains(node);
+            // If this was a reload, the old audio half is still there.
+            if !keep && running { commands.push(AudioCommand::RemovePlugin(*node)); }
+            keep
+        });
         for node in wanted {
             if self.live.contains_key(&node) || self.errors.contains_key(&node) {
                 continue;
             }
-            let loaded = match self.stored.get(&node) {
-                Some(stored) => stored.load(rate, false),
-                None => Err("No plugin chosen.".into()),
+            let loaded = match (self.stored.get(&node), self.loading.get_mut(&node)) {
+                (None, _) => Err("No plugin chosen.".into()),
+                (Some(stored), Some(loading)) => {
+                    let Some(loaded) = loading.poll() else { continue };
+                    self.loading.remove(&node);
+                    stored.finish(loaded, false)
+                }
+                (Some(stored), None) => match stored.start(rate, false) {
+                    Ok(Load::Ready(plugin, stage)) => stored.finish(Ok((plugin, stage)), false),
+                    Ok(Load::Later(loading)) => { self.loading.insert(node, loading); continue; }
+                    Err(error) => Err(error),
+                },
             };
             match loaded {
                 Ok((plugin, stage)) => {
@@ -458,7 +492,7 @@ impl PluginRack {
         for node in settled {
             self.capture_node(node);
         }
-        if !self.live.is_empty() || !self.closing.is_empty() {
+        if !self.live.is_empty() || !self.loading.is_empty() || !self.closing.is_empty() {
             // Plugins expect their main-thread time even when the user is idle.
             ctx.request_repaint_after(Duration::from_millis(if std::env::var_os("LEV_EDITOR_3").is_some(){12}
                 else if self.live.values().any(|live| live.plugin.editor_open()) {16} else {50}));
@@ -550,6 +584,9 @@ impl PluginRack {
             ui.strong(&stored.name);
         }
         let mut reload = false;
+        if self.loading.contains_key(&node) {
+            ui.horizontal(|ui| { ui.spinner(); ui.label("Loading…"); });
+        }
         if let Some(error) = self.errors.get(&node) {
             ui.colored_label(ui.visuals().error_fg_color, error);
             if !self.live.contains_key(&node) {
@@ -843,6 +880,63 @@ mod tests {
         // An effect is left for the user to wire.
         assert!(studio.add_plugin(&Info { effect: true, instrument: false, ..info }));
         assert_eq!((studio.snapshot().plugins[1].lanes, studio.snapshot().to_graph().cable_count), (0, 1));
+    }
+
+    #[test]
+    fn a_plugin_that_takes_its_time_can_arrive_fail_or_be_given_up() {
+        use std::cell::Cell;
+        use std::rc::Rc;
+        let ctx = egui::Context::default();
+        let mut project = plugin_project();
+        project.instruments.patch_studio.plugins[0].modulation = None;
+        let settings = &project.instruments.patch_studio;
+        let graph = settings.to_graph();
+        let installs = |commands: &[AudioCommand]| commands.iter().any(|c| matches!(c, AudioCommand::InstallPlugin { node: 5, .. }));
+        let removes = |commands: &[AudioCommand]| commands.iter().any(|c| matches!(c, AudioCommand::RemovePlugin(5)));
+        // 0 is still loading, 1 done and 2 failed. The token shows when it is let go.
+        let start = |outcome: &Rc<Cell<u8>>| {
+            let outcome = Rc::clone(outcome);
+            Loading::new(move || match outcome.get() {
+                0 => None,
+                1 => Some(Ok(leviathan_plugins::load_test_gain(None))),
+                _ => Some(Err("it was too slow".into())),
+            })
+        };
+        let mut rack = PluginRack::default();
+        rack.poll(&ctx, &PatchGraph::default(), 48_000, true);
+        rack.restore(&settings.plugins);
+
+        let outcome = Rc::new(Cell::new(0));
+        rack.loading.insert(5, start(&outcome));
+        for _ in 0..3 { assert!(rack.poll(&ctx, &graph, 48_000, true).is_empty()); }
+        assert!(rack.live.is_empty() && rack.errors.is_empty());
+        rack.capture().unwrap();
+        assert_eq!(rack.stored(&graph), settings.plugins, "a save meanwhile keeps the settings");
+        outcome.set(1);
+        assert!(installs(&rack.poll(&ctx, &graph, 48_000, true)));
+        assert!(rack.live.contains_key(&5) && rack.loading.is_empty());
+        rack.restore(&settings.plugins);
+
+        let outcome = Rc::new(Cell::new(0));
+        rack.loading.insert(5, start(&outcome));
+        outcome.set(2);
+        assert!(removes(&rack.poll(&ctx, &graph, 48_000, true)));
+        assert_eq!(rack.errors[&5], "Absent did not load: it was too slow");
+        assert!(rack.loading.is_empty());
+
+        // The node is deleted, another project opens, or the device changes.
+        for step in 0..3 {
+            rack.restore(&settings.plugins);
+            let outcome = Rc::new(Cell::new(0));
+            rack.loading.insert(5, start(&outcome));
+            assert_eq!(Rc::strong_count(&outcome), 2);
+            match step {
+                0 => assert!(removes(&rack.poll(&ctx, &PatchGraph::default(), 48_000, true))),
+                1 => rack.restore(&[]),
+                _ => { rack.poll(&ctx, &graph, 44_100, true); }
+            }
+            assert_eq!(Rc::strong_count(&outcome), 1, "step {step}");
+        }
     }
 
     #[test]

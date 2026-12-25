@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: BSD-3-Clause
 //! Audio Unit effect and instrument hosting on macOS, through the version 2 API.
-//! The system lists version 3 units there too, but most of those insist on being
-//! created asynchronously, which this host does not do.
+//! The system lists version 3 units there too and translates for them. Those with
+//! a view must be created asynchronously, if possible in a process of their own.
 //!
 //! One main mono or stereo bus each way with 32-bit samples; sidechains and extra
 //! outputs stay unconnected. The owner thread creates, configures and disposes of
@@ -10,10 +10,13 @@
 
 use crate::automation::{Automation, Base, EditWriter, Edits, Points, Routes};
 use crate::clap::Param;
+use crate::loading::{pair, Pending};
 use crate::notes::{Notes, Voice};
 use crate::stage::{Transport, BLOCK, MAX_CHANGES};
 use crate::{Info, AU, AU_EXTENSION};
+use block2::RcBlock;
 use clack_host::utils::ClapId;
+use dispatch2::DispatchQueue;
 use objc2_audio_toolbox::{
     kAudioUnitClumpID_System, kAudioUnitErr_CannotDoInCurrentContext, kAudioUnitErr_TooManyFramesToProcess,
     kAudioUnitParameterName_Full, kAudioUnitProperty_ClassInfo, kAudioUnitProperty_ElementCount,
@@ -26,7 +29,7 @@ use objc2_audio_toolbox::{
     kAudioUnitType_MusicEffect, AUListenerAddParameter, AUListenerCreate, AUListenerDispose, AUParameterListenerRef,
     AUParameterSet, AURenderCallbackStruct, AudioComponent, AudioComponentCopyName, AudioComponentDescription,
     AudioComponentFindNext, AudioComponentFlags, AudioComponentGetDescription, AudioComponentInstanceDispose,
-    AudioComponentInstanceNew, AudioUnit, AudioUnitAddPropertyListener, AudioUnitGetParameter, AudioUnitGetProperty,
+    AudioComponentInstanceNew, AudioComponentInstantiate, AudioComponentInstantiationOptions, AudioUnit, AudioUnitAddPropertyListener, AudioUnitGetParameter, AudioUnitGetProperty,
     AudioUnitGetPropertyInfo, AudioUnitInitialize, AudioUnitParameter, AudioUnitParameterInfo,
     AudioUnitParameterNameInfo, AudioUnitParameterOptions, AudioUnitParameterStringFromValue,
     AudioUnitParameterUnit, AudioUnitRender, AudioUnitRenderActionFlags, AudioUnitReset, AudioUnitSetParameter,
@@ -48,6 +51,7 @@ use std::path::{Path, PathBuf};
 use std::ptr::{self, NonNull};
 use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU64, AtomicU8, Ordering};
 use std::sync::Arc;
+use std::time::Duration;
 
 #[path = "au_editor.rs"]
 mod editor;
@@ -58,6 +62,8 @@ const OUTPUT: u32 = kAudioUnitScope_Output;
 const TYPES: [u32; 3] = [kAudioUnitType_Effect, kAudioUnitType_MusicEffect, kAudioUnitType_MusicDevice];
 const MAX_BUSES: u32 = 64;
 const MAX_PARAMS: usize = 65_536;
+/// The first use of a unit may start its process and have the system check it.
+const LOAD_LIMIT: Duration = Duration::from_secs(30);
 
 /// `AudioUnitParameterEvent` and the call that takes it are missing from the
 /// bindings. This is its "immediate" form; the ramp form is two words longer.
@@ -140,9 +146,20 @@ fn codes(found: &AudioComponentDescription) -> [u32; 3] {
     [found.componentType, found.componentSubType, found.componentManufacturer]
 }
 
+/// The unit a project names, if this host can use its kind.
+fn look_up(id: &str) -> Result<(AudioComponent, AudioComponentDescription), String> {
+    let codes = parse_id(id).ok_or("an Audio Unit ID must be three four-character codes")?;
+    if !TYPES.contains(&codes[0]) { return Err("this kind of Audio Unit is not an effect or instrument".into()); }
+    Ok(components(codes).next().ok_or("this Audio Unit is not installed")?)
+}
+
+/// The system sets this flag on version 3 units that have a view.
 fn needs_async(found: &AudioComponentDescription) -> bool {
     found.componentFlags & AudioComponentFlags::RequiresAsyncInstantiation.0 != 0
 }
+
+/// Whether [`Plugin::load_later`] is the only way to load it.
+pub(crate) fn loads_later(id: &str) -> bool { look_up(id).is_ok_and(|(_, found)| needs_async(&found)) }
 
 /// Every registered effect and instrument, without running any of their code.
 pub(crate) fn installed() -> Vec<PathBuf> {
@@ -163,11 +180,10 @@ pub(crate) fn describe(path: &Path) -> Result<Vec<Info>, String> {
     }.unwrap_or_else(|| id.to_owned());
     // The system's convention is "Maker: Unit".
     let (vendor, name) = name.split_once(':').map_or(("", name.as_str()), |(vendor, name)| (vendor.trim(), name.trim()));
-    let usable = !needs_async(&found);
     let instrument = found.componentType == kAudioUnitType_MusicDevice;
     Ok(vec![Info {
         id: format_id(codes(&found)), name: name.into(), vendor: vendor.into(), format: AU.into(),
-        path: path_for(id), effect: usable && !instrument, instrument: usable && instrument,
+        path: path_for(id), effect: !instrument, instrument,
     }])
 }
 
@@ -234,6 +250,50 @@ impl Unit {
         // Infinity and negative values saturate, and the app refuses huge delays.
         seconds.map_or(0, |seconds| (seconds * rate).round() as u32)
     }
+}
+
+/// A new unit that has no [`Instance`] yet.
+struct Created(Unit);
+
+impl Created {
+    fn keep(self) -> Unit {
+        let unit = self.0;
+        std::mem::forget(self);
+        unit
+    }
+}
+
+impl Drop for Created {
+    fn drop(&mut self) {
+        // SAFETY: it is still ours alone, and was never initialized.
+        unsafe { AudioComponentInstanceDispose(self.0.0) };
+    }
+}
+
+fn created(unit: AudioUnit, status: i32) -> Result<Created, String> {
+    if unit.is_null() { return Err(format!("the Audio Unit could not be created ({status})")); }
+    let unit = Created(Unit(unit));
+    if status == 0 { Ok(unit) } else { Err(format!("the Audio Unit could not be created ({status})")) }
+}
+
+/// Drop something that arrived too late. The system calls back on any thread,
+/// possibly in the middle of its own work, so do it later on the main one.
+fn discard<T: Send + 'static>(late: Option<T>) {
+    if let Some(late) = late { DispatchQueue::main().exec_async(move || drop(late)); }
+}
+
+/// Ask for a new unit. `done` hears about it once, on any thread.
+fn create_later(component: AudioComponent, apart: bool, done: impl Fn(Result<Created, String>) + Clone + 'static) {
+    let block = RcBlock::new(move |unit: AudioUnit, status: i32| match created(unit, status) {
+        // Out of process is only a request, and some units refuse it. The
+        // default for a version 3 unit is a process of its own all the same.
+        Err(_) if apart => create_later(component, false, done.clone()),
+        outcome => done(outcome),
+    });
+    let options = if apart { AudioComponentInstantiationOptions::LoadOutOfProcess } else { AudioComponentInstantiationOptions(0) };
+    // SAFETY: components are never freed. The block owns all it uses, and what
+    // it shares with this thread is behind a lock.
+    unsafe { AudioComponentInstantiate(component, options, &block) };
 }
 
 /// What the unit reads from the host while it renders.
@@ -422,21 +482,11 @@ struct Instance {
 }
 
 impl Instance {
-    fn new(id: &str, rate: u32) -> Result<(Self, u32), String> {
-        let codes = parse_id(id).ok_or("an Audio Unit ID must be three four-character codes")?;
-        if !TYPES.contains(&codes[0]) { return Err("this kind of Audio Unit is not an effect or instrument".into()); }
-        let (component, found) = components(codes).next().ok_or("this Audio Unit is not installed")?;
-        if needs_async(&found) {
-            return Err("this Audio Unit can only be loaded asynchronously, which is not supported yet".into());
-        }
-        let mut unit = ptr::null_mut();
-        // SAFETY: creating a unit runs its code. The user chose to load it.
-        let status = unsafe { AudioComponentInstanceNew(component, NonNull::from(&mut unit)) };
-        if status != 0 || unit.is_null() { return Err(format!("the Audio Unit could not be created ({status})")); }
-        Ok((Self {
-            unit: Unit(unit), listener: ptr::null_mut(), initialized: false,
+    fn new(unit: Created, rate: u32) -> Self {
+        Self {
+            unit: unit.keep(), listener: ptr::null_mut(), initialized: false,
             handler: Arc::default(), feed: Arc::new(Feed::new(rate)),
-        }, codes[0]))
+        }
     }
 
     /// Settle formats and initialize. Returns the main channels in and out.
@@ -689,6 +739,9 @@ fn unit_name(info: &AudioUnitParameterInfo) -> String {
 pub struct Plugin {
     /// First, so that a window closes before its unit does.
     editor: Option<editor::Editor>,
+    /// The unit's view on its way, and the window title to show it under.
+    view: Option<(Pending<editor::Controller>, String)>,
+    own_controller: bool,
     instance: Instance,
     retired: rtrb::Consumer<Box<Stage>>,
     pub(crate) updates: crate::curve_update::Writer<u32>,
@@ -709,7 +762,32 @@ pub struct Plugin {
 
 impl Plugin {
     pub fn load(id: &str, state: Option<&[u8]>, edits: &[(u32, f64)], rate: u32, offline: bool) -> Result<(Self, Stage), String> {
-        let (mut instance, kind) = Instance::new(id, rate)?;
+        let (component, found) = look_up(id)?;
+        let mut unit = ptr::null_mut();
+        // SAFETY: creating a unit runs its code. The user chose to load it.
+        let status = unsafe { AudioComponentInstanceNew(component, NonNull::from(&mut unit)) };
+        Self::set_up(created(unit, status)?, &found, state, edits, rate, offline)
+    }
+
+    /// Start loading a unit that the system creates in its own time. The result
+    /// is to be called on this thread until it gives an outcome.
+    pub fn load_later(
+        id: &str, state: Option<&[u8]>, edits: &[(u32, f64)], rate: u32, offline: bool,
+    ) -> Result<Box<dyn FnMut() -> Option<Result<(Self, Stage), String>>>, String> {
+        let (component, found) = look_up(id)?;
+        let (completion, mut pending) = pair(LOAD_LIMIT);
+        let completion = Arc::new(completion);
+        create_later(component, true, move |outcome| discard(completion.finish(outcome)));
+        let (state, edits) = (state.map(<[u8]>::to_vec), edits.to_vec());
+        Ok(Box::new(move || Some(pending.poll()?
+            .and_then(|unit| Self::set_up(unit, &found, state.as_deref(), &edits, rate, offline)))))
+    }
+
+    fn set_up(
+        unit: Created, found: &AudioComponentDescription, state: Option<&[u8]>, edits: &[(u32, f64)], rate: u32, offline: bool,
+    ) -> Result<(Self, Stage), String> {
+        let kind = found.componentType;
+        let mut instance = Instance::new(unit, rate);
         if let Some(state) = state { instance.restore_state(state)?; }
         let channels = instance.configure(kind, rate, offline)?;
         let unit = instance.unit;
@@ -756,7 +834,7 @@ impl Plugin {
             latency: latency.saturating_add(BLOCK as u32), retirement: Some(sender),
         };
         Ok((Self {
-            editor: None, instance, retired, updates, feedback, routes, params, wording, rate, latency, restart: false,
+            editor: None, view: None, own_controller: needs_async(found), instance, retired, updates, feedback, routes, params, wording, rate, latency, restart: false,
             applied: Arc::clone(&stage.applied), held: Arc::clone(&stage.held), lanes: Arc::clone(&stage.lanes),
             takes_notes: stage.takes_notes, failed: Arc::clone(&stage.failed), alive: Arc::clone(&stage._alive),
         }, stage))
@@ -840,6 +918,11 @@ impl Plugin {
     /// Follow the window and whatever the unit announced since the last call.
     pub fn idle(&mut self) -> bool {
         if self.editor.as_ref().is_some_and(|editor| !editor.run()) { self.close_editor(); }
+        if let Some((controller, title)) = self.view.as_mut().and_then(|(view, title)| Some((view.poll()?, std::mem::take(title)))) {
+            self.view = None;
+            // Without a view of its own, it still gets the system's plain one.
+            self.editor = editor::Editor::open(self.instance.unit, &title, controller.ok()).ok();
+        }
         let handler = &self.instance.handler;
         if handler.latency.swap(false, Ordering::AcqRel) {
             self.restart |= self.instance.unit.latency(self.rate.into()) != self.latency;
@@ -860,11 +943,19 @@ impl Plugin {
     /// A unit without a window of its own gets the system's plain one.
     pub fn has_editor(&self) -> bool { crate::window::AVAILABLE }
     pub fn open_editor(&mut self, title: &str) -> Result<(), String> {
-        if self.editor.is_none() { self.editor = Some(editor::Editor::open(self.instance.unit, title)?); }
+        if self.editor_open() { return Ok(()); }
+        if self.own_controller {
+            // Its view comes from another process, and `idle` shows it.
+            if let Some(view) = editor::request(self.instance.unit) {
+                self.view = Some((view, title.into()));
+                return Ok(());
+            }
+        }
+        self.editor = Some(editor::Editor::open(self.instance.unit, title, None)?);
         Ok(())
     }
-    pub fn editor_open(&self) -> bool { self.editor.is_some() }
-    pub fn close_editor(&mut self) { self.editor = None; }
+    pub fn editor_open(&self) -> bool { self.editor.is_some() || self.view.is_some() }
+    pub fn close_editor(&mut self) { (self.editor, self.view) = (None, None); }
 
     pub fn wants_restart(&self) -> bool { self.restart }
     pub fn failed(&self) -> bool { self.failed.load(Ordering::Relaxed) }
