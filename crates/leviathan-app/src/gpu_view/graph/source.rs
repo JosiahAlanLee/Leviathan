@@ -1,5 +1,5 @@
 use super::*;
-use leviathan_gpu::sources::{COMMON, FIELDS, HARMONOGRAPH, STROKE_VERTICES};
+use leviathan_gpu::sources::{COMMON, FIELDS, HARMONOGRAPH, MATERIALS, STROKE_VERTICES};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) enum Kind {
@@ -15,10 +15,13 @@ pub(super) enum Kind {
     Metaballs,
     PixelOsc,
     Harmonograph,
+    Lamps,
+    Scales,
+    Agate,
 }
 use Kind::*;
 
-pub(super) const ALL: [Kind; 12] = [
+pub(super) const ALL: [Kind; 15] = [
     Oscillator,
     Rings,
     Grid,
@@ -31,6 +34,9 @@ pub(super) const ALL: [Kind; 12] = [
     Metaballs,
     PixelOsc,
     Harmonograph,
+    Lamps,
+    Scales,
+    Agate,
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -61,7 +67,18 @@ impl Default for Params {
     }
 }
 
+const ENTRY: &str = "@fragment fn fs_main(@builtin(position) p: vec4f) -> @location(0) vec4f {\n";
+
 impl Params {
+    /// A good starting point for sources that the shared defaults don't suit.
+    pub(super) fn of(kind: Kind) -> Self {
+        match kind {
+            Lamps => Self { detail: 4, seed: 5, ..Default::default() },
+            Scales => Self { detail: 4, rate_pct: 8, spread_pct: 400, threshold_pct: 20, ..Default::default() },
+            _ => Self::default(),
+        }
+    }
+
     pub(super) fn validate(self) -> Result<(), String> {
         if !(10..=400).contains(&self.scale_pct)
             || !(-400..=400).contains(&self.rate_pct)
@@ -101,6 +118,8 @@ impl Params {
                 let label = match kind {
                     Polygon => "Sides ",
                     Harmonograph => "Ratio ",
+                    Lamps => "Lamps ",
+                    Agate => "Bands ",
                     _ => "Density ",
                 };
                 ui.add(
@@ -135,7 +154,18 @@ impl Params {
                         .suffix("%"),
                 );
             }
-            if matches!(kind, Noise | Fbm | Voronoi | Metaballs)
+            if matches!(kind, Lamps | Scales) {
+                let (label, hint) = if kind == Lamps {
+                    ("Pulse ", "How much each lamp brightens with its gate: lanes 1 to 4 by default.")
+                } else {
+                    ("Colours ", "How much the cells differ in colour.")
+                };
+                ui.add(egui::DragValue::new(&mut self.spread_pct).range(0..=800).prefix(label).suffix("%")).on_hover_text(hint);
+            }
+            if kind == Scales {
+                ui.add(egui::DragValue::new(&mut self.threshold_pct).range(0..=100).prefix("Gaps ").suffix("%"));
+            }
+            if matches!(kind, Noise | Fbm | Voronoi | Metaballs | Lamps | Scales | Agate)
                 || (kind == PixelOsc && self.geometry == 3)
             {
                 ui.add(egui::DragValue::new(&mut self.seed).prefix("Seed "));
@@ -186,12 +216,17 @@ const threshold = {threshold_pct}.0/100.0;
             Polygon => "polygon",
             Metaballs => "metaballs",
             PixelOsc => "pixel_clock",
+            Lamps => "lamps",
+            Scales => "scales",
+            Agate => "agate",
         };
         wgsl.push_str(FIELDS);
-        wgsl.push_str(
-            "@fragment fn fs_main(@builtin(position) p: vec4f) -> @location(0) vec4f {\n",
-        );
-        if kind == PixelOsc {
+        wgsl.push_str(ENTRY);
+        if matches!(kind, Lamps | Scales | Agate) {
+            wgsl.insert_str(wgsl.len() - ENTRY.len(), MATERIALS);
+            // Lamps answer the gates themselves, and matter keeps its density.
+            wgsl.push_str(&format!("return vec4f({field}(coordinates(p.xy),clock()+phase()),1.0);\n}}"));
+        } else if kind == PixelOsc {
             wgsl.push_str("return accent(pixel_clock(p.xy));\n}");
         } else {
             wgsl.push_str(&format!(

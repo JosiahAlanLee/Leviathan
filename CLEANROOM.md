@@ -288,3 +288,16 @@ setting; its stability follows directly from its finite rotation and damping
 construction. This implementation neither reproduces the manuscripts' new
 theorems nor claims a novel synthesis principle. Its numerical, stereo and
 control contracts are documented in [Disorder Resonator](docs/DISORDER_RESONATOR.md).
+
+## Light bus and material sources (`light.rs`, `light.wgsl`, `materials.wgsl`)
+
+The Light solver is an original Rust and WGSL implementation of reciprocal holographic
+radiance cascades, published by [Orion Reed](https://orionreed.github.io/radiance/reciprocal-hrc/)
+after Freeman, Sannikov and Margel ([arXiv:2505.02041](https://arxiv.org/abs/2505.02041)).
+It was written from the mathematical derivation in
+[`rhrc-ts/docs/algorithm.md`](https://github.com/donpark/rhrc-ts/blob/main/docs/algorithm.md)
+(MIT, Copyright (c) 2026 rhrc-ts contributors), including its two tuned chord lengths.
+None of that project's source files were read or copied.
+
+HydraPy has features of the same kind. Its user guide and example pictures were read for
+what they do. No HydraPy source file was opened, copied or translated.

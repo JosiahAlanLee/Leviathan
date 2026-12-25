@@ -930,6 +930,46 @@ Remap differs from Process **Displace**, which moves each pixel by an offset.
 Remap reads from absolute places, so a map can scramble, mirror or fold the
 picture anywhere.
 
+## Light, lamps and materials
+
+![Scales as stained glass, agate, lit bodies and lamps among scales](media/visual-light.png)
+
+**Light** (under **Fields and 3D**) takes lamps from one bus and bodies from another
+and works out the light: soft shadows, coloured bleed and light soaking into things.
+**Examples → Lamps among scales** sets one up.
+
+| Input | What it is |
+| --- | --- |
+| from | The lamps. Colour is the light's colour, brightness its strength. |
+| Bodies | What is in the way. Brightness is how dense it is, hue the colour it passes on. |
+| Ground | Optional: a picture that light falls on without being blocked, such as a stone slab. |
+
+| Setting | Effect |
+| --- | --- |
+| Power, Exposure | Strength of the lamps, and brightness of the picture. |
+| Density | 5 to 30 looks like jelly, petals or wax. Above 100 looks like stone. 0 leaves the bodies out. |
+| Scatter | How much light a body passes on rather than absorbs. |
+| Stain | 0% is milk: light spreads inside. 100% is stained glass: light goes straight through and is filtered. |
+| Bounces | How often light may be passed on. Dense, pale bodies need more. |
+| Haze, Air | How foggy open space is, and how visible the light in it is. |
+| Relief, Shine | Shades brightness as height, from the side each colour of light comes from. |
+| Sky, Sun | Light from outside the picture. The sun's angle points towards it, and its size softens shadows. |
+| Show | The finished picture, or the bare light, to multiply with in Process or read as sound with the optical reader. |
+| Detail | The size of the light grid: 128, 256 or 512 cells. Bodies are always drawn at full size. |
+
+The cost depends on Detail and Bounces, never on how many lamps or bodies there are.
+Nothing carries over between frames, so scrubbing and exports are exact. Light needs a
+GPU with compute shaders.
+
+Three sources are made for it, under **Sources**:
+
+- **Lamps**: 3 to 32 drifting coloured lamps. Each brightens with a gate, lanes 1 to 4
+  by default, by the amount **Pulse** sets.
+- **Scales**: domed cells on a triangular lattice, with **Gaps** and **Colours**.
+- **Agate**: banded stone, best as a ground.
+
+Bright, fast gates with a high Pulse can flash. Check exports as for any piece.
+
 ## Time machine and slit-scan
 
 **Time machine** keeps the last frames of its input and shows each pixel
