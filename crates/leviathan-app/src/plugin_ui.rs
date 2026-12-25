@@ -8,7 +8,7 @@ use crate::audio::AudioCommand;
 use crate::project::Project;
 use eframe::egui;
 use leviathan_dsp::patchbay::{PatchGraph, PatchModule, MAX_PATCH_NODES};
-use leviathan_plugins::{Info, Plugin, Scan, Stage, Transport, BLOCK, VST3};
+use leviathan_plugins::{Info, Plugin, Scan, Stage, Transport, AU, BLOCK, VST3};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::sync::mpsc;
@@ -52,7 +52,7 @@ pub struct StoredPlugin {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub motion_bypassed: bool,
     /// Absolute values per stable parameter id, in transport beats. VST3 uses
-    /// normalized values; CLAP uses each parameter's native units.
+    /// normalized values; CLAP and Audio Units use each parameter's native units.
     #[serde(default,skip_serializing_if="BTreeMap::is_empty")]
     pub curves:BTreeMap<u32,Vec<(f64,f64)>>,
     #[serde(default,skip_serializing_if="BTreeMap::is_empty")]
@@ -71,15 +71,19 @@ impl StoredPlugin {
     }
 
     fn load(&self, rate: u32, offline: bool) -> Result<(Plugin, Box<Stage>), String> {
-        if self.format != CLAP && self.format != VST3 {
+        if ![CLAP, VST3, AU].contains(&self.format.as_str()) {
             return Err(format!("{} uses the {:?} format, which this version cannot load.", self.name, self.format));
         }
-        if self.format == VST3 {
+        if self.format == AU && cfg!(not(target_os = "macos")) {
+            return Err(format!("{} is an Audio Unit, which only works on macOS.", self.name));
+        }
+        if self.format != CLAP {
+            let format = format_name(&self.format);
             if !self.macro_ranges.is_empty() {
-                return Err(format!("{} uses VST3 macro learning, which is not implemented yet.", self.name));
+                return Err(format!("{} uses {format} macro learning, which is not implemented yet.", self.name));
             }
             if self.output_port.is_some_and(|port| port != 0) {
-                return Err(format!("{} uses an auxiliary VST3 output, which is not implemented yet.", self.name));
+                return Err(format!("{} uses an auxiliary {format} output, which is not implemented yet.", self.name));
             }
         }
         let state = if self.state.is_empty() { None } else {
@@ -140,6 +144,14 @@ impl StoredPlugin {
         }
         Err(problem)
     }
+}
+
+/// The formats this system can load, for messages.
+#[cfg(not(target_os = "android"))]
+const FORMATS: &str = if cfg!(target_os = "macos") { "CLAP, VST3 or Audio Unit" } else { "CLAP or VST3" };
+
+fn format_name(format: &str) -> String {
+    if format == AU { "Audio Unit".into() } else { format.to_uppercase() }
 }
 
 fn plugin_nodes(graph: &PatchGraph) -> impl Iterator<Item = (u16, bool)> + '_ {
@@ -483,7 +495,7 @@ impl PluginRack {
         match &self.catalog {
             Catalog::Unread => rescan = true,
             Catalog::Reading(_) => {
-                ui.horizontal(|ui| { ui.spinner(); ui.label("Looking for CLAP and VST3 plugins…"); });
+                ui.horizontal(|ui| { ui.spinner(); ui.label("Looking for plugins…"); });
                 ui.ctx().request_repaint_after(Duration::from_millis(100));
             }
             Catalog::Ready(scan) => {
@@ -499,13 +511,13 @@ impl PluginRack {
                             ui.strong(heading);
                             for info in shown {
                                 let vendor = if info.vendor.is_empty() { String::new() } else { format!(" · {}", info.vendor) };
-                                let label = format!("{} · {}{}", info.name, info.format.to_uppercase(), vendor);
+                                let label = format!("{} · {}{}", info.name, format_name(&info.format), vendor);
                                 if ui.button(label).clicked() { picked = Some(info.clone()); }
                             }
                         }
                     });
                 } else {
-                    ui.label("No CLAP or VST3 instruments or effects found.");
+                    ui.label(format!("No {FORMATS} instruments or effects found."));
                 }
                 let others = scan.plugins.iter().filter(|info| !usable(info)).count();
                 if others > 0 {
@@ -642,8 +654,8 @@ impl PluginRack {
                 }
             }
             controls(ui, live, &mut self.filter);
-            if live.plugin.format() == VST3 {
-                ui.small("VST3 macro learning is not implemented yet.");
+            if live.plugin.format() != CLAP {
+                ui.small(format!("{} macro learning is not implemented yet.", format_name(live.plugin.format())));
             }
         }
         if reload {
@@ -794,6 +806,23 @@ mod tests {
         stored.curves.insert(3, vec![(0.0, 0.5), (1.0, 1.0)]);
         let error = stored.load(48_000, false).err().unwrap();
         assert!(error.contains("not installed"), "{error}");
+    }
+
+    #[test]
+    fn an_audio_unit_is_saved_under_its_stand_in_name() {
+        let info = Info {
+            id: "aufx none none".into(), name: "Absent".into(), vendor: String::new(), format: AU.into(),
+            path: "aufx none none.audiounit".into(), effect: true, instrument: false,
+        };
+        let mut rack = PluginRack::default();
+        rack.choose(5, &info);
+        let mut stored = rack.stored[&5].clone();
+        assert_eq!((stored.format.as_str(), stored.file.as_str()), (AU, "aufx none none.audiounit"));
+        let error = stored.load(48_000, false).err().unwrap();
+        let reason = if cfg!(target_os = "macos") { "not installed" } else { "only works on macOS" };
+        assert!(error.contains(reason), "{error}");
+        stored.macro_ranges.insert(3, (0.0, 1.0));
+        assert!(stored.load(48_000, false).is_err());
     }
 
     #[test]

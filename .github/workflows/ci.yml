@@ -101,6 +101,10 @@ jobs:
         if: runner.os != 'Linux'
         run: cargo test -p leviathan-plugins --test vst3_editor -- --ignored
 
+      - name: Play the Audio Units that come with macOS
+        if: runner.os == 'macOS'
+        run: cargo test -p leviathan-plugins --test au -- --ignored
+
       - name: Repeat with a single-file VST3
         if: runner.os != 'macOS'
         shell: bash

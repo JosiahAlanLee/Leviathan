@@ -245,10 +245,9 @@ impl ClapStage {
                     (NoteInput::None, _) => {}
                     (NoteInput::Clap, true) => self.events.push(&NoteOnEvent::new(n.frame, pckn, f64::from(n.velocity))),
                     (NoteInput::Clap, false) => self.events.push(&NoteOffEvent::new(n.frame, pckn, 0.)),
-                    (NoteInput::Midi, true) => self.events.push(&MidiEvent::new(n.frame, 0,
-                        [0x90, n.key, (n.velocity * 127.).round() as u8])),
-                    (NoteInput::Midi, false) if n.shared => {}
-                    (NoteInput::Midi, false) => self.events.push(&MidiEvent::new(n.frame, 0, [0x80, n.key, 0])),
+                    (NoteInput::Midi, _) => if let Some(message) = n.midi() {
+                        self.events.push(&MidiEvent::new(n.frame, 0, message));
+                    },
                 }
             }
         }
