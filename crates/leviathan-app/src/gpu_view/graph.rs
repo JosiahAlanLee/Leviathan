@@ -2,6 +2,7 @@ use super::*;
 mod audio;
 mod chladni;
 pub(crate) mod colony;
+pub(crate) mod pond;
 mod field;
 mod flow;
 mod inspector;
@@ -97,6 +98,7 @@ enum Effect {
     Light,
     Veins,
     Colony,
+    Pond,
     Media,
     Source(source::Kind),
     Texture(texture::Kind),
@@ -150,6 +152,8 @@ pub(crate) struct Settings {
     veins: PerBus<veins::Params>,
     #[serde(default, skip_serializing_if = "PerBus::is_default")]
     colonies: PerBus<colony::Params>,
+    #[serde(default, skip_serializing_if = "PerBus::is_default")]
+    ponds: PerBus<pond::Params>,
     /// The project's media list: files that Media buses show.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     clips: Vec<media::Clip>,
@@ -183,6 +187,7 @@ impl Default for Settings {
             lights: Default::default(),
             veins: Default::default(),
             colonies: Default::default(),
+            ponds: Default::default(),
             clips: Vec::new(),
             media: Default::default(),
             media_memory_mib: media::DEFAULT_MEMORY_MIB,
@@ -219,7 +224,7 @@ impl Default for Settings {
 
 fn uses_input(effect: Effect, settings: texture::Params, field: field::Params, mesh: &mesh::Params) -> bool {
     match effect {
-        Effect::Source(_) | Effect::Audio(_) | Effect::Media | Effect::Veins | Effect::Colony => false,
+        Effect::Source(_) | Effect::Audio(_) | Effect::Media | Effect::Veins | Effect::Colony | Effect::Pond => false,
         Effect::Mesh => mesh.uses_input(),
         Effect::Field(k) => field.uses_input(k),
         Effect::Texture(kind) => settings.uses_input(kind),
@@ -359,6 +364,10 @@ impl Settings {
             params.validate()?;
             if self.passes[i].effect == Effect::Colony { storage += params.storage(); }
         }
+        for (i, params) in self.ponds.iter().enumerate().take(n) {
+            params.validate()?;
+            if self.passes[i].effect == Effect::Pond { storage += params.storage(); }
+        }
         for (_, params) in self.media_shown() {
             storage += params.storage(&self.clips, self.width, self.height);
         }
@@ -417,6 +426,7 @@ impl Settings {
         self.lights[gone] = Default::default();
         self.veins[gone] = Default::default();
         self.colonies[gone] = Default::default();
+        self.ponds[gone] = Default::default();
         self.media[gone] = Default::default();
         self.tidy_media();
         self.output = self.output.min(gone - 1);
@@ -547,6 +557,7 @@ impl FeedbackViewport {
                             ui.selectable_value(&mut p.effect, Media, "Media");
                             ui.selectable_value(&mut p.effect, Veins, "Veins");
                             ui.selectable_value(&mut p.effect, Colony, "Colony");
+                            ui.selectable_value(&mut p.effect, Pond, "Iron pond");
                             for kind in source::ALL {
                                 ui.selectable_value(
                                     &mut p.effect,
@@ -616,6 +627,10 @@ impl FeedbackViewport {
                 if p.effect == Effect::Colony {
                     let asked = ui.push_id(("colony", i), |ui| cfg.colonies[i].edit(ui)).inner;
                     if let Some(notes) = asked { self.colony_notes = Some(Box::new((cfg.colonies[i].clone(), notes))); }
+                }
+                if p.effect == Effect::Pond {
+                    let asked = ui.push_id(("pond", i), |ui| cfg.ponds[i].edit(ui)).inner;
+                    if let Some(bytes) = asked { self.pond_bytes = Some((cfg.ponds[i], bytes)); }
                 }
                 if p.effect == Effect::Media {
                     let mut editing = media::Editing {
@@ -889,6 +904,7 @@ impl Graph {
                 Effect::Audio(kind) => compile(&cfg.audio[i].shader(kind))?,
                 Effect::Veins => compile(&cfg.veins[i].shader())?,
                 Effect::Colony => compile(&cfg.colonies[i].shader())?,
+                Effect::Pond => compile(&cfg.ponds[i].shader())?,
                 Effect::Mobius => compile(FEEDBACK_SHADER_WGSL)?,
                 Effect::Chladni => compile(&cfg.chladni[i].shader())?,
                 Effect::Aquifer => compile(AQUIFER_SWARM_SHADER_WGSL)?,
@@ -1046,12 +1062,13 @@ impl Graph {
                     third: &wgpu::TextureView| {
             bind_all(source, previous, auxiliary, third, &no_frames, &no_store)
         };
-        // Veins and colonies are worked out here, once, and read by their shaders.
+        // Veins, colonies and ponds are worked out here, once, and read by their shaders.
         let mut stills = Vec::with_capacity(n);
         for (i, pass) in cfg.passes.iter().enumerate() {
             stills.push(match pass.effect {
                 Effect::Veins => Some(veins::grow(rs, cfg.veins[i], cfg.width, cfg.height)),
                 Effect::Colony => Some(colony::live(rs, &cfg.colonies[i])?),
+                Effect::Pond => Some(pond::fill(rs, &cfg.ponds[i])?),
                 _ => None,
             });
         }

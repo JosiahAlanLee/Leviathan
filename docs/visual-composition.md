@@ -1051,6 +1051,50 @@ pattern in the song chain determines which part of the life it gets.
 
 What is invented: every number. The rates are chosen so that a story fits into a tune.
 
+## Iron pond
+
+![Coils in dark water silting up with iron filings while threads grow between them](media/visual-iron-pond.png)
+
+**Iron pond** (under **Sources**) is a tank whose state is a byte. In 1962 Stafford Beer
+tried to compute with a pond: he fed iron to plankton and drove them with coils. It failed
+because the iron settled as silt and swamped the coils. Here that failure plays the music.
+
+- Plankton steer along the coils' field, eat dissolved iron and leave it behind as silt.
+- Silt creeps to the coils. A coil that is **buried** turns on.
+- A buried coil grows an iron **thread** to another coil. When it arrives, that coil turns
+  on too.
+- Once **Stir at** coils are on, the tank is **stirred**: the iron dissolves, the threads
+  break and it starts again.
+
+The eight coils are the byte's eight bits. Coil 1, just right of the top, is bit 0, and
+the rest follow clockwise. **Story** lists every event with its beat and the new byte.
+
+**Run**, **Over** and **Seed** work as they do for a colony. The run is worked out when you
+apply it, so live playback and exports match. Sound doesn't steer the tank.
+
+**Show** picks what the bus holds:
+
+| View | Use |
+|---|---|
+| Picture | The tank |
+| Glow | Only what shines, as lamps for a **Light** bus |
+| Silt | White where iron lies deepest: a matte or a height |
+| Field | The direction of the field, for **Displace** |
+
+### Play the pond
+
+1. Open the pattern to write into, then press **Write into this pattern** under **Byte**.
+   Every row's ByteBus is set to the coils' byte while that pattern plays. Undo works.
+2. In Patch Studio, patch the tracker's ByteBus into a [Parametron Ring](parametron.md).
+   Its tone then follows the silt: equal pairs of coils sound a harmonic and opposite pairs
+   cancel it.
+3. To strike only when something happens, turn on **Note on each change** before writing,
+   and patch that lane's gate to **Quench**. This replaces the lane's notes.
+
+Write each pattern of the song in turn. Each gets the stretch of the run it plays over, and
+a pattern used more than once gets its first. [Iron pond](../examples/iron-pond.leviathan.json)
+is already written: play the chain.
+
 ## Time machine and slit-scan
 
 **Time machine** keeps the last frames of its input and shows each pixel

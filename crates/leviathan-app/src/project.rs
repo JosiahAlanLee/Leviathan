@@ -2576,6 +2576,14 @@ mod tests {
     }
 
     #[test]
+    fn iron_pond_demo_carries_a_changing_byte() {
+        let demo = decode(include_bytes!("../../../examples/iron-pond.leviathan.json")).unwrap();
+        let bytes: std::collections::BTreeSet<_> = demo.patterns.iter()
+            .flat_map(|p| p.automation[..p.length].iter().map(|row| row.fixed_byte().unwrap())).collect();
+        assert!(bytes.len() > 12 && bytes.contains(&0) && bytes.contains(&0xFF));
+    }
+
+    #[test]
     fn parametron_demo_loads_three_chained_rings() {
         let demo = decode(include_bytes!("../../../examples/parametron-majority.leviathan.json")).unwrap();
         let graph = demo.instruments.patch_studio.to_graph();
