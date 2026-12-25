@@ -43,6 +43,7 @@ Local on codex/native-fof at `f026a1f`. [PERC guide](docs/PERCUSSION_REVIEW.md#m
 ## Audio Units
 
 - **Status**: Local on `claude/audio-units`, on top of plugin windows and instruments. macOS effects and instruments with notes, parameters, automation, Mod CV, saved state, transport and windows. **Type-checked only**: it has never run on a Mac. CI has a macOS step that plays Apple's built-in units. Units that need asynchronous loading, which includes many version 3 ones, are not supported. No new keyboard shortcuts or `AudioCommand` variants. See [the plugin guide](docs/PLUGINS.md#audio-units).
+- **Status**: Local on `claude/audio-units-v3`: version 3 units that need asynchronous loading. They load over later frames in their own process where macOS allows it, with a loading state, a 30-second limit and safe cancelling, and exports wait for them. A macOS test sends Apple's delay down the same path; it has not run yet. **No real version 3 unit has been tried**, and showing their windows is type-checked only. No new keyboard shortcuts or `AudioCommand` variants. See [the plugin guide](docs/PLUGINS.md#version-3-units).
 
 ## Plugin windows on Windows and macOS
 
