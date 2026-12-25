@@ -440,6 +440,17 @@ pub const PARAMETERS: &[ParameterDescriptor] = &[
     ParameterDescriptor { id: 0x1312, key: "cathedral.interval_2", name: "Interval 2", unit: "st", min: -24.0, max: 24.0, default: 7.0, update: ParameterUpdate::Continuous },
     ParameterDescriptor { id: crate::cartridge::cathedral::VOICING, key: "cathedral.voicing", name: "Voicing", unit: "slot", min: 0.0, max: 16.0, default: 0.0, update: ParameterUpdate::Continuous },
     ParameterDescriptor { id: 0x13FF, key: "cathedral.output_gain", name: "Output gain", unit: "", min: 0.0, max: 2.0, default: 1.0, update: ParameterUpdate::Continuous },
+    ParameterDescriptor { id: 0x1400, key: "parametron.drive", name: "Drive", unit: "", min: 0.0, max: 1.0, default: 0.55, update: ParameterUpdate::Continuous },
+    ParameterDescriptor { id: 0x1401, key: "parametron.ring", name: "Ring", unit: "", min: 4.0, max: 400.0, default: 40.0, update: ParameterUpdate::Continuous },
+    ParameterDescriptor { id: 0x1402, key: "parametron.spread", name: "Spread", unit: "", min: 0.0, max: 1.0, default: 1.0, update: ParameterUpdate::Continuous },
+    ParameterDescriptor { id: 0x1403, key: "parametron.vote", name: "Vote", unit: "", min: -1.0, max: 1.0, default: 0.3, update: ParameterUpdate::Continuous },
+    ParameterDescriptor { id: 0x1404, key: "parametron.memory", name: "Memory", unit: "", min: 0.0, max: 1.0, default: 0.0, update: ParameterUpdate::Continuous },
+    ParameterDescriptor { id: 0x1405, key: "parametron.rest_ms", name: "Rest", unit: "ms", min: 1.0, max: 250.0, default: 18.0, update: ParameterUpdate::Continuous },
+    ParameterDescriptor { id: 0x1406, key: "parametron.bite", name: "Bite", unit: "", min: 0.0, max: 1.0, default: 0.35, update: ParameterUpdate::Continuous },
+    ParameterDescriptor { id: 0x1407, key: "parametron.tilt", name: "Tilt", unit: "", min: 0.0, max: 1.0, default: 0.4, update: ParameterUpdate::Continuous },
+    ParameterDescriptor { id: 0x1408, key: "parametron.width", name: "Width", unit: "", min: 0.0, max: 1.0, default: 0.3, update: ParameterUpdate::Continuous },
+    ParameterDescriptor { id: 0x1409, key: "parametron.base_hz", name: "Base", unit: "Hz", min: 20.0, max: 2000.0, default: 110.0, update: ParameterUpdate::Continuous },
+    ParameterDescriptor { id: 0x14FF, key: "parametron.output_gain", name: "Output gain", unit: "", min: 0.0, max: 2.0, default: 1.0, update: ParameterUpdate::Continuous },
 ];
 
 /// Compact voice macro IDs (`0x001..=0x008` -> `LanePatch.params[0..8]`).
@@ -876,6 +887,7 @@ fn patch_family(module: &PatchModule) -> Option<u16> {
         PatchModule::Cathedral { .. } => Some(0x1300),
         PatchModule::Waveset { .. } => Some(0x1100),
         PatchModule::Tau { .. } => Some(0x1200),
+        PatchModule::Parametron { .. } => Some(0x1400),
         PatchModule::Aggregate { .. } => Some(0x1000),
         PatchModule::DisorderResonator { .. } => Some(0xE00),
         PatchModule::CodaVowel { .. } => Some(0xF00),
@@ -953,6 +965,19 @@ fn patch_field(module: &mut PatchModule, id: u16) -> Option<&mut f32> {
             0x1104 => Some(&mut params.min_ms),
             0x1105 => Some(&mut params.threshold),
             0x1106 => Some(&mut params.mix),
+            _ => None,
+        },
+        PatchModule::Parametron { params } => match id {
+            0x1400 => Some(&mut params.drive),
+            0x1401 => Some(&mut params.ring),
+            0x1402 => Some(&mut params.spread),
+            0x1403 => Some(&mut params.vote),
+            0x1404 => Some(&mut params.memory),
+            0x1405 => Some(&mut params.rest_ms),
+            0x1406 => Some(&mut params.bite),
+            0x1407 => Some(&mut params.tilt),
+            0x1408 => Some(&mut params.width),
+            0x1409 => Some(&mut params.base_hz),
             _ => None,
         },
         PatchModule::Tau { params } => match id {
@@ -1639,6 +1664,7 @@ mod tests {
             (PatchModule::Cathedral { params: Default::default() }, 0x1300, 20),
             (PatchModule::Waveset { params: Default::default() }, 0x1100, 7),
             (PatchModule::Tau { params: Default::default() }, 0x1200, 14),
+            (PatchModule::Parametron { params: Default::default() }, 0x1400, 10),
         ] {
             for id in (base..base+count).chain(core::iter::once(base+255)) {
                 assert_eq!(patch_parameter_base(&module, id), Some(parameter_descriptor(id).unwrap().default));

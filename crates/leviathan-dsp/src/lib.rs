@@ -108,6 +108,7 @@ pub mod helix;
 pub mod kinetic;
 pub mod oracle;
 pub mod patch_delay;
+pub mod parametron;
 pub mod patchbay;
 pub mod k2000;
 pub mod k2600_kb3;
