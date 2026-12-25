@@ -64,6 +64,8 @@ Below threshold the module is a resonator: play audio into **Excite In** and the
 
 Patch **Phase Byte** into another ring's **ByteBus** and that ring votes on the first one's decision. *Majority* chains three this way.
 
+The [iron pond](visual-composition.md#iron-pond) can write the byte for you, from coils that silt up on screen.
+
 ## Provenance
 
 An original behavioural model of pumped, saturating tuned circuits, written from the published principle (Goto, *Proceedings of the IRE* 47(8), 1959). It is not a model of a particular machine, and hardware parity has not been established.
