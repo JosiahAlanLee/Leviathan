@@ -202,6 +202,7 @@ impl Default for ControlValue {
 impl ControlValue {
     #[inline]
     pub fn apply(self, base: f32) -> f32 { base * self.base_mix + self.offset }
+    #[inline]
     pub fn is_identity(self) -> bool {
         self.target == ControlTarget::None || (self.base_mix == 1.0 && self.offset == 0.0 && self.action == ControlAction::None)
     }
@@ -212,6 +213,7 @@ pub struct ControlFrame { pub values: [ControlValue; MAX_CONTROL_LANES] }
 impl ControlFrame {
     #[inline]
     pub fn is_empty(&self) -> bool { self.values.iter().all(|value| value.is_identity()) }
+    #[inline]
     pub fn apply(&self, target: ControlTarget, base: f32) -> f32 {
         self.values.iter().find(|value| value.target == target).map_or(base, |value| value.apply(base))
     }

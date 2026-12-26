@@ -637,7 +637,6 @@ fn write_outputs_observed(
     };
     let mastering = project.instruments.mastering.as_deref().filter(|_| av || !plan.settings.stems);
     let master_path = stage.path.join("master.wav");
-    let mut mix = mastering.map(|_| crate::mastering::Scratch::new(&master_path)).transpose()?;
     let mut master_writer = if mastering.is_none() { Some(create_writer("master.wav")?) } else { None };
     let mut lane_writers = Vec::new();
     let mut bender_writer = None;
@@ -674,36 +673,38 @@ fn write_outputs_observed(
     } else {
         None
     };
-    render_observed(project, fill, plan, progress, probes, #[cfg(not(target_os="android"))] movie.as_mut(), plugins, |master, stems, wet, aux, frames, return_frame| {
-        for (index, writer) in &mut bus_writers {
-            writer.write_frame(frames[*index])?;
-        }
-        if let Some(mix) = &mut mix {
-            mix.write_frame(master)?;
-        }
-        if let Some(writer) = &mut master_writer {
-            writer.write_frame(master)?;
-        }
-        for (writer, &stem) in lane_writers.iter_mut().zip(stems) {
-            writer.write_frame(stem)?;
-        }
-        if let Some(writer) = &mut bender_writer {
-            writer.write_frame(wet)?;
-        }
-        if let Some(writer) = &mut fx_writer { writer.write_frame(wet)?; }
-        if let Some(writer) = &mut aux_writer { writer.write_frame(aux)?; }
-        if let Some(writer) = &mut shader_cv_writer {
-            writer.write_frame(return_frame.cv_samples())?;
-        }
-        Ok(())
-    })?;
-    if let Some((spec, mix)) = mastering.zip(mix.as_mut()) {
+    let render = |mut mix: Option<&mut crate::mastering::Mix>| {
+        render_observed(project, fill, plan, progress, probes, #[cfg(not(target_os="android"))] movie.as_mut(), plugins, |master, stems, wet, aux, frames, return_frame| {
+            for (index, writer) in &mut bus_writers {
+                writer.write_frame(frames[*index])?;
+            }
+            if let Some(mix) = &mut mix {
+                mix.write_frame(master)?;
+            }
+            if let Some(writer) = &mut master_writer {
+                writer.write_frame(master)?;
+            }
+            for (writer, &stem) in lane_writers.iter_mut().zip(stems) {
+                writer.write_frame(stem)?;
+            }
+            if let Some(writer) = &mut bender_writer {
+                writer.write_frame(wet)?;
+            }
+            if let Some(writer) = &mut fx_writer { writer.write_frame(wet)?; }
+            if let Some(writer) = &mut aux_writer { writer.write_frame(aux)?; }
+            if let Some(writer) = &mut shader_cv_writer {
+                writer.write_frame(return_frame.cv_samples())?;
+            }
+            Ok(())
+        })
+    };
+    if let Some(spec) = mastering {
         crate::mastering::render_project(spec, plan.settings.sample_rate, plan.frames,
-            plan.settings.encoding, &master_path, mix)?;
+            plan.settings.encoding, &master_path, |mix| render(Some(mix)))?;
         fs::OpenOptions::new().write(true).open(&master_path)?.sync_all()?;
+    } else {
+        render(None)?;
     }
-    // Drop the scratch file before publishing a staged directory.
-    drop(mix);
     for (_, writer) in bus_writers {
         writer.finish()?.get_ref().sync_all()?;
     }

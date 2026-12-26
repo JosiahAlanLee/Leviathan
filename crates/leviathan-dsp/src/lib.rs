@@ -2562,14 +2562,14 @@ impl SynthRack {
             bus_word
         };
         let active_morph = morph.filter(|(bank, _)| bank.has_active_targets());
-        let has_controls = !cv.controls.is_empty();
+        let reach = control::Reach::of(&cv.controls);
         let mut groups = [[0.; 2]; buses::GROUPS];
         let mut dry_mix = [0.0_f32; 2];
         let mut delay_mix = [0.0_f32; 2];
         let mut fx_mix = [0.0_f32; 2];
         let master_morph = active_morph.filter(|(bank, _)| bank.affects(leviathan_core::control::ControlTarget::Master { parameter: 0 }));
-        self.master.buses.automate(&cv.controls, has_controls, master_morph);
-        let master_send = if master_morph.is_some() || has_controls {
+        self.master.buses.automate(&cv.controls, reach.master, master_morph);
+        let master_send = if master_morph.is_some() || reach.master {
             let (bank, m) = match master_morph {
                 Some((bank, m)) => (Some(bank), m),
                 None => (None, 0.0),
@@ -2586,7 +2586,8 @@ impl SynthRack {
         } else {
             self.master.set_effective_bender_params(self.master.base_bender_params());
             self.master.set_effective_space_level(self.master.base_space_level());
-            self.master.next_send()
+            // The normalized base can round differently from the stored target.
+            if reach.any { self.master.next_send_override(self.master.base_send()) } else { self.master.next_send() }
         };
         let mut lane_dry = [[0.0; 2]; NUM_LANES];
         let mut tails = samples.release_tails.filter(|_| self.spill_lanes != 0).map(|storage| storage.tails_mut());
@@ -2630,7 +2631,7 @@ impl SynthRack {
         // Resolve lane actions before routing/kit/capture dispatch and before
         // spillover attack detection. A Reset owns all states for this lane,
         // including its retired tail and kit sample; it leaves base settings intact.
-        if !patched_cv.controls.is_empty() {
+        if reach.voices != 0 {
             for lane in 0..NUM_LANES {
                 let (trigger, reset) = control::voice_actions(lane, &patched_cv.controls);
                 if reset {
@@ -2654,6 +2655,7 @@ impl SynthRack {
             }
         }
         let cv_for_lanes = &patched_cv;
+        let lane_reach = control::Reach::of(&cv_for_lanes.controls);
         let mut lane_pre_fader = [[0.0_f32; 2]; NUM_LANES];
         let mut kit_sum = [0.0_f32; 2];
 
@@ -2748,7 +2750,8 @@ impl SynthRack {
                 }
             }
             let lane_morph = active_morph.filter(|(bank, _)| bank.affects(leviathan_core::control::ControlTarget::Voice { lane: lane as u8, parameter: 0 }));
-            let morph_patch = if lane_morph.is_some() || !cv_for_lanes.controls.is_empty() {
+            let voice_controls = lane_reach.voices & bit != 0;
+            let morph_patch = if lane_morph.is_some() || voice_controls {
                 let (bank, m) = match lane_morph {
                     Some((bank, m)) => (Some(bank), m),
                     None => (None, 0.0),
@@ -2760,6 +2763,11 @@ impl SynthRack {
                     bank,
                     m,
                 ))
+            } else if lane_reach.any {
+                // Resolving always bounds the macros, even with no lane target.
+                let mut patch = self.lane_patches[lane];
+                patch.params = patch.params.map(|value| value.clamp(0.0, 1.0));
+                Some(patch)
             } else {
                 None
             };
@@ -2941,7 +2949,7 @@ impl SynthRack {
                 self.lane_slew,
             );
             let channel_morph = active_morph.filter(|(bank, _)| bank.affects(leviathan_core::control::ControlTarget::Mixer { lane: lane as u8, parameter: 0 }));
-            let channel = if channel_morph.is_some() || !cv_for_lanes.controls.is_empty() {
+            let channel = if channel_morph.is_some() || lane_reach.faders & bit != 0 {
                 let (bank, m) = match channel_morph {
                     Some((bank, m)) => (Some(bank), m),
                     None => (None, 0.0),
@@ -2982,12 +2990,14 @@ impl SynthRack {
         if let Some(memory) = samples.droid_memory {
             memory.capture_frame(&lane_pre_fader, patch_aux);
         }
+        let reached = |lanes: u8, lane: usize| (lanes & (1 << lane) != 0).then_some(&cv.controls);
+        let master_controls = reach.master.then_some(&cv.controls);
         // Finish every detector source before processing any compressor.
         // The tap includes inserts, high-pass and EQ, and sits before the
         // compressor so cross-routed sidechains have no feedback dependency.
         for (lane, source) in lane_pre_fader.iter_mut().enumerate() {
             let insert_morph = active_morph.filter(|(bank, _)| bank.affects(leviathan_core::control::ControlTarget::LaneInsert { lane: lane as u8, parameter: 0 }));
-            let insert = if insert_morph.is_some() || !cv_for_lanes.controls.is_empty() {
+            let insert = if insert_morph.is_some() || lane_reach.inserts & (1 << lane) != 0 {
                 let (bank, m) = match insert_morph {
                     Some((bank, m)) => (Some(bank), m),
                     None => (None, 0.0),
@@ -2998,7 +3008,7 @@ impl SynthRack {
             };
             let voice = self.insert_fx[lane].step(*source, insert, self.sample_rate);
             let voice = self.lane_dynamics[lane].high_pass.process(voice);
-            let eq = eq::effective(self.mixer_eq.lanes[lane], Some(lane), &cv.controls, active_morph);
+            let eq = eq::effective(self.mixer_eq.lanes[lane], Some(lane), reached(reach.eqs, lane), active_morph);
             *source = self.lane_eq[lane].process(voice, eq, self.sample_rate);
         }
         // Sum in lane order even when routing changes voice render order.
@@ -3006,7 +3016,7 @@ impl SynthRack {
             let dynamics = &mut self.lane_dynamics[lane];
             let detector = dynamics.sidechain_index.map_or(frame, |source| lane_pre_fader[source]);
             let voice = dynamics.compressor.process_with_detector(frame, detector);
-            let drive = drive::effective(self.mixer_drive.lanes[lane], Some(lane), control::DRIVE_DB, &cv.controls, active_morph);
+            let drive = drive::effective(self.mixer_drive.lanes[lane], Some(lane), control::DRIVE_DB, reached(reach.drives, lane), active_morph);
             let voice = self.lane_drive[lane].process(voice, drive, self.sample_rate);
             let voice = dynamics.width.process(voice);
             let v = &self.voices[lane];
@@ -3053,9 +3063,9 @@ impl SynthRack {
             if !self.master.buses.aux_audible() { patch_aux = [0.; 2]; }
             for c in 0..2 { dry_mix[c] += patch_aux[c]; }
         }
-        self.master.eq = eq::effective(self.mixer_eq.master, None, &cv.controls, active_morph);
-        self.master.drive_settings = drive::effective(self.mixer_drive.master, None, control::DRIVE_DB, &cv.controls, active_morph);
-        self.master.echo_drive_settings = drive::effective(self.mixer_drive.echo, None, control::ECHO_DRIVE_DB, &cv.controls, active_morph);
+        self.master.eq = eq::effective(self.mixer_eq.master, None, master_controls, active_morph);
+        self.master.drive_settings = drive::effective(self.mixer_drive.master, None, control::DRIVE_DB, master_controls, active_morph);
+        self.master.echo_drive_settings = drive::effective(self.mixer_drive.echo, None, control::ECHO_DRIVE_DB, master_controls, active_morph);
         let ([left, right], wet) = self.master.process(cv, dry_mix, delay_mix, fx_mix, echo_storage);
         if let Some(taps) = &mut self.mix_taps {
             *taps = MixTaps {
