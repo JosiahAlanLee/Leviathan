@@ -56,10 +56,12 @@ Both live and offline servers request 64 MiB of real-time memory for the delay l
 After the local build above, use the SC lane launcher with PipeWire, pw-jack and pactl. This example uses line outputs 7 and 8. Check the connected equipment and levels before starting.
 
 ```sh
-LEV_SC_AUDIO_CPU=4 python3 run.py --performance --outputs 7 8 --headroom 0
+python3 run.py --performance --driver-cpu 5 --outputs 7 8 --headroom 0
 ```
 
-The optional CPU setting must name an available logical CPU. Omit it for normal scheduling. Without arguments after `--performance`, the launcher uses outputs 1 and 2 and 512 extra frames. Choose two different analog outputs (1–8). Headroom accepts 0–4096 frames. Zero removes the additional requested margin. The private graph still runs at 48 kHz with a 256-frame JACK quantum and four 256-frame ALSA periods. These settings alone cannot measure round-trip latency.
+`--driver-cpu N` pins only the private PipeWire data loop. Choose an allowed logical CPU on your machine. The example uses CPU 5. The launcher checks availability before parking desktop audio. The option overrides `LEV_SC_AUDIO_CPU` for this launch so Leviathan and scsynth keep normal scheduling. Rack retains its own thread placement. Omit the flag to preserve the existing shared-CPU setting, or leave both unset for normal scheduling.
+
+Without arguments after `--performance`, the launcher uses outputs 1 and 2 and 512 extra frames. Choose two different analog outputs (1–8). Headroom accepts 0–4096 frames. Zero removes the additional requested margin. The private graph still runs at 48 kHz with a 256-frame JACK quantum and four 256-frame ALSA periods. These settings alone cannot measure round-trip latency.
 
 The private server keeps the Digi clock active and gives it priority over the
 default dummy driver. That keeps JACK clients on the same clock while ports

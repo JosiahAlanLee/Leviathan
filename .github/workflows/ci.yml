@@ -81,6 +81,10 @@ jobs:
           esac
           echo "LEVIATHAN_VST3_TEST_PLUGIN=$GITHUB_WORKSPACE/target/vst3-test/LeviathanTestGain.vst3" >> "$GITHUB_ENV"
 
+      - name: Test audio launcher without a device
+        if: runner.os == 'Linux'
+        run: python3 -B -m unittest discover -s tools/sc-lanes
+
       - name: ByteBus LAN reference conformance
         if: runner.os == 'Linux'
         run: |

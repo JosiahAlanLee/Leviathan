@@ -890,7 +890,10 @@ No new `AudioCommand` variants or keyboard shortcuts.
 
 ### VCV Rack module
 
-**Status: SHIPPED** in #368. Timing: IN REVIEW, branch `claude/output-delays`.
+**Status: MERGED** in [#368](https://github.com/JosiahAlanLee/Leviathan/pull/368) at `8cedd6e`,
+and its Timing menu in [#369](https://github.com/JosiahAlanLee/Leviathan/pull/369) at `afc1cde`.
+The [dedicated Digi launcher](tools/sc-lanes/README.md#dedicated-digi-003-rack-playback-on-linux)
+supports `--driver-cpu N` to place the private PipeWire driver independently of the clients.
 [`rack/`](rack/README.md) holds a VCV Rack 2 module, linked to the app through shared
 memory with one frame per audio sample. Eight lanes of pitch, gates, velocity and
 audio, clock, ByteBus and the mix go out; stereo audio into a lane, four CVs, BUS IN
