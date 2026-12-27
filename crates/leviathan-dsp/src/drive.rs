@@ -306,7 +306,7 @@ pub(crate) fn effective(
     mut params: Params,
     lane: Option<usize>,
     base_id: u16,
-    controls: &leviathan_core::control::ControlFrame,
+    controls: Option<&leviathan_core::control::ControlFrame>,
     morph: leviathan_core::morph_compiled::MorphInput<'_>,
 ) -> Params {
     use leviathan_core::control::ControlTarget;
@@ -321,9 +321,10 @@ pub(crate) fn effective(
     let (bank, m) = morph
         .filter(|(bank, _)| bank.affects(target(0)))
         .map_or((None, 0.0), |(bank, m)| (Some(bank), m));
-    if controls.is_empty() && bank.is_none() {
+    if controls.is_none() && bank.is_none() {
         return params;
     }
+    let controls = controls.unwrap_or(&crate::control::NO_CONTROLS);
     let resolve = |value, offset| {
         crate::control::resolve_scalar(value, target(base_id + offset), controls, bank, m)
     };

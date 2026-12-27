@@ -25,6 +25,7 @@ pub(crate) use spec::Spec;
 use stages::{Limiter, PEAK_MARGIN_DB};
 use std::io::{self, BufReader, Read, Write};
 use std::path::Path;
+use std::sync::mpsc::{sync_channel, SyncSender};
 
 type Frame = [f32; 2];
 const SILENCE: Frame = [0.0; 2];
@@ -95,20 +96,20 @@ fn flush_tail(sample: f32) -> f32 {
     }
 }
 
-pub(crate) struct Scratch(AtomicOutput);
+struct Scratch(AtomicOutput);
 
 impl Scratch {
-    pub(crate) fn new(destination: &Path) -> io::Result<Self> {
+    fn new(destination: &Path) -> io::Result<Self> {
         Ok(Self(AtomicOutput::new(destination)?))
     }
 
-    pub(crate) fn write_frame(&mut self, frame: Frame) -> io::Result<()> {
+    fn write_frame(&mut self, frame: Frame) -> io::Result<()> {
         self.0
             .writer()
             .write_all(frame.map(f32::to_le_bytes).as_flattened())
     }
 
-    pub(crate) fn reader(&mut self) -> io::Result<impl FnMut() -> io::Result<Frame> + use<>> {
+    fn reader(&mut self) -> io::Result<impl FnMut() -> io::Result<Frame> + use<>> {
         let mut source = BufReader::new(self.0.read_back()?);
         Ok(move || {
             let mut bytes = [0; 8];
@@ -539,18 +540,77 @@ fn master_audio(
     })
 }
 
+/// Feeds the mix to a mastering thread while the song is still rendering.
+pub(crate) struct Mix {
+    blocks: SyncSender<Vec<Frame>>,
+    block: Vec<Frame>,
+}
+
+impl Mix {
+    const BLOCK: usize = 4096;
+    const QUEUED_BLOCKS: usize = 32;
+
+    pub(crate) fn write_frame(&mut self, frame: Frame) -> io::Result<()> {
+        self.block.push(frame);
+        if self.block.len() == Self::BLOCK {
+            self.send()?;
+        }
+        Ok(())
+    }
+
+    fn send(&mut self) -> io::Result<()> {
+        // The worker leaves once it has every frame, so never offer it an empty block.
+        if self.block.is_empty() {
+            return Ok(());
+        }
+        let block = std::mem::replace(&mut self.block, Vec::with_capacity(Self::BLOCK));
+        self.blocks
+            .send(block)
+            .map_err(|_| io::Error::other("Mastering stopped before the mix was finished"))
+    }
+}
+
+/// Renders the mix with `render` and masters it to `destination` on a second thread.
 pub(crate) fn render_project(
     spec: &Spec,
     rate: u32,
     frames: u32,
     encoding: WavEncoding,
     destination: &Path,
-    mix: &mut Scratch,
+    render: impl FnOnce(&mut Mix) -> io::Result<()>,
 ) -> io::Result<()> {
-    let mastered = master_audio(spec, rate, frames, encoding, destination, mix.reader()?)?;
-    mastered
-        .render
-        .file
-        .expect("project master WAV was staged")
-        .publish()
+    std::thread::scope(|scope| {
+        let (blocks, queue) = sync_channel::<Vec<Frame>>(Mix::QUEUED_BLOCKS);
+        let worker = std::thread::Builder::new()
+            .name("leviathan-mastering".into())
+            .spawn_scoped(scope, move || {
+                let mut block = Vec::new().into_iter();
+                let input = || loop {
+                    if let Some(frame) = block.next() {
+                        return Ok(frame);
+                    }
+                    block = queue
+                        .recv()
+                        .map_err(|_| io::Error::from(io::ErrorKind::UnexpectedEof))?
+                        .into_iter();
+                };
+                master_audio(spec, rate, frames, encoding, destination, input)
+            })?;
+        let mut mix = Mix { blocks, block: Vec::with_capacity(Mix::BLOCK) };
+        let rendered = render(&mut mix).and_then(|()| mix.send());
+        // Closing the queue ends the worker when the render stopped early.
+        drop(mix);
+        let mastered = worker
+            .join()
+            .map_err(|_| io::Error::other("Mastering worker stopped unexpectedly"))?;
+        match (rendered, mastered) {
+            (Err(error), Err(cause)) if cause.kind() == io::ErrorKind::UnexpectedEof => Err(error),
+            (_, Err(error)) | (Err(error), Ok(_)) => Err(error),
+            (Ok(()), Ok(mastered)) => mastered
+                .render
+                .file
+                .expect("project master WAV was staged")
+                .publish(),
+        }
+    })
 }

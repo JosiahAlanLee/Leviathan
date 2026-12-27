@@ -141,7 +141,7 @@ impl History {
     }
 
     fn push(&mut self, frame: Frame) -> &[Frame] {
-        self.head = (self.head + self.length - 1) % self.length;
+        self.head = self.head.checked_sub(1).unwrap_or(self.length - 1);
         self.frames[self.head] = frame;
         self.frames[self.head + self.length] = frame;
         &self.frames[self.head..self.head + self.length]

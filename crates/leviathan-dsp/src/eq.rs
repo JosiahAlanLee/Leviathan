@@ -151,7 +151,7 @@ impl EqProcessor {
 pub(crate) fn effective(
     mut settings: EqSettings,
     lane: Option<usize>,
-    controls: &ControlFrame,
+    controls: Option<&ControlFrame>,
     morph: MorphInput<'_>,
 ) -> EqSettings {
     if !settings.enabled {
@@ -167,9 +167,10 @@ pub(crate) fn effective(
     let (bank, m) = morph
         .filter(|(bank, _)| bank.affects(domain(0)))
         .map_or((None, 0.0), |(bank, m)| (Some(bank), m));
-    if controls.is_empty() && bank.is_none() {
+    if controls.is_none() && bank.is_none() {
         return settings;
     }
+    let controls = controls.unwrap_or(&crate::control::NO_CONTROLS);
     for (index, band) in settings
         .bands
         .iter_mut()

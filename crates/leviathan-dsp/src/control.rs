@@ -492,8 +492,70 @@ pub const PICKUP_LOOPER_FEEDBACK: u16 = 0x900;
 pub const PICKUP_LOOPER_BEATS: u16 = 0x901;
 pub const PICKUP_LOOPER_GAIN: u16 = 0x902;
 
+/// What the active values of a [`ControlFrame`] can change. Computed once per
+/// sample so parts of the mix no control addresses skip their parameter lookups.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Reach {
+    pub any: bool,
+    pub master: bool,
+    // One bit per lane.
+    pub voices: u8,
+    pub inserts: u8,
+    pub faders: u8,
+    pub eqs: u8,
+    pub drives: u8,
+}
+
+impl Reach {
+    #[inline]
+    pub fn of(frame: &ControlFrame) -> Self {
+        let mut reach = Self::default();
+        for value in &frame.values {
+            if value.is_identity() { continue; }
+            reach.any = true;
+            match value.target {
+                ControlTarget::Master { .. } => reach.master = true,
+                ControlTarget::Voice { lane, .. } if lane < 8 => reach.voices |= 1 << lane,
+                ControlTarget::LaneInsert { lane, .. } if lane < 8 => reach.inserts |= 1 << lane,
+                ControlTarget::Mixer { lane, parameter } if lane < 8 => {
+                    let lanes = match parameter {
+                        MIXER_LEVEL..=MIXER_FX_SEND => &mut reach.faders,
+                        DRIVE_DB.. => &mut reach.drives,
+                        _ => &mut reach.eqs,
+                    };
+                    *lanes |= 1 << lane;
+                }
+                _ => {},
+            }
+        }
+        reach
+    }
+}
+
+/// Stands in for a frame whose controls do not reach the parameter being resolved.
+pub(crate) static NO_CONTROLS: ControlFrame = ControlFrame {
+    values: [leviathan_core::control::ControlValue {
+        target: ControlTarget::None, base_mix: 1.0, offset: 0.0, action: ControlAction::None,
+    }; leviathan_core::control::MAX_CONTROL_LANES],
+};
+
+/// `PARAMETERS` position plus one for every ID, zero when unassigned. Automation
+/// looks descriptors up on every audio sample.
+static PARAMETER_INDEX: [u16; PARAMETER_IDS] = {
+    let mut table = [0; PARAMETER_IDS];
+    let mut index = 0;
+    while index < PARAMETERS.len() {
+        table[PARAMETERS[index].id as usize] = index as u16 + 1;
+        index += 1;
+    }
+    table
+};
+const PARAMETER_IDS: usize = PARAMETERS[PARAMETERS.len() - 1].id as usize + 1;
+
+#[inline]
 pub fn parameter_descriptor(id: u16) -> Option<&'static ParameterDescriptor> {
-    PARAMETERS.binary_search_by_key(&id, |descriptor| descriptor.id).ok().map(|index| &PARAMETERS[index])
+    let position = *PARAMETER_INDEX.get(usize::from(id))?;
+    PARAMETERS.get(usize::from(position).checked_sub(1)?)
 }
 
 pub fn parameter_by_key(key: &str) -> Option<&'static ParameterDescriptor> {
@@ -1178,10 +1240,13 @@ fn set_patch_value(overlay: &mut PatchOverlay, parameter: u16, value: f32) {
 
 pub(crate) fn patch_overlay_with_morph(base: PatchModule, node_id: u16, controls: &ControlFrame, morph: MorphInput<'_>) -> PatchOverlay {
     let mut overlay = PatchOverlay { module: base, gain: 1.0, trigger: false, reset: false, freeze: None };
+    // Untargeted nodes keep their authored values without a lookup per field.
+    let mut reached = morph.is_some();
     for value in &controls.values {
         if value.is_identity() { continue; }
         let ControlTarget::Patch { node, parameter } = value.target else { continue; };
         if node != node_id { continue; }
+        reached = true;
         match value.action {
             ControlAction::Trigger => overlay.trigger = patch_supports_action(&base, value.action),
             ControlAction::Reset => overlay.reset = true,
@@ -1208,16 +1273,16 @@ pub(crate) fn patch_overlay_with_morph(base: PatchModule, node_id: u16, controls
             set_patch_value(&mut overlay, parameter, morph_scalar(value, target, bank, m));
         }
     });
+    let (bank, amount) = morph.map_or((None, 0.0), |(bank, amount)| (Some(bank), amount));
+    let resolve = |authored: f32, parameter: u16| {
+        if !reached { return authored; }
+        resolve_scalar(authored, ControlTarget::Patch { node: node_id, parameter }, controls, bank, amount)
+    };
     if let (PatchModule::DroidGraph { params: authored }, PatchModule::DroidGraph { params }) =
         (base, &mut overlay.module)
     {
-        let (bank, amount) = morph.map_or((None, 0.0), |(bank, amount)| (Some(bank), amount));
         let resolve_enum = |index, parameter| {
-            let value = resolve_scalar(
-                index as f32,
-                ControlTarget::Patch { node: node_id, parameter },
-                controls, bank, amount,
-            );
+            let value = resolve(index as f32, parameter);
             (value + 0.5) as usize
         };
         // Resolve fractional score and morph values together, then quantize once.
@@ -1238,31 +1303,26 @@ pub(crate) fn patch_overlay_with_morph(base: PatchModule, node_id: u16, controls
     {
         if controls.is_empty() && morph.is_none() { return overlay; }
         // Resolve score and morph together, then round integer registers once.
-        let (bank, amount) = morph.map_or((None, 0.0), |(bank, amount)| (Some(bank), amount));
         for parameter in 0xB00..=0xB0A {
             let authored_value = esq1_parameter_base(&authored, authored_performance, parameter).unwrap();
-            let value = resolve_scalar(authored_value,
-                ControlTarget::Patch { node: node_id, parameter }, controls, bank, amount);
+            let value = resolve(authored_value, parameter);
             set_esq1_value(patch, performance, parameter, value);
         }
     }
     if controls.is_empty() && morph.is_none() { return overlay; }
-    let (bank, amount) = morph.map_or((None, 0.0), |(bank, amount)| (Some(bank), amount));
     // These families resolve from the authored values once. In particular,
     // split notes, signed octaves and enums must retain fractional score values
     // until the morph has been applied; early rounding changes the result.
     match (base, &mut overlay.module) {
         (PatchModule::Cz5000 { perf: authored, .. }, PatchModule::Cz5000 { perf, .. }) => {
             for parameter in 0xC00..=0xC0D {
-                let value = resolve_scalar(cz5000_parameter_base(&authored, parameter).unwrap(),
-                    ControlTarget::Patch { node: node_id, parameter }, controls, bank, amount);
+                let value = resolve(cz5000_parameter_base(&authored, parameter).unwrap(), parameter);
                 set_cz5000_value(perf, parameter, value);
             }
         }
         (PatchModule::Mn3209Chorus { params: authored }, PatchModule::Mn3209Chorus { params }) => {
             for parameter in 0xD00..=0xD07 {
-                let value = resolve_scalar(mn3209_parameter_base(&authored, parameter).unwrap(),
-                    ControlTarget::Patch { node: node_id, parameter }, controls, bank, amount);
+                let value = resolve(mn3209_parameter_base(&authored, parameter).unwrap(), parameter);
                 set_mn3209_value(params, parameter, value);
             }
         }
@@ -1425,10 +1485,13 @@ pub(crate) fn esq1_overlay_with_morph(
 ) -> (crate::esq1::Esq1Patch, [f32; 3]) {
     if controls.is_empty() && morph.is_none() { return (patch, performance); }
     let (bank, amount) = morph.map_or((None, 0.0), |(bank, amount)| (Some(bank), amount));
+    let reached = morph.is_some() || Reach::of(controls).voices & (1 << lane) != 0;
     for parameter in 0xB00..=0xB0A {
-        let authored = esq1_parameter_base(&patch, performance, parameter).unwrap();
-        let value = resolve_scalar(authored, ControlTarget::Voice { lane: lane as u8, parameter },
-            controls, bank, amount);
+        let mut value = esq1_parameter_base(&patch, performance, parameter).unwrap();
+        if reached {
+            value = resolve_scalar(value, ControlTarget::Voice { lane: lane as u8, parameter },
+                controls, bank, amount);
+        }
         set_esq1_value(&mut patch, &mut performance, parameter, value);
     }
     (patch, performance)
@@ -1619,6 +1682,31 @@ pub(crate) fn opz_overlay_with_morph(base: crate::ym2414::OpzChannelPatch, lane:
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reach_covers_every_mixer_parameter_the_rack_resolves() {
+        let channel = LaneChannel::dry(0.5, 0.0);
+        let mut eq = crate::eq::EqSettings { enabled: true, ..Default::default() };
+        for band in &mut eq.bands { band.enabled = true; }
+        let drive = crate::drive::Params::default();
+        for descriptor in PARAMETERS {
+            let mut frame = ControlFrame::default();
+            // Halve and shift, so the value moves whatever its base is.
+            frame.values[0] = ControlValue {
+                target: ControlTarget::Mixer { lane: 2, parameter: descriptor.id },
+                base_mix: 0.5, offset: 0.1, ..Default::default()
+            };
+            let reach = Reach::of(&frame);
+            assert!(reach.any && !reach.master && reach.voices | reach.inserts == 0);
+            let id = descriptor.id;
+            let moved = resolve_lane_channel(channel, 2, &frame, None, 0.0) != channel;
+            assert!(!moved || reach.faders == 4, "fader {id:#x}");
+            let moved = crate::eq::effective(eq, Some(2), Some(&frame), None) != eq;
+            assert!(!moved || reach.eqs == 4, "eq {id:#x}");
+            let moved = crate::drive::effective(drive, Some(2), DRIVE_DB, Some(&frame), None) != drive;
+            assert!(!moved || reach.drives == 4, "drive {id:#x}");
+        }
+    }
 
     #[test]
     fn disorder_controls_preserve_the_authored_body_and_bound_every_scalar() {
