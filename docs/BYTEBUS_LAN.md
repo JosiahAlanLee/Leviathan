@@ -2,6 +2,12 @@
 
 A separate protocol from SoundLink, MIDI clock and the nine-conductor physical ByteBus. One local transmitter and one subscribed remote stream per endpoint; use the optional relay for fan-out and explicit routing. IPv4 UDP on a trusted, private studio LAN only. No authentication, encryption, discovery, Internet routing, patch transfers, remote transport commands or audio streaming. Disabled by default. No audio thread may open, close, read or write a socket.
 
+## Shared endpoint
+
+The [core endpoint](../crates/leviathan-core/src/bytebus_lan.rs) implements the wire formats, pacing, receive lease and health replies without a heap or sockets. Each adapter supplies a monotonic clock and filters the source IPv4 address and port before passing a datagram to the endpoint. The receiver remembers the last 64 retired sessions.
+
+The [desktop adapter](../crates/leviathan-app/src/bytebus_lan.rs) uses UDP on the UI thread. The experimental [Leviathan Media Router](https://github.com/JosiahAlanLee/leviathan_media_router) uses [Arr-net](https://github.com/JosiahAlanLee/arr_net) in UEFI. Its demo publishes the local register on stream 1 and takes a held word on stream 3 for synthesis. The QEMU test peer runs on an isolated socket pair.
+
 ## Wire contract
 
 Exactly 40 bytes, little endian (no native struct layout):
