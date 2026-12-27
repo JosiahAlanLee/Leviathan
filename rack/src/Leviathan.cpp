@@ -69,6 +69,8 @@ struct Leviathan : Module {
 	std::atomic<int> returnLane{1};
 	std::atomic<int> busMode{BUS_MUTES_AND_FILL};
 	std::atomic<bool> quiet{false};
+	std::atomic<int> audioDelayUs{0};
+	std::atomic<int> ownDelayUs{0};
 	std::atomic<uint32_t> targets[CV_INPUTS] = {{MORPH}, {laneTarget(LANE_CONTROLS[0], 0)},
 		{laneTarget(LANE_CONTROLS[0], 1)}, {laneTarget(LANE_CONTROLS[0], 2)}};
 
@@ -81,6 +83,8 @@ struct Leviathan : Module {
 	uint32_t returnStill = 0;
 
 	Follower follower;
+	AudioDelay audioDelay;
+	RoundTrip roundTrip;
 	uint32_t cut[LANES] = {};
 	bool resetHigh = false;
 	bool busClockHigh = false;
@@ -100,6 +104,8 @@ struct Leviathan : Module {
 	std::atomic<uint32_t> place{0};
 	std::atomic<float> latency{0.f};
 	std::atomic<uint32_t> dropouts{0};
+	std::atomic<bool> measure{false};
+	std::atomic<int> measured{RoundTrip::NONE};
 
 	Leviathan() {
 		config(PARAMS_LEN, INPUTS_LEN, OUTPUTS_LEN, LIGHTS_LEN);
@@ -155,6 +161,8 @@ struct Leviathan : Module {
 		returnLane = 1;
 		busMode = BUS_MUTES_AND_FILL;
 		quiet = false;
+		audioDelayUs = 0;
+		ownDelayUs = 0;
 		targets[0] = MORPH;
 		for (int i = 1; i < CV_INPUTS; i++)
 			targets[i] = laneTarget(LANE_CONTROLS[0], i - 1);
@@ -167,6 +175,8 @@ struct Leviathan : Module {
 		json_object_set_new(root, "returnLane", json_integer(returnLane));
 		json_object_set_new(root, "busMode", json_integer(busMode));
 		json_object_set_new(root, "quiet", json_boolean(quiet));
+		json_object_set_new(root, "audioDelayUs", json_integer(audioDelayUs));
+		json_object_set_new(root, "ownDelayUs", json_integer(ownDelayUs));
 		json_t* list = json_array();
 		for (uint32_t target : targets)
 			json_array_append_new(list, json_integer(target));
@@ -184,6 +194,8 @@ struct Leviathan : Module {
 		number("latencyMs", latencyMs, 5, 60);
 		number("returnLane", returnLane, 1, LANES);
 		number("busMode", busMode, BUS_OFF, BUS_VOICES);
+		number("audioDelayUs", audioDelayUs, 0, 100000);
+		number("ownDelayUs", ownDelayUs, 0, 250000);
 		quiet = json_is_true(json_object_get(root, "quiet"));
 		json_t* list = json_object_get(root, "cvTargets");
 		for (int i = 0; i < CV_INPUTS; i++) {
@@ -212,6 +224,24 @@ struct Leviathan : Module {
 			send();
 		}
 		receive(args, tick);
+		measureRoundTrip(args);
+	}
+
+	/** Finds how late hardware comes back, and makes the audio outputs wait that long. */
+	void measureRoundTrip(const ProcessArgs& args) {
+		if (measure.exchange(false, std::memory_order_relaxed))
+			roundTrip.start();
+		if (roundTrip.result != RoundTrip::RUNNING)
+			return;
+		float pulse = roundTrip.process(inputs[RETURN_L_INPUT].getVoltageSum(), args.sampleRate);
+		outputs[GATES_OUTPUT].setChannels(LANES);
+		for (int lane = 0; lane < LANES; lane++) {
+			outputs[GATE_OUTPUT + lane].setVoltage(lane ? 0.f : pulse);
+			outputs[GATES_OUTPUT].setVoltage(lane ? 0.f : pulse, lane);
+		}
+		if (roundTrip.result == RoundTrip::DONE)
+			audioDelayUs = (int) std::lround(roundTrip.samples * 1e6 / args.sampleRate);
+		measured = roundTrip.result;
 	}
 
 	/** One module per computer sends to Leviathan. Take over if the last one has stopped. */
@@ -235,6 +265,7 @@ struct Leviathan : Module {
 		shared->word(H_RACK_RATE).store((uint32_t) args.sampleRate, std::memory_order_relaxed);
 		shared->word(H_RACK_BLOCK).store((uint32_t) APP->engine->getBlockFrames(), std::memory_order_relaxed);
 		shared->word(H_OPTIONS).store(quiet ? 256 : 0, std::memory_order_relaxed);
+		shared->word(H_OWN_DELAY).store(ownDelayUs, std::memory_order_relaxed);
 	}
 
 	void send() {
@@ -249,7 +280,8 @@ struct Leviathan : Module {
 		uint32_t flags = 0;
 		float left = inputs[RETURN_L_INPUT].getVoltageSum() / AUDIO_VOLTS;
 		float right = inputs[RETURN_R_INPUT].isConnected() ? inputs[RETURN_R_INPUT].getVoltageSum() / AUDIO_VOLTS : left;
-		if (inputs[RETURN_L_INPUT].isConnected() || inputs[RETURN_R_INPUT].isConnected())
+		// Leviathan doesn't need to hear the measuring pulses.
+		if ((inputs[RETURN_L_INPUT].isConnected() || inputs[RETURN_R_INPUT].isConnected()) && roundTrip.result != RoundTrip::RUNNING)
 			flags |= 16;
 		put(0, toBits(left));
 		put(1, toBits(right));
@@ -374,17 +406,20 @@ struct Leviathan : Module {
 			return AUDIO_VOLTS * interpolate(toFloat(load(at - 1, word)), toFloat(load(at, word)),
 				toFloat(load(at + 1, word)), toFloat(load(at + 2, word)), t);
 		};
-		if (outputs[MIX_L_OUTPUT].isConnected())
-			outputs[MIX_L_OUTPUT].setVoltage(audio(0));
-		if (outputs[MIX_R_OUTPUT].isConnected())
-			outputs[MIX_R_OUTPUT].setVoltage(audio(1));
+		audioDelay.begin((size_t) std::lround(audioDelayUs * 1e-6 * args.sampleRate));
+		for (int side = 0; side < 2; side++) {
+			Output& mix = outputs[MIX_L_OUTPUT + side];
+			mix.setVoltage(audioDelay.process(side, mix.isConnected() ? audio(side) : 0.f));
+		}
 		for (int side = 0; side < 2; side++) {
 			Output& lanes = outputs[LANES_L_OUTPUT + side];
-			if (!lanes.isConnected())
-				continue;
-			for (int lane = 0; lane < LANES; lane++)
-				lanes.setVoltage(audio(2 + lane * 2 + side), lane);
+			bool connected = lanes.isConnected();
+			for (int lane = 0; lane < LANES; lane++) {
+				int channel = 2 + lane * 2 + side;
+				lanes.setVoltage(audioDelay.process(channel, connected ? audio(channel) : 0.f), lane);
+			}
 		}
+		audioDelay.end();
 		if (tick) {
 			bpm = toFloat(load(at, 39));
 			place = load(at, 40);
@@ -405,6 +440,7 @@ struct Leviathan : Module {
 			outputs[id].clearVoltages();
 		if (!gone)
 			return;
+		audioDelay.clear();
 		running = false;
 		resetHigh = false;
 		resetPulse.reset();
@@ -483,6 +519,29 @@ struct Display : TransparentWidget {
 		Widget::drawLayer(args, layer);
 	}
 
+	int lastResult = RoundTrip::NONE;
+	double resultUntil = 0;
+
+	/** Progress, then the result for a few seconds. */
+	bool readMeasurement(std::string& top, std::string& middle, std::string& bottom) {
+		int result = module->measured;
+		if (result != lastResult)
+			resultUntil = system::getTime() + 6;
+		lastResult = result;
+		if (result == RoundTrip::NONE || (result != RoundTrip::RUNNING && system::getTime() > resultUntil))
+			return false;
+		bottom = "GATE 1 TO IN L";
+		switch (result) {
+			case RoundTrip::RUNNING: top = "MEASURING"; middle = "STOP THE SONG"; break;
+			case RoundTrip::DONE: top = "ROUND TRIP"; middle = string::f("%.2f MS, SET", module->audioDelayUs / 1000.f); break;
+			case RoundTrip::NO_RETURN: top = "NOT SET"; middle = "NOTHING BACK"; break;
+			case RoundTrip::TOO_NOISY: top = "NOT SET"; middle = "INPUT NOISY"; break;
+			case RoundTrip::TOO_LONG: top = "NOT SET"; middle = "OVER 100 MS"; break;
+			default: top = "NOT SET"; middle = "UNSTEADY"; break;
+		}
+		return true;
+	}
+
 	void read(std::string& top, std::string& middle, std::string& bottom) {
 		if (!module->shared) {
 			top = "NO LINK FILE";
@@ -490,6 +549,8 @@ struct Display : TransparentWidget {
 			bottom = "";
 			return;
 		}
+		if (readMeasurement(top, middle, bottom))
+			return;
 		if (!module->linked) {
 			top = module->open ? "NO AUDIO" : "WAITING";
 			middle = module->open ? "FROM LEVIATHAN" : "OPEN LEVIATHAN";
@@ -505,6 +566,33 @@ struct Display : TransparentWidget {
 			bottom += string::f(", %u GAPS", module->dropouts.load());
 		if (module->shadowed)
 			bottom = "OUTPUTS ONLY";
+	}
+};
+
+struct MillisecondQuantity : Quantity {
+	std::atomic<int>* microseconds;
+	std::string label;
+	float most;
+
+	MillisecondQuantity(std::atomic<int>* microseconds, std::string label, float most)
+		: microseconds(microseconds), label(label), most(most) {}
+	void setValue(float value) override {
+		*microseconds = (int) std::lround(clamp(value, 0.f, most) * 1000.f);
+	}
+	float getValue() override { return *microseconds / 1000.f; }
+	float getMaxValue() override { return most; }
+	int getDisplayPrecision() override { return 4; }
+	std::string getLabel() override { return label; }
+	std::string getUnit() override { return " ms"; }
+};
+
+struct MillisecondSlider : ui::Slider {
+	MillisecondSlider(std::atomic<int>* microseconds, std::string label, float most) {
+		quantity = new MillisecondQuantity(microseconds, label, most);
+		box.size.x = 260.f;
+	}
+	~MillisecondSlider() {
+		delete quantity;
 	}
 };
 
@@ -583,6 +671,11 @@ struct LeviathanWidget : ModuleWidget {
 				menu->addChild(createCheckMenuItem(string::f("%d ms", ms), "", [=] { return module->latencyMs == ms; }, [=] { module->latencyMs = ms; }));
 			menu->addChild(createMenuLabel("Grows by itself if audio drops out"));
 		}));
+		menu->addChild(new MenuSeparator);
+		menu->addChild(createMenuLabel("Timing"));
+		menu->addChild(new MillisecondSlider(&module->audioDelayUs, "LANES and MIX wait", 100.f));
+		menu->addChild(createMenuItem("Measure hardware round trip", "GATE 1 to IN L", [=] { module->measure = true; }));
+		menu->addChild(new MillisecondSlider(&module->ownDelayUs, "Leviathan's own output waits", 250.f));
 		menu->addChild(createCheckMenuItem("Hear Leviathan only through Rack", "",
 			[=] { return module->quiet.load(); }, [=] { module->quiet = !module->quiet.load(); }));
 

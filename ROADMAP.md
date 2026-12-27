@@ -890,16 +890,16 @@ No new `AudioCommand` variants or keyboard shortcuts.
 
 ### VCV Rack module
 
-**Status: IN REVIEW**, based on `9626f1e`, branch `claude/rack-module`.
+**Status: SHIPPED** in #368. Timing: IN REVIEW, branch `claude/output-delays`.
 [`rack/`](rack/README.md) holds a VCV Rack 2 module, linked to the app through shared
 memory with one frame per audio sample. Eight lanes of pitch, gates, velocity and
 audio, clock, ByteBus and the mix go out; stereo audio into a lane, four CVs, BUS IN
 and transport come back. New control message: `AudioCommand::SetRackLink`. No new
 keyboard shortcuts. Link v2 carries per-frame CV targets. Rust regression tests
 cover routing and transport resets. Run `RACK_DIR=/path/to/Rack-SDK sh rack/tests/session.sh`
-on Linux to check module handovers outside CI. Next: delay per destination, so voices
-in Rack, hardware through an audio interface and Leviathan's own audio can be lined
-up, and a sound link to Machinemodule and Monomodule.
+on Linux to check module handovers outside CI. The module's Timing menu holds back
+Leviathan's audio in Rack and its own output, and measures a hardware round trip.
+Next: a sound link to Machinemodule and Monomodule.
 
 ## External Elektron Engines
 
