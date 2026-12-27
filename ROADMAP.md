@@ -902,8 +902,12 @@ keyboard shortcuts. Link v2 carries per-frame CV targets. Rust regression tests
 cover routing and transport resets. Run `RACK_DIR=/path/to/Rack-SDK sh rack/tests/session.sh`
 on Linux to check module handovers outside CI. The module's Timing menu holds back
 Leviathan's audio in Rack and its own output, and measures a hardware round trip.
-A sound link plays Machinemodule or Monomodule on the module's right (IN REVIEW,
-branch `claude/rack-sound-link`).
+[SoundLink #371](https://github.com/JosiahAlanLee/Leviathan/pull/371) plays Machinemodule or Monomodule on the module's right.
+
+**2026-12-27 · Track routing** (local branch `codex/rack-track-routing`, `4759ce5`).
+Assign any lane or Off to each of the six instrument tracks. The two split presets
+share eight lanes across two instruments. Earlier patches retain their lane ranges.
+No new keyboard shortcuts or `AudioCommand` variants.
 
 ## External Elektron Engines
 
