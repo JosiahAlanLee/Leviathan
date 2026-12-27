@@ -71,7 +71,11 @@ Leviathan can play the emulated Machinedrum and Monomachine from [DSP_Emulation]
 2. Load your own Machinedrum or Monomachine OS from its menu, and leave its TRIG input unpatched.
 3. Its blue light comes on when the link is up.
 
-Lanes 1–6 play tracks 1–6. The link carries six tracks; *Tracks 1–6 play* in Leviathan's menu moves them to lanes 2–7 or 3–8.
+Right-click the Leviathan module and open **Track routing**. Set each of the six instrument tracks to any of lanes 1–8 or **Off**. Pitch, velocity, gate and note locks follow the lane. Machine IDs stay with their destination tracks. You can layer two machines by giving both tracks the same lane. A switch between held notes briefly lowers that track's gate so the new note can start.
+
+For an eight-lane split, place two Leviathan modules in Rack, each with its instrument immediately to the right. Choose **Split · lanes 1–4** beside Monomodule and **Split · lanes 5–8** beside Machinemodule. Both presets leave tracks 5 and 6 off. Both modules transmit even when one shows OUTPUTS ONLY. Only the owner sends audio, CV or transport back to Leviathan. Wait for both instruments' READY lights and both links before pressing Play.
+
+The assignments save with the Rack patch. Older patches retain their contiguous banks. Use the three six-lane presets to restore those layouts. Hardware round-trip measurement temporarily sends its test pulse to track 1.
 
 - **Notes:** each gate is a hit, with its pitch. Machinemodule ignores pitch, and Monomodule has no velocity. Muted lanes stay silent, notes played live into Leviathan count, and stopping the song ends every note.
 - **Machines:** *Machines* in Leviathan's menu gives each track a machine by its Elektron ID, saved with the patch. The instrument's own menu lists the IDs. Tracks left alone use the machine set on the instrument, which for Machinemodule is one machine for all of them. Leviathan's own machine locks don't cross over, because they number different machines.

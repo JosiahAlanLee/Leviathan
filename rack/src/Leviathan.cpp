@@ -72,8 +72,20 @@ struct Leviathan : Module {
 	std::atomic<bool> quiet{false};
 	std::atomic<int> audioDelayUs{0};
 	std::atomic<int> ownDelayUs{0};
-	/** Which lane plays the instrument's track 1, counting from 0. */
-	std::atomic<int> soundFirst{0};
+	// One nibble per track, 0 = off, 1..8 = tracker lane. Publish an entire
+	// preset at once so the audio thread never plays a half-applied split.
+	static constexpr uint32_t DEFAULT_ROUTES = 0x654321;
+	std::atomic<uint32_t> soundRoutes{DEFAULT_ROUTES};
+	static int source(uint32_t routes, int track) {
+		return (routes >> (4 * track)) & 15;
+	}
+	void assignTrack(int track, int lane) {
+		if (track < 0 || track >= gorgon_sound::LANES || lane < 0 || lane > LANES)
+			return;
+		int shift = 4 * track;
+		uint32_t old = soundRoutes.load();
+		while (!soundRoutes.compare_exchange_weak(old, (old & ~(15u << shift)) | (uint32_t(lane) << shift))) {}
+	}
 	/** Machine ID for each of the instrument's tracks; -1 leaves it to the instrument. */
 	std::atomic<int> machines[gorgon_sound::LANES] = {{-1}, {-1}, {-1}, {-1}, {-1}, {-1}};
 	std::atomic<uint32_t> targets[CV_INPUTS] = {{MORPH}, {laneTarget(LANE_CONTROLS[0], 0)},
@@ -90,7 +102,8 @@ struct Leviathan : Module {
 	Follower follower;
 	AudioDelay audioDelay;
 	RoundTrip roundTrip;
-	gorgon_sound::Sound sounds[LANES];
+	gorgon_sound::Sound sounds[gorgon_sound::LANES];
+	uint32_t previousRoutes = 0;
 	bool soundGates[gorgon_sound::LANES] = {};
 	bool moved = false;
 	int64_t transport = 0;
@@ -173,7 +186,7 @@ struct Leviathan : Module {
 		quiet = false;
 		audioDelayUs = 0;
 		ownDelayUs = 0;
-		soundFirst = 0;
+		soundRoutes = DEFAULT_ROUTES;
 		for (auto& machine : machines)
 			machine = -1;
 		targets[0] = MORPH;
@@ -190,7 +203,15 @@ struct Leviathan : Module {
 		json_object_set_new(root, "quiet", json_boolean(quiet));
 		json_object_set_new(root, "audioDelayUs", json_integer(audioDelayUs));
 		json_object_set_new(root, "ownDelayUs", json_integer(ownDelayUs));
-		json_object_set_new(root, "soundFirst", json_integer(soundFirst));
+		uint32_t routes = soundRoutes.load();
+		json_t* sources = json_array();
+		for (int track = 0; track < gorgon_sound::LANES; track++)
+			json_array_append_new(sources, json_integer(source(routes, track)));
+		json_object_set_new(root, "soundLanes", sources);
+		// Preserve representable banks for earlier versions of the module.
+		for (int first = 0; first <= LANES - gorgon_sound::LANES; first++)
+			if (routes == DEFAULT_ROUTES + first * 0x111111u)
+				json_object_set_new(root, "soundFirst", json_integer(first));
 		json_t* machineList = json_array();
 		for (auto& machine : machines)
 			json_array_append_new(machineList, json_integer(machine));
@@ -214,7 +235,20 @@ struct Leviathan : Module {
 		number("busMode", busMode, BUS_OFF, BUS_VOICES);
 		number("audioDelayUs", audioDelayUs, 0, 100000);
 		number("ownDelayUs", ownDelayUs, 0, 250000);
-		number("soundFirst", soundFirst, 0, LANES - gorgon_sound::LANES);
+		uint32_t routes = 0;
+		if (json_t* sources = json_object_get(root, "soundLanes")) {
+			for (int track = 0; track < gorgon_sound::LANES; track++) {
+				// Missing or malformed assignments stay off.
+				json_t* item = json_array_get(sources, track);
+				auto lane = json_integer_value(item);
+				if (json_is_integer(item) && lane >= 1 && lane <= LANES)
+					routes |= uint32_t(lane) << (4 * track);
+			}
+		} else {
+			auto first = json_integer_value(json_object_get(root, "soundFirst"));
+			routes = DEFAULT_ROUTES + uint32_t(std::clamp<json_int_t>(first, 0, LANES - gorgon_sound::LANES)) * 0x111111u;
+		}
+		soundRoutes = routes;
 		json_t* machineList = json_object_get(root, "machines");
 		for (int i = 0; i < gorgon_sound::LANES; i++) {
 			json_t* item = json_array_get(machineList, i);
@@ -277,28 +311,41 @@ struct Leviathan : Module {
 		packet.reset = outputs[RESET_OUTPUT].getVoltage();
 		// Notes played live count too, so the link runs whenever Leviathan does.
 		packet.moving = moved || measuring;
+		fillTracks(packet, measuring);
+		std::memcpy(message, &packet, sizeof(packet));
+		right->leftExpander.requestMessageFlip();
+	}
+
+	void fillTracks(gorgon_sound::Packet& packet, bool measuring) {
+		// Calibration must still reach track 1 even when its normal source is off.
+		uint32_t routes = measuring ? 1u : soundRoutes.load(std::memory_order_relaxed);
 		for (int i = 0; i < gorgon_sound::LANES; i++) {
-			// The measuring pulse is on lane 1 but always plays track 1.
-			int lane = measuring ? i : soundFirst + i;
+			int selected = source(routes, i);
+			// Release the old note before switching between two high gates.
+			if (!selected || (soundGates[i] && selected != source(previousRoutes, i))) {
+				soundGates[i] = false;
+				sounds[i] = {};
+				continue;
+			}
+			int lane = selected - 1;
 			gorgon_sound::Lane& out = packet.lanes[i];
 			out.gate = outputs[GATE_OUTPUT + lane].getVoltage();
 			out.pitch = outputs[PITCH_OUTPUT].getVoltage(lane);
 			out.velocity = measuring ? 1.f : clamp(outputs[VELOCITY_OUTPUT].getVoltage(lane) / 10.f, 0.f, 1.f);
 			bool gate = out.gate > 0.f;
 			if (gate && !soundGates[i] && !measuring)
-				readSound(lane);
+				sounds[i] = readSound(lane);
 			soundGates[i] = gate;
 			if (!measuring)
-				out.sound = sounds[lane];
+				out.sound = sounds[i];
 			out.sound.machine = machines[i];
 		}
-		std::memcpy(message, &packet, sizeof(packet));
-		right->leftExpander.requestMessageFlip();
+		previousRoutes = routes;
 	}
 
 	/** The locks of the note that starts now. Each frame carries one lane's, in turn. */
-	void readSound(int lane) {
-		sounds[lane] = {};
+	gorgon_sound::Sound readSound(int lane) {
+		gorgon_sound::Sound sound;
 		for (uint64_t frame = follower.position; frame < follower.position + LANES; frame++) {
 			auto word = [&](int i) {
 				return shared->word(OUT_RING + (frame % OUT_FRAMES) * OUT_WORDS + i).load(std::memory_order_relaxed);
@@ -306,11 +353,12 @@ struct Leviathan : Module {
 			uint32_t head = word(41);
 			if (!(head >> 31) || int(head >> 16 & 7) != lane)
 				continue;
-			sounds[lane].mask = head & 0xff;
+			sound.mask = head & 0xff;
 			for (int slot = 0; slot < gorgon_sound::PARAMS; slot++)
-				sounds[lane].values[slot] = std::min(word(42 + slot / 4) >> (slot % 4 * 8) & 0xff, 127u);
-			return;
+				sound.values[slot] = std::min(word(42 + slot / 4) >> (slot % 4 * 8) & 0xff, 127u);
+			break;
 		}
+		return sound;
 	}
 
 	/** Finds how late hardware comes back, and makes the audio outputs wait that long. */
@@ -805,10 +853,25 @@ struct LeviathanWidget : ModuleWidget {
 
 		menu->addChild(new MenuSeparator);
 		menu->addChild(createMenuLabel(module->instrument ? "Machinemodule / Monomodule: linked" : "Machinemodule / Monomodule: place on the right"));
-		menu->addChild(createSubmenuItem("Tracks 1–6 play", string::f("Lanes %d–%d", module->soundFirst + 1, module->soundFirst + gorgon_sound::LANES), [=](Menu* menu) {
-			for (int first = 0; first <= LANES - gorgon_sound::LANES; first++)
-				menu->addChild(createCheckMenuItem(string::f("Lanes %d–%d", first + 1, first + gorgon_sound::LANES), "",
-					[=] { return module->soundFirst == first; }, [=] { module->soundFirst = first; }));
+		menu->addChild(createSubmenuItem("Track routing", "", [=](Menu* menu) {
+			static const std::vector<std::string> choices = {"Off", "Lane 1", "Lane 2", "Lane 3", "Lane 4", "Lane 5", "Lane 6", "Lane 7", "Lane 8"};
+			for (int i = 0; i < gorgon_sound::LANES; i++)
+				menu->addChild(createIndexSubmenuItem(string::f("Track %d", i + 1), choices,
+					[=] { return Leviathan::source(module->soundRoutes.load(), i); },
+					[=](size_t lane) { module->assignTrack(i, int(lane)); }));
+			menu->addChild(new MenuSeparator);
+			menu->addChild(createMenuLabel("Presets"));
+			auto preset = [=](const std::string& label, uint32_t routes) {
+				menu->addChild(createCheckMenuItem(label, "",
+					[=] { return module->soundRoutes.load() == routes; },
+					[=] { module->soundRoutes = routes; }));
+			};
+			preset("Split · lanes 1–4", 0x004321);
+			preset("Split · lanes 5–8", 0x008765);
+			preset("Lanes 1–6", Leviathan::DEFAULT_ROUTES);
+			preset("Lanes 2–7", 0x765432);
+			preset("Lanes 3–8", 0x876543);
+			preset("All off", 0);
 		}));
 		menu->addChild(createSubmenuItem("Machines", "", [=](Menu* menu) {
 			for (int i = 0; i < gorgon_sound::LANES; i++)
