@@ -16,6 +16,7 @@ Everything is little-endian 32-bit words, except the two 64-bit frame counts. Fl
 | 9, 10 | module | Sample rate, block length |
 | 11, 12 | module | Counts of PLAY and RESET presses |
 | 13 | module | Options: bit 8 silences Leviathan's own output |
+| 14 | module | Microseconds Leviathan's own output waits, up to 250000 |
 | 32–33 | Leviathan | Frames written to the output ring |
 | 48–49 | module | Frames written to the return ring |
 | 64 | Leviathan | Output ring: 8192 frames of 44 words |

@@ -1806,7 +1806,7 @@ impl RtAudioWorker {
         if let Some(taps) = self.synth.mix_taps().filter(|_| self.rack_link.linked()) {
             self.rack_link.write(&render_cv, self.restarts, audible, &taps, pair, self.patch_host.rack_timing());
         }
-        let pair = if self.rack_link.quiet() { (0.0, 0.0) } else { pair };
+        let pair = self.rack_link.own_output(pair);
         #[cfg(target_os="linux")] let pair=if let Some(sc)=&mut self.sc {sc.output(pair.into()).into()} else {pair};
         (pair, shader_return)
     }
