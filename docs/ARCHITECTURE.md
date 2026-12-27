@@ -91,8 +91,8 @@ Things worth knowing:
   playback), `control.rs` (score controls), `phrase.rs` (shared automation
   phrases), `morph.rs` and `morph_compiled.rs` (performance morph snapshots),
   `process.rs` (per-entry process clips), `rack_routing.rs` (lane inputs and
-  ByteBus routes), `modulation.rs` (tempo-synced shapes), `sound_link.rs` and
-  `bytebus_usb.rs` (wire formats).
+  ByteBus routes), `modulation.rs` (tempo-synced shapes), `sound_link.rs`,
+  `bytebus_lan.rs` and `bytebus_usb.rs` (wire formats).
 
 ## What happens for each audio sample
 

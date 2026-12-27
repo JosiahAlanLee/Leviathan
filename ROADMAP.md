@@ -4,6 +4,10 @@ Read [AGENTS.md](AGENTS.md) before picking up a ticket for `#![no_std]`, lock-fr
 
 The [UI specification](docs/UI_SPEC.md) records the desktop workflow pass and the decisions to validate for future grid, sample, and performance controls.
 
+## ByteBus LAN on UEFI
+
+2026-12-27 · Implemented in `e7437be`. The desktop app and [Leviathan Media Router](https://github.com/JosiahAlanLee/leviathan_media_router) share a fixed-capacity [ByteBus LAN](docs/BYTEBUS_LAN.md) endpoint in `leviathan-core`. Keyboard shortcuts and `AudioCommand` are unchanged.
+
 ## Shield
 
 2026-12-25 · claude/shield. [Shield](docs/shield.md) in Patch Studio: sixteen gates become a geomantic chart, a parity-checked XOR tree that plays rhythm, pitch and ByteBus words. A Scene shader draws the same chart from the audio clock. Not timed on a graphics card yet. No new shortcuts or AudioCommand variants.
