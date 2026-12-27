@@ -890,7 +890,8 @@ No new `AudioCommand` variants or keyboard shortcuts.
 
 ### VCV Rack module
 
-**Status: MERGED** in [#368](https://github.com/JosiahAlanLee/Leviathan/pull/368) at `8cedd6e`.
+**Status: MERGED** in [#368](https://github.com/JosiahAlanLee/Leviathan/pull/368) at `8cedd6e`,
+and its Timing menu in [#369](https://github.com/JosiahAlanLee/Leviathan/pull/369) at `afc1cde`.
 The [dedicated Digi launcher](tools/sc-lanes/README.md#dedicated-digi-003-rack-playback-on-linux)
 supports `--driver-cpu N` to place the private PipeWire driver independently of the clients.
 [`rack/`](rack/README.md) holds a VCV Rack 2 module, linked to the app through shared
@@ -899,9 +900,9 @@ audio, clock, ByteBus and the mix go out; stereo audio into a lane, four CVs, BU
 and transport come back. New control message: `AudioCommand::SetRackLink`. No new
 keyboard shortcuts. Link v2 carries per-frame CV targets. Rust regression tests
 cover routing and transport resets. Run `RACK_DIR=/path/to/Rack-SDK sh rack/tests/session.sh`
-on Linux to check module handovers outside CI. Next: delay per destination, so voices
-in Rack, hardware through an audio interface and Leviathan's own audio can be lined
-up, and a sound link to Machinemodule and Monomodule.
+on Linux to check module handovers outside CI. The module's Timing menu holds back
+Leviathan's audio in Rack and its own output, and measures a hardware round trip.
+Next: a sound link to Machinemodule and Monomodule.
 
 ## External Elektron Engines
 

@@ -63,6 +63,26 @@ The two programs keep separate audio clocks, so the module plays Leviathan a lit
 
 Set both programs to the same sample rate if you can: audio then passes through unchanged. At different rates it is interpolated.
 
+## Timing
+
+Four things can sound at different times: Leviathan's own output, its audio inside Rack, instruments in Rack, and hardware played through an interface such as an ES-3. The slowest can't be hurried, so the others wait for it. The settings are in the module's menu and are saved with the patch.
+
+**LANES and MIX wait** (0–100 ms) holds back Leviathan's audio in Rack while notes, gates and clock leave as before. A drum module played by a gate comes back into Rack late by the interface's round trip, and this lines Leviathan's audio up with it.
+
+The module can measure that round trip:
+
+1. Stop the song.
+2. Patch GATE 1 to the interface output, and bring it back from the interface input to IN L. A plain cable between the interface's jacks gives its own delay; a drum module in between adds the drum's.
+3. Choose **Measure hardware round trip**. Five pulses go out and the display shows the time, already set. If the return is missing, noisy or uneven it says so and changes nothing. A sound with a slow attack measures late.
+
+Leviathan doesn't hear the pulses. Its other gates stay low until the measurement ends.
+
+**Leviathan's own output waits** (0–250 ms) holds back what Leviathan plays through its own audio device, for when you listen to it beside Rack. Set it by ear: with the same drum on both, raise it until they sound like one. It ends when Rack closes. Leviathan's pictures, recordings and bounces don't wait.
+
+For MIDI hardware, Leviathan's MIDI output has its own timing offset.
+
+Audio sent into IN L and R arrives in Leviathan late by the round trip, and no setting here moves it earlier. To record hardware against Leviathan, record the two in Rack, or shift the take afterwards.
+
 ## Install
 
 Build with the [Rack 2 SDK](https://vcvrack.com/manual/Building):

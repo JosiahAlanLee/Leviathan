@@ -10,6 +10,7 @@
 #include <cstring>
 #include <memory>
 #include <string>
+#include <vector>
 
 #ifdef _WIN32
 #include <windows.h>
@@ -43,6 +44,7 @@ enum Header {
 	H_PLAY = 11,
 	H_RESET = 12,
 	H_OPTIONS = 13,
+	H_OWN_DELAY = 14,
 	OUT_WRITE = 32,
 	RETURN_WRITE = 48,
 	OUT_RING = 64,
@@ -315,6 +317,124 @@ private:
 		correction = 0;
 		sum = 0;
 		count = 0;
+	}
+};
+
+/** Holds audio back while the notes that go with it travel to hardware and return. */
+struct AudioDelay {
+	static constexpr int CHANNELS = 2 + LANES * 2;
+	static constexpr size_t LENGTH = 32768;
+	static constexpr int FADE = 512;
+	std::vector<float> data = std::vector<float>(LENGTH * CHANNELS);
+	size_t written = 0;
+	size_t from = 0, to = 0;
+	int fade = 0;
+
+	/** Start a sample. A new length crosses over, so moving it doesn't click. */
+	void begin(size_t samples) {
+		samples = std::min(samples, LENGTH - 1);
+		if (!fade && samples != to) {
+			from = to;
+			to = samples;
+			fade = FADE;
+		}
+	}
+	float process(int channel, float value) {
+		data[written % LENGTH * CHANNELS + channel] = value;
+		float out = tap(channel, to);
+		return fade ? out + (tap(channel, from) - out) * fade / FADE : out;
+	}
+	void end() {
+		written++;
+		if (fade)
+			fade--;
+	}
+	void clear() {
+		written = 0;
+	}
+
+private:
+	float tap(int channel, size_t samples) const {
+		return samples > written ? 0.f : data[(written - samples) % LENGTH * CHANNELS + channel];
+	}
+};
+
+/** Times pulses from GATE 1 through hardware and back into IN L. */
+struct RoundTrip {
+	enum Result { NONE, RUNNING, DONE, NO_RETURN, TOO_NOISY, UNSTEADY, TOO_LONG };
+	static constexpr int PULSES = 5;
+	Result result = NONE;
+	uint32_t samples = 0;
+
+	void start() {
+		result = RUNNING;
+		phase = LISTEN;
+		clock = still = 0;
+		low = high = 0.f;
+		pulse = returned = 0;
+	}
+
+	/** One sample. Returns the voltage for GATE 1. */
+	float process(float input, float rate) {
+		uint32_t time = clock++;
+		if (phase == LISTEN) {
+			low = time ? std::min(low, input) : input;
+			high = time ? std::max(high, input) : input;
+			if (time < rate * 0.25f)
+				return 0.f;
+			middle = (low + high) / 2;
+			threshold = std::max(0.1f, (high - low) * 1.5f);
+			if (threshold > 2.5f)
+				result = TOO_NOISY;
+			next(SETTLE);
+			return 0.f;
+		}
+		bool loud = std::fabs(input - middle) > threshold;
+		if (phase == SETTLE) {
+			// The last pulse, or the drum it hit, must have died away.
+			still = loud ? 0 : still + 1;
+			if (still > rate * 0.05f)
+				next(PULSE);
+			else if (time > rate * 2)
+				result = UNSTEADY;
+			return 0.f;
+		}
+		if (loud && time > 0) {
+			times[returned++] = time;
+			finish(rate);
+		}
+		else if (time > rate * 0.3f) {
+			finish(rate);
+		}
+		return time < rate * 0.005f ? 10.f : 0.f;
+	}
+
+private:
+	enum Phase { LISTEN, SETTLE, PULSE } phase = LISTEN;
+	uint32_t clock = 0, still = 0;
+	float low = 0, high = 0, middle = 0, threshold = 0;
+	int pulse = 0, returned = 0;
+	uint32_t times[PULSES] = {};
+
+	void next(Phase to) {
+		phase = to;
+		clock = still = 0;
+	}
+	void finish(float rate) {
+		next(SETTLE);
+		if (++pulse < PULSES)
+			return;
+		std::sort(times, times + returned);
+		if (returned < PULSES - 1)
+			result = returned ? UNSTEADY : NO_RETURN;
+		else if (times[returned - 1] - times[0] > rate * 0.001f)
+			result = UNSTEADY;
+		else if (times[returned / 2] > rate * 0.1f)
+			result = TOO_LONG;
+		else {
+			samples = times[returned / 2];
+			result = DONE;
+		}
 	}
 };
 

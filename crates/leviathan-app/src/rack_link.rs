@@ -38,6 +38,7 @@ const H_RACK_BLOCK: usize = 10;
 const H_PLAY: usize = 11;
 const H_RESET: usize = 12;
 const H_OPTIONS: usize = 13;
+const H_OWN_DELAY: usize = 14;
 const OUT_WRITE: usize = 32;
 const RETURN_WRITE: usize = 48;
 const OUT_RING: usize = 64;
@@ -45,6 +46,10 @@ const RETURN_RING: usize = OUT_RING + OUT_FRAMES * OUT_WORDS;
 /// The words of an output frame that belong to the score rather than the audio.
 const SCORE: usize = 18;
 const SCORE_WORDS: usize = 23;
+/// Room for the longest wait of Leviathan's own output: 250 ms at 384 kHz.
+const OWN_FRAMES: usize = 96_000;
+/// Samples to cross over to a new wait, so moving it doesn't click.
+const OWN_FADE: u32 = 512;
 const TOTAL_WORDS: usize = RETURN_RING + RETURN_FRAMES * RETURN_WORDS;
 
 pub const CV_INPUTS: usize = 4;
@@ -58,6 +63,8 @@ pub struct Shared {
     /// Score frames waiting for audio that plugins delay. Not shared: only the
     /// audio thread uses it, and it lives here so that thread never allocates.
     delayed: Box<[AtomicU32]>,
+    /// Leviathan's own output while it waits, one stereo pair per entry. Not shared.
+    own: Box<[AtomicU64]>,
     #[cfg(not(target_os = "android"))]
     _map: memmap2::MmapMut,
     #[cfg(target_os = "android")]
@@ -98,6 +105,7 @@ impl Shared {
             words: map.as_ptr().cast(),
             session: AtomicU32::new(0),
             delayed: (0..MAX_LATENCY * SCORE_WORDS).map(|_| AtomicU32::new(0)).collect(),
+            own: (0..OWN_FRAMES).map(|_| AtomicU64::new(0)).collect(),
             _map: map,
         };
         (shared.word(H_MAGIC).load(Acquire) == MAGIC
@@ -284,6 +292,10 @@ pub struct Port {
     timing: (usize, u64),
     filled: usize,
     held: Input,
+    own_wanted: usize,
+    own_waits: [usize; 2],
+    own_fade: u32,
+    own_written: usize,
 }
 
 impl Port {
@@ -318,6 +330,8 @@ impl Port {
         self.ratio = if (8_000..=768_000).contains(&rack_rate) { f64::from(rack_rate) / rate } else { 1.0 };
         self.rack_block = shared.word(H_RACK_BLOCK).load(Relaxed).min(2048);
         self.quiet = shared.word(H_OPTIONS).load(Relaxed) & 256 != 0;
+        let wait = shared.word(H_OWN_DELAY).load(Relaxed).min(250_000);
+        self.own_wanted = ((f64::from(wait) * rate / 1e6).round() as usize).min(OWN_FRAMES - 1);
     }
 
     /// The next sample from Rack. Defaults when Rack isn't sending.
@@ -384,6 +398,35 @@ impl Port {
         }
         self.held = input;
         input
+    }
+
+    /// What Leviathan's own output plays: `pair`, held back as long as Rack
+    /// asks, or silence. Plays straight through once Rack stops.
+    #[inline]
+    pub fn own_output(&mut self, pair: (f32, f32)) -> (f32, f32) {
+        let Some(shared) = &self.shared else { return pair };
+        let bits = u64::from(pair.0.to_bits()) << 32 | u64::from(pair.1.to_bits());
+        shared.own[self.own_written % OWN_FRAMES].store(bits, Relaxed);
+        let written = self.own_written;
+        self.own_written += 1;
+        let tap = |wait: usize| {
+            if wait > written { return [0.0; 2]; }
+            let bits = shared.own[(written - wait) % OWN_FRAMES].load(Relaxed);
+            [f32::from_bits((bits >> 32) as u32), f32::from_bits(bits as u32)]
+        };
+        let wanted = if self.follower.live && !self.lost { self.own_wanted } else { 0 };
+        if self.own_fade == 0 && wanted != self.own_waits[1] {
+            self.own_waits = [self.own_waits[1], wanted];
+            self.own_fade = OWN_FADE;
+        }
+        let mut out = tap(self.own_waits[1]);
+        if self.own_fade > 0 {
+            let old = tap(self.own_waits[0]);
+            let t = self.own_fade as f32 / OWN_FADE as f32;
+            out = std::array::from_fn(|i| out[i] + (old[i] - out[i]) * t);
+            self.own_fade -= 1;
+        }
+        if self.quiet() { (0.0, 0.0) } else { (out[0], out[1]) }
     }
 
     /// Sends this sample's audio with the score that made it, `latency` samples ago.
