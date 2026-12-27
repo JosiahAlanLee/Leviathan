@@ -8,6 +8,8 @@ Both programs share a small piece of memory with one entry per audio sample. A n
 
 ## Start
 
+If you used the first preview, update both the module and Leviathan. The [version 2 link](docs/LINK_FORMAT.md) keeps each buffered CV with its original destination when you change the patch. Existing Rack patch settings still work.
+
 1. Install the plugin (below) and add **Leviathan** to a Rack patch.
 2. Open Leviathan. The module's **LINK** light comes on within a second, and the SoundLink menu in Leviathan reads **SoundLink · Rack**.
 

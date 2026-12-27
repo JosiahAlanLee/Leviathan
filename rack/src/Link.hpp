@@ -23,13 +23,13 @@
 namespace leviathan {
 
 constexpr uint32_t MAGIC = 0x4b52564c; // "LVRK", little endian
-constexpr uint32_t VERSION = 1;
+constexpr uint32_t VERSION = 2;
 constexpr int LANES = 8;
 constexpr int CV_INPUTS = 4;
 constexpr uint64_t OUT_FRAMES = 8192;
 constexpr int OUT_WORDS = 44;
 constexpr uint64_t RETURN_FRAMES = 8192;
-constexpr int RETURN_WORDS = 8;
+constexpr int RETURN_WORDS = 8 + CV_INPUTS;
 
 enum Header {
 	H_MAGIC = 0,
@@ -43,7 +43,6 @@ enum Header {
 	H_PLAY = 11,
 	H_RESET = 12,
 	H_OPTIONS = 13,
-	H_TARGETS = 16,
 	OUT_WRITE = 32,
 	RETURN_WRITE = 48,
 	OUT_RING = 64,
@@ -77,12 +76,12 @@ inline std::string linkPath() {
 	char folder[MAX_PATH + 1] = {};
 	if (!GetTempPathA(sizeof(folder), folder))
 		return "";
-	return std::string(folder) + "leviathan-rack-1.link";
+	return std::string(folder) + "leviathan-rack-2.link";
 #else
 	for (const char* name : {"XDG_RUNTIME_DIR", "TMPDIR", "HOME"}) {
 		std::string folder = variable(name);
 		if (!folder.empty())
-			return folder + "/leviathan-rack-1.link";
+			return folder + "/leviathan-rack-2.link";
 	}
 	return "";
 #endif
@@ -202,7 +201,14 @@ struct Follower {
 		}
 	}
 	/** A new writer: play nothing the last one left behind. */
-	void begin() {
+	void begin(uint64_t write) {
+		// Session ownership can change a block before the first new sample.
+		// Treat the current count as stale until this writer advances it.
+		lastWrite = write;
+		stalled = UINT32_MAX;
+		live = false;
+		waiting = true;
+		longer = 0;
 		restart = true;
 	}
 	uint32_t distance() const {

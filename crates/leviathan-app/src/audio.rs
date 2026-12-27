@@ -1804,7 +1804,7 @@ impl RtAudioWorker {
             }
         }
         if let Some(taps) = self.synth.mix_taps().filter(|_| self.rack_link.linked()) {
-            self.rack_link.write(&render_cv, self.restarts, audible, &taps, pair, self.patch_host.latency());
+            self.rack_link.write(&render_cv, self.restarts, audible, &taps, pair, self.patch_host.rack_timing());
         }
         let pair = if self.rack_link.quiet() { (0.0, 0.0) } else { pair };
         #[cfg(target_os="linux")] let pair=if let Some(sc)=&mut self.sc {sc.output(pair.into()).into()} else {pair};
@@ -2139,6 +2139,52 @@ mod tests {
     use crate::midi::MidiControls;
     use crate::wav::{sample_peaks, DecodedWav, WavEncoding};
     use leviathan_core::PlaybackRate;
+
+    #[cfg(not(target_os = "android"))]
+    #[test]
+    fn rack_link_reset_discards_a_note_still_in_plugin_compensation() {
+        use leviathan_dsp::patchbay::{PatchCable, PatchDest, PatchGraph, PatchModule, PatchSource};
+        let (tx, rx) = rtrb::RingBuffer::new(16);
+        let (tel_tx, _tel_rx) = rtrb::RingBuffer::new(16);
+        let mut pattern = Pattern { length: 2, ..Default::default() };
+        pattern.lanes[0][0] = NoteCell {
+            active: true, midi: 60, velocity: 100, gate_fraction: 1.0, ..Default::default()
+        };
+        let (plugin, stage) = leviathan_plugins::load_test_gain(None);
+        let delay = plugin.latency() as usize;
+        let mut worker = RtAudioWorker::new(&pattern, 48_000.0, rx, tel_tx, None);
+        let mut graph = PatchGraph { node_count: 1, cable_count: 2, aux_gain: 1.0, ..Default::default() };
+        graph.nodes[0].id = 9;
+        graph.nodes[0].module = PatchModule::Plugin;
+        graph.cables[0] = PatchCable {
+            source: PatchSource::LaneAudio(1), dest: PatchDest::NodeIn { node_id: 9, port: 0 },
+        };
+        graph.cables[1] = PatchCable {
+            source: PatchSource::NodeOut { node_id: 9, port: 0 }, dest: PatchDest::MasterAuxReturn,
+        };
+        worker.patch_host.set_graph(&graph).unwrap();
+        worker.patch_host.install_plugin(9, Box::new(stage));
+        let shared = crate::rack_link::Shared::test_link();
+        let mut control = AudioControl::new(tx);
+        control.send(AudioCommand::SetRackLink(Some(shared.clone())));
+        control.send(AudioCommand::SetPlaying { playing: true, request: 1 });
+        assert!(delay > 32);
+        worker.begin_block(32, Instant::now());
+        for _ in 0..32 { worker.next_stereo(); }
+        control.send(AudioCommand::SetPlaying { playing: false, request: 2 });
+        control.send(AudioCommand::Reset);
+        worker.begin_block(256, Instant::now());
+        for _ in 0..256 { worker.next_stereo(); }
+        // Release tails are fine. A delayed gate, restart or RUN pulse is not.
+        for i in 0..288 {
+            assert_eq!(shared.output_flags(i) & 0x10101, 0, "stale note at frame {i}");
+        }
+        control.send(AudioCommand::SetPlaying { playing: true, request: 3 });
+        worker.begin_block(256, Instant::now());
+        for _ in 0..256 { worker.next_stereo(); }
+        let onset = (288..544).find(|&i| shared.output_flags(i) & 1 != 0);
+        assert_eq!(onset, Some(288 + delay));
+    }
 
     #[test]
     fn performance_take_worker_keeps_start_state_across_a_full_telemetry_queue() {

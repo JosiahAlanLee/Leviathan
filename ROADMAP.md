@@ -895,8 +895,9 @@ No new `AudioCommand` variants or keyboard shortcuts.
 memory with one frame per audio sample. Eight lanes of pitch, gates, velocity and
 audio, clock, ByteBus and the mix go out; stereo audio into a lane, four CVs, BUS IN
 and transport come back. New control message: `AudioCommand::SetRackLink`. No new
-keyboard shortcuts. The Rust end is covered by one unit test; the module has no CI
-job and has been built and run on Linux only. Next: delay per destination, so voices
+keyboard shortcuts. Link v2 carries per-frame CV targets. Rust regression tests
+cover routing and transport resets. Run `RACK_DIR=/path/to/Rack-SDK sh rack/tests/session.sh`
+on Linux to check module handovers outside CI. Next: delay per destination, so voices
 in Rack, hardware through an audio interface and Leviathan's own audio can be lined
 up, and a sound link to Machinemodule and Monomodule.
 

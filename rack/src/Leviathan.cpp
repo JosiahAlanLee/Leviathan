@@ -61,13 +61,16 @@ struct Leviathan : Module {
 		}
 	};
 
-	// Saved with the patch.
-	int clock = 4;
-	int latencyMs = 20;
-	int returnLane = 1;
-	int busMode = BUS_MUTES_AND_FILL;
-	bool quiet = false;
-	uint32_t targets[CV_INPUTS] = {MORPH, laneTarget(LANE_CONTROLS[0], 0), laneTarget(LANE_CONTROLS[0], 1), laneTarget(LANE_CONTROLS[0], 2)};
+	// The menu and audio threads access these patch settings independently.
+	static_assert(std::atomic<int>::is_always_lock_free && std::atomic<bool>::is_always_lock_free
+		&& std::atomic<uint32_t>::is_always_lock_free, "Rack settings must be lock-free");
+	std::atomic<int> clock{4};
+	std::atomic<int> latencyMs{20};
+	std::atomic<int> returnLane{1};
+	std::atomic<int> busMode{BUS_MUTES_AND_FILL};
+	std::atomic<bool> quiet{false};
+	std::atomic<uint32_t> targets[CV_INPUTS] = {{MORPH}, {laneTarget(LANE_CONTROLS[0], 0)},
+		{laneTarget(LANE_CONTROLS[0], 1)}, {laneTarget(LANE_CONTROLS[0], 2)}};
 
 	std::shared_ptr<Shared> shared;
 	uint32_t id;
@@ -172,7 +175,7 @@ struct Leviathan : Module {
 	}
 
 	void dataFromJson(json_t* root) override {
-		auto number = [&](const char* key, int& value, int low, int high) {
+		auto number = [&](const char* key, std::atomic<int>& value, int low, int high) {
 			json_t* item = json_object_get(root, key);
 			if (json_is_integer(item))
 				value = clamp((int) json_integer_value(item), low, high);
@@ -232,8 +235,6 @@ struct Leviathan : Module {
 		shared->word(H_RACK_RATE).store((uint32_t) args.sampleRate, std::memory_order_relaxed);
 		shared->word(H_RACK_BLOCK).store((uint32_t) APP->engine->getBlockFrames(), std::memory_order_relaxed);
 		shared->word(H_OPTIONS).store(quiet ? 256 : 0, std::memory_order_relaxed);
-		for (int i = 0; i < CV_INPUTS; i++)
-			shared->word(H_TARGETS + i).store(targets[i], std::memory_order_relaxed);
 	}
 
 	void send() {
@@ -256,6 +257,7 @@ struct Leviathan : Module {
 			if (inputs[CV_INPUT + i].isConnected())
 				flags |= 1u << i;
 			put(2 + i, toBits(inputs[CV_INPUT + i].getVoltage() / 10.f));
+			put(8 + i, targets[i].load(std::memory_order_relaxed));
 		}
 		readBus();
 		if (busValid)
@@ -293,11 +295,13 @@ struct Leviathan : Module {
 	}
 
 	void receive(const ProcessArgs& args, bool tick) {
-		uint32_t rate = shared->word(H_RATE).load(std::memory_order_relaxed);
 		uint32_t session = shared->word(H_SESSION).load(std::memory_order_acquire);
+		uint64_t write = shared->position(OUT_WRITE).load(std::memory_order_acquire);
+		uint32_t rate = shared->word(H_RATE).load(std::memory_order_relaxed);
 		if (session != lastSession) {
 			lastSession = session;
-			follower.begin();
+			follower.begin(write);
+			silence(true);
 		}
 		Follower::Step step = Follower::GONE;
 		uint32_t gap = 0;
@@ -305,7 +309,7 @@ struct Leviathan : Module {
 			if (tick)
 				follower.setTarget(rate * latencyMs / 1000);
 			gap = std::max(1u, (uint32_t)(rate * GAP_SECONDS));
-			step = follower.step(shared->position(OUT_WRITE).load(std::memory_order_acquire), OUT_FRAMES, rate / (double) args.sampleRate,
+			step = follower.step(write, OUT_FRAMES, rate / (double) args.sampleRate,
 				(uint32_t) args.sampleRate, std::min(shared->word(H_BLOCK).load(std::memory_order_relaxed), 2048u), gap);
 		}
 		if (tick) {
@@ -403,6 +407,7 @@ struct Leviathan : Module {
 			return;
 		running = false;
 		resetHigh = false;
+		resetPulse.reset();
 		for (int id : {CLOCK_OUTPUT, RESET_OUTPUT, RUN_OUTPUT})
 			outputs[id].setVoltage(0.f);
 		outputs[GATES_OUTPUT].clearVoltages();
@@ -503,8 +508,6 @@ struct Display : TransparentWidget {
 	}
 };
 
-} // namespace
-
 struct LeviathanWidget : ModuleWidget {
 	LeviathanWidget(Leviathan* module) {
 		setModule(module);
@@ -571,25 +574,26 @@ struct LeviathanWidget : ModuleWidget {
 		Leviathan* module = getModule<Leviathan>();
 		menu->addChild(new MenuSeparator);
 		menu->addChild(createMenuLabel("From Leviathan"));
-		menu->addChild(createSubmenuItem("Clock", string::f("%d per beat", module->clock), [=](Menu* menu) {
+		menu->addChild(createSubmenuItem("Clock", string::f("%d per beat", module->clock.load()), [=](Menu* menu) {
 			for (int clock : CLOCKS)
 				menu->addChild(createCheckMenuItem(string::f("%d per beat", clock), "", [=] { return module->clock == clock; }, [=] { module->clock = clock; }));
 		}));
-		menu->addChild(createSubmenuItem("Latency", string::f("%d ms", module->latencyMs), [=](Menu* menu) {
+		menu->addChild(createSubmenuItem("Latency", string::f("%d ms", module->latencyMs.load()), [=](Menu* menu) {
 			for (int ms : LATENCIES_MS)
 				menu->addChild(createCheckMenuItem(string::f("%d ms", ms), "", [=] { return module->latencyMs == ms; }, [=] { module->latencyMs = ms; }));
 			menu->addChild(createMenuLabel("Grows by itself if audio drops out"));
 		}));
-		menu->addChild(createBoolPtrMenuItem("Hear Leviathan only through Rack", "", &module->quiet));
+		menu->addChild(createCheckMenuItem("Hear Leviathan only through Rack", "",
+			[=] { return module->quiet.load(); }, [=] { module->quiet = !module->quiet.load(); }));
 
 		menu->addChild(new MenuSeparator);
 		menu->addChild(createMenuLabel("To Leviathan"));
-		menu->addChild(createSubmenuItem("IN L/R plays on", string::f("Lane %d", module->returnLane), [=](Menu* menu) {
+		menu->addChild(createSubmenuItem("IN L/R plays on", string::f("Lane %d", module->returnLane.load()), [=](Menu* menu) {
 			for (int lane = 1; lane <= LANES; lane++)
 				menu->addChild(createCheckMenuItem(string::f("Lane %d", lane), "", [=] { return module->returnLane == lane; }, [=] { module->returnLane = lane; }));
 		}));
 		static const std::vector<std::string> modes = {"Does nothing", "Mutes lanes 1–6, FILL on bit 7", "Mutes lanes 1–8", "Drives ByteBus voices"};
-		menu->addChild(createIndexSubmenuItem("BUS IN", modes, [=] { return module->busMode; }, [=](size_t mode) { module->busMode = mode; }));
+		menu->addChild(createIndexSubmenuItem("BUS IN", modes, [=] { return module->busMode.load(); }, [=](size_t mode) { module->busMode = mode; }));
 		for (int i = 0; i < CV_INPUTS; i++) {
 			menu->addChild(createSubmenuItem(string::f("CV %d", i + 1), targetName(module->targets[i]), [=](Menu* menu) {
 				auto choice = [=](Menu* menu, uint32_t target, std::string name) {
@@ -607,5 +611,7 @@ struct LeviathanWidget : ModuleWidget {
 		}
 	}
 };
+
+} // namespace
 
 Model* modelLeviathan = createModel<Leviathan, LeviathanWidget>("Leviathan");

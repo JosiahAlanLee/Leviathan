@@ -173,10 +173,11 @@ impl PatchHostBox {
     pub(crate) fn probe_frames(&self, frames: &mut [(u16, [f32; 2])]) -> usize {
         self.storage.borrow().state.probe_frames(frames)
     }
-    /// Samples the lanes and mix run behind the score while plugins catch up.
-    pub(crate) fn latency(&self) -> usize {
+    /// Delay and reset generation of the dry lanes, for the parallel Rack score queue.
+    pub(crate) fn rack_timing(&self) -> (usize, u64) {
         let storage = self.storage.borrow();
-        if storage.state.graph().is_empty() { 0 } else { storage.alignment.latency() }
+        let delay = if storage.state.graph().is_empty() { 0 } else { storage.alignment.latency() };
+        (delay, storage.alignment.generation)
     }
     pub(crate) fn is_active(&self) -> bool {
         !self.storage.borrow().state.graph().is_empty()

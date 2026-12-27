@@ -20,12 +20,12 @@ use leviathan_dsp::{control, MixTaps};
 use crate::patch_host::MAX_LATENCY;
 
 const MAGIC: u32 = u32::from_le_bytes(*b"LVRK");
-const VERSION: u32 = 1;
+const VERSION: u32 = 2;
 /// Ring lengths in frames, and 32-bit words per frame.
 const OUT_FRAMES: usize = 8192;
 const OUT_WORDS: usize = 44;
 const RETURN_FRAMES: usize = 8192;
-const RETURN_WORDS: usize = 8;
+const RETURN_WORDS: usize = 8 + CV_INPUTS;
 
 // Header words.
 const H_MAGIC: usize = 0;
@@ -38,7 +38,6 @@ const H_RACK_BLOCK: usize = 10;
 const H_PLAY: usize = 11;
 const H_RESET: usize = 12;
 const H_OPTIONS: usize = 13;
-const H_TARGETS: usize = 16;
 const OUT_WRITE: usize = 32;
 const RETURN_WRITE: usize = 48;
 const OUT_RING: usize = 64;
@@ -282,10 +281,8 @@ pub struct Port {
     session: u32,
     /// Another Leviathan took the link over, so this one must not write again.
     lost: bool,
-    latency: usize,
+    timing: (usize, u64),
     filled: usize,
-    score: [u32; SCORE_WORDS],
-    targets: [ControlTarget; CV_INPUTS],
     held: Input,
 }
 
@@ -321,7 +318,6 @@ impl Port {
         self.ratio = if (8_000..=768_000).contains(&rack_rate) { f64::from(rack_rate) / rate } else { 1.0 };
         self.rack_block = shared.word(H_RACK_BLOCK).load(Relaxed).min(2048);
         self.quiet = shared.word(H_OPTIONS).load(Relaxed) & 256 != 0;
-        self.targets = std::array::from_fn(|i| target(shared.word(H_TARGETS + i).load(Relaxed)));
     }
 
     /// The next sample from Rack. Defaults when Rack isn't sending.
@@ -346,7 +342,7 @@ impl Port {
         };
         let flags = load(at, 6);
         // Each frame names its own destination, so changing it can't redirect
-        // audio that is still on its way.
+        // audio or CV that is still on its way.
         let route = load(at, 7);
         let lane = ((route & 15) as usize).checked_sub(1).filter(|lane| *lane < NUM_LANES);
         let mut input = Input::default();
@@ -358,8 +354,12 @@ impl Port {
                 *out = interpolate(points, t).clamp(-8.0, 8.0);
             }
         }
-        for (i, (slot, target)) in input.controls.iter_mut().zip(self.targets).enumerate() {
-            if flags & (1 << i) == 0 || target == ControlTarget::None {
+        for (i, slot) in input.controls.iter_mut().enumerate() {
+            if flags & (1 << i) == 0 {
+                continue;
+            }
+            let target = target(load(at, 8 + i));
+            if target == ControlTarget::None {
                 continue;
             }
             if let Some(range) = control::parameter_descriptor(target.parameter()) {
@@ -388,7 +388,7 @@ impl Port {
 
     /// Sends this sample's audio with the score that made it, `latency` samples ago.
     #[inline]
-    pub fn write(&mut self, cv: &CvFrame, restarts: u8, audible: u8, taps: &MixTaps, master: (f32, f32), latency: usize) {
+    pub fn write(&mut self, cv: &CvFrame, restarts: u8, audible: u8, taps: &MixTaps, master: (f32, f32), timing: (usize, u64)) {
         let Some(shared) = self.shared.as_ref().filter(|_| !self.lost) else { return };
         if shared.word(H_SESSION).load(Acquire) != self.session {
             self.lost = true;
@@ -424,9 +424,11 @@ impl Port {
         score[21] = (cv.bpm as f32).to_bits();
         score[22] = (cv.score_pattern as u32) << 16 | cv.row as u32;
 
-        let latency = latency.min(MAX_LATENCY);
-        if latency != self.latency {
-            self.latency = latency;
+        let latency = timing.0.min(MAX_LATENCY);
+        if timing != self.timing {
+            // A stop, seek or project change can empty the audio lines without
+            // changing their length. Invalidate old score slots in constant time.
+            self.timing = timing;
             self.filled = 0;
         }
         if latency > 0 {
@@ -438,14 +440,12 @@ impl Port {
                 *new = old;
             }
             if !ready {
-                // The delay just grew: hold the last frame, without repeating
-                // its note restarts and reset.
+                // Match the silence while dry audio refills. Even a held gate
+                // or bus clock here could trigger the previous transport.
                 self.filled += 1;
-                score = self.score;
-                score[20] &= !(0xff << 8 | 1 << 17);
+                score = [0; SCORE_WORDS];
             }
         }
-        self.score = score;
         for (word, value) in score.iter().enumerate() {
             shared.word(base + SCORE + word).store(*value, Relaxed);
         }
@@ -519,7 +519,7 @@ fn path() -> Option<std::path::PathBuf> {
     let folder = ["XDG_RUNTIME_DIR", "TMPDIR", "HOME"].iter()
         .find_map(|name| std::env::var_os(name).filter(|value| !value.is_empty()))
         .map(std::path::PathBuf::from);
-    folder.map(|folder| folder.join("leviathan-rack-1.link"))
+    folder.map(|folder| folder.join("leviathan-rack-2.link"))
 }
 
 /// Differs between programs and between one program's links.
@@ -656,8 +656,64 @@ impl Drop for Link {
 }
 
 #[cfg(all(test, not(target_os = "android")))]
+impl Shared {
+    pub(crate) fn test_link() -> Arc<Self> {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        let mut bytes = vec![0; TOTAL_WORDS * 4];
+        bytes[..4].copy_from_slice(b"LVRK");
+        bytes[4] = VERSION as u8;
+        std::fs::write(file.path(), bytes).unwrap();
+        let shared = Arc::new(Self::open(file.path()).unwrap());
+        shared.word(H_RACK_RATE).store(48_000, Relaxed);
+        shared.word(H_SESSION).store(42, Release);
+        shared.session.store(42, Relaxed);
+        shared
+    }
+
+    pub(crate) fn output_flags(&self, index: usize) -> u32 {
+        self.word(OUT_RING + index * OUT_WORDS + 38).load(Acquire)
+    }
+}
+
+#[cfg(all(test, not(target_os = "android")))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn buffered_cv_keeps_its_original_destination() {
+        let shared = Shared::test_link();
+        let mut port = Port::default();
+        port.install(Some(shared.clone()));
+        let mut seen = [false; 2];
+        for block in 0..12 {
+            // Change the destination with several blocks still in flight.
+            let morph = block < 6;
+            let route = if morph { 1 << 24 | u32::from(control::PERFORMANCE_MORPH) }
+                else { 3 << 24 | u32::from(control::MIXER_LEVEL) };
+            for i in block * 256..(block + 1) * 256 {
+                let base = RETURN_RING + i * RETURN_WORDS;
+                shared.word(base + 2).store(if morph { 1.0_f32.to_bits() } else { 0 }, Relaxed);
+                shared.word(base + 6).store(1, Relaxed);
+                shared.word(base + 8).store(route, Relaxed);
+            }
+            shared.position(RETURN_WRITE).store(((block + 1) * 256) as u64, Release);
+            port.begin_block(256, 48_000.0);
+            for _ in 0..256 {
+                if let Some((dest, value)) = port.read().controls[0] {
+                    let range = control::parameter_descriptor(dest.parameter()).unwrap();
+                    if dest == (ControlTarget::Performance { parameter: control::PERFORMANCE_MORPH }) {
+                        assert_eq!(value, range.max);
+                        seen[0] |= !morph;
+                    } else {
+                        assert_eq!(dest, ControlTarget::Mixer { lane: 0, parameter: control::MIXER_LEVEL });
+                        assert_eq!(value, range.min);
+                        seen[1] = true;
+                    }
+                }
+            }
+        }
+        assert_eq!(seen, [true, true]);
+    }
 
     /// Plays Rack's part: what it writes must arrive whole, and stop when Rack does.
     #[test]
@@ -676,7 +732,6 @@ mod tests {
         shared.word(H_RACK_RATE).store(48_000, Relaxed);
         // Only Rack is heard; CV 1 on lane 2's level.
         shared.word(H_OPTIONS).store(256, Relaxed);
-        shared.word(H_TARGETS).store(3 << 24 | 1 << 16 | u32::from(control::MIXER_LEVEL), Relaxed);
         let mut port = Port::default();
         port.install(Some(shared.clone()));
 
@@ -690,6 +745,7 @@ mod tests {
                 shared.word(base + 6).store(1 | 16 | 32 | 0x42 << 24, Relaxed);
                 // Audio to lane 3; the bus word mutes lanes and sets FILL.
                 shared.word(base + 7).store(3 | 1 << 4, Relaxed);
+                shared.word(base + 8).store(3 << 24 | 1 << 16 | u32::from(control::MIXER_LEVEL), Relaxed);
                 sent += 1;
                 shared.position(RETURN_WRITE).store(sent, Release);
             }
