@@ -201,6 +201,10 @@ struct Follower {
 			restart = true;
 		}
 	}
+	/** A new writer: play nothing the last one left behind. */
+	void begin() {
+		restart = true;
+	}
 	uint32_t distance() const {
 		return std::min(target + longer, LARGEST_TARGET);
 	}

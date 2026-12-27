@@ -57,7 +57,7 @@ If a patch has two Leviathan modules, both send out but only the first is listen
 
 ## Latency
 
-The two programs keep separate audio clocks, so the module plays Leviathan a little behind. *Latency* in the menu sets how far: 20 ms to begin with, 5 to 60 ms offered. If Leviathan's audio arrives late, the module holds, counts a gap on the display, and keeps a longer distance from then on. Everything from Leviathan is delayed equally, so notes and audio stay together. **NO AUDIO** on the display means Leviathan is open but its audio device has stopped.
+The two programs keep separate audio clocks, so the module plays Leviathan a little behind. *Latency* in the menu sets how far: 20 ms to begin with, 5 to 60 ms offered. If Leviathan's audio arrives late, the module holds, counts a gap on the display, and keeps a longer distance from then on. Everything from Leviathan is delayed equally, so notes and audio stay together. That includes any delay from plugins in Leviathan's patchbay. **NO AUDIO** on the display means Leviathan is open but its audio device has stopped.
 
 Set both programs to the same sample rate if you can: audio then passes through unchanged. At different rates it is interpolated.
 

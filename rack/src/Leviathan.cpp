@@ -74,6 +74,7 @@ struct Leviathan : Module {
 	bool owner = false;
 	uint64_t returnWrite = 0;
 	uint64_t seenReturn = 0;
+	uint32_t lastSession = 0;
 	uint32_t returnStill = 0;
 
 	Follower follower;
@@ -230,12 +231,16 @@ struct Leviathan : Module {
 			return;
 		shared->word(H_RACK_RATE).store((uint32_t) args.sampleRate, std::memory_order_relaxed);
 		shared->word(H_RACK_BLOCK).store((uint32_t) APP->engine->getBlockFrames(), std::memory_order_relaxed);
-		shared->word(H_OPTIONS).store(returnLane | busMode << 4 | (quiet ? 256 : 0), std::memory_order_relaxed);
+		shared->word(H_OPTIONS).store(quiet ? 256 : 0, std::memory_order_relaxed);
 		for (int i = 0; i < CV_INPUTS; i++)
 			shared->word(H_TARGETS + i).store(targets[i], std::memory_order_relaxed);
 	}
 
 	void send() {
+		if (shared->word(H_OWNER).load(std::memory_order_acquire) != id) {
+			owner = false;
+			return;
+		}
 		size_t base = RETURN_RING + (returnWrite % RETURN_FRAMES) * RETURN_WORDS;
 		auto put = [&](int word, uint32_t bits) {
 			shared->word(base + word).store(bits, std::memory_order_relaxed);
@@ -256,8 +261,10 @@ struct Leviathan : Module {
 		if (busValid)
 			flags |= 32 | uint32_t(busWord) << 24;
 		put(6, flags);
+		put(7, returnLane | busMode << 4);
+		// Publishing fails if another module moved the count: it has the inputs now.
+		owner = shared->position(RETURN_WRITE).compare_exchange_strong(returnWrite, returnWrite + 1, std::memory_order_release, std::memory_order_relaxed);
 		returnWrite++;
-		shared->position(RETURN_WRITE).store(returnWrite, std::memory_order_release);
 	}
 
 	/** Eight channels are read all the time; a ninth is a clock that latches them. */
@@ -287,7 +294,11 @@ struct Leviathan : Module {
 
 	void receive(const ProcessArgs& args, bool tick) {
 		uint32_t rate = shared->word(H_RATE).load(std::memory_order_relaxed);
-		bool session = shared->word(H_SESSION).load(std::memory_order_relaxed) != 0;
+		uint32_t session = shared->word(H_SESSION).load(std::memory_order_acquire);
+		if (session != lastSession) {
+			lastSession = session;
+			follower.begin();
+		}
 		Follower::Step step = Follower::GONE;
 		uint32_t gap = 0;
 		if (session && rate >= 8000 && rate <= 768000) {
@@ -299,7 +310,7 @@ struct Leviathan : Module {
 		}
 		if (tick) {
 			linked = step != Follower::GONE;
-			open = session;
+			open = session != 0;
 			latency = rate ? 1000.f * follower.distance() / rate : 0.f;
 			dropouts = follower.dropouts;
 			lights[LINK_LIGHT].setBrightness(linked);

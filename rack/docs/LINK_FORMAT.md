@@ -10,12 +10,12 @@ Everything is little-endian 32-bit words, except the two 64-bit frame counts. Fl
 |---:|---|---|
 | 0 | module | `LVRK` |
 | 1 | module | Version, 1 |
-| 4 | Leviathan | Session, nonzero while linked |
+| 4 | Leviathan | Session: a new nonzero number for each link, 0 when free |
 | 5, 6 | Leviathan | Sample rate, block length |
 | 8 | module | The module that owns the return ring |
 | 9, 10 | module | Sample rate, block length |
 | 11, 12 | module | Counts of PLAY and RESET presses |
-| 13 | module | Options: bits 0–3 return lane (1–8), 4–7 BUS IN mode, 8 silence Leviathan's own output |
+| 13 | module | Options: bit 8 silences Leviathan's own output |
 | 16–19 | module | CV targets: kind (1 performance, 2 voice, 3 mixer) in bits 24–31, lane in 16–23, control ID in 0–15 |
 | 32–33 | Leviathan | Frames written to the output ring |
 | 48–49 | module | Frames written to the return ring |
@@ -23,6 +23,10 @@ Everything is little-endian 32-bit words, except the two 64-bit frame counts. Fl
 | 360512 | module | Return ring: 8192 frames of 8 words |
 
 Frame *n* lives at *n* mod 8192. A writer fills a frame, then publishes the new count with release ordering; a reader loads the count with acquire ordering. A count that stops moving means the other side has gone, whatever the session word says.
+
+Before each frame a writer checks that the session (or owner) is still its own, and it publishes by compare-and-exchange. A program that stalled long enough to lose the link finds out before it can disturb the new writer. The module drops queued frames when the session changes.
+
+When plugins in Leviathan delay the audio, the score in words 18–40 is delayed by the same number of samples.
 
 **Output frame**
 
@@ -46,4 +50,4 @@ Frame *n* lives at *n* mod 8192. A writer fills a frame, then publishes the new 
 | 0, 1 | Audio, ±1 |
 | 2–5 | CV 1–4, 0–1 |
 | 6 | Flags: 0–3 CV patched, 4 audio patched, 5 bus word valid, 24–31 bus word |
-| 7 | Reserved |
+| 7 | Bits 0–3 lane for the audio (1–8), 4–7 use of the bus word: 0 none, 1 mutes and FILL, 2 mutes, 3 ByteBus voices |

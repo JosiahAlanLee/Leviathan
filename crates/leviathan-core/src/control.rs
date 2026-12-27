@@ -2,6 +2,8 @@
 use crate::{modulation::ModulationShape, NUM_LANES, ROWS_PER_PATTERN};
 
 pub const MAX_CONTROL_LANES: usize = 8;
+/// Room in a frame for live controls when the score uses every lane.
+pub const LIVE_CONTROLS: usize = 4;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
@@ -209,8 +211,13 @@ impl ControlValue {
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct ControlFrame { pub values: [ControlValue; MAX_CONTROL_LANES] }
+pub struct ControlFrame { pub values: [ControlValue; MAX_CONTROL_LANES + LIVE_CONTROLS] }
 impl ControlFrame {
+    fn from_lanes(lanes: &[LaneState; MAX_CONTROL_LANES]) -> Self {
+        let mut frame = Self::default();
+        for (value, lane) in frame.values.iter_mut().zip(lanes) { *value = lane.value; }
+        frame
+    }
     #[inline]
     pub fn is_empty(&self) -> bool { self.values.iter().all(|value| value.is_identity()) }
     #[inline]
@@ -294,7 +301,7 @@ impl ControlState {
     pub fn held(&mut self, program: &ControlProgram) -> ControlFrame {
         self.reconcile(program);
         for lane in &mut self.lanes { lane.value.action = ControlAction::None; }
-        ControlFrame { values: self.lanes.map(|lane| lane.value) }
+        ControlFrame::from_lanes(&self.lanes)
     }
 
     fn reconcile(&mut self, program: &ControlProgram) {
@@ -349,7 +356,7 @@ impl ControlState {
                 }
             }
         }
-        ControlFrame { values: self.lanes.map(|lane| lane.value) }
+        ControlFrame::from_lanes(&self.lanes)
     }
 }
 

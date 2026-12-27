@@ -619,6 +619,8 @@ struct RtAudioWorker {
     lan_word: Option<u8>,
     lan_remaining: u32,
     rack_link: crate::rack_link::Port,
+    /// Lanes that restarted a note on this sample, from the score or played live.
+    restarts: u8,
     bus_publications: u64,
     bus_clock_high: bool,
     generation: u64,
@@ -754,6 +756,7 @@ impl RtAudioWorker {
             lan_word: None,
             lan_remaining: 0,
             rack_link: Default::default(),
+            restarts: 0,
             bus_publications: 0,
             bus_clock_high: false,
             generation: 0,
@@ -1471,6 +1474,7 @@ impl RtAudioWorker {
         if lanes != 0 {
             self.synth.retrigger_lanes(lanes);
         }
+        self.restarts = lanes | cv.retrigger_mask;
         cv
     }
 
@@ -1494,6 +1498,7 @@ impl RtAudioWorker {
         frame.gate_v[lane] = config.v_high;
         if std::mem::take(&mut preview.attack) {
             self.synth.retrigger_lanes(1 << lane);
+            self.restarts |= 1 << lane;
         }
         frame
     }
@@ -1571,6 +1576,7 @@ impl RtAudioWorker {
         }
         if self.lan_remaining > 0 { self.lan_remaining -= 1; }
         else { self.lan_word = None; }
+        self.restarts = if retrigger { u8::MAX } else { cv.retrigger_mask };
         let render_cv = if self.midi_preview.iter().any(Option::is_some) {
             self.midi_frame(cv, retrigger)
         } else {
@@ -1798,7 +1804,7 @@ impl RtAudioWorker {
             }
         }
         if let Some(taps) = self.synth.mix_taps().filter(|_| self.rack_link.linked()) {
-            self.rack_link.write(&render_cv, retrigger, audible, &taps, pair);
+            self.rack_link.write(&render_cv, self.restarts, audible, &taps, pair, self.patch_host.latency());
         }
         let pair = if self.rack_link.quiet() { (0.0, 0.0) } else { pair };
         #[cfg(target_os="linux")] let pair=if let Some(sc)=&mut self.sc {sc.output(pair.into()).into()} else {pair};

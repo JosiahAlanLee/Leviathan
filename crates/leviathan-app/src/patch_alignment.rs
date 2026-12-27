@@ -8,7 +8,7 @@ use leviathan_dsp::patchbay::{
 };
 
 pub(super) const MAX_STAGE: usize = 8192;
-const CAPACITY: usize = MAX_STAGE * MAX_PLUGIN_SLOTS;
+pub(super) const CAPACITY: usize = MAX_STAGE * MAX_PLUGIN_SLOTS;
 const LINES: usize = MAX_PATCH_CABLES + NUM_LANES;
 
 #[derive(Default, Copy, Clone)]
@@ -97,6 +97,10 @@ impl Alignment {
         }
         self.routes = routes;
     }
+
+    /// Samples every lane, and so the mix, is held back by.
+    #[inline]
+    pub(super) fn latency(&self) -> usize { self.lines[MAX_PATCH_CABLES].delay }
 
     #[inline]
     pub(super) fn tick(&mut self, index: usize, input: [f32; 2]) -> [f32; 2] {

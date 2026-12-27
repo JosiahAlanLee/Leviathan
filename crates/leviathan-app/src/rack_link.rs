@@ -17,6 +17,8 @@ use leviathan_core::control::{ControlAction, ControlFrame, ControlTarget, Contro
 use leviathan_core::{CvFrame, NUM_LANES};
 use leviathan_dsp::{control, MixTaps};
 
+use crate::patch_host::MAX_LATENCY;
+
 const MAGIC: u32 = u32::from_le_bytes(*b"LVRK");
 const VERSION: u32 = 1;
 /// Ring lengths in frames, and 32-bit words per frame.
@@ -41,6 +43,9 @@ const OUT_WRITE: usize = 32;
 const RETURN_WRITE: usize = 48;
 const OUT_RING: usize = 64;
 const RETURN_RING: usize = OUT_RING + OUT_FRAMES * OUT_WORDS;
+/// The words of an output frame that belong to the score rather than the audio.
+const SCORE: usize = 18;
+const SCORE_WORDS: usize = 23;
 const TOTAL_WORDS: usize = RETURN_RING + RETURN_FRAMES * RETURN_WORDS;
 
 pub const CV_INPUTS: usize = 4;
@@ -49,6 +54,11 @@ pub const CV_INPUTS: usize = 4;
 /// program can write at any moment.
 pub struct Shared {
     words: *const AtomicU32,
+    /// This program's own hold on the link; another's makes the session differ.
+    session: AtomicU32,
+    /// Score frames waiting for audio that plugins delay. Not shared: only the
+    /// audio thread uses it, and it lives here so that thread never allocates.
+    delayed: Box<[AtomicU32]>,
     #[cfg(not(target_os = "android"))]
     _map: memmap2::MmapMut,
     #[cfg(target_os = "android")]
@@ -85,7 +95,12 @@ impl Shared {
         }
         // SAFETY: neither program shortens the file, and all access is atomic.
         let map = unsafe { memmap2::MmapMut::map_mut(&file) }.ok()?;
-        let shared = Self { words: map.as_ptr().cast(), _map: map };
+        let shared = Self {
+            words: map.as_ptr().cast(),
+            session: AtomicU32::new(0),
+            delayed: (0..MAX_LATENCY * SCORE_WORDS).map(|_| AtomicU32::new(0)).collect(),
+            _map: map,
+        };
         (shared.word(H_MAGIC).load(Acquire) == MAGIC
             && shared.word(H_VERSION).load(Relaxed) == VERSION)
             .then_some(shared)
@@ -226,18 +241,6 @@ fn interpolate([a, b, c, d]: [f32; 4], t: f32) -> f32 {
     ((curve * t + bend) * t + slope) * t + b
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-enum BusMode {
-    #[default]
-    Off,
-    /// Bits 0–5 mute lanes 1–6 and bit 6 is FILL, as on Gorgon's BUS IN.
-    MutesAndFill,
-    /// Bit n mutes lane n + 1.
-    Mutes,
-    /// The word replaces the tracker word that voices read.
-    Voices,
-}
-
 /// What the Rack module sends on one sample.
 #[derive(Clone, Copy, Default)]
 pub struct Input {
@@ -275,9 +278,13 @@ pub struct Port {
     ratio: f64,
     rack_block: u32,
     follower: Follower,
-    lane: Option<usize>,
-    bus: BusMode,
     quiet: bool,
+    session: u32,
+    /// Another Leviathan took the link over, so this one must not write again.
+    lost: bool,
+    latency: usize,
+    filled: usize,
+    score: [u32; SCORE_WORDS],
     targets: [ControlTarget; CV_INPUTS],
     held: Input,
 }
@@ -287,6 +294,7 @@ impl Port {
         *self = Self::default();
         if let Some(shared) = &shared {
             self.write = shared.position(OUT_WRITE).load(Relaxed);
+            self.session = shared.session.load(Relaxed);
         }
         self.shared = shared;
     }
@@ -299,33 +307,27 @@ impl Port {
     /// Rack asked to be the only one heard. Ends by itself if Rack stops.
     #[inline]
     pub fn quiet(&self) -> bool {
-        self.quiet && self.follower.live
+        self.quiet && !self.lost && self.follower.live
     }
 
     pub fn begin_block(&mut self, frames: usize, rate: f64) {
         let Some(shared) = &self.shared else { return };
+        self.lost |= shared.word(H_SESSION).load(Acquire) != self.session;
+        if self.lost { return; }
         self.rate = rate as u32;
         shared.word(H_RATE).store(self.rate, Relaxed);
         shared.word(H_BLOCK).store(frames as u32, Relaxed);
         let rack_rate = shared.word(H_RACK_RATE).load(Relaxed);
         self.ratio = if (8_000..=768_000).contains(&rack_rate) { f64::from(rack_rate) / rate } else { 1.0 };
         self.rack_block = shared.word(H_RACK_BLOCK).load(Relaxed).min(2048);
-        let options = shared.word(H_OPTIONS).load(Relaxed);
-        self.lane = ((options & 15) as usize).checked_sub(1).filter(|lane| *lane < NUM_LANES);
-        self.bus = match options >> 4 & 15 {
-            1 => BusMode::MutesAndFill,
-            2 => BusMode::Mutes,
-            3 => BusMode::Voices,
-            _ => BusMode::Off,
-        };
-        self.quiet = options & 256 != 0;
+        self.quiet = shared.word(H_OPTIONS).load(Relaxed) & 256 != 0;
         self.targets = std::array::from_fn(|i| target(shared.word(H_TARGETS + i).load(Relaxed)));
     }
 
     /// The next sample from Rack. Defaults when Rack isn't sending.
     #[inline]
     pub fn read(&mut self) -> Input {
-        let Some(shared) = &self.shared else { return Input::default() };
+        let Some(shared) = self.shared.as_ref().filter(|_| !self.lost) else { return Input::default() };
         let write = shared.position(RETURN_WRITE).load(Acquire);
         if !self.follower.step(write, RETURN_FRAMES, self.ratio, self.rate, self.rack_block) {
             if !self.follower.live {
@@ -343,8 +345,12 @@ impl Port {
             if value.is_finite() { value } else { 0.0 }
         };
         let flags = load(at, 6);
+        // Each frame names its own destination, so changing it can't redirect
+        // audio that is still on its way.
+        let route = load(at, 7);
+        let lane = ((route & 15) as usize).checked_sub(1).filter(|lane| *lane < NUM_LANES);
         let mut input = Input::default();
-        if let Some(lane) = self.lane.filter(|_| flags & 16 != 0) {
+        if let Some(lane) = lane.filter(|_| flags & 16 != 0) {
             input.lane = Some(lane);
             let t = self.follower.fraction as f32;
             for (channel, out) in input.audio.iter_mut().enumerate() {
@@ -363,54 +369,90 @@ impl Port {
         }
         if flags & 32 != 0 {
             let word = (flags >> 24) as u8;
-            match self.bus {
-                BusMode::Off => {}
-                BusMode::MutesAndFill => {
+            match route >> 4 & 15 {
+                // Bits 0–5 mute lanes 1–6 and bit 6 is FILL, as on Gorgon's BUS IN.
+                1 => {
                     input.muted = word & 0x3f;
                     input.fill = word & 0x40 != 0;
                 }
-                BusMode::Mutes => input.muted = word,
-                BusMode::Voices => input.voice_word = Some(word),
+                // Bit n mutes lane n + 1.
+                2 => input.muted = word,
+                // The word replaces the tracker word that voices read.
+                3 => input.voice_word = Some(word),
+                _ => {}
             }
         }
         self.held = input;
         input
     }
 
-    /// Sends this sample's score, bus word and audio.
+    /// Sends this sample's audio with the score that made it, `latency` samples ago.
     #[inline]
-    pub fn write(&mut self, cv: &CvFrame, retrigger: bool, audible: u8, taps: &MixTaps, master: (f32, f32)) {
-        let Some(shared) = &self.shared else { return };
+    pub fn write(&mut self, cv: &CvFrame, restarts: u8, audible: u8, taps: &MixTaps, master: (f32, f32), latency: usize) {
+        let Some(shared) = self.shared.as_ref().filter(|_| !self.lost) else { return };
+        if shared.word(H_SESSION).load(Acquire) != self.session {
+            self.lost = true;
+            return;
+        }
         let base = OUT_RING + (self.write as usize % OUT_FRAMES) * OUT_WORDS;
         let put = |word: usize, value: f32| shared.word(base + word).store(value.to_bits(), Relaxed);
         put(0, master.0);
         put(1, master.1);
+        let mut score = [0; SCORE_WORDS];
         let mut flags = 0;
         for lane in 0..NUM_LANES {
             put(2 + lane * 2, taps.lanes[lane][0]);
             put(3 + lane * 2, taps.lanes[lane][1]);
-            put(18 + lane, cv.pitch_v[lane]);
-            put(26 + lane, cv.velocity_v[lane]);
+            score[lane] = cv.pitch_v[lane].to_bits();
+            score[8 + lane] = cv.velocity_v[lane].to_bits();
             flags |= u32::from(cv.gate_v[lane] > 2.5) << lane;
         }
         flags &= u32::from(audible);
-        flags |= u32::from(if retrigger { u8::MAX } else { cv.retrigger_mask }) << 8;
+        flags |= u32::from(restarts) << 8;
         flags |= u32::from(cv.run_v > 2.5) << 16;
         flags |= u32::from(cv.reset_v > 2.5) << 17;
         flags |= u32::from(cv.bytebus_v[8] > 5.0) << 18;
         for (bit, value) in cv.bytebus_v[..8].iter().enumerate() {
             flags |= u32::from(*value > 5.0) << (24 + bit);
         }
-        put(34, cv.z_v);
-        put(35, cv.roll_v);
-        put(36, cv.feedback_v);
+        score[16] = cv.z_v.to_bits();
+        score[17] = cv.roll_v.to_bits();
+        score[18] = cv.feedback_v.to_bits();
         // Beats as 16.16 fixed point, so Rack can divide the clock exactly.
-        shared.word(base + 37).store((cv.beat * 65_536.0) as u64 as u32, Relaxed);
-        shared.word(base + 38).store(flags, Relaxed);
-        put(39, cv.bpm as f32);
-        shared.word(base + 40).store((cv.score_pattern as u32) << 16 | cv.row as u32, Relaxed);
+        score[19] = (cv.beat * 65_536.0) as u64 as u32;
+        score[20] = flags;
+        score[21] = (cv.bpm as f32).to_bits();
+        score[22] = (cv.score_pattern as u32) << 16 | cv.row as u32;
+
+        let latency = latency.min(MAX_LATENCY);
+        if latency != self.latency {
+            self.latency = latency;
+            self.filled = 0;
+        }
+        if latency > 0 {
+            let at = (self.write % latency as u64) as usize * SCORE_WORDS;
+            let ready = self.filled == latency;
+            for (new, slot) in score.iter_mut().zip(&shared.delayed[at..at + SCORE_WORDS]) {
+                let old = slot.load(Relaxed);
+                slot.store(*new, Relaxed);
+                *new = old;
+            }
+            if !ready {
+                // The delay just grew: hold the last frame, without repeating
+                // its note restarts and reset.
+                self.filled += 1;
+                score = self.score;
+                score[20] &= !(0xff << 8 | 1 << 17);
+            }
+        }
+        self.score = score;
+        for (word, value) in score.iter().enumerate() {
+            shared.word(base + SCORE + word).store(*value, Relaxed);
+        }
+        // Publishing fails if another writer moved the count: it has the link now.
+        self.lost = shared.position(OUT_WRITE)
+            .compare_exchange(self.write, self.write + 1, Release, Relaxed).is_err();
         self.write += 1;
-        shared.position(OUT_WRITE).store(self.write, Release);
     }
 }
 
@@ -480,6 +522,12 @@ fn path() -> Option<std::path::PathBuf> {
     folder.map(|folder| folder.join("leviathan-rack-1.link"))
 }
 
+/// Differs between programs and between one program's links.
+fn new_session() -> u32 {
+    use std::hash::{BuildHasher, RandomState};
+    RandomState::new().hash_one(std::process::id()) as u32 | 1
+}
+
 impl Link {
     pub fn linked(&self) -> bool {
         self.linked
@@ -525,7 +573,7 @@ impl Link {
         if !self.linked {
             // Another Leviathan holds the link while its session is set, unless
             // it went away without clearing it and has stopped sending.
-            let own = std::process::id().max(1);
+            let own = new_session();
             let held = shared.word(H_SESSION).load(Acquire);
             let free = (held == 0 || self.abandoned(&shared, now))
                 && shared.word(H_SESSION).compare_exchange(held, own, Release, Relaxed).is_ok();
@@ -534,10 +582,16 @@ impl Link {
                 return (Change::None, Presses::default());
             }
             self.session = own;
+            shared.session.store(own, Relaxed);
             self.linked = true;
             self.other = None;
             self.presses = pressed;
             return (Change::Install(shared), Presses::default());
+        }
+        if shared.word(H_SESSION).load(Acquire) != self.session {
+            // Another Leviathan took over while this one was stalled.
+            self.linked = false;
+            return (Change::Remove, Presses::default());
         }
         let previous = std::mem::replace(&mut self.presses, pressed);
         let presses = Presses {
@@ -620,8 +674,8 @@ mod tests {
         }).unwrap();
         let shared = Arc::new(Shared::open(&path).unwrap());
         shared.word(H_RACK_RATE).store(48_000, Relaxed);
-        // Audio to lane 3, mutes and FILL, only Rack is heard; CV 1 on lane 2's level.
-        shared.word(H_OPTIONS).store(3 | 1 << 4 | 256, Relaxed);
+        // Only Rack is heard; CV 1 on lane 2's level.
+        shared.word(H_OPTIONS).store(256, Relaxed);
         shared.word(H_TARGETS).store(3 << 24 | 1 << 16 | u32::from(control::MIXER_LEVEL), Relaxed);
         let mut port = Port::default();
         port.install(Some(shared.clone()));
@@ -634,6 +688,8 @@ mod tests {
                 shared.word(base).store((sent as f32 / 65_536.0).to_bits(), Relaxed);
                 shared.word(base + 2).store(1.0_f32.to_bits(), Relaxed);
                 shared.word(base + 6).store(1 | 16 | 32 | 0x42 << 24, Relaxed);
+                // Audio to lane 3; the bus word mutes lanes and sets FILL.
+                shared.word(base + 7).store(3 | 1 << 4, Relaxed);
                 sent += 1;
                 shared.position(RETURN_WRITE).store(sent, Release);
             }

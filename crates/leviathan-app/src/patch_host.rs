@@ -16,6 +16,7 @@ use std::cell::RefCell;
 #[path = "patch_alignment.rs"]
 mod alignment;
 pub(crate) const MAX_STAGE: usize = alignment::MAX_STAGE;
+pub(crate) const MAX_LATENCY: usize = alignment::CAPACITY;
 
 struct Storage {
     alignment: alignment::Alignment,
@@ -171,6 +172,11 @@ impl PatchHostBox {
     }
     pub(crate) fn probe_frames(&self, frames: &mut [(u16, [f32; 2])]) -> usize {
         self.storage.borrow().state.probe_frames(frames)
+    }
+    /// Samples the lanes and mix run behind the score while plugins catch up.
+    pub(crate) fn latency(&self) -> usize {
+        let storage = self.storage.borrow();
+        if storage.state.graph().is_empty() { 0 } else { storage.alignment.latency() }
     }
     pub(crate) fn is_active(&self) -> bool {
         !self.storage.borrow().state.graph().is_empty()
