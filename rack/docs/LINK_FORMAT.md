@@ -26,7 +26,7 @@ Frame *n* lives at *n* mod 8192. A writer fills a frame, then publishes the new 
 
 Before each frame a writer checks that the session (or owner) is still its own, and it publishes by compare-and-exchange. A program that stalled long enough to lose the link finds out before it can disturb the new writer. The module drops queued frames when the session changes.
 
-On a session change, Rack silences the old audio, gates and triggers until the new count advances and the buffer refills. When plugins in Leviathan delay the audio, the score in words 18–40 is delayed by the same number of samples. Resetting the audio delay lines discards the corresponding queued score.
+On a session change, Rack silences the old audio, gates and triggers until the new count advances and the buffer refills. When plugins in Leviathan delay the audio, the score in words 18–43 is delayed by the same number of samples. Resetting the audio delay lines discards the corresponding queued score.
 
 **Output frame**
 
@@ -41,7 +41,8 @@ On a session change, Rack silences the old audio, gates and triggers until the n
 | 38 | Flags: 0–7 gates, 8–15 note restarts, 16 run, 17 reset, 18 bus clock, 24–31 bus word |
 | 39 | Tempo |
 | 40 | Pattern in the high half, row in the low half |
-| 41–43 | Reserved |
+| 41 | One lane's sound locks: bits 0–7 which of the eight are set, 16–18 lane, 31 valid. Consecutive frames carry consecutive lanes, so a note's locks are at most seven frames after its gate |
+| 42, 43 | That lane's eight values, 0–127, one per byte, first in the lowest |
 
 **Return frame**
 

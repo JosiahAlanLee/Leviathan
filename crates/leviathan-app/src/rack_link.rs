@@ -45,7 +45,7 @@ const OUT_RING: usize = 64;
 const RETURN_RING: usize = OUT_RING + OUT_FRAMES * OUT_WORDS;
 /// The words of an output frame that belong to the score rather than the audio.
 const SCORE: usize = 18;
-const SCORE_WORDS: usize = 23;
+const SCORE_WORDS: usize = 26;
 /// Room for the longest wait of Leviathan's own output: 250 ms at 384 kHz.
 const OWN_FRAMES: usize = 96_000;
 /// Samples to cross over to a new wait, so moving it doesn't click.
@@ -466,6 +466,15 @@ impl Port {
         score[20] = flags;
         score[21] = (cv.bpm as f32).to_bits();
         score[22] = (cv.score_pattern as u32) << 16 | cv.row as u32;
+        // Locks change only when a note starts, so one lane per frame is enough:
+        // the module looks up to seven frames past a note for its lane.
+        let lane = (self.write % NUM_LANES as u64) as usize;
+        let lock = &cv.locks[lane];
+        score[23] = 1 << 31 | (lane as u32) << 16 | u32::from(lock.mask & 0xff);
+        for (slot, value) in lock.values.iter().enumerate() {
+            let raw = (value.clamp(0.0, 1.0) * 127.0).round() as u32;
+            score[24 + slot / 4] |= raw << (slot % 4 * 8);
+        }
 
         let latency = timing.0.min(MAX_LATENCY);
         if timing != self.timing {

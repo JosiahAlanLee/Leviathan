@@ -1,5 +1,6 @@
 #include "plugin.hpp"
 #include "Link.hpp"
+#include "sound-link.hpp"
 
 using namespace rack;
 using namespace leviathan;
@@ -71,6 +72,10 @@ struct Leviathan : Module {
 	std::atomic<bool> quiet{false};
 	std::atomic<int> audioDelayUs{0};
 	std::atomic<int> ownDelayUs{0};
+	/** Which lane plays the instrument's track 1, counting from 0. */
+	std::atomic<int> soundFirst{0};
+	/** Machine ID for each of the instrument's tracks; -1 leaves it to the instrument. */
+	std::atomic<int> machines[gorgon_sound::LANES] = {{-1}, {-1}, {-1}, {-1}, {-1}, {-1}};
 	std::atomic<uint32_t> targets[CV_INPUTS] = {{MORPH}, {laneTarget(LANE_CONTROLS[0], 0)},
 		{laneTarget(LANE_CONTROLS[0], 1)}, {laneTarget(LANE_CONTROLS[0], 2)}};
 
@@ -85,6 +90,10 @@ struct Leviathan : Module {
 	Follower follower;
 	AudioDelay audioDelay;
 	RoundTrip roundTrip;
+	gorgon_sound::Sound sounds[LANES];
+	bool soundGates[gorgon_sound::LANES] = {};
+	bool moved = false;
+	int64_t transport = 0;
 	uint32_t cut[LANES] = {};
 	bool resetHigh = false;
 	bool busClockHigh = false;
@@ -104,6 +113,7 @@ struct Leviathan : Module {
 	std::atomic<uint32_t> place{0};
 	std::atomic<float> latency{0.f};
 	std::atomic<uint32_t> dropouts{0};
+	std::atomic<bool> instrument{false};
 	std::atomic<bool> measure{false};
 	std::atomic<int> measured{RoundTrip::NONE};
 
@@ -163,6 +173,9 @@ struct Leviathan : Module {
 		quiet = false;
 		audioDelayUs = 0;
 		ownDelayUs = 0;
+		soundFirst = 0;
+		for (auto& machine : machines)
+			machine = -1;
 		targets[0] = MORPH;
 		for (int i = 1; i < CV_INPUTS; i++)
 			targets[i] = laneTarget(LANE_CONTROLS[0], i - 1);
@@ -177,6 +190,11 @@ struct Leviathan : Module {
 		json_object_set_new(root, "quiet", json_boolean(quiet));
 		json_object_set_new(root, "audioDelayUs", json_integer(audioDelayUs));
 		json_object_set_new(root, "ownDelayUs", json_integer(ownDelayUs));
+		json_object_set_new(root, "soundFirst", json_integer(soundFirst));
+		json_t* machineList = json_array();
+		for (auto& machine : machines)
+			json_array_append_new(machineList, json_integer(machine));
+		json_object_set_new(root, "machines", machineList);
 		json_t* list = json_array();
 		for (uint32_t target : targets)
 			json_array_append_new(list, json_integer(target));
@@ -196,6 +214,13 @@ struct Leviathan : Module {
 		number("busMode", busMode, BUS_OFF, BUS_VOICES);
 		number("audioDelayUs", audioDelayUs, 0, 100000);
 		number("ownDelayUs", ownDelayUs, 0, 250000);
+		number("soundFirst", soundFirst, 0, LANES - gorgon_sound::LANES);
+		json_t* machineList = json_object_get(root, "machines");
+		for (int i = 0; i < gorgon_sound::LANES; i++) {
+			json_t* item = json_array_get(machineList, i);
+			if (json_is_integer(item))
+				machines[i] = clamp((int) json_integer_value(item), -1, 191);
+		}
 		quiet = json_is_true(json_object_get(root, "quiet"));
 		json_t* list = json_object_get(root, "cvTargets");
 		for (int i = 0; i < CV_INPUTS; i++) {
@@ -225,6 +250,67 @@ struct Leviathan : Module {
 		}
 		receive(args, tick);
 		measureRoundTrip(args);
+		sendSound(args, tick);
+	}
+
+	/** Plays a Machinemodule or Monomodule touching the right side, over Gorgon's public sound link. */
+	void sendSound(const ProcessArgs& args, bool tick) {
+		Module* right = rightExpander.module;
+		bool known = right && right->model && right->model->plugin
+			&& ((right->model->slug == "Machinemodule" && right->model->plugin->slug == "MachinemoduleRack")
+				|| (right->model->slug == "Monomodule" && right->model->plugin->slug == "MonomoduleRack"));
+		void* message = known ? right->leftExpander.producerMessage : nullptr;
+		gorgon_sound::Header header;
+		if (message)
+			std::memcpy(&header, message, sizeof(header));
+		bool ready = message && header.magic == gorgon_sound::MAGIC && header.version == gorgon_sound::VERSION
+			&& header.bytes == sizeof(gorgon_sound::Packet);
+		if (tick)
+			instrument = ready;
+		if (!ready)
+			return;
+
+		bool measuring = roundTrip.result == RoundTrip::RUNNING;
+		gorgon_sound::Packet packet;
+		packet.frame = args.frame;
+		packet.transport = transport;
+		packet.reset = outputs[RESET_OUTPUT].getVoltage();
+		// Notes played live count too, so the link runs whenever Leviathan does.
+		packet.moving = moved || measuring;
+		for (int i = 0; i < gorgon_sound::LANES; i++) {
+			// The measuring pulse is on lane 1 but always plays track 1.
+			int lane = measuring ? i : soundFirst + i;
+			gorgon_sound::Lane& out = packet.lanes[i];
+			out.gate = outputs[GATE_OUTPUT + lane].getVoltage();
+			out.pitch = outputs[PITCH_OUTPUT].getVoltage(lane);
+			out.velocity = measuring ? 1.f : clamp(outputs[VELOCITY_OUTPUT].getVoltage(lane) / 10.f, 0.f, 1.f);
+			bool gate = out.gate > 0.f;
+			if (gate && !soundGates[i] && !measuring)
+				readSound(lane);
+			soundGates[i] = gate;
+			if (!measuring)
+				out.sound = sounds[lane];
+			out.sound.machine = machines[i];
+		}
+		std::memcpy(message, &packet, sizeof(packet));
+		right->leftExpander.requestMessageFlip();
+	}
+
+	/** The locks of the note that starts now. Each frame carries one lane's, in turn. */
+	void readSound(int lane) {
+		sounds[lane] = {};
+		for (uint64_t frame = follower.position; frame < follower.position + LANES; frame++) {
+			auto word = [&](int i) {
+				return shared->word(OUT_RING + (frame % OUT_FRAMES) * OUT_WORDS + i).load(std::memory_order_relaxed);
+			};
+			uint32_t head = word(41);
+			if (!(head >> 31) || int(head >> 16 & 7) != lane)
+				continue;
+			sounds[lane].mask = head & 0xff;
+			for (int slot = 0; slot < gorgon_sound::PARAMS; slot++)
+				sounds[lane].values[slot] = std::min(word(42 + slot / 4) >> (slot % 4 * 8) & 0xff, 127u);
+			return;
+		}
 	}
 
 	/** Finds how late hardware comes back, and makes the audio outputs wait that long. */
@@ -352,6 +438,8 @@ struct Leviathan : Module {
 			lights[LINK_LIGHT].setBrightness(linked);
 			lights[PLAY_LIGHT].setBrightness(linked && running);
 		}
+		// A short gap in Leviathan's audio holds notes; only its end silences the instrument.
+		moved = step != Follower::GONE;
 		if (step != Follower::MOVED) {
 			silence(step == Follower::GONE);
 			return;
@@ -375,6 +463,8 @@ struct Leviathan : Module {
 
 		uint32_t flags = load(at, 38);
 		bool run = flags >> 16 & 1;
+		if (running && !run)
+			transport++; // Stopping ends every note.
 		running = run;
 		uint32_t beat = load(at, 37);
 		outputs[CLOCK_OUTPUT].setVoltage(run && (beat * (uint32_t) clock & 0xffff) < 0x8000 ? 10.f : 0.f);
@@ -569,6 +659,40 @@ struct Display : TransparentWidget {
 	}
 };
 
+struct MachineQuantity : Quantity {
+	std::atomic<int>* machine;
+	int track;
+
+	MachineQuantity(std::atomic<int>* machine, int track) : machine(machine), track(track) {}
+	void setValue(float value) override {
+		*machine = (int) std::lround(clamp(value, -1.f, 191.f));
+	}
+	float getValue() override { return *machine; }
+	float getMinValue() override { return -1.f; }
+	float getMaxValue() override { return 191.f; }
+	float getDefaultValue() override { return -1.f; }
+	std::string getLabel() override { return string::f("Track %d", track); }
+	std::string getDisplayValueString() override {
+		return *machine < 0 ? "the module's own machine" : string::f("machine %d", machine->load());
+	}
+	void setDisplayValueString(std::string text) override {
+		char* end = nullptr;
+		long value = std::strtol(text.c_str(), &end, 10);
+		if (end != text.c_str())
+			setValue(value);
+	}
+};
+
+struct MachineSlider : ui::Slider {
+	MachineSlider(std::atomic<int>* machine, int track) {
+		quantity = new MachineQuantity(machine, track);
+		box.size.x = 260.f;
+	}
+	~MachineSlider() {
+		delete quantity;
+	}
+};
+
 struct MillisecondQuantity : Quantity {
 	std::atomic<int>* microseconds;
 	std::string label;
@@ -678,6 +802,19 @@ struct LeviathanWidget : ModuleWidget {
 		menu->addChild(new MillisecondSlider(&module->ownDelayUs, "Leviathan's own output waits", 250.f));
 		menu->addChild(createCheckMenuItem("Hear Leviathan only through Rack", "",
 			[=] { return module->quiet.load(); }, [=] { module->quiet = !module->quiet.load(); }));
+
+		menu->addChild(new MenuSeparator);
+		menu->addChild(createMenuLabel(module->instrument ? "Machinemodule / Monomodule: linked" : "Machinemodule / Monomodule: place on the right"));
+		menu->addChild(createSubmenuItem("Tracks 1–6 play", string::f("Lanes %d–%d", module->soundFirst + 1, module->soundFirst + gorgon_sound::LANES), [=](Menu* menu) {
+			for (int first = 0; first <= LANES - gorgon_sound::LANES; first++)
+				menu->addChild(createCheckMenuItem(string::f("Lanes %d–%d", first + 1, first + gorgon_sound::LANES), "",
+					[=] { return module->soundFirst == first; }, [=] { module->soundFirst = first; }));
+		}));
+		menu->addChild(createSubmenuItem("Machines", "", [=](Menu* menu) {
+			for (int i = 0; i < gorgon_sound::LANES; i++)
+				menu->addChild(new MachineSlider(&module->machines[i], i + 1));
+			menu->addChild(createMenuLabel("The instrument's own menu lists its machine IDs"));
+		}));
 
 		menu->addChild(new MenuSeparator);
 		menu->addChild(createMenuLabel("To Leviathan"));
