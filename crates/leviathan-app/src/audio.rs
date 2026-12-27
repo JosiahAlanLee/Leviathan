@@ -96,6 +96,8 @@ pub enum AudioCommand {
     ClearDroidMemory(u8),
     SetRackRouting(RackRouting),
     SetLanWord(Option<u8>),
+    /// The UI thread keeps its own reference, so dropping this one never frees it.
+    SetRackLink(Option<Arc<crate::rack_link::Shared>>),
     SetShaderRoute(shader_bus::Route),
     ShaderReply(shader_bus::LumaReply),
     SetShaderKeying(shader_bus::Keying),
@@ -616,6 +618,7 @@ struct RtAudioWorker {
     last_reported_gates: [f32; NUM_LANES],
     lan_word: Option<u8>,
     lan_remaining: u32,
+    rack_link: crate::rack_link::Port,
     bus_publications: u64,
     bus_clock_high: bool,
     generation: u64,
@@ -750,6 +753,7 @@ impl RtAudioWorker {
             last_reported_gates: [0.0; NUM_LANES],
             lan_word: None,
             lan_remaining: 0,
+            rack_link: Default::default(),
             bus_publications: 0,
             bus_clock_high: false,
             generation: 0,
@@ -819,6 +823,7 @@ impl RtAudioWorker {
         }
         self.drain_commands_inner(Some((frames, now)));
         #[cfg(target_os="linux")] if let Some(sc)=&mut self.sc {sc.begin(now);}
+        self.rack_link.begin_block(frames, self.player.evaluator.config.sample_rate);
         self.last_block_at = Some(now);
         // A producer installed by this command batch did not exist at entry.
         if let Some(output) = self.midi_output.as_mut().filter(|output| !output.initialized()) {
@@ -851,7 +856,7 @@ impl RtAudioWorker {
                         self.probe_epoch = self.probe_epoch.wrapping_add(1);
                     }
                     self.probe_selection = selection;
-                    self.synth.enable_mix_taps(selection.is_enabled());
+                    self.synth.enable_mix_taps(selection.is_enabled() || self.rack_link.linked());
                 }
                 AudioCommand::InstallMidiOutput(producer) => {
                     if let Some(output) = &mut self.midi_output { output.disarm(); }
@@ -927,6 +932,11 @@ impl RtAudioWorker {
                 AudioCommand::SetLanWord(word) => {
                     self.lan_word = word;
                     self.lan_remaining = if word.is_some() { (self.player.evaluator.config.sample_rate * 0.75) as u32 } else { 0 };
+                }
+                AudioCommand::SetRackLink(shared) => {
+                    self.rack_link.install(shared);
+                    self.synth.enable_mix_taps(self.rack_link.linked() || self.probe_selection.is_enabled());
+                    self.synth.set_live_returns([[0.0; 2]; NUM_LANES], 0, 0);
                 }
                 AudioCommand::SetRackRouting(routing) => {
                     if self.synth.set_routing(routing) {
@@ -1496,17 +1506,38 @@ impl RtAudioWorker {
             self.frame_in_block = self.frame_in_block.saturating_add(1);
         }
         self.sample_clock += 1;
-        let (cv, retrigger, tick, motion) = crate::gestures::step(
+        let rack = self.rack_link.read();
+        let own_fill = self.player.evaluator.fill_active;
+        self.player.evaluator.fill_active |= rack.fill;
+        let (mut cv, retrigger, tick, motion) = crate::gestures::step(
             &mut self.player, &self.patterns[..self.pattern_count], &self.gestures,
         );
+        rack.apply(&mut cv.controls);
         let state = crate::gestures::State::resolve(motion, self.live_morph, self.live_pair,
-            self.midi_output_audible_mask, self.player.evaluator.fill_active);
+            self.midi_output_audible_mask & !rack.muted, self.player.evaluator.fill_active);
+        self.player.evaluator.fill_active = own_fill;
         crate::gestures::pair(&mut self.morph_bank, &mut self.compiled_morph, state.pair);
         let audible = !state.muted;
+        // Rack's audio joins a lane like any other source, before its effects.
+        let mut live = [[0.0; 2]; NUM_LANES];
+        let rack_lane = rack.lane.map_or(0, |lane| {
+            live[lane] = rack.audio;
+            1 << lane
+        });
+        if self.rack_link.linked() {
+            self.synth.set_live_returns(live, rack_lane, 0);
+        }
         #[cfg(target_os="linux")]
         let (cv,retrigger) = if let Some(sc)=&mut self.sc {
             let replace = sc.observe(&cv,retrigger,audible,&self.player.evaluator.config);
-            self.synth.set_live_returns(sc.inputs,sc.enabled(),replace);
+            for (input, rack) in sc.inputs.iter().zip(&mut live) {
+                for channel in 0..2 { rack[channel] += input[channel]; }
+            }
+            // A lane SuperCollider isn't using only carries Rack's audio.
+            for (lane, input) in live.iter_mut().enumerate() {
+                if sc.enabled() & (1 << lane) == 0 { *input = if rack.lane == Some(lane) { rack.audio } else { [0.0; 2] }; }
+            }
+            self.synth.set_live_returns(live, sc.enabled() | rack_lane, replace);
             let aligned=sc.align(cv,retrigger);
             // The live rack free-runs through JACK setup and idle time. Start
             // the first scored frame at the same phase as the offline rack.
@@ -1612,7 +1643,7 @@ impl RtAudioWorker {
         samples.ot2_frame = shader_return.address;
         samples.shader_return = shader_return.patch_word();
         let (pair, capture) = self.synth.render_session_with_lan_word_and_morph(
-            &render_cv, &samples, tap, &mut self.echo_storage, self.lan_word, morph_arg,
+            &render_cv, &samples, tap, &mut self.echo_storage, rack.voice_word.or(self.lan_word), morph_arg,
         );
         let audition = self.audition.step(self.player.evaluator.config.sample_rate);
         let optical_morph = morph_arg.filter(|(bank, _)| bank.affects(leviathan_core::control::ControlTarget::Optical { parameter: 0 }));
@@ -1766,6 +1797,10 @@ impl RtAudioWorker {
                 self.synth.clear_master_peaks();
             }
         }
+        if let Some(taps) = self.synth.mix_taps().filter(|_| self.rack_link.linked()) {
+            self.rack_link.write(&render_cv, retrigger, audible, &taps, pair);
+        }
+        let pair = if self.rack_link.quiet() { (0.0, 0.0) } else { pair };
         #[cfg(target_os="linux")] let pair=if let Some(sc)=&mut self.sc {sc.output(pair.into()).into()} else {pair};
         (pair, shader_return)
     }

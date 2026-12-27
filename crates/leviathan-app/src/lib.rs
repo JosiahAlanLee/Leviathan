@@ -69,6 +69,7 @@ mod kit_ui;
 mod lane_mix;
 mod link;
 mod bytebus_lan;
+mod rack_link;
 mod bytebus_studio;
 mod locks_ui;
 mod master_ui;
@@ -341,6 +342,7 @@ struct LeviathanApp {
     ir_editor: convolution::Editor,
     bus_meters: [MasterMeters; leviathan_dsp::buses::STRIPS],
     sound_link: SoundLinkBridge,
+    rack_link: rack_link::Link,
     bytebus_lan: bytebus_lan::Lan,
     bytebus_studio: bytebus_studio::StudioUi,
     lan_publications: u64,
@@ -540,6 +542,7 @@ impl LeviathanApp {
             ir_editor: Default::default(),
             bus_meters: Default::default(),
             sound_link: SoundLinkBridge::default(),
+            rack_link: rack_link::Link::default(),
             bytebus_lan: bytebus_lan::Lan::default(),
             bytebus_studio: bytebus_studio::StudioUi::default(),
             lan_publications: 0,
@@ -3047,7 +3050,14 @@ impl eframe::App for LeviathanApp {
                         }
                     }).response.on_hover_text(&self.audio_status);
                     ui.separator();
-                    ui.menu_button(self.sound_link.menu_label(), |ui| self.sound_link.draw_controls(ui));
+                    let label = match self.sound_link.menu_label() {
+                        "SoundLink" if self.rack_link.linked() => "SoundLink · Rack",
+                        label => label,
+                    };
+                    ui.menu_button(label, |ui| {
+                        self.sound_link.draw_controls(ui);
+                        self.rack_link.draw_controls(ui);
+                    });
                     if cfg!(target_os = "android") || (self.bytebus_lan.connected() && self.deck != Deck::Performance) {
                         self.bytebus_lan.button(ui);
                     }
@@ -3153,6 +3163,14 @@ impl eframe::App for LeviathanApp {
         self.advance_offline_transport(now);
 
         self.sound_link.emit_frame(&self.latest_cv, self.playing);
+        let (rack, presses) = self.rack_link.tick(ctx, self.offline_player.is_none());
+        match rack {
+            rack_link::Change::None => {}
+            rack_link::Change::Install(shared) => self.send_audio(AudioCommand::SetRackLink(Some(shared))),
+            rack_link::Change::Remove => self.send_audio(AudioCommand::SetRackLink(None)),
+        }
+        if presses.reset { self.perform(PerformanceSource::Manual, PerformanceAction::Reset); }
+        if presses.play { self.perform(PerformanceSource::Manual, PerformanceAction::TogglePlay); }
         let local_word = (self.offline_player.is_none() && self.latest_cv.run_v > 2.5).then(|| {
             self.latest_cv.bytebus_v[..8].iter().enumerate().fold(0u8, |w,(i,v)|w|(u8::from(*v>5.0)<<i))
         });

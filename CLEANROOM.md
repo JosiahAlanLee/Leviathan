@@ -13,6 +13,7 @@ Leviathan is licensed under `BSD-3-Clause`. This document gives the clean-room r
 
 2. **Excluded Source Material:**
    - Zero source files, functions, or expressions are copied or translated from `AGPL-3.0-or-later` (`hydrapy`) or `GPL-3.0` (`VCV Rack` / `vcv/adapter`) repositories.
+   - `rack/` is an original module written against VCV Rack's public plugin API. It is built separately with the Rack SDK, is not part of the Cargo workspace, and contains no code from Rack, `vcv/adapter` or GorgonBridge. Jack names and the BUS IN layout follow Gorgon's specification.
    - The tracker synthesis voices (`leviathan-dsp`), shader sources (`leviathan-gpu`), and native UI/audio shells (`leviathan-app`) are original clean-room implementations.
    - `RustAudio/vst3-sys` is rejected because its GPLv3 license is incompatible with this repository's clean-room boundary. The evaluated `vst3-host` crates are not dependencies or source bases for this implementation; their mutex-based processing and unresolved archived dependency did not meet Leviathan's real-time and build requirements.
 

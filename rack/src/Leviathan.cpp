@@ -1,0 +1,600 @@
+#include "plugin.hpp"
+#include "Link.hpp"
+
+using namespace rack;
+using namespace leviathan;
+
+namespace {
+
+constexpr float AUDIO_VOLTS = 5.f;
+constexpr float GAP_SECONDS = 1e-3f;
+
+const std::vector<int> CLOCKS = {1, 2, 4, 8, 16, 24, 32};
+const std::vector<int> LATENCIES_MS = {5, 10, 20, 40, 60};
+
+struct LaneControl {
+	uint32_t kind;
+	uint32_t parameter;
+	const char* name;
+};
+// Leviathan's control IDs: voice macros, then the lane's mixer strip.
+const LaneControl LANE_CONTROLS[] = {
+	{2, 0x001, "Macro 1"}, {2, 0x002, "Macro 2"}, {2, 0x003, "Macro 3"}, {2, 0x004, "Macro 4"},
+	{2, 0x005, "Macro 5"}, {2, 0x006, "Macro 6"}, {2, 0x007, "Macro 7"}, {2, 0x008, "Macro 8"},
+	{3, 0x800, "Level"}, {3, 0x801, "Pan"}, {3, 0x802, "Delay send"}, {3, 0x803, "FX send"},
+};
+constexpr uint32_t MORPH = 1u << 24 | 0x840;
+
+uint32_t laneTarget(const LaneControl& control, int lane) {
+	return control.kind << 24 | uint32_t(lane) << 16 | control.parameter;
+}
+
+std::string targetName(uint32_t target) {
+	if (target == MORPH)
+		return "Morph";
+	for (int lane = 0; lane < LANES; lane++) {
+		for (const LaneControl& control : LANE_CONTROLS) {
+			if (laneTarget(control, lane) == target)
+				return string::f("Lane %d %s", lane + 1, control.name);
+		}
+	}
+	return "Nothing";
+}
+
+} // namespace
+
+struct Leviathan : Module {
+	enum ParamId { PLAY_PARAM, RESET_PARAM, PARAMS_LEN };
+	enum InputId { PLAY_INPUT, RESET_INPUT, BUS_INPUT, RETURN_L_INPUT, RETURN_R_INPUT, CV_INPUT, INPUTS_LEN = CV_INPUT + CV_INPUTS };
+	enum OutputId {
+		CLOCK_OUTPUT, RESET_OUTPUT, RUN_OUTPUT, PITCH_OUTPUT, VELOCITY_OUTPUT, GATES_OUTPUT, BUS_OUTPUT,
+		Z_OUTPUT, ROLL_OUTPUT, FEEDBACK_OUTPUT, LANES_L_OUTPUT, LANES_R_OUTPUT, MIX_L_OUTPUT, MIX_R_OUTPUT,
+		GATE_OUTPUT, OUTPUTS_LEN = GATE_OUTPUT + LANES
+	};
+	enum LightId { PLAY_LIGHT, LINK_LIGHT, LIGHTS_LEN };
+
+	enum BusMode { BUS_OFF, BUS_MUTES_AND_FILL, BUS_MUTES, BUS_VOICES };
+
+	struct CvInfo : PortInfo {
+		std::string getDescription() override {
+			return "Moves: " + targetName(static_cast<Leviathan*>(module)->targets[portId - CV_INPUT]) + ". 0–10 V spans its range";
+		}
+	};
+
+	// Saved with the patch.
+	int clock = 4;
+	int latencyMs = 20;
+	int returnLane = 1;
+	int busMode = BUS_MUTES_AND_FILL;
+	bool quiet = false;
+	uint32_t targets[CV_INPUTS] = {MORPH, laneTarget(LANE_CONTROLS[0], 0), laneTarget(LANE_CONTROLS[0], 1), laneTarget(LANE_CONTROLS[0], 2)};
+
+	std::shared_ptr<Shared> shared;
+	uint32_t id;
+	bool owner = false;
+	uint64_t returnWrite = 0;
+	uint64_t seenReturn = 0;
+	uint32_t returnStill = 0;
+
+	Follower follower;
+	uint32_t cut[LANES] = {};
+	bool resetHigh = false;
+	bool busClockHigh = false;
+	uint8_t busWord = 0;
+	bool busValid = false;
+	dsp::PulseGenerator resetPulse;
+	dsp::BooleanTrigger playButton, resetButton;
+	dsp::SchmittTrigger playTrigger, resetTrigger;
+	dsp::ClockDivider slow;
+
+	// For the display.
+	std::atomic<bool> linked{false};
+	std::atomic<bool> open{false};
+	std::atomic<bool> running{false};
+	std::atomic<bool> shadowed{false};
+	std::atomic<float> bpm{0.f};
+	std::atomic<uint32_t> place{0};
+	std::atomic<float> latency{0.f};
+	std::atomic<uint32_t> dropouts{0};
+
+	Leviathan() {
+		config(PARAMS_LEN, INPUTS_LEN, OUTPUTS_LEN, LIGHTS_LEN);
+		configButton(PLAY_PARAM, "Play / pause");
+		configButton(RESET_PARAM, "Return to the start");
+		configInput(PLAY_INPUT, "Play / pause trigger");
+		configInput(RESET_INPUT, "Reset trigger");
+		configInput(BUS_INPUT, "ByteBus");
+		configInput(RETURN_L_INPUT, "Audio to Leviathan, left / mono");
+		configInput(RETURN_R_INPUT, "Audio to Leviathan, right");
+		for (int i = 0; i < CV_INPUTS; i++)
+			configInput<CvInfo>(CV_INPUT + i, string::f("CV %d", i + 1));
+		configOutput(CLOCK_OUTPUT, "Clock");
+		configOutput(RESET_OUTPUT, "Reset");
+		configOutput(RUN_OUTPUT, "Run");
+		configOutput(PITCH_OUTPUT, "Pitch, 8 lanes (1 V/oct, C4 = 0 V)");
+		configOutput(VELOCITY_OUTPUT, "Velocity, 8 lanes");
+		configOutput(GATES_OUTPUT, "Gates, 8 lanes");
+		configOutput(BUS_OUTPUT, "ByteBus (8 bits, clock on channel 9)");
+		configOutput(Z_OUTPUT, "Z automation");
+		configOutput(ROLL_OUTPUT, "Roll automation");
+		configOutput(FEEDBACK_OUTPUT, "Feedback automation");
+		configOutput(LANES_L_OUTPUT, "Lane audio left, 8 lanes");
+		configOutput(LANES_R_OUTPUT, "Lane audio right, 8 lanes");
+		configOutput(MIX_L_OUTPUT, "Mix left");
+		configOutput(MIX_R_OUTPUT, "Mix right");
+		for (int i = 0; i < LANES; i++)
+			configOutput(GATE_OUTPUT + i, string::f("Gate %d", i + 1));
+		slow.setDivision(64);
+		id = random::u32() | 1;
+		shared = Shared::open();
+	}
+
+	~Leviathan() {
+		release();
+	}
+
+	void onRemove(const RemoveEvent& e) override {
+		release();
+	}
+
+	void release() {
+		uint32_t mine = id;
+		if (shared && owner)
+			shared->word(H_OWNER).compare_exchange_strong(mine, 0, std::memory_order_release);
+		owner = false;
+	}
+
+	void onReset(const ResetEvent& e) override {
+		Module::onReset(e);
+		clock = 4;
+		latencyMs = 20;
+		returnLane = 1;
+		busMode = BUS_MUTES_AND_FILL;
+		quiet = false;
+		targets[0] = MORPH;
+		for (int i = 1; i < CV_INPUTS; i++)
+			targets[i] = laneTarget(LANE_CONTROLS[0], i - 1);
+	}
+
+	json_t* dataToJson() override {
+		json_t* root = json_object();
+		json_object_set_new(root, "clock", json_integer(clock));
+		json_object_set_new(root, "latencyMs", json_integer(latencyMs));
+		json_object_set_new(root, "returnLane", json_integer(returnLane));
+		json_object_set_new(root, "busMode", json_integer(busMode));
+		json_object_set_new(root, "quiet", json_boolean(quiet));
+		json_t* list = json_array();
+		for (uint32_t target : targets)
+			json_array_append_new(list, json_integer(target));
+		json_object_set_new(root, "cvTargets", list);
+		return root;
+	}
+
+	void dataFromJson(json_t* root) override {
+		auto number = [&](const char* key, int& value, int low, int high) {
+			json_t* item = json_object_get(root, key);
+			if (json_is_integer(item))
+				value = clamp((int) json_integer_value(item), low, high);
+		};
+		number("clock", clock, 1, 32);
+		number("latencyMs", latencyMs, 5, 60);
+		number("returnLane", returnLane, 1, LANES);
+		number("busMode", busMode, BUS_OFF, BUS_VOICES);
+		quiet = json_is_true(json_object_get(root, "quiet"));
+		json_t* list = json_object_get(root, "cvTargets");
+		for (int i = 0; i < CV_INPUTS; i++) {
+			json_t* item = json_array_get(list, i);
+			if (json_is_integer(item))
+				targets[i] = (uint32_t) json_integer_value(item);
+		}
+	}
+
+	void process(const ProcessArgs& args) override {
+		if (!shared)
+			return;
+		bool tick = slow.process();
+		if (tick)
+			claim(args);
+		// Read every trigger, even when another module owns the inputs.
+		bool play = playButton.process(params[PLAY_PARAM].getValue() > 0.f);
+		play |= playTrigger.process(inputs[PLAY_INPUT].getVoltage(), 0.1f, 1.f);
+		bool reset = resetButton.process(params[RESET_PARAM].getValue() > 0.f);
+		reset |= resetTrigger.process(inputs[RESET_INPUT].getVoltage(), 0.1f, 1.f);
+		if (owner) {
+			if (play)
+				shared->word(H_PLAY).fetch_add(1, std::memory_order_release);
+			if (reset)
+				shared->word(H_RESET).fetch_add(1, std::memory_order_release);
+			send();
+		}
+		receive(args, tick);
+	}
+
+	/** One module per computer sends to Leviathan. Take over if the last one has stopped. */
+	void claim(const ProcessArgs& args) {
+		uint64_t write = shared->position(RETURN_WRITE).load(std::memory_order_acquire);
+		uint32_t holder = shared->word(H_OWNER).load(std::memory_order_acquire);
+		if (owner && holder != id)
+			owner = false;
+		if (!owner) {
+			returnStill = write == seenReturn ? returnStill + slow.getDivision() : 0;
+			seenReturn = write;
+			if (holder == 0 || returnStill > args.sampleRate) {
+				owner = shared->word(H_OWNER).compare_exchange_strong(holder, id, std::memory_order_acq_rel);
+				returnWrite = write;
+				returnStill = 0;
+			}
+		}
+		shadowed = !owner;
+		if (!owner)
+			return;
+		shared->word(H_RACK_RATE).store((uint32_t) args.sampleRate, std::memory_order_relaxed);
+		shared->word(H_RACK_BLOCK).store((uint32_t) APP->engine->getBlockFrames(), std::memory_order_relaxed);
+		shared->word(H_OPTIONS).store(returnLane | busMode << 4 | (quiet ? 256 : 0), std::memory_order_relaxed);
+		for (int i = 0; i < CV_INPUTS; i++)
+			shared->word(H_TARGETS + i).store(targets[i], std::memory_order_relaxed);
+	}
+
+	void send() {
+		size_t base = RETURN_RING + (returnWrite % RETURN_FRAMES) * RETURN_WORDS;
+		auto put = [&](int word, uint32_t bits) {
+			shared->word(base + word).store(bits, std::memory_order_relaxed);
+		};
+		uint32_t flags = 0;
+		float left = inputs[RETURN_L_INPUT].getVoltageSum() / AUDIO_VOLTS;
+		float right = inputs[RETURN_R_INPUT].isConnected() ? inputs[RETURN_R_INPUT].getVoltageSum() / AUDIO_VOLTS : left;
+		if (inputs[RETURN_L_INPUT].isConnected() || inputs[RETURN_R_INPUT].isConnected())
+			flags |= 16;
+		put(0, toBits(left));
+		put(1, toBits(right));
+		for (int i = 0; i < CV_INPUTS; i++) {
+			if (inputs[CV_INPUT + i].isConnected())
+				flags |= 1u << i;
+			put(2 + i, toBits(inputs[CV_INPUT + i].getVoltage() / 10.f));
+		}
+		readBus();
+		if (busValid)
+			flags |= 32 | uint32_t(busWord) << 24;
+		put(6, flags);
+		returnWrite++;
+		shared->position(RETURN_WRITE).store(returnWrite, std::memory_order_release);
+	}
+
+	/** Eight channels are read all the time; a ninth is a clock that latches them. */
+	void readBus() {
+		Input& bus = inputs[BUS_INPUT];
+		if (!bus.isConnected()) {
+			busValid = false;
+			busClockHigh = false;
+			busWord = 0;
+			return;
+		}
+		bool latch = true;
+		if (bus.getChannels() > 8) {
+			// Same thresholds as Rack's triggers, so noise can't clock twice.
+			float volts = bus.getVoltage(8);
+			bool high = busClockHigh ? volts > 0.1f : volts >= 1.f;
+			latch = high && !busClockHigh;
+			busClockHigh = high;
+		}
+		if (latch) {
+			busWord = 0;
+			for (int bit = 0; bit < 8 && bit < bus.getChannels(); bit++)
+				busWord |= (bus.getVoltage(bit) >= 1.f) << bit;
+			busValid = true;
+		}
+	}
+
+	void receive(const ProcessArgs& args, bool tick) {
+		uint32_t rate = shared->word(H_RATE).load(std::memory_order_relaxed);
+		bool session = shared->word(H_SESSION).load(std::memory_order_relaxed) != 0;
+		Follower::Step step = Follower::GONE;
+		uint32_t gap = 0;
+		if (session && rate >= 8000 && rate <= 768000) {
+			if (tick)
+				follower.setTarget(rate * latencyMs / 1000);
+			gap = std::max(1u, (uint32_t)(rate * GAP_SECONDS));
+			step = follower.step(shared->position(OUT_WRITE).load(std::memory_order_acquire), OUT_FRAMES, rate / (double) args.sampleRate,
+				(uint32_t) args.sampleRate, std::min(shared->word(H_BLOCK).load(std::memory_order_relaxed), 2048u), gap);
+		}
+		if (tick) {
+			linked = step != Follower::GONE;
+			open = session;
+			latency = rate ? 1000.f * follower.distance() / rate : 0.f;
+			dropouts = follower.dropouts;
+			lights[LINK_LIGHT].setBrightness(linked);
+			lights[PLAY_LIGHT].setBrightness(linked && running);
+		}
+		if (step != Follower::MOVED) {
+			silence(step == Follower::GONE);
+			return;
+		}
+
+		auto load = [&](uint64_t frame, int word) {
+			return shared->word(OUT_RING + (frame % OUT_FRAMES) * OUT_WORDS + word).load(std::memory_order_relaxed);
+		};
+		uint64_t at = follower.position;
+		// A note that restarts while its gate is open needs a gap before it. Looking
+		// ahead lets the old note close early instead of the new one starting late.
+		for (uint64_t frame = follower.first; frame <= at; frame++) {
+			uint32_t restarts = load(frame + gap, 38) >> 8 & 0xff;
+			for (int lane = 0; lane < LANES; lane++) {
+				if (restarts >> lane & 1)
+					cut[lane] = gap;
+				else if (cut[lane])
+					cut[lane]--;
+			}
+		}
+
+		uint32_t flags = load(at, 38);
+		bool run = flags >> 16 & 1;
+		running = run;
+		uint32_t beat = load(at, 37);
+		outputs[CLOCK_OUTPUT].setVoltage(run && (beat * (uint32_t) clock & 0xffff) < 0x8000 ? 10.f : 0.f);
+		bool resetNow = flags >> 17 & 1;
+		if (resetNow && !resetHigh)
+			resetPulse.trigger(1e-3f);
+		resetHigh = resetNow;
+		outputs[RESET_OUTPUT].setVoltage(resetPulse.process(args.sampleTime) ? 10.f : 0.f);
+		outputs[RUN_OUTPUT].setVoltage(run ? 10.f : 0.f);
+
+		for (int lane = 0; lane < LANES; lane++) {
+			float gate = (flags >> lane & 1) && !cut[lane] ? 10.f : 0.f;
+			outputs[GATE_OUTPUT + lane].setVoltage(gate);
+			outputs[GATES_OUTPUT].setVoltage(gate, lane);
+			outputs[PITCH_OUTPUT].setVoltage(toFloat(load(at, 18 + lane)), lane);
+			outputs[VELOCITY_OUTPUT].setVoltage(toFloat(load(at, 26 + lane)), lane);
+			outputs[BUS_OUTPUT].setVoltage(flags >> (24 + lane) & 1 ? 10.f : 0.f, lane);
+		}
+		outputs[BUS_OUTPUT].setVoltage(flags >> 18 & 1 ? 10.f : 0.f, 8);
+		setChannels();
+		outputs[Z_OUTPUT].setVoltage(toFloat(load(at, 34)));
+		outputs[ROLL_OUTPUT].setVoltage(toFloat(load(at, 35)));
+		outputs[FEEDBACK_OUTPUT].setVoltage(toFloat(load(at, 36)));
+
+		float t = follower.fraction;
+		auto audio = [&](int word) {
+			if (t == 0.f)
+				return AUDIO_VOLTS * toFloat(load(at, word));
+			return AUDIO_VOLTS * interpolate(toFloat(load(at - 1, word)), toFloat(load(at, word)),
+				toFloat(load(at + 1, word)), toFloat(load(at + 2, word)), t);
+		};
+		if (outputs[MIX_L_OUTPUT].isConnected())
+			outputs[MIX_L_OUTPUT].setVoltage(audio(0));
+		if (outputs[MIX_R_OUTPUT].isConnected())
+			outputs[MIX_R_OUTPUT].setVoltage(audio(1));
+		for (int side = 0; side < 2; side++) {
+			Output& lanes = outputs[LANES_L_OUTPUT + side];
+			if (!lanes.isConnected())
+				continue;
+			for (int lane = 0; lane < LANES; lane++)
+				lanes.setVoltage(audio(2 + lane * 2 + side), lane);
+		}
+		if (tick) {
+			bpm = toFloat(load(at, 39));
+			place = load(at, 40);
+		}
+	}
+
+	void setChannels() {
+		for (int id : {PITCH_OUTPUT, VELOCITY_OUTPUT, GATES_OUTPUT, LANES_L_OUTPUT, LANES_R_OUTPUT})
+			outputs[id].setChannels(LANES);
+		outputs[BUS_OUTPUT].setChannels(9);
+	}
+
+	/** Audio stops at once. Gates and clocks stop only when Leviathan has gone; pitch holds. */
+	void silence(bool gone) {
+		for (int id : {MIX_L_OUTPUT, MIX_R_OUTPUT})
+			outputs[id].setVoltage(0.f);
+		for (int id : {LANES_L_OUTPUT, LANES_R_OUTPUT})
+			outputs[id].clearVoltages();
+		if (!gone)
+			return;
+		running = false;
+		resetHigh = false;
+		for (int id : {CLOCK_OUTPUT, RESET_OUTPUT, RUN_OUTPUT})
+			outputs[id].setVoltage(0.f);
+		outputs[GATES_OUTPUT].clearVoltages();
+		outputs[BUS_OUTPUT].setVoltage(0.f, 8);
+		for (int lane = 0; lane < LANES; lane++) {
+			outputs[GATE_OUTPUT + lane].setVoltage(0.f);
+			cut[lane] = 0;
+		}
+	}
+};
+
+namespace {
+
+const NVGcolor PALE = nvgRGB(0xdc, 0xe6, 0xea);
+const NVGcolor SEA = nvgRGB(0x86, 0xc8, 0xe6);
+const NVGcolor AMBER = nvgRGB(0xf0, 0xb4, 0x64);
+
+constexpr float COLUMNS[] = {10.64f, 25.64f, 40.64f, 55.64f, 70.64f};
+constexpr float ROWS[] = {46.f, 58.5f, 74.f, 85.5f, 97.f, 108.5f, 120.f};
+
+struct Text : TransparentWidget {
+	struct Line {
+		Vec at;
+		std::string text;
+		float size;
+		NVGcolor color;
+		int align;
+	};
+	std::vector<Line> lines;
+
+	void add(float x, float y, std::string text, NVGcolor color = PALE, float size = 9.f, int align = NVG_ALIGN_CENTER) {
+		lines.push_back({mm2px(Vec(x, y)), text, size, color, align});
+	}
+
+	void draw(const DrawArgs& args) override {
+		std::shared_ptr<window::Font> font = APP->window->loadFont(asset::system("res/fonts/DejaVuSans.ttf"));
+		if (!font)
+			return;
+		nvgFontFaceId(args.vg, font->handle);
+		nvgTextLetterSpacing(args.vg, 0.f);
+		for (const Line& line : lines) {
+			nvgFontSize(args.vg, line.size);
+			nvgFillColor(args.vg, line.color);
+			nvgTextAlign(args.vg, line.align | NVG_ALIGN_BASELINE);
+			nvgText(args.vg, line.at.x, line.at.y, line.text.c_str(), nullptr);
+		}
+	}
+};
+
+struct Display : TransparentWidget {
+	Leviathan* module = nullptr;
+
+	void drawLayer(const DrawArgs& args, int layer) override {
+		if (layer == 1) {
+			std::shared_ptr<window::Font> font = APP->window->loadFont(asset::system("res/fonts/ShareTechMono-Regular.ttf"));
+			if (font) {
+				std::string top = "128.0 BPM", middle = "A01  ROW 01", bottom = "20 MS";
+				if (module)
+					read(top, middle, bottom);
+				nvgFontFaceId(args.vg, font->handle);
+				nvgTextLetterSpacing(args.vg, 0.f);
+				nvgTextAlign(args.vg, NVG_ALIGN_LEFT | NVG_ALIGN_BASELINE);
+				nvgFillColor(args.vg, SEA);
+				nvgFontSize(args.vg, 15.f);
+				nvgText(args.vg, 7.f, 17.f, top.c_str(), nullptr);
+				nvgFontSize(args.vg, 12.f);
+				nvgText(args.vg, 7.f, 31.5f, middle.c_str(), nullptr);
+				nvgFillColor(args.vg, PALE);
+				nvgFontSize(args.vg, 10.f);
+				nvgText(args.vg, 7.f, 43.5f, bottom.c_str(), nullptr);
+			}
+		}
+		Widget::drawLayer(args, layer);
+	}
+
+	void read(std::string& top, std::string& middle, std::string& bottom) {
+		if (!module->shared) {
+			top = "NO LINK FILE";
+			middle = "SEE MANUAL";
+			bottom = "";
+			return;
+		}
+		if (!module->linked) {
+			top = module->open ? "NO AUDIO" : "WAITING";
+			middle = module->open ? "FROM LEVIATHAN" : "OPEN LEVIATHAN";
+			bottom = "";
+			return;
+		}
+		uint32_t place = module->place;
+		uint32_t pattern = place >> 16;
+		top = string::f("%.1f BPM", module->bpm.load());
+		middle = string::f("%c%02u  ROW %02u", 'A' + pattern / 16 % 26, pattern % 16 + 1, (place & 0xffff) + 1);
+		bottom = string::f("%.0f MS", module->latency.load());
+		if (module->dropouts)
+			bottom += string::f(", %u GAPS", module->dropouts.load());
+		if (module->shadowed)
+			bottom = "OUTPUTS ONLY";
+	}
+};
+
+} // namespace
+
+struct LeviathanWidget : ModuleWidget {
+	LeviathanWidget(Leviathan* module) {
+		setModule(module);
+		setPanel(createPanel(asset::plugin(pluginInstance, "res/Leviathan.svg")));
+		addChild(createWidget<ScrewBlack>(Vec(RACK_GRID_WIDTH, 0)));
+		addChild(createWidget<ScrewBlack>(Vec(box.size.x - 2 * RACK_GRID_WIDTH, 0)));
+		addChild(createWidget<ScrewBlack>(Vec(RACK_GRID_WIDTH, RACK_GRID_HEIGHT - RACK_GRID_WIDTH)));
+		addChild(createWidget<ScrewBlack>(Vec(box.size.x - 2 * RACK_GRID_WIDTH, RACK_GRID_HEIGHT - RACK_GRID_WIDTH)));
+
+		Text* text = new Text;
+		text->box.size = box.size;
+		addChild(text);
+		text->add(5.f, 13.f, "Leviathan", SEA, 19.f, NVG_ALIGN_LEFT);
+
+		Display* display = new Display;
+		display->module = module;
+		display->box.pos = mm2px(Vec(5.f, 18.f));
+		display->box.size = mm2px(Vec(42.f, 17.f));
+		addChild(display);
+
+		addParam(createParamCentered<VCVButton>(mm2px(Vec(55.64f, 24.f)), module, Leviathan::PLAY_PARAM));
+		addParam(createParamCentered<VCVButton>(mm2px(Vec(70.64f, 24.f)), module, Leviathan::RESET_PARAM));
+		text->add(55.64f, 31.5f, "PLAY");
+		text->add(70.64f, 31.5f, "RESET");
+		addChild(createLightCentered<SmallLight<GreenLight>>(mm2px(Vec(55.64f, 34.5f)), module, Leviathan::PLAY_LIGHT));
+		addChild(createLightCentered<SmallLight<BlueLight>>(mm2px(Vec(70.64f, 11.5f)), module, Leviathan::LINK_LIGHT));
+		text->add(68.f, 12.7f, "LINK", PALE, 8.f, NVG_ALIGN_RIGHT);
+
+		auto input = [&](int column, int row, int id, std::string label, NVGcolor color = PALE) {
+			addInput(createInputCentered<PJ301MPort>(mm2px(Vec(COLUMNS[column], ROWS[row])), module, id));
+			text->add(COLUMNS[column], ROWS[row] - 5.1f, label, color);
+		};
+		auto output = [&](int column, int row, int id, std::string label, NVGcolor color = SEA) {
+			addOutput(createOutputCentered<PJ301MPort>(mm2px(Vec(COLUMNS[column], ROWS[row])), module, id));
+			text->add(COLUMNS[column], ROWS[row] - 5.1f, label, color, 8.f);
+		};
+		input(0, 0, Leviathan::PLAY_INPUT, "PLAY");
+		input(1, 0, Leviathan::RESET_INPUT, "RESET");
+		input(2, 0, Leviathan::BUS_INPUT, "BUS IN", AMBER);
+		input(3, 0, Leviathan::RETURN_L_INPUT, "IN L");
+		input(4, 0, Leviathan::RETURN_R_INPUT, "IN R");
+		for (int i = 0; i < CV_INPUTS; i++)
+			input(i, 1, Leviathan::CV_INPUT + i, string::f("CV %d", i + 1));
+
+		output(0, 2, Leviathan::CLOCK_OUTPUT, "CLOCK");
+		output(1, 2, Leviathan::RESET_OUTPUT, "RESET");
+		output(2, 2, Leviathan::RUN_OUTPUT, "RUN");
+		output(3, 2, Leviathan::PITCH_OUTPUT, "V/OCT");
+		output(4, 2, Leviathan::VELOCITY_OUTPUT, "VEL");
+		for (int i = 0; i < LANES; i++)
+			output(i % 4, 3 + i / 4, Leviathan::GATE_OUTPUT + i, string::f("GATE %d", i + 1));
+		output(4, 3, Leviathan::GATES_OUTPUT, "GATES");
+		output(4, 4, Leviathan::BUS_OUTPUT, "BUS OUT", AMBER);
+		output(0, 5, Leviathan::Z_OUTPUT, "Z");
+		output(1, 5, Leviathan::ROLL_OUTPUT, "ROLL");
+		output(2, 5, Leviathan::FEEDBACK_OUTPUT, "FDBK");
+		output(3, 5, Leviathan::LANES_L_OUTPUT, "LANES L");
+		output(4, 5, Leviathan::LANES_R_OUTPUT, "LANES R");
+		output(3, 6, Leviathan::MIX_L_OUTPUT, "MIX L");
+		output(4, 6, Leviathan::MIX_R_OUTPUT, "MIX R");
+	}
+
+	void appendContextMenu(Menu* menu) override {
+		Leviathan* module = getModule<Leviathan>();
+		menu->addChild(new MenuSeparator);
+		menu->addChild(createMenuLabel("From Leviathan"));
+		menu->addChild(createSubmenuItem("Clock", string::f("%d per beat", module->clock), [=](Menu* menu) {
+			for (int clock : CLOCKS)
+				menu->addChild(createCheckMenuItem(string::f("%d per beat", clock), "", [=] { return module->clock == clock; }, [=] { module->clock = clock; }));
+		}));
+		menu->addChild(createSubmenuItem("Latency", string::f("%d ms", module->latencyMs), [=](Menu* menu) {
+			for (int ms : LATENCIES_MS)
+				menu->addChild(createCheckMenuItem(string::f("%d ms", ms), "", [=] { return module->latencyMs == ms; }, [=] { module->latencyMs = ms; }));
+			menu->addChild(createMenuLabel("Grows by itself if audio drops out"));
+		}));
+		menu->addChild(createBoolPtrMenuItem("Hear Leviathan only through Rack", "", &module->quiet));
+
+		menu->addChild(new MenuSeparator);
+		menu->addChild(createMenuLabel("To Leviathan"));
+		menu->addChild(createSubmenuItem("IN L/R plays on", string::f("Lane %d", module->returnLane), [=](Menu* menu) {
+			for (int lane = 1; lane <= LANES; lane++)
+				menu->addChild(createCheckMenuItem(string::f("Lane %d", lane), "", [=] { return module->returnLane == lane; }, [=] { module->returnLane = lane; }));
+		}));
+		static const std::vector<std::string> modes = {"Does nothing", "Mutes lanes 1–6, FILL on bit 7", "Mutes lanes 1–8", "Drives ByteBus voices"};
+		menu->addChild(createIndexSubmenuItem("BUS IN", modes, [=] { return module->busMode; }, [=](size_t mode) { module->busMode = mode; }));
+		for (int i = 0; i < CV_INPUTS; i++) {
+			menu->addChild(createSubmenuItem(string::f("CV %d", i + 1), targetName(module->targets[i]), [=](Menu* menu) {
+				auto choice = [=](Menu* menu, uint32_t target, std::string name) {
+					menu->addChild(createCheckMenuItem(name, "", [=] { return module->targets[i] == target; }, [=] { module->targets[i] = target; }));
+				};
+				choice(menu, 0, "Nothing");
+				choice(menu, MORPH, "Morph");
+				for (int lane = 0; lane < LANES; lane++) {
+					menu->addChild(createSubmenuItem(string::f("Lane %d", lane + 1), "", [=](Menu* menu) {
+						for (const LaneControl& control : LANE_CONTROLS)
+							choice(menu, laneTarget(control, lane), control.name);
+					}));
+				}
+			}));
+		}
+	}
+};
+
+Model* modelLeviathan = createModel<Leviathan, LeviathanWidget>("Leviathan");

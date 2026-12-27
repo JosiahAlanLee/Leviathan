@@ -888,6 +888,18 @@ has not been checked on screen. Needs Imprint PR #5.
 
 No new `AudioCommand` variants or keyboard shortcuts.
 
+### VCV Rack module
+
+**Status: IN REVIEW**, based on `9626f1e`, branch `claude/rack-module`.
+[`rack/`](rack/README.md) holds a VCV Rack 2 module, linked to the app through shared
+memory with one frame per audio sample. Eight lanes of pitch, gates, velocity and
+audio, clock, ByteBus and the mix go out; stereo audio into a lane, four CVs, BUS IN
+and transport come back. New control message: `AudioCommand::SetRackLink`. No new
+keyboard shortcuts. The Rust end is covered by one unit test; the module has no CI
+job and has been built and run on Linux only. Next: delay per destination, so voices
+in Rack, hardware through an audio interface and Leviathan's own audio can be lined
+up, and a sound link to Machinemodule and Monomodule.
+
 ## External Elektron Engines
 
 Keep Machinemodule and Monomodule in their external AGPL Rack plugins with user-supplied OS images. DrumLab is retired. [Adapter license boundary](https://github.com/JosiahAlanLee/DSP_Emulation/blob/a369a4a16898068be769622231241722dc674e0f/vcv/adapter/README.md#the-license-boundary) · [Gorgon preview manifest](https://github.com/JosiahAlanLee/Gorgon/blob/22b8d4f0d61e5955deae42f726d57a763b0d8968/docs/PREVIEW_RELEASE.md)

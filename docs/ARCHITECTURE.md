@@ -31,6 +31,7 @@ flowchart LR
   W -- "AudioTelemetry ring (256)" --> A
   W -- "visual and probe streams" --> GV
   A -- "SoundLink UDP, ByteBus LAN" --> NET[Other programs]
+  A <-- "Shared memory (rack_link.rs)" --> VCV[Leviathan module in VCV Rack]
 ```
 
 The same evaluator and rack run without a device for WAV export, probes and
@@ -275,6 +276,7 @@ line. Most of the rest is one file per panel or subsystem.
 | Files | `project.rs`, `pcm.rs`, `wav.rs`, `smf.rs`, `eq_file.rs`, `drive_file.rs` |
 | Export | `export.rs`, `export_ui.rs`, `heavy.rs` and `heavy/`, `heavy_ui.rs`, `mastering/`, `gen_ui.rs`, `rework_ui.rs` |
 | MIDI | `midi.rs` and `midi/`, `midi_output.rs`, `midi_output_sequence.rs`, `midi_output_ui.rs` |
+| VCV Rack | `rack_link.rs`, with the module in `rack/` ([layout](../rack/docs/LINK_FORMAT.md)) |
 | Network | `link.rs` (SoundLink UDP, port 9477 by default), `bytebus_lan.rs`, `bytebus_studio.rs` |
 | Measurement | `probes.rs`, `live_probes.rs`, `probe_ui.rs`, `cli_parity.rs` (catalog, validate, inspect), `audio_seance_probe.rs` |
 | Android preview | `android_files.rs`, `android_orientation.rs`, `tablet_ui.rs`, `system_bars.rs` |
