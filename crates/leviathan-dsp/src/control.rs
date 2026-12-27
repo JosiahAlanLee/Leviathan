@@ -536,7 +536,7 @@ impl Reach {
 pub(crate) static NO_CONTROLS: ControlFrame = ControlFrame {
     values: [leviathan_core::control::ControlValue {
         target: ControlTarget::None, base_mix: 1.0, offset: 0.0, action: ControlAction::None,
-    }; leviathan_core::control::MAX_CONTROL_LANES],
+    }; leviathan_core::control::MAX_CONTROL_LANES + leviathan_core::control::LIVE_CONTROLS],
 };
 
 /// `PARAMETERS` position plus one for every ID, zero when unassigned. Automation

@@ -1,0 +1,15 @@
+{
+  "slug": "LeviathanRack",
+  "name": "Leviathan",
+  "version": "2.0.0",
+  "license": "BSD-3-Clause",
+  "brand": "Leviathan",
+  "author": "Leviathan contributors",
+  "sourceUrl": "https://github.com/JosiahAlanLee/Leviathan",
+  "modules": [{
+    "slug": "Leviathan",
+    "name": "Leviathan",
+    "description": "Links the Leviathan tracker to Rack, sample for sample: eight lanes of pitch, gates and audio, clock and ByteBus out; audio, CV, mutes and transport back in.",
+    "tags": ["Sequencer", "Clock generator", "External", "Controller", "Polyphonic"]
+  }]
+}

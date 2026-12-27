@@ -8,7 +8,7 @@ use leviathan_dsp::patchbay::{
 };
 
 pub(super) const MAX_STAGE: usize = 8192;
-const CAPACITY: usize = MAX_STAGE * MAX_PLUGIN_SLOTS;
+pub(super) const CAPACITY: usize = MAX_STAGE * MAX_PLUGIN_SLOTS;
 const LINES: usize = MAX_PATCH_CABLES + NUM_LANES;
 
 #[derive(Default, Copy, Clone)]
@@ -19,6 +19,7 @@ struct Line {
 }
 
 pub(super) struct Alignment {
+    pub(super) generation: u64,
     lines: [Line; LINES],
     samples: Box<[[f32; 2]]>,
     routes: [Option<leviathan_dsp::patchbay::PatchCable>; MAX_PATCH_CABLES],
@@ -27,6 +28,7 @@ pub(super) struct Alignment {
 impl Alignment {
     pub(super) fn new() -> Self {
         Self {
+            generation: 0,
             lines: [Line::default(); LINES],
             samples: vec![[0.; 2]; LINES * CAPACITY].into_boxed_slice(),
             routes: [None; MAX_PATCH_CABLES],
@@ -34,6 +36,7 @@ impl Alignment {
     }
 
     pub(super) fn reset(&mut self) {
+        self.generation = self.generation.wrapping_add(1);
         for line in &mut self.lines {
             line.valid = 0;
             line.position = 0;
@@ -97,6 +100,10 @@ impl Alignment {
         }
         self.routes = routes;
     }
+
+    /// Samples every lane, and so the mix, is held back by.
+    #[inline]
+    pub(super) fn latency(&self) -> usize { self.lines[MAX_PATCH_CABLES].delay }
 
     #[inline]
     pub(super) fn tick(&mut self, index: usize, input: [f32; 2]) -> [f32; 2] {
