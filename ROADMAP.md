@@ -899,7 +899,8 @@ keyboard shortcuts. Link v2 carries per-frame CV targets. Rust regression tests
 cover routing and transport resets. Run `RACK_DIR=/path/to/Rack-SDK sh rack/tests/session.sh`
 on Linux to check module handovers outside CI. The module's Timing menu holds back
 Leviathan's audio in Rack and its own output, and measures a hardware round trip.
-Next: a sound link to Machinemodule and Monomodule.
+A sound link plays Machinemodule or Monomodule on the module's right (IN REVIEW,
+branch `claude/rack-sound-link`).
 
 ## External Elektron Engines
 

@@ -63,6 +63,24 @@ The two programs keep separate audio clocks, so the module plays Leviathan a lit
 
 Set both programs to the same sample rate if you can: audio then passes through unchanged. At different rates it is interpolated.
 
+## Machinemodule and Monomodule
+
+Leviathan can play the emulated Machinedrum and Monomachine from [DSP_Emulation](https://github.com/JosiahAlanLee/DSP_Emulation) with no cables:
+
+1. Place **Machinemodule** (2.2.4 or later) or **Monomodule** (2.1.1 or later) against Leviathan's right side.
+2. Load your own Machinedrum or Monomachine OS from its menu, and leave its TRIG input unpatched.
+3. Its blue light comes on when the link is up.
+
+Lanes 1–6 play tracks 1–6. The link carries six tracks; *Tracks 1–6 play* in Leviathan's menu moves them to lanes 2–7 or 3–8.
+
+- **Notes:** each gate is a hit, with its pitch. Machinemodule ignores pitch, and Monomodule has no velocity. Muted lanes stay silent, notes played live into Leviathan count, and stopping the song ends every note.
+- **Machines:** *Machines* in Leviathan's menu gives each track a machine by its Elektron ID, saved with the patch. The instrument's own menu lists the IDs. Tracks left alone use the machine set on the instrument, which for Machinemodule is one machine for all of them. Leviathan's own machine locks don't cross over, because they number different machines.
+- **Locks:** a step's eight parameter locks set SYN 1–8 for that note, with Leviathan's 0–1 as 0–127. The next note without locks is back to the machine's defaults. A lane's knobs in Leviathan aren't sent.
+
+Both instruments sound about 24 ms after their gate. To line Leviathan's audio up, raise *LANES and MIX wait*, or patch the instrument's output to IN L and measure: the pulses play its track 1.
+
+Only one instrument can be linked to a Leviathan module.
+
 ## Timing
 
 Four things can sound at different times: Leviathan's own output, its audio inside Rack, instruments in Rack, and hardware played through an interface such as an ES-3. The slowest can't be hurried, so the others wait for it. The settings are in the module's menu and are saved with the patch.
@@ -92,4 +110,4 @@ make -C rack RACK_DIR=/path/to/Rack-SDK
 make -C rack install RACK_DIR=/path/to/Rack-SDK
 ```
 
-The module's code is BSD-3-Clause and original to this repository; it uses only Rack's public plugin API. [LINK_FORMAT.md](docs/LINK_FORMAT.md) describes the shared memory.
+The module's code is BSD-3-Clause and original to this repository; it uses only Rack's public plugin API, and `src/sound-link.hpp`, Gorgon's published BSD-3-Clause packet layout. [LINK_FORMAT.md](docs/LINK_FORMAT.md) describes the shared memory.
