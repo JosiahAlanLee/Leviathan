@@ -99,9 +99,11 @@ def child(command, env):
 
 
 @contextmanager
-def dedicated(headroom, left, right):
+def dedicated(headroom, left, right, *, driver_cpu=None):
     if left == right or not all(1 <= port <= 8 for port in (left, right)):
         raise ValueError("Choose two distinct line outputs from 1 to 8")
+    if driver_cpu is not None and driver_cpu not in os.sched_getaffinity(0):
+        raise ValueError(f"CPU {driver_cpu} unavailable for the private Digi driver")
     adapter = configuration(headroom)
     cards = Path("/proc/asound/cards").read_text()
     guid = re.search(r"\[D003Rack\s*\][^\n]*\n[^\n]*GUID ([0-9a-fA-F]{16})", cards)
@@ -121,6 +123,12 @@ def dedicated(headroom, left, right):
                    PULSE_SERVER=f"unix:{tmp}/pulse/native", PIPEWIRE_QUANTUM="256/48000",
                    PIPEWIRE_LATENCY="256/48000", LEV_SC_LEFT=f"DigiPrivate:playback_AUX{left-1}",
                    LEV_SC_RIGHT=f"DigiPrivate:playback_AUX{right-1}")
+        if driver_cpu is None:
+            driver_cpu = env.get("LEV_SC_AUDIO_CPU")
+        else:
+            # run.py also uses this variable to bind scsynth and Leviathan.
+            # Driver-only placement takes precedence for this session.
+            env.pop("LEV_SC_AUDIO_CPU", None)
         with parked(sink), child(["pipewire", "-c", str(conf)], env) as server:
             for _ in range(50):
                 if server.poll() is not None:
@@ -133,19 +141,21 @@ def dedicated(headroom, left, right):
                 time.sleep(.1)
             else:
                 raise RuntimeError("Digi line outputs unavailable")
-            bind_audio_loops(env.get("LEV_SC_AUDIO_CPU"), server.pid)
+            bind_audio_loops(driver_cpu, server.pid)
             yield env, server
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--headroom", type=int, default=512, help="extra ALSA frames")
+    parser.add_argument("--driver-cpu", type=int, metavar="N",
+                        help="pin only the private PipeWire data loop to CPU N, overriding LEV_SC_AUDIO_CPU")
     parser.add_argument("--outputs", type=int, nargs=2, default=(1, 2), metavar=("LEFT", "RIGHT"))
     args = parser.parse_args()
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
     signal.signal(signal.SIGHUP, lambda *_: sys.exit(129))
     print("Exclusive Digi playback. Desktop streams will be parked until exit.", flush=True)
-    with dedicated(args.headroom, *args.outputs) as (env, server):
+    with dedicated(args.headroom, *args.outputs, driver_cpu=args.driver_cpu) as (env, server):
         with child([sys.executable, str(Path(__file__).with_name("run.py"))], env) as app:
             while app.poll() is None:
                 if server.poll() is not None:
