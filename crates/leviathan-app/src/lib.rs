@@ -287,6 +287,8 @@ fn midi_label(midi: u8) -> String {
 }
 
 struct LeviathanApp {
+    #[cfg(target_os = "linux")]
+    display_fit: DesktopFit,
     // Stop the callback before dropping the UI's retained command snapshots.
     _audio_stream: Option<audio::AudioStream>,
     patterns: Vec<Pattern>,
@@ -487,6 +489,8 @@ impl LeviathanApp {
         cursor.select(4, 0, SubColumn::Note, false);
 
         let mut app = Self {
+            #[cfg(target_os = "linux")]
+            display_fit: DesktopFit::default(),
             _audio_stream,
             patterns,
             histories: vec![EditHistory::default()],
@@ -2696,6 +2700,8 @@ impl eframe::App for LeviathanApp {
     }
 
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        #[cfg(target_os = "linux")]
+        self.display_fit.update(ctx);
         self.midi_output.poll(ctx, self._audio_stream.is_some(), self.midi.follow_clock);
         self.tracker_focus.deliver_navigation(ctx);
         self.chain_history.begin_frame(ctx);
@@ -4470,13 +4476,71 @@ pub fn try_run_cli<I: IntoIterator<Item = String>>(args: I) -> Result<bool, Stri
     Ok(true)
 }
 
+// Android Terminal can replace Weston's initial landscape output after
+// the app maps. Coalesce monitor changes and never retry a denied request
+// continuously. Leaving fullscreen manually cancels automatic fitting.
+#[cfg(target_os = "linux")]
+#[derive(Default)]
+struct DesktopFit {
+    enabled: bool,
+    started: bool,
+    retry: bool,
+    monitor: Option<egui::Vec2>,
+    deadline: Option<f64>,
+}
+
+#[cfg(target_os = "linux")]
+impl DesktopFit {
+    fn update(&mut self, ctx: &egui::Context) {
+        let (monitor, full, now) = ctx.input(|i| {
+            (i.viewport().monitor_size, i.viewport().fullscreen.unwrap_or(false), i.time)
+        });
+        let clicked = ctx.data_mut(|d| d.remove_temp::<bool>(egui::Id::new("lev-window-toggle"))).unwrap_or(false);
+        let size = ctx.data_mut(|d| d.remove_temp::<egui::Vec2>(egui::Id::new("lev-window-size")));
+        if let Some(size) = size {
+            self.enabled = false;
+            self.deadline = None;
+            let bounds = monitor.map_or(size, |m| m - egui::vec2(32.0, 96.0));
+            let size = size.min(bounds).max(egui::vec2(640.0, 480.0));
+            ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(size));
+        } else if clicked || ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::F11)) {
+            self.started = true;
+            self.enabled = !full;
+            self.monitor = monitor;
+            self.deadline = None;
+            ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(!full));
+        } else if self.enabled {
+            if !self.started || self.monitor != monitor {
+                self.started = true;
+                self.retry = false;
+                self.monitor = monitor;
+                self.deadline = Some(now + 0.5);
+            }
+            if let Some(deadline) = self.deadline {
+                if now >= deadline {
+                    // Terminal may discard the initial request while mapping.
+                    self.deadline = (!self.retry).then_some(now + 1.25);
+                    self.retry = true;
+                    if !full {
+                        ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(true));
+                    }
+                }
+                if let Some(next) = self.deadline {
+                    ctx.request_repaint_after(std::time::Duration::from_secs_f64(next - now));
+                }
+            }
+        }
+    }
+}
+
 #[cfg(not(target_os = "android"))]
 pub fn run_desktop() -> eframe::Result<()> {
+    let viewport = egui::ViewportBuilder::default()
+        .with_inner_size([1280.0, 840.0])
+        .with_min_inner_size([640.0, 480.0])
+        .with_drag_and_drop(true);
     let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_inner_size([1280.0, 840.0])
-            .with_min_inner_size([640.0, 480.0])
-            .with_drag_and_drop(true),
+        viewport,
         ..eframe::NativeOptions::default()
     };
     run_tracker(options)
@@ -4523,6 +4587,12 @@ fn run_tracker(options: eframe::NativeOptions) -> eframe::Result<()> {
         options,
         Box::new(move |cc| {
             let app = LeviathanApp::new(cc);
+            #[cfg(target_os = "linux")]
+            let app = {
+                let mut app = app;
+                app.display_fit.enabled = std::env::var("LEVIATHAN_FULLSCREEN").as_deref() == Ok("1");
+                app
+            };
             #[cfg(target_os="linux")]
             let app = if let Some(path) = std::env::var_os("LEVIATHAN_CANVAS_PROJECT") {
                 let mut app = app;
@@ -4655,6 +4725,74 @@ mod tests {
         })
     }
 
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn docking_waits_for_stable_size_and_respects_windowed_mode() {
+        let ctx = egui::Context::default();
+        let mut fit = DesktopFit { enabled: true, ..Default::default() };
+        let mut tick = |time: f64, width: f32, full: bool| {
+            let mut input = egui::RawInput { time: Some(time), ..Default::default() };
+            let view = input.viewports.get_mut(&egui::ViewportId::ROOT).unwrap();
+            view.fullscreen = Some(full);
+            view.monitor_size = Some(egui::vec2(width, 800.0));
+            let out = ctx.run(input, |ctx| fit.update(ctx));
+            out.viewport_output[&egui::ViewportId::ROOT].commands.iter().find_map(|cmd| match cmd {
+                egui::ViewportCommand::Fullscreen(on) => Some(*on),
+                _ => None,
+            })
+        };
+        assert_eq!(tick(0.0, 960.0, false), None);
+        assert_eq!(tick(0.4, 1382.0, false), None);
+        assert_eq!(tick(0.6, 1382.0, false), None);
+        assert_eq!(tick(1.0, 1382.0, false), Some(true));
+        assert_eq!(tick(1.5, 1382.0, true), None);
+        ctx.data_mut(|d| d.insert_temp(egui::Id::new("lev-window-toggle"), true));
+        assert_eq!(tick(1.6, 1382.0, true), Some(false));
+        assert_eq!(tick(2.0, 960.0, false), None);
+        assert_eq!(tick(3.0, 960.0, false), None);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn unknown_monitor_retries_once_and_window_preset_cancels_fit() {
+        let ctx = egui::Context::default();
+        let mut fit = DesktopFit { enabled: true, ..Default::default() };
+        for (time, expected) in [(0.0, false), (0.6, true), (1.0, false), (2.0, true), (5.0, false)] {
+            let input = egui::RawInput { time: Some(time), ..Default::default() };
+            let out = ctx.run(input, |ctx| fit.update(ctx));
+            let cmds = &out.viewport_output[&egui::ViewportId::ROOT].commands;
+            assert_eq!(cmds.iter().any(|cmd| matches!(cmd, egui::ViewportCommand::Fullscreen(true))), expected);
+        }
+        fit.deadline = Some(5.1);
+        ctx.data_mut(|d| d.insert_temp(egui::Id::new("lev-window-size"), egui::vec2(1280.0, 720.0)));
+        let mut input = egui::RawInput { time: Some(6.0), ..Default::default() };
+        input.viewports.get_mut(&egui::ViewportId::ROOT).unwrap().monitor_size = Some(egui::vec2(1100.0, 800.0));
+        let out = ctx.run(input, |ctx| fit.update(ctx));
+        assert!(!fit.enabled && fit.deadline.is_none());
+        assert!(out.viewport_output[&egui::ViewportId::ROOT].commands.iter().any(|cmd|
+            matches!(cmd, egui::ViewportCommand::InnerSize(s) if *s == egui::vec2(1068.0, 704.0))));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn f11_toggles_the_main_desktop_viewport() {
+        let ctx = egui::Context::default();
+        let mut app = offline_app(&ctx);
+        for full in [false, true] {
+            let mut input = egui::RawInput {
+                events: tap(Key::F11, Modifiers::NONE),
+                ..Default::default()
+            };
+            input.viewports.get_mut(&egui::ViewportId::ROOT).unwrap().fullscreen = Some(full);
+            eframe::App::raw_input_hook(&mut app, &ctx, &mut input);
+            let output = ctx.run(input, |ctx| {
+                eframe::App::update(&mut app, ctx, &mut eframe::Frame::_new_kittest());
+            });
+            assert!(output.viewport_output[&egui::ViewportId::ROOT].commands.iter()
+                .any(|cmd| matches!(cmd, egui::ViewportCommand::Fullscreen(on) if *on != full)));
+        }
+    }
 
     #[test]
     fn studio_select_search_and_audition_leave_pattern_intact() {
