@@ -1,0 +1,31 @@
+#!/bin/sh
+# SPDX-License-Identifier: BSD-3-Clause
+set -eu
+base=$(dirname "$(readlink -f "$0")")
+uid=$(id -u)
+[ "$uid" != 0 ] && grep -Eq '^CapEff:[[:space:]]+0+$' /proc/self/status || exit 1
+if [ ! -e /usr/lib/aarch64-linux-gnu/libasound.so.2 ]; then
+    export LD_LIBRARY_PATH="$base/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+fi
+if [ ! -f /usr/share/alsa/alsa.conf ]; then
+    export ALSA_CONFIG_DIR="$base/alsa" ALSA_CONFIG_PATH="$base/alsa/alsa.conf"
+fi
+export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$uid}"
+if [ -z "${WAYLAND_DISPLAY:-}" ]; then
+    for sock in "$XDG_RUNTIME_DIR"/wayland-[0-9]*; do
+        if [ -S "$sock" ]; then export WAYLAND_DISPLAY="${sock##*/}"; break; fi
+    done
+fi
+if [ "${1:-}" = --check ]; then
+    "$base/leviathan-app" --help >/dev/null
+    echo "Leviathan ARM64 ready, UID $uid, Wayland ${WAYLAND_DISPLAY:-unavailable}"
+    if [ -r /proc/asound/cards ]; then cat /proc/asound/cards; else echo "No ALSA card list"; fi
+    ls /dev/snd /dev/dri 2>/dev/null || true
+    exit 0
+fi
+# Terminal's virtual GPU lost its Wayland connection on first launch.
+# Keep overrides available for other Linux guests.
+export LIBGL_ALWAYS_SOFTWARE="${LIBGL_ALWAYS_SOFTWARE:-1}"
+export WGPU_BACKEND="${WGPU_BACKEND:-gl}"
+export LEVIATHAN_FULLSCREEN="${LEVIATHAN_FULLSCREEN:-1}"
+exec "$base/leviathan-app" "$@"

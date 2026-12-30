@@ -1,0 +1,38 @@
+#!/bin/sh
+# SPDX-License-Identifier: BSD-3-Clause
+set -eu
+umask 077
+[ "$(uname -m)" = aarch64 ] && [ "$(id -u)" != 0 ] &&
+    grep -Eq '^CapEff:[[:space:]]+0+$' /proc/self/status || {
+    echo "Requires an ordinary ARM64 Linux guest account." >&2; exit 1; }
+digest=@SHA@
+root="$HOME/.local/share/leviathan-arm64"
+link="$HOME/leviathan"
+if [ -L "$link" ]; then
+    case "$(readlink "$link")" in
+        "$root"/*/launch) ;;
+        *) echo "Unrelated launcher left untouched" >&2; exit 1 ;;
+    esac
+elif [ -e "$link" ]; then echo "$link already exists" >&2; exit 1
+fi
+mkdir -p "$root"
+stage=$(mktemp -d "$root/.install.XXXXXXXX")
+trap 'rm -rf "$stage"' EXIT
+trap 'exit 1' INT TERM HUP
+line=$(awk '/^__ARCHIVE__$/{print NR+1;exit}' "$0")
+test -n "$line"
+tail -n +"$line" "$0" >"$stage/pkg"
+(cd "$stage"; echo "$digest  pkg" | sha256sum -c -)
+mkdir "$stage/app"
+tar -xzf "$stage/pkg" -C "$stage/app"
+dest="$root/$digest"
+cp "$stage/app/files.sha256" "$stage/manifest"
+if [ ! -e "$dest" ]; then mv -T "$stage/app" "$dest"; fi
+(cd "$dest"; sha256sum -c "$stage/manifest" >/dev/null)
+"$dest/launch" --check
+ln -s "$dest/launch" "$stage/link"
+mv -Tf "$stage/link" "$link"
+echo "Installed. Launch with ~/leviathan"
+if [ "${1:-}" != --install-only ]; then "$link" "$@"; fi
+exit 0
+__ARCHIVE__

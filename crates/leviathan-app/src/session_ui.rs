@@ -91,6 +91,27 @@ impl ProjectUi {
         let mut open_clicked = false;
         let mut save_as_clicked = false;
         ui.menu_button("File", |ui| {
+            #[cfg(target_os = "linux")]
+            if ui.button("Toggle fullscreen (F11)").clicked() {
+                ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new("lev-window-toggle"), true));
+                ui.ctx().request_repaint();
+                ui.close_menu();
+            }
+            #[cfg(target_os = "linux")]
+            ui.menu_button("Window size", |ui| {
+                if ui.input(|i| i.viewport().fullscreen == Some(true) || i.viewport().maximized == Some(true)) {
+                    ui.label("Leave fullscreen or restore the window first");
+                    return;
+                }
+                for (w, h) in [(960, 600), (1280, 720), (1600, 900)] {
+                    if ui.button(format!("{w} × {h}")).clicked() {
+                        let size = egui::vec2(w as f32, h as f32);
+                        ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new("lev-window-size"), size));
+                        ui.ctx().request_repaint();
+                        ui.close_menu();
+                    }
+                }
+            });
             open_clicked = ui.button("Open…").on_hover_text("Ctrl/Cmd+O").clicked();
             save_as_clicked = ui.button("Save As…")
                 .on_hover_text("Ctrl/Cmd+Shift+S").clicked();
