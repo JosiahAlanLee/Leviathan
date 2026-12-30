@@ -58,3 +58,14 @@ The test checks UID, capabilities and NoNewPrivs, rejects a collision and a
 truncated installer, exports the catalog, validates the demo, renders PCM16,
 and captures a Wayland frame. Inspect the frame and compositor messages in
 addition to exit status. The lab has no audio device and runs with no NIC.
+
+## SoundLink round-trip diagnostics
+
+Use Native UDP v3 on loopback port 9477 and enable LINK. The SoundLink
+menu shows the count of exact replies and last returned sequence. The
+monitor accepts each of the most recent 256 outstanding frames at most
+once, only from the selected local endpoint. Replies never change the
+synth. A one-way receiver can continue to operate with zero replies.
+Disabling LINK clears the counters. For a dedicated test launch, set
+`LEVIATHAN_SOUNDLINK_TRACE=1` and capture stderr to a fresh private file.
+The app reports the first exact match and every sixteenth match.

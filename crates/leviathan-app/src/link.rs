@@ -125,7 +125,51 @@ fn encode_snapshot_v1(cv:&CvFrame,playing:bool,sequence:u64,timestamp_ns:u64,
     Ok(wire)
 }
 
+// A native peer may acknowledge a frame by returning the exact bytes.
+// Never emit in response to a reply or apply incoming data to the engine.
+const HISTORY: usize = 256;
+
+#[derive(Default)]
+struct ReturnMonitor {
+    pending: Vec<Option<[u8; PACKET_BYTES]>>,
+    count: u64,
+    last: Option<u64>,
+    trace: bool,
+}
+
+impl ReturnMonitor {
+    fn sent(&mut self, sequence: u64, frame: &[u8]) {
+        if self.pending.is_empty() {
+            self.pending.resize(HISTORY, None);
+        }
+        self.pending[sequence as usize % HISTORY] = frame.try_into().ok();
+    }
+
+    fn poll(&mut self, socket: &UdpSocket, target: SocketAddr) {
+        // Keep work bounded on the UI thread. An extra byte detects truncation.
+        let mut buf = [0; PACKET_BYTES + 1];
+        for _ in 0..32 {
+            let Ok((n, peer)) = socket.recv_from(&mut buf) else { break };
+            if peer != target || n != PACKET_BYTES {
+                continue;
+            }
+            let seq = u64::from_le_bytes(buf[16..24].try_into().unwrap());
+            let Some(slot) = self.pending.get_mut(seq as usize % HISTORY) else { continue };
+            if slot.as_ref().map(|v| v.as_slice()) != Some(&buf[..n]) {
+                continue;
+            }
+            *slot = None;
+            self.count += 1;
+            self.last = Some(seq);
+            if self.trace && (self.count == 1 || self.count % 16 == 0) {
+                eprintln!("SoundLink exact replies={} seq={seq}", self.count);
+            }
+        }
+    }
+}
+
 pub struct SoundLinkBridge {
+    returns: ReturnMonitor,
     enabled: bool,
     mode: WireMode,
     port: u16,
@@ -139,6 +183,7 @@ pub struct SoundLinkBridge {
 impl Default for SoundLinkBridge {
     fn default() -> Self {
         Self {
+            returns: ReturnMonitor::default(),
             enabled: false,
             mode: WireMode::default(),
             port: DEFAULT_PORT,
@@ -153,6 +198,10 @@ impl Default for SoundLinkBridge {
 
 impl SoundLinkBridge {
     fn set_enabled(&mut self, enable: bool) -> Result<(), String> {
+        self.returns = ReturnMonitor {
+            trace: enable && std::env::var("LEVIATHAN_SOUNDLINK_TRACE").as_deref() == Ok("1"),
+            ..Default::default()
+        };
         if !enable {
             self.enabled = false;
             self.socket = None;
@@ -211,8 +260,14 @@ impl SoundLinkBridge {
             }
         };
         let target = SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::LOCALHOST, self.port));
+        if self.mode == WireMode::NativeV3 {
+            self.returns.poll(sock, target);
+        }
         match sock.send_to(wire, target) {
             Ok(sent) if sent == wire.len() => {
+                if self.mode == WireMode::NativeV3 {
+                    self.returns.sent(self.sequence, wire);
+                }
                 self.tx_packets = self.tx_packets.wrapping_add(1);
                 self.last_error = None;
             }
@@ -272,6 +327,11 @@ impl SoundLinkBridge {
             .changed()
         {
             self.port = port_val;
+            self.returns = ReturnMonitor::default();
+        }
+        if self.enabled && self.mode == WireMode::NativeV3 {
+            ui.label(format!("Exact replies: {}  Last sequence: {}", self.returns.count,
+                self.returns.last.map_or_else(|| "—".into(), |n| n.to_string())));
         }
         if let Some(error) = &self.last_error {
             ui.colored_label(ui.visuals().error_fg_color, error);
@@ -411,5 +471,32 @@ mod tests {
             });
         });
         assert!(!bridge.enabled);
+    }
+
+    #[test]
+    fn native_reply_is_exact_one_shot_and_peer_bound() {
+        let peer = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let other = UdpSocket::bind("127.0.0.1:0").unwrap();
+        peer.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        let mut bridge = SoundLinkBridge::default();
+        bridge.set_port(peer.local_addr().unwrap().port());
+        bridge.set_enabled(true).unwrap();
+        bridge.emit_frame(&CvFrame::default(), true);
+        let mut buf = [0; PACKET_BYTES + 1];
+        let (n, addr) = peer.recv_from(&mut buf).unwrap();
+        assert_eq!(n, PACKET_BYTES);
+        other.send_to(&buf[..n], addr).unwrap();
+        peer.send_to(&buf, addr).unwrap();
+        peer.send_to(&buf[..n-1], addr).unwrap();
+        buf[90] ^= 1;
+        peer.send_to(&buf[..n], addr).unwrap();
+        bridge.emit_frame(&CvFrame::default(), true);
+        assert_eq!(bridge.returns.count, 0);
+        buf[90] ^= 1;
+        for _ in 0..2 { peer.send_to(&buf[..n], addr).unwrap(); }
+        bridge.emit_frame(&CvFrame::default(), true);
+        assert_eq!((bridge.returns.count, bridge.returns.last), (1, Some(1)));
+        bridge.set_enabled(false).unwrap();
+        assert!(bridge.returns.pending.is_empty());
     }
 }
